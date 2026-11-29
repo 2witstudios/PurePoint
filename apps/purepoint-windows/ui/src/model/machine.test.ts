@@ -128,6 +128,16 @@ describe('machine status', () => {
     expect(machineStatusText({ kind: 'disconnected' }, 0)).toBe('Disconnected');
     expect(machineStatusText({ kind: 'connecting' }, 0)).toBe('Connecting…');
     expect(machineStatusText({ kind: 'offline', reason: 'x' }, 2)).toBe('Offline');
+    // MACH-018: the row names a cause the user can act on; a network failure is plain offline.
+    expect(machineStatusText({ kind: 'offline', reason: 'x', cause: 'network' }, 0)).toBe(
+      'Offline',
+    );
+    expect(machineStatusText({ kind: 'offline', reason: 'x', cause: 'server_refused' }, 0)).toBe(
+      'Login refused',
+    );
+    expect(machineStatusText({ kind: 'offline', reason: 'x', waitingForNetwork: true }, 0)).toBe(
+      'Waiting for network',
+    );
     expect(machineStatusText(running, 0)).toBe('Connected');
     expect(machineStatusText(running, 1)).toBe('1 project');
     expect(machineStatusText(running, 3)).toBe('3 projects');

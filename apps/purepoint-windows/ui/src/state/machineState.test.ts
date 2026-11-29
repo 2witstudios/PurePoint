@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Request, Response } from '../protocol';
 import type { HealthProbe, Machine } from '../model/machine';
 import type { MachineConnectionState } from '../model/sidebarItem';
-import { MachineConnection, type MachineBackend } from '../services/machines';
+import { MachineConnection, WAITING_FOR_NETWORK, type MachineBackend } from '../services/machines';
+import type { NetworkEvent } from '../model/machineConnectionPolicy';
+import type { NetworkMonitor } from '../services/networkMonitor';
 import { MemoryStorage } from '../model/sidebarFixtures';
 import {
   LiveMachineState,
@@ -124,9 +126,13 @@ function setup() {
       sleep: () => new Promise(() => {}),
       log: () => {},
     },
+    resumeDelayMs: () => 0,
+    now: () => clock.now,
   });
   return { machine, daemon, connection, storage, appState, subscriptions };
 }
+
+const clock = { now: 1_000_000 };
 
 const live: LiveMachineState[] = [];
 afterEach(() => {
@@ -237,6 +243,72 @@ describe('LiveMachineState', () => {
     expect(t.machine.actionError).toBeNull();
   });
 
+  it('given drops and recoveries, should keep a connection log', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.machine.connect();
+    clock.now = 1_000;
+    t.connection.onState(RUNNING);
+    expect(t.machine.connectionLog).toEqual([]);
+    clock.now = 2_000;
+    t.connection.onState({
+      kind: 'offline',
+      reason: 'Connection closed by 10.0.0.5 port 22',
+      cause: 'server_refused',
+    });
+    clock.now = 3_000;
+    // Still down for the same cause: the same drop.
+    t.connection.onState({ kind: 'offline', reason: 'again', cause: 'server_refused' });
+    clock.now = 6_500;
+    t.connection.onState(RUNNING);
+    expect(t.machine.connectionLog).toEqual([
+      {
+        at: 2_000,
+        cause: 'server_refused',
+        message: 'Connection closed by 10.0.0.5 port 22',
+        recoveredAfterMs: 4_500,
+      },
+    ]);
+    await settle();
+  });
+
+  it('given a reconnect, should start the project refresh after the resume jitter', async () => {
+    const daemon = new FakeDaemon();
+    daemon.roots = ['/srv/app'];
+    let onState: (state: MachineConnectionState) => void = () => {};
+    const machine = new LiveMachineState({
+      machine: MACHINE,
+      owner: owner(),
+      storage: new MemoryStorage(),
+      makeClient: () => ({ send: daemon.send }),
+      makeConnection: (_machine, report) => {
+        onState = report;
+        return new FakeConnection();
+      },
+      projectEnvironment: {
+        startSubscriptions: () => Promise.resolve(),
+        stopSubscriptions: () => Promise.resolve(true),
+        sleep: () => new Promise(() => {}),
+        log: () => {},
+      },
+      resumeDelayMs: () => 40,
+    });
+    live.push(machine);
+    const inventories = () => daemon.requests.filter((r) => r.type === 'inventory').length;
+    machine.connect();
+    onState(RUNNING);
+    await settle();
+    expect(inventories()).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(inventories()).toBe(1);
+    // Going offline before the jitter ran cancels it.
+    onState({ kind: 'offline', reason: 'x' });
+    onState(RUNNING);
+    onState({ kind: 'offline', reason: 'y' });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(inventories()).toBe(1);
+  });
+
   it('given an explicit disconnect, should stay disconnected at the next launch', async () => {
     const t = setup();
     live.push(t.machine);
@@ -253,15 +325,48 @@ describe('LiveMachineState', () => {
   });
 });
 
+class FakeNetwork implements NetworkMonitor {
+  isOnline = true;
+  private readonly listeners = new Set<(event: NetworkEvent) => void>();
+  get listening(): number {
+    return this.listeners.size;
+  }
+  subscribe(listener: (event: NetworkEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+  emit(event: NetworkEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+}
+
 describe('MachineConnection', () => {
-  function connection(probes: HealthProbe[]) {
+  function connection(probes: HealthProbe[], options: { random?: () => number } = {}) {
     const states: MachineConnectionState[] = [];
     const delays: number[] = [];
+    const gate: boolean[] = [];
+    let probeCount = 0;
+    let suspect: (() => void) | null = null;
     let wake: (() => void) | null = null;
+    const now = { ms: 0 };
     const backend: MachineBackend = {
-      probe: () => Promise.resolve(probes.shift() ?? { kind: 'running' }),
+      probe: () => {
+        probeCount += 1;
+        return Promise.resolve(probes.shift() ?? { kind: 'running' });
+      },
       startDaemon: () => Promise.resolve(null),
+      setReachable: (_id, reachable) => {
+        gate.push(reachable);
+        return Promise.resolve();
+      },
+      onSuspect: (_id, listener) => {
+        suspect = listener;
+        return () => {
+          suspect = null;
+        };
+      },
     };
+    const network = new FakeNetwork();
     const subject = new MachineConnection(
       MACHINE,
       (state) => {
@@ -269,10 +374,16 @@ describe('MachineConnection', () => {
       },
       {
         backend,
-        sleep: (ms) => {
+        network,
+        random: options.random ?? (() => 1),
+        now: () => now.ms,
+        sleep: (ms, signal) => {
           delays.push(ms);
           return new Promise((resolve) => {
             wake = resolve;
+            signal.addEventListener('abort', () => {
+              resolve();
+            });
           });
         },
       },
@@ -284,30 +395,140 @@ describe('MachineConnection', () => {
       next?.();
       await settle();
     };
-    return { subject, states, delays, step };
+    return {
+      subject,
+      states,
+      delays,
+      gate,
+      network,
+      now,
+      step,
+      probes: () => probeCount,
+      suspect: () => {
+        suspect?.();
+      },
+    };
   }
 
   it('given relay verdicts, should report connecting, then each state, and back off offline', async () => {
-    const c = connection([
-      { kind: 'offline', reason: 'ssh: Could not resolve hostname' },
-      { kind: 'offline', reason: 'ssh: Could not resolve hostname' },
-      { kind: 'stopped' },
-      { kind: 'running' },
-    ]);
+    const offline: HealthProbe = {
+      kind: 'offline',
+      reason: 'kex_exchange_identification: Connection closed by remote host',
+      cause: 'server_refused',
+      summary: 'The server refused the login.',
+    };
+    const c = connection([offline, offline, { kind: 'stopped' }, { kind: 'running' }]);
     c.subject.connect();
     await c.step();
     await c.step();
     await c.step();
     await settle();
-    expect(c.states).toEqual([
-      { kind: 'connecting' },
-      { kind: 'offline', reason: 'ssh: Could not resolve hostname' },
-      STOPPED,
-      RUNNING,
-    ]);
-    expect(c.delays.slice(0, 4)).toEqual([2_000, 4_000, 10_000, 10_000]);
+    expect(c.states).toEqual([{ kind: 'connecting' }, offline, STOPPED, RUNNING]);
+    expect(c.delays.slice(0, 4)).toEqual([1_000, 2_000, 10_000, 10_000]);
     c.subject.disconnect();
     expect(c.states.at(-1)).toEqual({ kind: 'disconnected' });
+  });
+
+  it('given consecutive offline probes, should wait 1, 2, 4, 8, then 15 s with equal jitter', async () => {
+    const offline: HealthProbe = { kind: 'offline', reason: 'ssh: timed out', cause: 'network' };
+    const full = connection(Array<HealthProbe>(7).fill(offline));
+    full.subject.connect();
+    for (let i = 0; i < 6; i++) await full.step();
+    expect(full.delays.slice(0, 6)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000]);
+    full.subject.disconnect();
+
+    const half = connection(Array<HealthProbe>(3).fill(offline), { random: () => 0 });
+    half.subject.connect();
+    for (let i = 0; i < 2; i++) await half.step();
+    expect(half.delays.slice(0, 3)).toEqual([500, 1_000, 2_000]);
+    half.subject.disconnect();
+  });
+
+  it('given the machine reachable, should open the backend gate before reporting it', async () => {
+    const c = connection([
+      { kind: 'running' },
+      { kind: 'offline', reason: 'x', cause: 'network' },
+      { kind: 'running' },
+    ]);
+    c.subject.connect();
+    await settle();
+    // Connecting closes the gate (whatever a reloaded page left), running opens it first.
+    expect(c.gate).toEqual([false, true]);
+    expect(c.states).toEqual([{ kind: 'connecting' }, RUNNING]);
+    await c.step();
+    expect(c.gate).toEqual([false, true, false]);
+    await c.step();
+    expect(c.gate).toEqual([false, true, false, true]);
+    c.subject.disconnect();
+    expect(c.gate.at(-1)).toBe(false);
+  });
+
+  it('given a network change, should reset the backoff and probe at once', async () => {
+    const offline: HealthProbe = { kind: 'offline', reason: 'x', cause: 'network' };
+    const c = connection([offline, offline, offline, offline]);
+    c.subject.connect();
+    await c.step();
+    await c.step();
+    await settle();
+    expect(c.delays).toEqual([1_000, 2_000, 4_000]);
+    expect(c.probes()).toBe(3);
+    // Sleeping 4 s: a network change wakes it now, and the backoff starts over.
+    c.network.emit({ kind: 'trigger', trigger: 'network-change' });
+    await settle();
+    expect(c.probes()).toBe(4);
+    expect(c.delays.at(-1)).toBe(1_000);
+    c.subject.disconnect();
+    expect(c.network.listening).toBe(0);
+  });
+
+  it('given focus right after a probe, should not probe again', async () => {
+    const c = connection([{ kind: 'running' }]);
+    c.subject.connect();
+    await settle();
+    expect(c.probes()).toBe(1);
+    c.now.ms = 500;
+    c.network.emit({ kind: 'trigger', trigger: 'focus' });
+    await settle();
+    expect(c.probes()).toBe(1);
+    c.now.ms = 5_000;
+    c.network.emit({ kind: 'trigger', trigger: 'foreground' });
+    await settle();
+    expect(c.probes()).toBe(2);
+    c.subject.disconnect();
+  });
+
+  it('given no network, should wait for it without probing', async () => {
+    const c = connection([]);
+    c.network.isOnline = false;
+    c.subject.connect();
+    await settle();
+    expect(c.probes()).toBe(0);
+    expect(c.states.at(-1)).toEqual(WAITING_FOR_NETWORK);
+    // A missed `online` event: the periodic re-check still probes nothing while offline.
+    await c.step();
+    expect(c.probes()).toBe(0);
+    c.network.isOnline = true;
+    c.network.emit({ kind: 'trigger', trigger: 'online' });
+    await settle();
+    expect(c.probes()).toBe(1);
+    expect(c.states.at(-1)).toEqual(RUNNING);
+    c.network.isOnline = false;
+    c.network.emit({ kind: 'offline' });
+    await settle();
+    expect(c.states.at(-1)).toEqual(WAITING_FOR_NETWORK);
+    expect(c.gate.at(-1)).toBe(false);
+    c.subject.disconnect();
+  });
+
+  it('given a failing remote stream while connected, should probe now', async () => {
+    const c = connection([{ kind: 'running' }, { kind: 'running' }]);
+    c.subject.connect();
+    await settle();
+    expect(c.probes()).toBe(1);
+    c.suspect();
+    await settle();
+    expect(c.probes()).toBe(2);
+    c.subject.disconnect();
   });
 
   it('given failed probes, should keep the last state until three in a row', async () => {
@@ -333,6 +554,7 @@ describe('MachineConnection', () => {
     const states: MachineConnectionState[] = [];
     const subject = new MachineConnection(MACHINE, (s) => states.push(s), {
       backend,
+      network: new FakeNetwork(),
       sleep: () => new Promise(() => {}),
     });
     subject.connect();

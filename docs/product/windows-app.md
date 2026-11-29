@@ -468,6 +468,13 @@ ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAl
 - Windows machine (detected once per connection by the start probe: `uname -s` exits non-zero or prints nothing): `<relay>` is `pu daemon proxy`. Windows sshd builds the session environment from the user's registry `PATH`, which includes `%USERPROFILE%\.pu\bin`.
 - Exit 0 means a normal close, 69 means no daemon, and 127 or 9009 means `pu` is missing.
 - Start daemon runs the machine's start command (`machines.md`, or `pu health` on a Windows machine) with a 60 s limit.
+- The probe and the start command pass `-o ConnectTimeout=10 -o TCPKeepAlive=yes` too (MACH-017). A relay whose stdout closes while ssh exits 255 is a dropped link, reported as an error, not as the daemon closing the stream, so an attach reattaches instead of ending as exited.
+- Connection resilience (MACH-014 – MACH-018), per machine:
+  - The front end's supervisor (`MachineConnection`, `ui/src/services/machines.ts`) is the only thing that decides reachability. It reports every change with the `machine_set_reachable { machineId, reachable }` command: reachable while the machine is connected with its daemon running. A connected state reaches the rest of the app only after that call returns.
+  - The backend keeps one gate per machine (`src-tauri/src/daemon/gate.rs`, a process-wide registry of `tokio::sync::watch` states, closed until first reported). While it is closed, opening a relay connection fails at once with no `ssh.exe`, so requests, file and git calls fail fast, and status and grid subscriptions and attach sessions wait without spending retries. Once it opens each resumes after a uniformly random 0–1 s, and the project refresh likewise.
+  - A remote stream that fails while the gate is still open waits for a probe that reached the daemon after its failure, and raises `machine-suspect` (the machine's id; at most once per 5 s per machine), on which the supervisor probes at once.
+  - Offline verdicts carry `cause` (`pu_core::ssh_failure::SshFailureCause`) and its `summary`. The machine row names causes the user can act on, and its context menu's Connection Log… lists the last 50 drops in memory, newest first.
+  - Offline backoff is 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1]. Coming online, `navigator.connection` changes, the window returning to the foreground or gaining focus (at most one probe per 2 s), and a wake from sleep (a 5 s timer seen more than 20 s late) reset it and probe at once. While `navigator.onLine` is false the machine shows "Waiting for network" and nothing is tried.
 
 ### App layout (`apps/purepoint-windows`)
 

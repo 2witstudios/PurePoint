@@ -158,5 +158,9 @@ export function wireCallbacks(
     onDismissMachineError: (machineId) => {
       machine(machineId)?.dismissError();
     },
+
+    onShowConnectionLog: (machineId) => {
+      useMachineSheets.getState().openConnectionLog(machineId);
+    },
   };
 }

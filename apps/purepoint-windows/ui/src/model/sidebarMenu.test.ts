@@ -55,7 +55,12 @@ describe('SidebarMenuModelTests', () => {
       'Kill Agent',
     ]);
     expect(contextMenu(row(nodes[1]))).toEqual([]);
-    expect(titles(contextMenu(row(nodes[2])))).toEqual(['Connect', '-', 'Remove Machine…']);
+    expect(titles(contextMenu(row(nodes[2])))).toEqual([
+      'Connect',
+      'Connection Log…',
+      '-',
+      'Remove Machine…',
+    ]);
 
     // `machine.actionError = "ssh failed"`: a new snapshot, so a rebuilt tree.
     const failed = { ...machine, actionError: 'ssh failed' };
@@ -63,12 +68,14 @@ describe('SidebarMenuModelTests', () => {
     expect(titles(contextMenu(row(rebuilt[2])))).toEqual([
       'Connect',
       'Dismiss Error',
+      'Connection Log…',
       '-',
       'Remove Machine…',
     ]);
     expect(machineAccessibilityActions(failed).map((action) => action.name)).toEqual([
       'Connect',
       'Dismiss Error',
+      'Connection Log',
       'Remove Machine',
     ]);
   });

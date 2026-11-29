@@ -532,6 +532,53 @@
   font: 12px var(--pp-font-ui);
 }
 
+/* A machine's connection log (MACH-018): drops, newest first. */
+.connection-log {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.connection-log-list {
+  max-height: 320px;
+  margin: 0 0 16px;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--menu-border);
+  border-radius: 4px;
+  background: var(--pp-system-control-background);
+}
+
+.connection-log-entry {
+  padding: 6px 8px;
+  font: 12px var(--pp-font-ui);
+  line-height: 1.4;
+}
+
+.connection-log-entry + .connection-log-entry {
+  border-top: 1px solid var(--menu-border);
+}
+
+.connection-log-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.connection-log-cause {
+  flex: 1;
+  font-weight: 600;
+}
+
+.connection-log-time,
+.connection-log-recovery {
+  color: var(--secondary-text);
+  font-size: 11px;
+}
+
+.connection-log-message {
+  overflow-wrap: anywhere;
+}
+
 /* Context menus and the worktree add menu (WIN-7.8): the menu bar's dropdown, at the pointer. */
 .sidebar-context-menu {
   position: fixed;
