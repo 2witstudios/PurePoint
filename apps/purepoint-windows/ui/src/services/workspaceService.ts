@@ -77,6 +77,7 @@ export function rootAgentModels(reports: readonly AgentStatusReport[]): AgentMod
       suspended: report.suspended,
       signal: report.signal?.identity.worktree_id == null ? (report.signal ?? null) : null,
       placement: report.placement ?? null,
+      isChat: report.mode === 'chat',
     }),
   );
 }

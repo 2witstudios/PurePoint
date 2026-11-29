@@ -21,6 +21,7 @@ import {
   type SwarmDefinition,
 } from '../model/agentsHubModels';
 import { localDaemonClient, type DaemonRequester } from '../services/daemonConnection';
+import { spawnModeFor } from '../model/conversation.ts';
 
 export interface AgentsHubStateFields {
   readonly prompts: readonly SavedPrompt[];
@@ -555,6 +556,7 @@ export class AgentsHubState {
         agent: resolved.agent === '' ? 'claude' : resolved.agent,
         root: true,
         command: resolved.command,
+        mode: spawnModeFor(resolved.agent === '' ? 'claude' : resolved.agent, resolved.command),
       },
       'Failed to spawn from prompt',
     );
@@ -584,6 +586,7 @@ export class AgentsHubState {
         agent: def.agentType,
         root: true,
         command,
+        mode: spawnModeFor(def.agentType, command),
       },
       'Failed to spawn agent',
     );

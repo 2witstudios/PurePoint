@@ -22,6 +22,7 @@ import { FilePaneView } from '../filePane/FilePaneView.tsx';
 import { openEmptyTabPalette } from '../palette/openPalette.ts';
 import { useAppState } from '../shell/appContext.ts';
 import { TerminalPane } from '../terminal/TerminalPane.tsx';
+import { AgentChatPane } from '../chat/AgentChatView.tsx';
 import { PointGuardChatSurfaceView } from '../chat/PointGuardView.tsx';
 import { PaneTabBar } from './PaneTabBar.tsx';
 import {
@@ -98,10 +99,24 @@ function PaneContent({
     app.store,
     () => content.kind === 'agent' && app.agent(content.agentId) !== null,
   );
+  // The daemon drives a chat agent: its pane is a conversation, not a terminal.
+  const isChat = useStore(
+    app.store,
+    () => content.kind === 'agent' && (app.agent(content.agentId)?.isChat ?? false),
+  );
   switch (content.kind) {
     case 'agent':
       return known ? (
-        <TerminalPane agentId={content.agentId} autoFocus={isFocused} onFocus={onFocus} />
+        isChat ? (
+          <AgentChatPane
+            key={content.agentId}
+            agentId={content.agentId}
+            autoFocus={isFocused}
+            onFocus={onFocus}
+          />
+        ) : (
+          <TerminalPane agentId={content.agentId} autoFocus={isFocused} onFocus={onFocus} />
+        )
       ) : (
         <div className="pane-terminal-pending" data-testid="pane-terminal-pending" />
       );
