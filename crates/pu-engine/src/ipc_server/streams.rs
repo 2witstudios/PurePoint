@@ -562,6 +562,150 @@ pub(super) async fn handle_fs_stream(
     tracing::debug!(root = root_str, "fs stream ended");
 }
 
+/// Viewers may have this many frames sent but not yet drawn; newer frames
+/// replace undrawn ones, so a slow link drops frames instead of queueing them.
+const BROWSER_FRAMES_IN_FLIGHT: usize = 2;
+
+/// Browser pane stream: frames and tab state out, viewer ops in. Ops on the
+/// stream act as the person at the pane (`Caller::Viewer`) and default to the
+/// attached tab. Input, resize and frame acks are answered only on error;
+/// other ops run beside the stream, so a slow navigation never stalls frames.
+/// Any line that is not a `browser` request ends the stream.
+pub(super) async fn handle_browser_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    project_root: &str,
+    tab_id: &str,
+) -> bool {
+    let browsers = engine.browsers().clone();
+    let (cdp, tab) = match browsers.attach(project_root, Some(tab_id)).await {
+        Ok(attached) => attached,
+        Err(_) => {
+            let closed = Response::BrowserTabClosed {
+                tab_id: tab_id.to_string(),
+            };
+            return write_response(writer, &closed).await.is_ok();
+        }
+    };
+    tab.add_viewer(&cdp);
+    tracing::debug!(project_root, tab_id, "browser stream started");
+    let result = browser_stream_loop(reader, partial, writer, &browsers, project_root, &tab).await;
+    tab.remove_viewer(&cdp);
+    tracing::debug!(project_root, tab_id, "browser stream ended");
+    result
+}
+
+async fn browser_stream_loop(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    browsers: &std::sync::Arc<crate::browser::BrowserManager>,
+    project_root: &str,
+    tab: &crate::browser::tab::Tab,
+) -> bool {
+    use crate::browser::Caller;
+    use pu_core::protocol::BrowserOp;
+    use std::collections::VecDeque;
+
+    let mut frames = tab.subscribe_frames();
+    let mut info = tab.subscribe_info();
+    let mut closed = tab.subscribe_closed();
+    // A frame drawn before this viewer arrived is still worth showing now.
+    frames.mark_changed();
+    let mut in_flight: VecDeque<u64> = VecDeque::new();
+    let (replies_tx, mut replies_rx) = tokio::sync::mpsc::unbounded_channel::<Response>();
+    let tab_id = tab.target_id.clone();
+    let closed_response = || Response::BrowserTabClosed {
+        tab_id: tab_id.clone(),
+    };
+
+    if *closed.borrow() {
+        return write_response(writer, &closed_response()).await.is_ok();
+    }
+
+    loop {
+        tokio::select! {
+            changed = frames.changed(), if in_flight.len() < BROWSER_FRAMES_IN_FLIGHT => {
+                if changed.is_err() {
+                    break;
+                }
+                let frame = frames.borrow_and_update().clone();
+                if let Some(frame) = frame {
+                    let resp = Response::BrowserFrame {
+                        tab_id: tab_id.clone(),
+                        seq: frame.seq,
+                        data: frame.data.clone(),
+                        width: frame.width,
+                        height: frame.height,
+                    };
+                    if write_response(writer, &resp).await.is_err() {
+                        return false;
+                    }
+                    in_flight.push_back(frame.seq);
+                }
+            }
+            changed = info.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let state = info.borrow_and_update().clone();
+                if write_response(writer, &Response::BrowserTabState { tab: state }).await.is_err() {
+                    return false;
+                }
+            }
+            changed = closed.changed() => {
+                if changed.is_err() || *closed.borrow() {
+                    return write_response(writer, &closed_response()).await.is_ok();
+                }
+            }
+            Some(reply) = replies_rx.recv() => {
+                if write_response(writer, &reply).await.is_err() {
+                    return false;
+                }
+            }
+            frame = read_frame(reader, partial) => {
+                let line = match frame {
+                    Ok(Frame::Line(line)) => line,
+                    Ok(Frame::Eof) => return false,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        return false;
+                    }
+                    Err(_) => return false,
+                };
+                let Some(Request::Browser { mut op, .. }) = parse_stream_request(&line) else {
+                    break;
+                };
+                op.default_tab(&tab_id);
+                if let BrowserOp::FrameAck { seq, .. } = op {
+                    while in_flight.front().is_some_and(|sent| *sent <= seq) {
+                        in_flight.pop_front();
+                    }
+                    continue;
+                }
+                if op.is_quiet_on_stream() {
+                    let resp = browsers.handle(project_root, op, Caller::Viewer).await;
+                    if matches!(resp, Response::Error { .. })
+                        && write_response(writer, &resp).await.is_err()
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                let browsers = browsers.clone();
+                let root = project_root.to_string();
+                let replies = replies_tx.clone();
+                tokio::spawn(async move {
+                    let _ = replies.send(browsers.handle(&root, op, Caller::Viewer).await);
+                });
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::*;

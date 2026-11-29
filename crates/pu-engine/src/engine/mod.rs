@@ -107,6 +107,8 @@ pub struct Engine {
     /// must stay resumable, so their exits are not recorded as Broken; any
     /// other exit (including one that happened just before teardown) is.
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+    /// Each project's headless browser (`docs/product/browser.md`).
+    browsers: Arc<crate::browser::BrowserManager>,
 }
 
 impl Default for Engine {
@@ -230,6 +232,17 @@ fn catalog_executable_available(
 }
 
 impl Engine {
+    /// Keep browser profiles and screenshots in `dir` instead of `~/.pu/browser`.
+    pub fn with_browser_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.browsers = Arc::new(crate::browser::BrowserManager::new(Some(dir)));
+        self
+    }
+
+    /// The daemon's browsers, for the attach stream.
+    pub fn browsers(&self) -> &Arc<crate::browser::BrowserManager> {
+        &self.browsers
+    }
+
     pub fn new() -> Self {
         Self {
             sizes: Mutex::new(HashMap::new()),
@@ -252,6 +265,7 @@ impl Engine {
             registry_ready: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            browsers: Arc::default(),
         }
     }
 
@@ -368,6 +382,7 @@ impl Engine {
     /// its natural exit.
     #[cfg(windows)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
+        self.browsers.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -412,6 +427,7 @@ impl Engine {
     /// its natural exit.
     #[cfg(unix)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
+        self.browsers.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -668,6 +684,18 @@ impl Engine {
                 .await
             }
             Request::Attach { agent_id, .. } => self.handle_attach(&agent_id).await,
+            Request::Browser { project_root, op } => {
+                self.browsers
+                    .handle(&project_root, op, crate::browser::Caller::Agent)
+                    .await
+            }
+            Request::BrowserAttach {
+                project_root,
+                tab_id,
+            } => match self.browsers.attach(&project_root, tab_id.as_deref()).await {
+                Ok((_, tab)) => Response::BrowserAttached { tab: tab.info() },
+                Err(error) => error.into_response(),
+            },
             Request::Input {
                 agent_id,
                 data,

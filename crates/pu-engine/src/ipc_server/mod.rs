@@ -42,6 +42,7 @@ enum StreamMode {
     Status(String),
     Projects,
     Fs { root: String, recursive: bool },
+    Browser(String),
 }
 
 impl StreamMode {
@@ -59,6 +60,7 @@ impl StreamMode {
                 root: root.clone(),
                 recursive: *recursive,
             },
+            Request::BrowserAttach { project_root, .. } => Self::Browser(project_root.clone()),
             _ => Self::None,
         }
     }
@@ -366,6 +368,19 @@ impl IpcServer {
                     streams::handle_fs_stream(reader, pending, writer, engine, &root, recursive)
                         .await;
                     return false;
+                }
+            }
+            StreamMode::Browser(project_root) => {
+                if let Response::BrowserAttached { tab } = &response {
+                    return streams::handle_browser_stream(
+                        reader,
+                        pending,
+                        writer,
+                        engine,
+                        &project_root,
+                        &tab.tab_id,
+                    )
+                    .await;
                 }
             }
             StreamMode::None => {}

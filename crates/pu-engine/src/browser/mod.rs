@@ -1,0 +1,1354 @@
+//! The daemon's browser (`docs/product/browser.md`).
+//!
+//! Each project gets its own headless Chromium, started on first use with a
+//! persistent profile under `~/.pu/browser/profiles/`, so logins survive
+//! restarts. Agents drive it with `Request::Browser`; browser panes watch and
+//! drive it over `Request::BrowserAttach`. Both go through the machine's
+//! daemon connection, so a pane works the same for a local or a remote project.
+
+pub mod cdp;
+pub mod keys;
+pub mod launch;
+pub mod snapshot;
+pub mod tab;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use base64::Engine as _;
+use indexmap::IndexMap;
+pub use pu_core::protocol::modifiers;
+use pu_core::protocol::{
+    BrowserDriver, BrowserHistory, BrowserInputEvent, BrowserKeyAction, BrowserMouseAction,
+    BrowserMouseButton, BrowserOp, Response,
+};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use cdp::{Cdp, CdpError, CdpEvent};
+use tab::{Tab, Viewport};
+
+/// How long `open`, `navigate` and history moves wait for the page to load.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_WAIT: Duration = Duration::from_secs(10);
+const MAX_WAIT: Duration = Duration::from_secs(120);
+
+/// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    Agent,
+    Viewer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl BrowserError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn into_response(self) -> Response {
+        Response::Error {
+            code: self.code.into(),
+            message: self.message,
+        }
+    }
+}
+
+impl From<CdpError> for BrowserError {
+    fn from(error: CdpError) -> Self {
+        match error {
+            CdpError::Closed => Self::new(
+                "BROWSER_CLOSED",
+                "the browser exited; open a tab to restart it",
+            ),
+            CdpError::Timeout(method) => Self::new(
+                "BROWSER_TIMEOUT",
+                format!("the browser did not answer {method} in time"),
+            ),
+            CdpError::Protocol { method, message } => {
+                Self::new("BROWSER_ERROR", format!("{method}: {message}"))
+            }
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, BrowserError>;
+
+/// One project's running browser.
+pub struct Instance {
+    cdp: Arc<Cdp>,
+    pid: Option<u32>,
+    _child: std::sync::Mutex<Option<tokio::process::Child>>,
+    /// Open tabs, least recently used first: the last is the default tab.
+    tabs: std::sync::Mutex<IndexMap<String, Arc<Tab>>>,
+    /// The `about:blank` tab Chromium starts with, closed once a real tab exists.
+    initial_targets: std::sync::Mutex<Vec<String>>,
+    screenshots: PathBuf,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        for tab in self.tabs.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            tab.mark_closed();
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            launch::unix::stop_group(pid);
+        }
+    }
+}
+
+impl Instance {
+    fn tab_list(&self) -> Vec<Arc<Tab>> {
+        self.tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    fn tab_for_session(&self, session_id: &str) -> Option<Arc<Tab>> {
+        self.tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .find(|t| t.session_id == session_id)
+            .cloned()
+    }
+
+    /// The named tab, or the most recently used one; either becomes the most recent.
+    fn resolve(&self, tab_id: Option<&str>) -> Result<Arc<Tab>> {
+        let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
+        let id = match tab_id {
+            Some(id) => id.to_string(),
+            None => tabs.keys().last().cloned().ok_or_else(|| {
+                BrowserError::new(
+                    "BROWSER_NO_TAB",
+                    "no open tab; open one with `pu browser open <url>`",
+                )
+            })?,
+        };
+        let tab = tabs
+            .shift_remove(&id)
+            .ok_or_else(|| BrowserError::new("BROWSER_TAB_NOT_FOUND", format!("no tab {id}")))?;
+        tabs.insert(id, tab.clone());
+        Ok(tab)
+    }
+
+    fn remove_tab(&self, target_id: &str) -> Option<Arc<Tab>> {
+        let tab = self
+            .tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shift_remove(target_id);
+        if let Some(tab) = &tab {
+            tab.mark_closed();
+        }
+        tab
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    async fn create_tab(self: &Arc<Self>) -> Result<Arc<Tab>> {
+        let created = self
+            .cdp
+            .call(None, "Target.createTarget", json!({ "url": "about:blank" }))
+            .await?;
+        let target_id = created
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BrowserError::new("BROWSER_ERROR", "Target.createTarget returned no target")
+            })?
+            .to_string();
+        let tab = self.adopt(&target_id).await?;
+        // Chromium's own startup tab is not one of ours.
+        let initial: Vec<String> = std::mem::take(
+            &mut *self
+                .initial_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for target in initial {
+            self.cdp
+                .send(None, "Target.closeTarget", json!({ "targetId": target }));
+        }
+        Ok(tab)
+    }
+
+    /// Attaches to a page target and registers it as a tab.
+    async fn adopt(self: &Arc<Self>, target_id: &str) -> Result<Arc<Tab>> {
+        let attached = self
+            .cdp
+            .call(
+                None,
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+            )
+            .await?;
+        let session_id = attached
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                BrowserError::new("BROWSER_ERROR", "Target.attachToTarget returned no session")
+            })?
+            .to_string();
+        let (width, height) = launch::default_size();
+        let tab = Arc::new(Tab::new(
+            target_id.to_string(),
+            session_id.clone(),
+            Viewport {
+                width,
+                height,
+                scale: 1.0,
+            },
+        ));
+        // Registered before enabling domains, so their first events are routed.
+        self.tabs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(target_id.to_string(), tab.clone());
+        let session = Some(session_id.as_str());
+        for domain in [
+            "Page.enable",
+            "Runtime.enable",
+            "DOM.enable",
+            "Accessibility.enable",
+        ] {
+            self.cdp.call(session, domain, json!({})).await?;
+        }
+        apply_viewport(&self.cdp, &tab).await?;
+        Ok(tab)
+    }
+
+    fn on_event(self: &Arc<Self>, event: &CdpEvent) {
+        if let Some(session_id) = &event.session_id {
+            if let Some(tab) = self.tab_for_session(session_id)
+                && tab.on_event(event, &self.cdp)
+            {
+                let cdp = self.cdp.clone();
+                tokio::spawn(async move { refresh_history(&cdp, &tab).await });
+            }
+            return;
+        }
+        let info = event.params.get("targetInfo");
+        match event.method.as_str() {
+            "Target.targetInfoChanged" => {
+                let Some(info) = info else { return };
+                let Some(id) = info.get("targetId").and_then(Value::as_str) else {
+                    return;
+                };
+                let tab = self
+                    .tabs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(id)
+                    .cloned();
+                if let Some(tab) = tab {
+                    tab.set_page(
+                        info.get("url").and_then(Value::as_str),
+                        info.get("title").and_then(Value::as_str),
+                    );
+                }
+            }
+            "Target.targetCreated" => {
+                // A page opened by another (window.open, target=_blank) is a new tab.
+                let Some(info) = info else { return };
+                let is_popup = info.get("type").and_then(Value::as_str) == Some("page")
+                    && info.get("openerId").and_then(Value::as_str).is_some();
+                let Some(id) = info.get("targetId").and_then(Value::as_str) else {
+                    return;
+                };
+                if is_popup {
+                    let instance = self.clone();
+                    let id = id.to_string();
+                    tokio::spawn(async move {
+                        if let Err(e) = instance.adopt(&id).await {
+                            tracing::debug!(target = id, "could not adopt popup: {}", e.message);
+                        }
+                    });
+                }
+            }
+            "Target.targetDestroyed" | "Target.detachedFromTarget" => {
+                let id = event
+                    .params
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let session = event.params.get("sessionId").and_then(Value::as_str)?;
+                        self.tab_for_session(session).map(|t| t.target_id.clone())
+                    });
+                if let Some(id) = id {
+                    self.remove_tab(&id);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn apply_viewport(cdp: &Cdp, tab: &Tab) -> Result<()> {
+    let viewport = tab.viewport();
+    cdp.call(
+        Some(&tab.session_id),
+        "Emulation.setDeviceMetricsOverride",
+        json!({
+            "width": viewport.width,
+            "height": viewport.height,
+            "deviceScaleFactor": viewport.scale,
+            "mobile": false,
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn refresh_history(cdp: &Cdp, tab: &Tab) {
+    let Ok(history) = cdp
+        .call(
+            Some(&tab.session_id),
+            "Page.getNavigationHistory",
+            json!({}),
+        )
+        .await
+    else {
+        return;
+    };
+    let index = history
+        .get("currentIndex")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let count = history
+        .get("entries")
+        .and_then(Value::as_array)
+        .map_or(0, |e| e.len() as i64);
+    tab.set_history(index > 0, index + 1 < count);
+}
+
+/// The browsers of every project on this daemon.
+pub struct BrowserManager {
+    instances: Mutex<HashMap<String, Arc<Instance>>>,
+    base_dir: Option<PathBuf>,
+}
+
+impl Default for BrowserManager {
+    fn default() -> Self {
+        Self::new(
+            pu_core::paths::global_pu_dir()
+                .ok()
+                .map(|d| d.join("browser")),
+        )
+    }
+}
+
+impl BrowserManager {
+    /// `base_dir` holds profiles, screenshots and the browser log (`~/.pu/browser`).
+    pub fn new(base_dir: Option<PathBuf>) -> Self {
+        Self {
+            instances: Mutex::new(HashMap::new()),
+            base_dir,
+        }
+    }
+
+    /// Stops every project's browser.
+    pub async fn shutdown(&self) {
+        self.instances.lock().await.clear();
+    }
+
+    async fn existing(&self, root: &str) -> Option<Arc<Instance>> {
+        let mut instances = self.instances.lock().await;
+        match instances.get(root) {
+            Some(instance) if instance.cdp.is_alive() => Some(instance.clone()),
+            Some(_) => {
+                instances.remove(root);
+                None
+            }
+            None => None,
+        }
+    }
+
+    async fn running(&self, root: &str) -> Result<Arc<Instance>> {
+        self.existing(root).await.ok_or_else(|| {
+            BrowserError::new(
+                "BROWSER_NO_TAB",
+                "no open tab; open one with `pu browser open <url>`",
+            )
+        })
+    }
+
+    async fn get_or_launch(&self, root: &str) -> Result<Arc<Instance>> {
+        let mut instances = self.instances.lock().await;
+        if let Some(instance) = instances.get(root).filter(|i| i.cdp.is_alive()) {
+            return Ok(instance.clone());
+        }
+        let instance = self.launch(root).await?;
+        instances.insert(root.to_string(), instance.clone());
+        Ok(instance)
+    }
+
+    #[cfg(not(unix))]
+    async fn launch(&self, _root: &str) -> Result<Arc<Instance>> {
+        Err(BrowserError::new(
+            "BROWSER_UNSUPPORTED",
+            "the browser runs on macOS and Linux daemons; open the project from a Mac or Linux machine",
+        ))
+    }
+
+    #[cfg(unix)]
+    async fn launch(&self, root: &str) -> Result<Arc<Instance>> {
+        let path_var = std::env::var("PATH").ok();
+        let override_path = std::env::var(launch::BROWSER_ENV).ok();
+        let executable = launch::find_browser(override_path.as_deref(), path_var.as_deref())
+            .ok_or_else(|| {
+                BrowserError::new(
+                    "BROWSER_NOT_FOUND",
+                    format!(
+                        "no Chrome, Chromium or Edge found on this machine; install one or set {} to its executable",
+                        launch::BROWSER_ENV
+                    ),
+                )
+            })?;
+        let base = self.base_dir.clone().ok_or_else(|| {
+            BrowserError::new("BROWSER_ERROR", "no home directory for browser profiles")
+        })?;
+        let profile = base.join("profiles").join(launch::profile_key(root));
+        let screenshots = base.join("screenshots");
+        for dir in [&profile, &screenshots] {
+            create_private_dir(dir).map_err(|e| {
+                BrowserError::new("BROWSER_ERROR", format!("{}: {e}", dir.display()))
+            })?;
+        }
+        // A daemon that was killed can leave the profile's singleton lock behind;
+        // with it Chromium hands off to a browser that no longer exists and exits.
+        for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            let _ = std::fs::remove_file(profile.join(lock));
+        }
+        let as_root = nix::unistd::geteuid().is_root();
+        let args = launch::args(&profile, as_root);
+        let log = base.join("chromium.log");
+        let launched = launch::unix::spawn(&executable, &args, Some(&log)).map_err(|e| {
+            BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                format!("could not start {}: {e}", executable.display()),
+            )
+        })?;
+        let pid = launched.child.id();
+        let cdp = Cdp::start(launched.reader, launched.writer);
+        let events = cdp.subscribe();
+        cdp.call(
+            None,
+            "Target.setDiscoverTargets",
+            json!({ "discover": true }),
+        )
+        .await
+        .map_err(|e| {
+            BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                format!(
+                    "{} started but did not answer ({e}); see {}",
+                    executable.display(),
+                    log.display()
+                ),
+            )
+        })?;
+        let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
+        let initial = targets
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .map(|infos| {
+                infos
+                    .iter()
+                    .filter(|i| i.get("type").and_then(Value::as_str) == Some("page"))
+                    .filter_map(|i| {
+                        i.get("targetId")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        tracing::info!(project_root = root, pid, browser = %executable.display(), "browser started");
+        let instance = Arc::new(Instance {
+            cdp: cdp.clone(),
+            pid,
+            _child: std::sync::Mutex::new(Some(launched.child)),
+            tabs: std::sync::Mutex::new(IndexMap::new()),
+            initial_targets: std::sync::Mutex::new(initial),
+            screenshots,
+        });
+        tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
+        Ok(instance)
+    }
+
+    /// The tab a new attach stream will show. Never starts the browser.
+    pub async fn attach(&self, root: &str, tab_id: Option<&str>) -> Result<(Arc<Cdp>, Arc<Tab>)> {
+        let instance = self.running(root).await?;
+        let tab = instance.resolve(tab_id)?;
+        Ok((instance.cdp.clone(), tab))
+    }
+
+    pub async fn handle(&self, root: &str, op: BrowserOp, caller: Caller) -> Response {
+        match self.run(root, op, caller).await {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    async fn run(&self, root: &str, op: BrowserOp, caller: Caller) -> Result<Response> {
+        match op {
+            BrowserOp::List => {
+                let tabs = match self.existing(root).await {
+                    Some(instance) => instance.tab_list().iter().map(|t| t.info()).collect(),
+                    None => Vec::new(),
+                };
+                return Ok(Response::BrowserTabs { tabs });
+            }
+            BrowserOp::Open { url } => {
+                let instance = self.get_or_launch(root).await?;
+                let tab = instance.create_tab().await?;
+                if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
+                    navigate(&instance.cdp, &tab, &url).await?;
+                }
+                return Ok(Response::BrowserTab { tab: tab.info() });
+            }
+            BrowserOp::Close { tab_id } => {
+                let instance = self.running(root).await?;
+                let tab = instance.resolve(tab_id.as_deref())?;
+                let _ = instance
+                    .cdp
+                    .call(
+                        None,
+                        "Target.closeTarget",
+                        json!({ "targetId": tab.target_id }),
+                    )
+                    .await;
+                instance.remove_tab(&tab.target_id);
+                if instance.is_empty() {
+                    self.instances.lock().await.remove(root);
+                }
+                return Ok(Response::Ok);
+            }
+            _ => {}
+        }
+
+        let instance = self.running(root).await?;
+        let tab = instance.resolve(op.tab_id())?;
+        if op.acts_on_page() && caller == Caller::Agent && tab.driver() == BrowserDriver::Human {
+            return Err(BrowserError::new(
+                "BROWSER_HUMAN_DRIVING",
+                "a person is driving this tab; wait for them to hand it back",
+            ));
+        }
+        let cdp = &instance.cdp;
+        let session = Some(tab.session_id.as_str());
+        match op {
+            BrowserOp::Open { .. } | BrowserOp::List | BrowserOp::Close { .. } => unreachable!(),
+            BrowserOp::Navigate { url, .. } => {
+                navigate(cdp, &tab, &url).await?;
+                Ok(Response::BrowserTab { tab: tab.info() })
+            }
+            BrowserOp::History { direction, .. } => {
+                history(cdp, &tab, direction).await?;
+                Ok(Response::BrowserTab { tab: tab.info() })
+            }
+            BrowserOp::Snapshot { .. } => {
+                let tree = cdp
+                    .call(session, "Accessibility.getFullAXTree", json!({}))
+                    .await?;
+                let nodes = tree
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let snapshot = snapshot::format(&nodes);
+                tab.store_refs(snapshot.refs);
+                Ok(Response::BrowserSnapshot {
+                    tab: tab.info(),
+                    tree: snapshot.tree,
+                })
+            }
+            BrowserOp::Click { element, .. } => {
+                let backend = element_ref(&tab, &element)?;
+                let (x, y) = element_center(cdp, &tab, backend).await?;
+                click(cdp, &tab, x, y).await?;
+                Ok(Response::Ok)
+            }
+            BrowserOp::Type {
+                element,
+                text,
+                submit,
+                ..
+            } => {
+                if let Some(element) = element {
+                    let backend = element_ref(&tab, &element)?;
+                    focus_and_select(cdp, &tab, backend).await?;
+                }
+                cdp.call(session, "Input.insertText", json!({ "text": text }))
+                    .await?;
+                if submit {
+                    press(cdp, &tab, "Enter").await?;
+                }
+                Ok(Response::Ok)
+            }
+            BrowserOp::Press { key, .. } => {
+                press(cdp, &tab, &key).await?;
+                Ok(Response::Ok)
+            }
+            BrowserOp::Scroll { dx, dy, .. } => {
+                let viewport = tab.viewport();
+                cdp.call(
+                    session,
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": "mouseWheel",
+                        "x": f64::from(viewport.width) / 2.0,
+                        "y": f64::from(viewport.height) / 2.0,
+                        "deltaX": dx,
+                        "deltaY": dy,
+                    }),
+                )
+                .await?;
+                Ok(Response::Ok)
+            }
+            BrowserOp::Screenshot {
+                path, full_page, ..
+            } => {
+                let path = screenshot(cdp, &tab, &instance.screenshots, path, full_page).await?;
+                Ok(Response::BrowserScreenshot {
+                    tab_id: tab.target_id.clone(),
+                    path,
+                })
+            }
+            BrowserOp::Console { clear, .. } => Ok(Response::BrowserConsole {
+                tab_id: tab.target_id.clone(),
+                entries: tab.console(clear),
+            }),
+            BrowserOp::Eval { expression, .. } => {
+                let value = evaluate(cdp, &tab, &expression).await?;
+                Ok(Response::BrowserEvalResult {
+                    tab_id: tab.target_id.clone(),
+                    value,
+                })
+            }
+            BrowserOp::Wait {
+                text, timeout_ms, ..
+            } => {
+                let timeout = timeout_ms
+                    .map(Duration::from_millis)
+                    .unwrap_or(DEFAULT_WAIT)
+                    .min(MAX_WAIT);
+                wait(cdp, &tab, text.as_deref(), timeout).await?;
+                Ok(Response::BrowserTab { tab: tab.info() })
+            }
+            BrowserOp::Control { driver, .. } => {
+                tab.set_driver(driver);
+                Ok(Response::BrowserTab { tab: tab.info() })
+            }
+            BrowserOp::Input { event, .. } => {
+                dispatch_input(cdp, &tab, event);
+                Ok(Response::Ok)
+            }
+            BrowserOp::Resize {
+                width,
+                height,
+                scale,
+                ..
+            } => {
+                let viewport = Viewport {
+                    width: width.clamp(200, 4000),
+                    height: height.clamp(150, 4000),
+                    scale: if scale.is_finite() {
+                        scale.clamp(1.0, 3.0)
+                    } else {
+                        1.0
+                    },
+                };
+                if viewport != tab.viewport() {
+                    tab.set_viewport(viewport);
+                    apply_viewport(cdp, &tab).await?;
+                    if tab.has_viewers() {
+                        // New frame bounds take effect on a fresh screencast.
+                        cdp.send(session, "Page.stopScreencast", json!({}));
+                        tab.start_screencast(cdp);
+                    }
+                }
+                Ok(Response::Ok)
+            }
+            BrowserOp::FrameAck { .. } => Err(BrowserError::new(
+                "ATTACH_REQUIRED",
+                "frame_ack is only meaningful on a browser_attach stream",
+            )),
+        }
+    }
+}
+
+async fn pump(
+    instance: Weak<Instance>,
+    cdp: Arc<Cdp>,
+    mut events: tokio::sync::broadcast::Receiver<Arc<CdpEvent>>,
+) {
+    loop {
+        tokio::select! {
+            event = events.recv() => match event {
+                Ok(event) => {
+                    let Some(instance) = instance.upgrade() else { return };
+                    instance.on_event(&event);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::debug!("browser event pump lagged {n} events");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            },
+            _ = cdp.closed() => break,
+        }
+    }
+    // The browser is gone: every viewer of its tabs must learn it.
+    if let Some(instance) = instance.upgrade() {
+        tracing::info!(pid = instance.pid, "browser exited");
+        for tab in instance.tab_list() {
+            tab.mark_closed();
+        }
+    }
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Adds a scheme to a bare address: local hosts get `http://`, others `https://`.
+pub fn normalize_url(url: &str) -> String {
+    let url = url.trim();
+    if url.contains("://")
+        || [
+            "about:",
+            "data:",
+            "file:",
+            "javascript:",
+            "chrome:",
+            "blob:",
+        ]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
+    {
+        return url.to_string();
+    }
+    let host = url.split(['/', '?', '#']).next().unwrap_or("");
+    let bare_host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    let local = bare_host == "localhost"
+        || bare_host.ends_with(".localhost")
+        || bare_host.ends_with(".local")
+        || bare_host == "[::1]"
+        || bare_host.parse::<std::net::Ipv4Addr>().is_ok()
+        || (host.contains(':') && !bare_host.contains('.'));
+    if local {
+        format!("http://{url}")
+    } else {
+        format!("https://{url}")
+    }
+}
+
+/// Waits for the tab's main frame to finish loading, given a subscription
+/// taken before the navigation started.
+async fn wait_for_load(
+    events: &mut tokio::sync::broadcast::Receiver<Arc<CdpEvent>>,
+    tab: &Tab,
+    timeout: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            Err(_) => return, // a slow page is still usable; report what it shows now
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(_)) => return,
+            Ok(Ok(event)) => {
+                if event.session_id.as_deref() != Some(tab.session_id.as_str()) {
+                    continue;
+                }
+                let main = event.params.get("frameId").and_then(Value::as_str)
+                    == Some(tab.target_id.as_str());
+                if event.method == "Page.loadEventFired"
+                    || (event.method == "Page.frameStoppedLoading" && main)
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
+    let url = normalize_url(url);
+    let mut events = cdp.subscribe();
+    let result = cdp
+        .call(
+            Some(&tab.session_id),
+            "Page.navigate",
+            json!({ "url": url }),
+        )
+        .await?;
+    if let Some(error) = result.get("errorText").and_then(Value::as_str) {
+        return Err(BrowserError::new(
+            "BROWSER_NAVIGATION_FAILED",
+            format!("could not load {url}: {error}"),
+        ));
+    }
+    // A same-document navigation (a #fragment) has no loader and no load event.
+    if result.get("loaderId").is_some() {
+        wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
+    }
+    tab.set_page(Some(&url), None);
+    refresh_history(cdp, tab).await;
+    // `set_page` above may race the browser's own URL report; the browser wins.
+    if let Ok(info) = cdp
+        .call(
+            None,
+            "Target.getTargetInfo",
+            json!({ "targetId": tab.target_id }),
+        )
+        .await
+        && let Some(info) = info.get("targetInfo")
+    {
+        tab.set_page(
+            info.get("url").and_then(Value::as_str),
+            info.get("title").and_then(Value::as_str),
+        );
+    }
+    Ok(())
+}
+
+async fn history(cdp: &Cdp, tab: &Tab, direction: BrowserHistory) -> Result<()> {
+    let session = Some(tab.session_id.as_str());
+    let mut events = cdp.subscribe();
+    match direction {
+        BrowserHistory::Reload => {
+            cdp.call(session, "Page.reload", json!({})).await?;
+        }
+        BrowserHistory::Back | BrowserHistory::Forward => {
+            let history = cdp
+                .call(session, "Page.getNavigationHistory", json!({}))
+                .await?;
+            let index = history
+                .get("currentIndex")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let target = if direction == BrowserHistory::Back {
+                index - 1
+            } else {
+                index + 1
+            };
+            let entry = history
+                .get("entries")
+                .and_then(Value::as_array)
+                .and_then(|entries| usize::try_from(target).ok().and_then(|i| entries.get(i)))
+                .and_then(|e| e.get("id"))
+                .cloned();
+            let Some(entry_id) = entry else {
+                return Ok(()); // nothing to go back or forward to
+            };
+            cdp.call(
+                session,
+                "Page.navigateToHistoryEntry",
+                json!({ "entryId": entry_id }),
+            )
+            .await?;
+        }
+    }
+    wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
+    refresh_history(cdp, tab).await;
+    Ok(())
+}
+
+fn element_ref(tab: &Tab, element: &str) -> Result<i64> {
+    tab.resolve_ref(element).ok_or_else(|| {
+        BrowserError::new(
+            "BROWSER_REF_NOT_FOUND",
+            format!("no element {element} in the latest snapshot; take a new snapshot"),
+        )
+    })
+}
+
+async fn element_center(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<(f64, f64)> {
+    let session = Some(tab.session_id.as_str());
+    // Best effort: an element in a fixed header cannot scroll and needs not.
+    let _ = cdp
+        .call(
+            session,
+            "DOM.scrollIntoViewIfNeeded",
+            json!({ "backendNodeId": backend }),
+        )
+        .await;
+    let quads = cdp
+        .call(
+            session,
+            "DOM.getContentQuads",
+            json!({ "backendNodeId": backend }),
+        )
+        .await?;
+    let quad = quads
+        .get("quads")
+        .and_then(Value::as_array)
+        .and_then(|q| q.first())
+        .and_then(Value::as_array)
+        .filter(|q| q.len() == 8)
+        .ok_or_else(|| {
+            BrowserError::new(
+                "BROWSER_NOT_VISIBLE",
+                "the element has no visible box (hidden, or not rendered)",
+            )
+        })?;
+    let coords: Vec<f64> = quad.iter().filter_map(Value::as_f64).collect();
+    let x = (coords[0] + coords[2] + coords[4] + coords[6]) / 4.0;
+    let y = (coords[1] + coords[3] + coords[5] + coords[7]) / 4.0;
+    Ok((x, y))
+}
+
+async fn click(cdp: &Cdp, tab: &Tab, x: f64, y: f64) -> Result<()> {
+    let session = Some(tab.session_id.as_str());
+    for (kind, buttons) in [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)] {
+        let button = if kind == "mouseMoved" { "none" } else { "left" };
+        cdp.call(
+            session,
+            "Input.dispatchMouseEvent",
+            json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": 1 }),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Focuses an element and selects its contents, so typed text replaces them.
+async fn focus_and_select(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<()> {
+    let session = Some(tab.session_id.as_str());
+    let resolved = cdp
+        .call(
+            session,
+            "DOM.resolveNode",
+            json!({ "backendNodeId": backend }),
+        )
+        .await?;
+    let object_id = resolved
+        .get("object")
+        .and_then(|o| o.get("objectId"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            BrowserError::new(
+                "BROWSER_REF_NOT_FOUND",
+                "the element is gone; take a new snapshot",
+            )
+        })?;
+    cdp.call(
+        session,
+        "Runtime.callFunctionOn",
+        json!({
+            "objectId": object_id,
+            "functionDeclaration": "function() { this.scrollIntoView({block: 'center', inline: 'center'}); this.focus(); if (typeof this.select === 'function') { this.select(); } else if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } }",
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Presses a key or chord such as `Enter`, `Shift+Tab` or `Control+a`.
+async fn press(cdp: &Cdp, tab: &Tab, chord: &str) -> Result<()> {
+    let session = Some(tab.session_id.as_str());
+    let (mods, key) = parse_chord(chord);
+    let info = keys::lookup(&key);
+    cdp.call(
+        session,
+        "Input.dispatchKeyEvent",
+        keys::key_event(true, &info, mods),
+    )
+    .await?;
+    cdp.call(
+        session,
+        "Input.dispatchKeyEvent",
+        keys::key_event(false, &info, mods),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Splits `Control+Shift+a` into modifier bits and the key.
+pub fn parse_chord(chord: &str) -> (u32, String) {
+    let chord = chord.trim();
+    // `+` alone (or a trailing `++`) is the plus key itself.
+    let (prefix, key) = match chord.strip_suffix("++") {
+        Some(prefix) => (prefix, "+"),
+        None => match chord.rsplit_once('+') {
+            Some((prefix, key)) if !key.is_empty() => (prefix, key),
+            _ => ("", chord),
+        },
+    };
+    let mut mods = 0;
+    for part in prefix.split('+').filter(|p| !p.is_empty()) {
+        mods |= match part.to_ascii_lowercase().as_str() {
+            "alt" | "option" => modifiers::ALT,
+            "ctrl" | "control" => modifiers::CTRL,
+            "meta" | "cmd" | "command" | "super" => modifiers::META,
+            "shift" => modifiers::SHIFT,
+            _ => 0,
+        };
+    }
+    (mods, key.to_string())
+}
+
+async fn screenshot(
+    cdp: &Cdp,
+    tab: &Tab,
+    dir: &Path,
+    path: Option<String>,
+    full_page: bool,
+) -> Result<String> {
+    let path = match path {
+        Some(path) => {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(BrowserError::new(
+                    "BROWSER_INVALID_PATH",
+                    "a screenshot path must be absolute on the daemon's machine",
+                ));
+            }
+            path
+        }
+        None => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let short: String = tab.target_id.chars().take(8).collect();
+            dir.join(format!("{short}-{stamp}.png"))
+        }
+    };
+    let result = cdp
+        .call(
+            Some(&tab.session_id),
+            "Page.captureScreenshot",
+            json!({ "format": "png", "captureBeyondViewport": full_page }),
+        )
+        .await?;
+    let data = result.get("data").and_then(Value::as_str).ok_or_else(|| {
+        BrowserError::new("BROWSER_ERROR", "Page.captureScreenshot returned no image")
+    })?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| BrowserError::new("BROWSER_ERROR", format!("bad screenshot data: {e}")))?;
+    let write_path = path.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = write_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&write_path, bytes)
+    })
+    .await
+    .map_err(|e| BrowserError::new("BROWSER_ERROR", e.to_string()))?
+    .map_err(|e| BrowserError::new("BROWSER_INVALID_PATH", format!("{}: {e}", path.display())))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+async fn evaluate(cdp: &Cdp, tab: &Tab, expression: &str) -> Result<Value> {
+    let result = cdp
+        .call(
+            Some(&tab.session_id),
+            "Runtime.evaluate",
+            json!({
+                "expression": expression,
+                "returnByValue": true,
+                "awaitPromise": true,
+                "userGesture": true,
+            }),
+        )
+        .await?;
+    if let Some(details) = result.get("exceptionDetails") {
+        let text = details
+            .get("exception")
+            .and_then(|e| e.get("description"))
+            .and_then(Value::as_str)
+            .or_else(|| details.get("text").and_then(Value::as_str))
+            .unwrap_or("evaluation failed");
+        return Err(BrowserError::new("BROWSER_EVAL_FAILED", text));
+    }
+    let object = result.get("result").cloned().unwrap_or(Value::Null);
+    Ok(match object.get("value") {
+        Some(value) => value.clone(),
+        None => object
+            .get("description")
+            .or_else(|| object.get("type"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    })
+}
+
+async fn wait(cdp: &Cdp, tab: &Tab, text: Option<&str>, timeout: Duration) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    match text {
+        Some(text) => {
+            let expression = format!(
+                "!!(document.body && document.body.innerText.includes({}))",
+                serde_json::to_string(text).unwrap_or_default()
+            );
+            loop {
+                if evaluate(cdp, tab, &expression).await? == Value::Bool(true) {
+                    return Ok(());
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(BrowserError::new(
+                        "BROWSER_TIMEOUT",
+                        format!(
+                            "\"{text}\" did not appear within {} ms",
+                            timeout.as_millis()
+                        ),
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        None => {
+            let mut info = tab.subscribe_info();
+            let loaded = tokio::time::timeout_at(deadline, info.wait_for(|i| !i.loading)).await;
+            match loaded {
+                Ok(_) => Ok(()),
+                Err(_) => Err(BrowserError::new(
+                    "BROWSER_TIMEOUT",
+                    format!(
+                        "the page was still loading after {} ms",
+                        timeout.as_millis()
+                    ),
+                )),
+            }
+        }
+    }
+}
+
+fn mouse_button(button: BrowserMouseButton) -> &'static str {
+    match button {
+        BrowserMouseButton::None => "none",
+        BrowserMouseButton::Left => "left",
+        BrowserMouseButton::Middle => "middle",
+        BrowserMouseButton::Right => "right",
+    }
+}
+
+/// Chromium's `buttons` bitmask for a button held during a move.
+fn buttons_mask(button: BrowserMouseButton) -> u32 {
+    match button {
+        BrowserMouseButton::None => 0,
+        BrowserMouseButton::Left => 1,
+        BrowserMouseButton::Right => 2,
+        BrowserMouseButton::Middle => 4,
+    }
+}
+
+/// The DevTools command for one viewer input event.
+pub fn input_command(event: &BrowserInputEvent) -> (&'static str, Value) {
+    match event {
+        BrowserInputEvent::Mouse {
+            action,
+            x,
+            y,
+            button,
+            click_count,
+            modifiers,
+        } => {
+            let kind = match action {
+                BrowserMouseAction::Down => "mousePressed",
+                BrowserMouseAction::Up => "mouseReleased",
+                BrowserMouseAction::Move => "mouseMoved",
+            };
+            let buttons = match action {
+                BrowserMouseAction::Up => 0,
+                _ => buttons_mask(*button),
+            };
+            (
+                "Input.dispatchMouseEvent",
+                json!({
+                    "type": kind,
+                    "x": x,
+                    "y": y,
+                    "button": mouse_button(*button),
+                    "buttons": buttons,
+                    "clickCount": if *action == BrowserMouseAction::Move { 0 } else { (*click_count).max(1) },
+                    "modifiers": modifiers,
+                }),
+            )
+        }
+        BrowserInputEvent::Wheel {
+            x,
+            y,
+            dx,
+            dy,
+            modifiers,
+        } => (
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy, "modifiers": modifiers }),
+        ),
+        BrowserInputEvent::Key {
+            action,
+            key,
+            code,
+            text,
+            modifiers,
+        } => {
+            let mut info = keys::lookup(key);
+            if let Some(code) = code.as_ref().filter(|c| !c.is_empty()) {
+                info.code = code.clone();
+            }
+            if text.is_some() {
+                info.text = text.clone().filter(|t| !t.is_empty());
+            }
+            (
+                "Input.dispatchKeyEvent",
+                keys::key_event(*action == BrowserKeyAction::Down, &info, *modifiers),
+            )
+        }
+        BrowserInputEvent::Text { text } => ("Input.insertText", json!({ "text": text })),
+    }
+}
+
+fn dispatch_input(cdp: &Cdp, tab: &Tab, event: BrowserInputEvent) {
+    let (method, params) = input_command(&event);
+    cdp.send(Some(&tab.session_id), method, params);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_bare_addresses_should_pick_a_scheme() {
+        assert_eq!(normalize_url("localhost:3000"), "http://localhost:3000");
+        assert_eq!(normalize_url("127.0.0.1:8080/x"), "http://127.0.0.1:8080/x");
+        assert_eq!(normalize_url("devbox:5173"), "http://devbox:5173");
+        assert_eq!(normalize_url("app.localhost"), "http://app.localhost");
+        assert_eq!(
+            normalize_url("example.com/docs"),
+            "https://example.com/docs"
+        );
+        assert_eq!(normalize_url(" https://a.b "), "https://a.b");
+        assert_eq!(normalize_url("about:blank"), "about:blank");
+        assert_eq!(normalize_url("file:///tmp/a.html"), "file:///tmp/a.html");
+    }
+
+    #[test]
+    fn given_chords_should_split_modifiers_from_the_key() {
+        assert_eq!(parse_chord("Enter"), (0, "Enter".into()));
+        assert_eq!(
+            parse_chord("Control+Shift+a"),
+            (modifiers::CTRL | modifiers::SHIFT, "a".into())
+        );
+        assert_eq!(parse_chord("Cmd+L"), (modifiers::META, "L".into()));
+        assert_eq!(parse_chord("+"), (0, "+".into()));
+        assert_eq!(parse_chord("Shift++"), (modifiers::SHIFT, "+".into()));
+    }
+
+    #[test]
+    fn given_viewer_mouse_events_should_map_to_devtools_mouse_events() {
+        let (method, params) = input_command(&BrowserInputEvent::Mouse {
+            action: BrowserMouseAction::Down,
+            x: 10.0,
+            y: 20.0,
+            button: BrowserMouseButton::Left,
+            click_count: 2,
+            modifiers: modifiers::SHIFT,
+        });
+        assert_eq!(method, "Input.dispatchMouseEvent");
+        assert_eq!(params["type"], "mousePressed");
+        assert_eq!(params["button"], "left");
+        assert_eq!(params["buttons"], 1);
+        assert_eq!(params["clickCount"], 2);
+        assert_eq!(params["modifiers"], modifiers::SHIFT);
+
+        let (_, drag) = input_command(&BrowserInputEvent::Mouse {
+            action: BrowserMouseAction::Move,
+            x: 11.0,
+            y: 21.0,
+            button: BrowserMouseButton::Left,
+            click_count: 0,
+            modifiers: 0,
+        });
+        assert_eq!(
+            (drag["type"].as_str(), drag["buttons"].as_u64()),
+            (Some("mouseMoved"), Some(1))
+        );
+
+        let (_, up) = input_command(&BrowserInputEvent::Mouse {
+            action: BrowserMouseAction::Up,
+            x: 11.0,
+            y: 21.0,
+            button: BrowserMouseButton::Left,
+            click_count: 1,
+            modifiers: 0,
+        });
+        assert_eq!(up["buttons"], 0);
+    }
+
+    #[test]
+    fn given_viewer_keys_and_text_should_map_to_key_events_and_inserted_text() {
+        let (method, params) = input_command(&BrowserInputEvent::Key {
+            action: BrowserKeyAction::Down,
+            key: "Enter".into(),
+            code: None,
+            text: None,
+            modifiers: 0,
+        });
+        assert_eq!(method, "Input.dispatchKeyEvent");
+        assert_eq!(params["windowsVirtualKeyCode"], 13);
+        let (method, params) = input_command(&BrowserInputEvent::Text {
+            text: "héllo".into(),
+        });
+        assert_eq!(
+            (method, params["text"].as_str()),
+            ("Input.insertText", Some("héllo"))
+        );
+        let (_, wheel) = input_command(&BrowserInputEvent::Wheel {
+            x: 1.0,
+            y: 2.0,
+            dx: 0.0,
+            dy: 120.0,
+            modifiers: 0,
+        });
+        assert_eq!(
+            (wheel["type"].as_str(), wheel["deltaY"].as_f64()),
+            (Some("mouseWheel"), Some(120.0))
+        );
+    }
+
+    #[tokio::test]
+    async fn given_no_browser_should_list_no_tabs_and_refuse_tab_ops_without_launching() {
+        let manager = BrowserManager::new(None);
+        assert!(matches!(
+            manager.handle("/p", BrowserOp::List, Caller::Agent).await,
+            Response::BrowserTabs { tabs } if tabs.is_empty()
+        ));
+        match manager
+            .handle("/p", BrowserOp::Snapshot { tab_id: None }, Caller::Agent)
+            .await
+        {
+            Response::Error { code, .. } => assert_eq!(code, "BROWSER_NO_TAB"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(manager.attach("/p", None).await.is_err());
+    }
+}

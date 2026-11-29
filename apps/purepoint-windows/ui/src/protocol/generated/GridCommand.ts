@@ -27,6 +27,12 @@ export type GridCommand =
       agent_id?: string | null;
     }
   | {
+      action: 'open_browser';
+      workspace_id?: string | null;
+      leaf_id?: number | null;
+      browser_tab: string;
+    }
+  | {
       action: 'select_tab';
       workspace_id?: string | null;
       leaf_id?: number | null;

@@ -99,6 +99,39 @@ export const requestInputs: Request[] = [
   { type: 'fs_write', path: '/p/a', data_base64: 'aGk=' },
   { type: 'attach_file', upload_id: 'u1', name: 'a.png', data_base64: 'aGk=' },
   { type: 'git_exec', cwd: '/p', program: 'git', args: ['status'] },
+  { type: 'browser', project_root: '/test', op: { action: 'open', url: 'localhost:3000' } },
+  { type: 'browser', project_root: '/test', op: { action: 'click', ref: 'e3' } },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: { action: 'type', tab_id: 'T1', ref: 'e5', text: 'hi', submit: true },
+  },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: {
+      action: 'input',
+      event: { kind: 'mouse', action: 'down', x: 10, y: 20, button: 'left', click_count: 1 },
+    },
+  },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: { action: 'input', event: { kind: 'key', action: 'down', key: 'Enter' } },
+  },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: { action: 'resize', width: 800, height: 600, scale: 2 },
+  },
+  { type: 'browser', project_root: '/test', op: { action: 'frame_ack', seq: 4 } },
+  { type: 'browser', project_root: '/test', op: { action: 'control', driver: 'human' } },
+  { type: 'browser_attach', project_root: '/test', tab_id: 'T1' },
+  {
+    type: 'grid_command',
+    project_root: '/test',
+    command: { action: 'open_browser', browser_tab: 'T1' },
+  },
 ];
 
 export const requestOutputs: Request[] = [
@@ -294,6 +327,56 @@ export const requestOutputs: Request[] = [
     stdin_base64: null,
     timeout_ms: 30000,
   },
+  { type: 'browser', project_root: '/test', op: { action: 'open', url: 'localhost:3000' } },
+  { type: 'browser', project_root: '/test', op: { action: 'click', tab_id: null, ref: 'e3' } },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: { action: 'type', tab_id: 'T1', ref: 'e5', text: 'hi', submit: true },
+  },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: {
+      action: 'input',
+      tab_id: null,
+      event: {
+        kind: 'mouse',
+        action: 'down',
+        x: 10.0,
+        y: 20.0,
+        button: 'left',
+        click_count: 1,
+        modifiers: 0,
+      },
+    },
+  },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: {
+      action: 'input',
+      tab_id: null,
+      event: { kind: 'key', action: 'down', key: 'Enter', code: null, text: null, modifiers: 0 },
+    },
+  },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: { action: 'resize', tab_id: null, width: 800, height: 600, scale: 2.0 },
+  },
+  { type: 'browser', project_root: '/test', op: { action: 'frame_ack', tab_id: null, seq: 4 } },
+  {
+    type: 'browser',
+    project_root: '/test',
+    op: { action: 'control', tab_id: null, driver: 'human' },
+  },
+  { type: 'browser_attach', project_root: '/test', tab_id: 'T1' },
+  {
+    type: 'grid_command',
+    project_root: '/test',
+    command: { action: 'open_browser', browser_tab: 'T1' },
+  },
 ];
 
 export const responseOutputs: Response[] = [
@@ -303,7 +386,7 @@ export const responseOutputs: Response[] = [
     type: 'health_report',
     pid: 1,
     uptime_seconds: 10,
-    protocol_version: 14,
+    protocol_version: 15,
     projects: ['/a'],
     agent_count: 2,
   },
@@ -685,4 +768,25 @@ export const responseOutputs: Response[] = [
     truncated: false,
   },
   { type: 'attach_file_result', received: 2, path: null },
+  {
+    type: 'browser_tab',
+    tab: {
+      tab_id: 'T1',
+      url: 'http://localhost:3000/',
+      title: 'App',
+      loading: false,
+      driver: 'agent',
+      can_go_back: false,
+      can_go_forward: false,
+      width: 1280,
+      height: 800,
+    },
+  },
+  { type: 'browser_frame', tab_id: 'T1', seq: 3, data: '/9j/', width: 1280.0, height: 800.0 },
+  { type: 'browser_tab_closed', tab_id: 'T1' },
+  {
+    type: 'browser_console',
+    tab_id: 'T1',
+    entries: [{ level: 'error', text: 'boom', timestamp_ms: 1 }],
+  },
 ];

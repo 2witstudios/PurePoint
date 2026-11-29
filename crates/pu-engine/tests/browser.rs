@@ -1,0 +1,462 @@
+//! Drives a real headless Chromium through the daemon socket, the way the
+//! CLI (agents) and a browser pane (viewers) do. Skipped when the machine has
+//! no Chrome/Chromium (set `PU_BROWSER` to point at one).
+#![cfg(unix)]
+
+use std::time::Duration;
+
+use pu_core::protocol::{
+    BrowserDriver, BrowserInputEvent, BrowserMouseAction, BrowserMouseButton, BrowserOp, Request,
+    Response,
+};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+const PAGE: &str = r#"<!doctype html>
+<html><head><title>Fixture</title></head>
+<body style="margin:0">
+  <h1>Sign in</h1>
+  <label>Email <input id="email" type="text"></label>
+  <button id="go" style="position:absolute;left:0;top:200px;width:200px;height:60px"
+    onclick="document.getElementById('out').textContent = 'Hello ' + document.getElementById('email').value; console.log('clicked', 2)">Continue</button>
+  <p id="out"></p>
+  <a href="/second">Next page</a>
+</body></html>"#;
+
+fn have_browser() -> bool {
+    let path = std::env::var("PATH").ok();
+    let explicit = std::env::var("PU_BROWSER").ok();
+    pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
+        .is_some_and(|p| p.exists())
+}
+
+/// A tiny HTTP server: `/second` gets a second page, everything else `PAGE`.
+async fn serve() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut request = String::new();
+                if reader.read_line(&mut request).await.is_err() {
+                    return;
+                }
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).await.unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                let body = if request.contains("/second") {
+                    "<!doctype html><title>Second</title><p>Second page</p>"
+                } else {
+                    PAGE
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    format!("localhost:{}", addr.port())
+}
+
+struct Client {
+    reader: BufReader<pu_transport::ReadHalf>,
+    writer: pu_transport::WriteHalf,
+}
+
+impl Client {
+    async fn connect(sock: &std::path::Path) -> Self {
+        let endpoint = pu_transport::Endpoint::for_socket(sock).unwrap();
+        let stream = pu_transport::connect(&endpoint).await.unwrap();
+        let (reader, writer) = stream.into_split();
+        Self {
+            reader: BufReader::new(reader),
+            writer,
+        }
+    }
+
+    async fn write(&mut self, request: &Request) {
+        let json = serde_json::to_string(request).unwrap();
+        self.writer
+            .write_all(format!("{json}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn read(&mut self) -> Response {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(30), self.reader.read_line(&mut line))
+            .await
+            .expect("daemon answered in time")
+            .unwrap();
+        serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("{e}: {line}"))
+    }
+
+    async fn call(&mut self, request: &Request) -> Response {
+        self.write(request).await;
+        self.read().await
+    }
+}
+
+fn browser(root: &str, op: BrowserOp) -> Request {
+    Request::Browser {
+        project_root: root.to_string(),
+        op,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("daemon.sock");
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    let engine = pu_engine::engine::Engine::new().with_browser_dir(tmp.path().join("browser"));
+    let server = pu_engine::ipc_server::IpcServer::bind(&sock, engine).unwrap();
+    let engine = server.engine().clone();
+    tokio::spawn(async move { server.run().await.ok() });
+    let site = serve().await;
+    let root = pu_core::canon::canonicalize(&project)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut agent = Client::connect(&sock).await;
+
+    // Nothing runs until a tab is opened.
+    assert!(matches!(
+        agent.call(&browser(&root, BrowserOp::List)).await,
+        Response::BrowserTabs { tabs } if tabs.is_empty()
+    ));
+
+    // An agent opens the dev server, reads it, fills the form and clicks.
+    let tab = match agent
+        .call(&browser(
+            &root,
+            BrowserOp::Open {
+                url: Some(site.clone()),
+            },
+        ))
+        .await
+    {
+        Response::BrowserTab { tab } => tab,
+        other => panic!("open: {other:?}"),
+    };
+    assert_eq!(tab.url, format!("http://{site}/"));
+    assert_eq!(tab.title, "Fixture");
+
+    let tree = match agent
+        .call(&browser(&root, BrowserOp::Snapshot { tab_id: None }))
+        .await
+    {
+        Response::BrowserSnapshot { tree, .. } => tree,
+        other => panic!("snapshot: {other:?}"),
+    };
+    assert!(tree.contains("heading \"Sign in\""), "{tree}");
+    let line_ref = |needle: &str| {
+        let line = tree
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} in {tree}"));
+        let start = line.find("[ref=").unwrap() + 5;
+        line[start..line[start..].find(']').unwrap() + start].to_string()
+    };
+    let email = line_ref("textbox \"Email\"");
+    let go = line_ref("button \"Continue\"");
+
+    let typed = agent
+        .call(&browser(
+            &root,
+            BrowserOp::Type {
+                tab_id: None,
+                element: Some(email.clone()),
+                text: "ada".into(),
+                submit: false,
+            },
+        ))
+        .await;
+    assert!(matches!(typed, Response::Ok), "{typed:?}");
+    let clicked = agent
+        .call(&browser(
+            &root,
+            BrowserOp::Click {
+                tab_id: None,
+                element: go.clone(),
+            },
+        ))
+        .await;
+    assert!(matches!(clicked, Response::Ok), "{clicked:?}");
+    let waited = agent
+        .call(&browser(
+            &root,
+            BrowserOp::Wait {
+                tab_id: None,
+                text: Some("Hello ada".into()),
+                timeout_ms: Some(5000),
+            },
+        ))
+        .await;
+    assert!(matches!(waited, Response::BrowserTab { .. }), "{waited:?}");
+
+    // Typing into the field again replaces its contents.
+    agent
+        .call(&browser(
+            &root,
+            BrowserOp::Type {
+                tab_id: None,
+                element: Some(email),
+                text: "grace".into(),
+                submit: false,
+            },
+        ))
+        .await;
+    match agent
+        .call(&browser(
+            &root,
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: "document.getElementById('email').value".into(),
+            },
+        ))
+        .await
+    {
+        Response::BrowserEvalResult { value, .. } => assert_eq!(value, "grace"),
+        other => panic!("eval: {other:?}"),
+    }
+
+    match agent
+        .call(&browser(
+            &root,
+            BrowserOp::Console {
+                tab_id: None,
+                clear: false,
+            },
+        ))
+        .await
+    {
+        Response::BrowserConsole { entries, .. } => {
+            assert!(entries.iter().any(|e| e.text == "clicked 2"), "{entries:?}")
+        }
+        other => panic!("console: {other:?}"),
+    }
+
+    match agent
+        .call(&browser(
+            &root,
+            BrowserOp::Screenshot {
+                tab_id: None,
+                path: None,
+                full_page: false,
+            },
+        ))
+        .await
+    {
+        Response::BrowserScreenshot { path, .. } => {
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        }
+        other => panic!("screenshot: {other:?}"),
+    }
+
+    // A viewer attaches and gets the tab, then live frames.
+    let mut viewer = Client::connect(&sock).await;
+    match viewer
+        .call(&Request::BrowserAttach {
+            project_root: root.clone(),
+            tab_id: Some(tab.tab_id.clone()),
+        })
+        .await
+    {
+        Response::BrowserAttached { tab: attached } => assert_eq!(attached.tab_id, tab.tab_id),
+        other => panic!("attach: {other:?}"),
+    }
+    viewer
+        .write(&browser(
+            &root,
+            BrowserOp::Resize {
+                tab_id: None,
+                width: 640,
+                height: 480,
+                scale: 2.0,
+            },
+        ))
+        .await;
+    let frame = loop {
+        match viewer.read().await {
+            Response::BrowserFrame {
+                seq,
+                data,
+                width,
+                height,
+                ..
+            } => break (seq, data, width, height),
+            Response::BrowserTabState { .. } => continue,
+            other => panic!("expected a frame, got {other:?}"),
+        }
+    };
+    assert!(!frame.1.is_empty());
+    assert!(frame.2 > 0.0 && frame.3 > 0.0);
+    viewer
+        .write(&browser(
+            &root,
+            BrowserOp::FrameAck {
+                tab_id: None,
+                seq: frame.0,
+            },
+        ))
+        .await;
+
+    // The person takes over: agent actions are refused, viewer input works.
+    viewer
+        .write(&browser(
+            &root,
+            BrowserOp::Control {
+                tab_id: None,
+                driver: BrowserDriver::Human,
+            },
+        ))
+        .await;
+    let refused = loop {
+        let resp = agent
+            .call(&browser(
+                &root,
+                BrowserOp::Press {
+                    tab_id: None,
+                    key: "Tab".into(),
+                },
+            ))
+            .await;
+        match resp {
+            Response::Ok => tokio::time::sleep(Duration::from_millis(50)).await,
+            other => break other,
+        }
+    };
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_HUMAN_DRIVING"),
+        "{refused:?}"
+    );
+    // The viewer clicks the button by its position: the click lands in the page.
+    agent
+        .call(&browser(
+            &root,
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: "1".into(),
+            },
+        ))
+        .await; // refused too, but reading still works:
+    for action in [BrowserMouseAction::Down, BrowserMouseAction::Up] {
+        viewer
+            .write(&browser(
+                &root,
+                BrowserOp::Input {
+                    tab_id: None,
+                    event: BrowserInputEvent::Mouse {
+                        action,
+                        x: 100.0,
+                        y: 230.0,
+                        button: BrowserMouseButton::Left,
+                        click_count: 1,
+                        modifiers: 0,
+                    },
+                },
+            ))
+            .await;
+    }
+    let mut agent_reader = Client::connect(&sock).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let console = agent_reader
+            .call(&browser(
+                &root,
+                BrowserOp::Console {
+                    tab_id: None,
+                    clear: false,
+                },
+            ))
+            .await;
+        let clicks = match console {
+            Response::BrowserConsole { entries, .. } => {
+                entries.iter().filter(|e| e.text == "clicked 2").count()
+            }
+            other => panic!("console: {other:?}"),
+        };
+        if clicks == 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "viewer click never landed"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Navigation shows in the viewer's tab state.
+    viewer
+        .write(&browser(
+            &root,
+            BrowserOp::Navigate {
+                tab_id: None,
+                url: format!("{site}/second"),
+            },
+        ))
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "navigation never showed"
+        );
+        match viewer.read().await {
+            Response::BrowserTabState { tab } if tab.title == "Second" && !tab.loading => {
+                assert!(tab.can_go_back, "{tab:?}");
+                break;
+            }
+            Response::BrowserFrame { seq, .. } => {
+                viewer
+                    .write(&browser(&root, BrowserOp::FrameAck { tab_id: None, seq }))
+                    .await;
+            }
+            _ => {}
+        }
+    }
+
+    // Closing the tab ends the viewer's stream and stops the browser.
+    let closed = agent
+        .call(&browser(
+            &root,
+            BrowserOp::Close {
+                tab_id: Some(tab.tab_id.clone()),
+            },
+        ))
+        .await;
+    assert!(matches!(closed, Response::Ok), "{closed:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "viewer never saw the close"
+        );
+        if let Response::BrowserTabClosed { tab_id } = viewer.read().await {
+            assert_eq!(tab_id, tab.tab_id);
+            break;
+        }
+    }
+    assert!(matches!(
+        agent.call(&browser(&root, BrowserOp::List)).await,
+        Response::BrowserTabs { tabs } if tabs.is_empty()
+    ));
+    engine.kill_all_sessions(Duration::from_millis(10)).await;
+}

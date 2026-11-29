@@ -53,6 +53,15 @@ pub enum GridCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
     },
+    /// Open a tab after the pane's active tab showing browser tab `browser_tab`
+    /// (an id from `Request::Browser`), so a person can watch and take over.
+    OpenBrowser {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leaf_id: Option<u32>,
+        browser_tab: String,
+    },
     /// Select a tab by 1-based `index` or by `direction` ("next" | "prev").
     SelectTab {
         #[serde(default, skip_serializing_if = "Option::is_none")]
