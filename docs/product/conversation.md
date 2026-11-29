@@ -123,6 +123,15 @@ What has been run, and against what, as of 2026-11-29:
 
 To capture a session from a signed-in machine as a fixture, start the daemon with `PU_CONVERSATION_LOG_DIR=<dir>`; every frame to and from each chat agent is appended to `<dir>/<agent>.ndjson`.
 
+### Still to verify on a signed-in machine
+
+1. Build the macOS app in Xcode and run its tests (`ConversationModelTests` covers the new model). Fix any compile errors in `Views/Chat/AgentChatView.swift`, the one file that could not be type-checked against real SwiftUI.
+2. Spawn a Claude Code agent from the app. It should open as a chat pane; send a message, approve an edit, answer a question, stop a turn, quit and relaunch, and send again.
+3. Spawn a Codex agent as a chat with `PU_CONVERSATION_LOG_DIR` set, run a turn that executes a command and edits a file, approve both, and resume after a daemon restart. Commit the captured frames as a fixture and add a replay test beside the existing ones in `crates/pu-core/src/conversation/replay.rs`.
+4. On Windows, spawn a Claude Code or OpenCode chat agent and confirm the process starts (npm `.cmd` shims) and is gone after `pu kill`.
+
+Known gaps: the iPhone app lists chat agents but opens them as terminals, which a chat agent does not have. Swarms and schedules spawn terminal agents unless an agent's `mode` is set to `chat` in `.pu/config.yaml`.
+
 ## Sum Sheet
 
 ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable. DefaultToChat ⇒ everyClientRenders ∧ driverProvenSignedIn.
