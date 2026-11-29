@@ -34,6 +34,10 @@ use tab::{Tab, Viewport};
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
 const MAX_WAIT: Duration = Duration::from_secs(120);
+/// A browser nobody has used or watched for this long is stopped; its panes reopen
+/// their last page when shown again, and agents open a new tab.
+const IDLE_STOP: Duration = Duration::from_secs(30 * 60);
+const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 /// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +98,8 @@ pub struct Instance {
     /// The `about:blank` tab Chromium starts with, closed once a real tab exists.
     initial_targets: std::sync::Mutex<Vec<String>>,
     screenshots: PathBuf,
+    /// When an op or viewer last used this browser.
+    last_used: std::sync::Mutex<tokio::time::Instant>,
 }
 
 impl Drop for Instance {
@@ -109,6 +115,23 @@ impl Drop for Instance {
 }
 
 impl Instance {
+    fn touch(&self) {
+        *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
+    }
+
+    /// Unused for `idle` with nobody watching any of its tabs.
+    fn is_idle(&self, idle: Duration) -> bool {
+        if self.tab_list().iter().any(|t| t.has_viewers()) {
+            self.touch();
+            return false;
+        }
+        self.last_used
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+            >= idle
+    }
+
     fn tab_list(&self) -> Vec<Arc<Tab>> {
         self.tabs
             .lock()
@@ -346,6 +369,7 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
 pub struct BrowserManager {
     instances: Mutex<HashMap<String, Arc<Instance>>>,
     base_dir: Option<PathBuf>,
+    idle_stop: Duration,
 }
 
 impl Default for BrowserManager {
@@ -364,7 +388,14 @@ impl BrowserManager {
         Self {
             instances: Mutex::new(HashMap::new()),
             base_dir,
+            idle_stop: IDLE_STOP,
         }
+    }
+
+    /// Stop a project's browser after `idle` unused instead of 30 minutes.
+    pub fn with_idle_stop(mut self, idle: Duration) -> Self {
+        self.idle_stop = idle;
+        self
     }
 
     /// Stops every project's browser.
@@ -492,14 +523,17 @@ impl BrowserManager {
             tabs: std::sync::Mutex::new(IndexMap::new()),
             initial_targets: std::sync::Mutex::new(initial),
             screenshots,
+            last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
+        tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
         Ok(instance)
     }
 
     /// The tab a new attach stream will show. Never starts the browser.
     pub async fn attach(&self, root: &str, tab_id: Option<&str>) -> Result<(Arc<Cdp>, Arc<Tab>)> {
         let instance = self.running(root).await?;
+        instance.touch();
         let tab = instance.resolve(tab_id)?;
         Ok((instance.cdp.clone(), tab))
     }
@@ -522,6 +556,7 @@ impl BrowserManager {
             }
             BrowserOp::Open { url } => {
                 let instance = self.get_or_launch(root).await?;
+                instance.touch();
                 let tab = instance.create_tab().await?;
                 if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
                     navigate(&instance.cdp, &tab, &url).await?;
@@ -549,6 +584,7 @@ impl BrowserManager {
         }
 
         let instance = self.running(root).await?;
+        instance.touch();
         let tab = instance.resolve(op.tab_id())?;
         if op.acts_on_page() && caller == Caller::Agent && tab.driver() == BrowserDriver::Human {
             return Err(BrowserError::new(
@@ -695,6 +731,28 @@ impl BrowserManager {
                 "ATTACH_REQUIRED",
                 "frame_ack is only meaningful on a browser_attach stream",
             )),
+        }
+    }
+}
+
+/// Stops the browser once it has gone unused, by ending its process group: the
+/// pump then closes its tabs, and the next op starts a fresh browser.
+async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
+    loop {
+        tokio::time::sleep(IDLE_CHECK.min(idle)).await;
+        let Some(instance) = instance.upgrade() else {
+            return;
+        };
+        if !instance.cdp.is_alive() {
+            return;
+        }
+        if instance.is_idle(idle) {
+            tracing::info!(pid = instance.pid, "stopping idle browser");
+            #[cfg(unix)]
+            if let Some(pid) = instance.pid {
+                launch::unix::stop_group(pid);
+            }
+            return;
         }
     }
 }

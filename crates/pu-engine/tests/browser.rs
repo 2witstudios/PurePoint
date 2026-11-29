@@ -460,3 +460,39 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
     ));
     engine.kill_all_sessions(Duration::from_millis(10)).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")))
+        .with_idle_stop(Duration::from_secs(1));
+    let open = || BrowserOp::Open {
+        url: Some("about:blank".into()),
+    };
+    assert!(matches!(
+        manager.handle("/p", open(), Caller::Agent).await,
+        Response::BrowserTab { .. }
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
+        if matches!(&tabs, Response::BrowserTabs { tabs } if tabs.is_empty()) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "idle browser kept running: {tabs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(matches!(
+        manager.handle("/p", open(), Caller::Agent).await,
+        Response::BrowserTab { .. }
+    ));
+    manager.shutdown().await;
+}

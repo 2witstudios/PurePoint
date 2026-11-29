@@ -8,7 +8,7 @@ Give agents and the person directing them one shared web browser per project, ru
 
 ## Conceptual Model
 
-- **Project browser** = one headless Chromium per (daemon, project root), started by the daemon on first use and stopped when its last tab closes or the daemon stops. Its profile (cookies, logins, storage) lives in `~/.pu/browser/profiles/<project-name>-<hash>` on that machine and survives restarts.
+- **Project browser** = one headless Chromium per (daemon, project root), started by the daemon on first use and stopped when its last tab closes, after 30 idle minutes, or when the daemon stops. Its profile (cookies, logins, storage) lives in `~/.pu/browser/profiles/<project-name>-<hash>` on that machine and survives restarts.
 - **Tab** = a page in the project browser, identified by its DevTools target id. Tabs are shared: any agent in the project, the CLI and every pane can use any tab. Ops that name no tab use the project's most recently opened or used tab.
 - **Browser pane** = a pane tab (`SurfaceContent.browser(tabId, url)`) showing one tab: a live screencast plus the person's input. The pane remembers the tab id and its last URL, so it reattaches after an app relaunch and reopens the page if the tab is gone.
 - **Driver** = who is in control of a tab: `agent` (default) or `human`. While a person drives, ops that act on the page from anywhere but a viewer stream are refused; reading the page still works.
@@ -43,6 +43,7 @@ Alternatives considered:
 ! [BROWSER-009] Pages opened by another page (`window.open`, `target=_blank`) become tabs of the project browser.
 ! [BROWSER-010] Closing the last pane tab that shows a browser tab closes that tab; closing a project's last tab stops its browser.
 ! [BROWSER-011] A remote agent's terminal links to loopback addresses (`localhost`, `*.localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`) open in a browser pane of that agent's project, because they name the agent's machine. A local agent's links open in the system browser as before.
+! [BROWSER-013] A project's browser that no op has used and no pane has watched for 30 minutes is stopped. Its panes reopen their last page when shown again, and agents open a new tab (`BROWSER_NO_TAB` tells them to).
 ! [BROWSER-012] The browser needs a Unix daemon (macOS or Linux). A Windows daemon answers `BROWSER_UNSUPPORTED`; the Windows app can still show browser panes for projects on Mac and Linux machines.
 
 ## Requirements
@@ -62,6 +63,7 @@ Alternatives considered:
 - Given no Chrome, Chromium or Edge on the machine, should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
 - Given the daemon is killed, should leave no browser processes behind.
 - Given a daemon restart, should start a new browser on the same profile, so logins persist.
+- Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
 
 ### Panes
 - Given "Open Browser" in an empty tab, should open a new tab of the project's browser and focus the address field.
