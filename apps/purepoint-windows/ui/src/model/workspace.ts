@@ -69,7 +69,13 @@ export type SurfaceContent =
   | { readonly kind: 'pointGuard' }
   | { readonly kind: 'agent'; readonly agentId: string }
   /** The file navigator/editor. `path` is the absolute file to show; `null` opens the navigator alone. */
-  | { readonly kind: 'file'; readonly path: string | null };
+  | { readonly kind: 'file'; readonly path: string | null }
+  /**
+   * A tab of the project's browser, which runs on the project's machine. `tabId` is the daemon's
+   * tab (`null` until opened); `url` is the last page shown, so a tab lost to a daemon or browser
+   * restart reopens where it was.
+   */
+  | { readonly kind: 'browser'; readonly tabId: string | null; readonly url: string | null };
 
 export const EMPTY_CONTENT: SurfaceContent = { kind: 'empty' };
 export const POINT_GUARD_CONTENT: SurfaceContent = { kind: 'pointGuard' };
@@ -80,6 +86,13 @@ export function agentContent(agentId: string): SurfaceContent {
 
 export function fileContent(path: string | null): SurfaceContent {
   return { kind: 'file', path };
+}
+
+export function browserContent(
+  tabId: string | null = null,
+  url: string | null = null,
+): SurfaceContent {
+  return { kind: 'browser', tabId, url };
 }
 
 export function contentAgentId(content: SurfaceContent): string | null {

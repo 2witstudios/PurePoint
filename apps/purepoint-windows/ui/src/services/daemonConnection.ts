@@ -424,6 +424,18 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     agent_id: at(o, 'agent_id', string, '$'),
     data: at(o, 'data', string, '$'),
   }),
+  // Browser panes stream through the backend (`src-tauri/src/browser/`), which decodes them;
+  // a one-shot browser reply is read only by its type and tab.
+  browser_tab: passthrough(),
+  browser_tabs: passthrough(),
+  browser_snapshot: passthrough(),
+  browser_screenshot: passthrough(),
+  browser_console: passthrough(),
+  browser_eval_result: passthrough(),
+  browser_attached: passthrough(),
+  browser_frame: passthrough(),
+  browser_tab_state: passthrough(),
+  browser_tab_closed: passthrough(),
   grid_subscribed: () => ({ type: 'grid_subscribed' }),
   grid_layout: passthrough(),
   grid_event: passthrough(),

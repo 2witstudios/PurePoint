@@ -1,0 +1,363 @@
+use std::path::PathBuf;
+
+use pu_core::protocol::{BrowserDriver, BrowserHistory};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time::timeout;
+
+use super::*;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+struct TestSink(mpsc::UnboundedSender<BrowserEvent>);
+
+impl BrowserSink for TestSink {
+    fn event(&self, event: BrowserEvent) {
+        let _ = self.0.send(event);
+    }
+}
+
+fn sink() -> (Arc<dyn BrowserSink>, mpsc::UnboundedReceiver<BrowserEvent>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (Arc::new(TestSink(tx)), rx)
+}
+
+async fn next(seen: &mut mpsc::UnboundedReceiver<BrowserEvent>) -> BrowserEvent {
+    timeout(WAIT, seen.recv())
+        .await
+        .expect("timed out waiting for the session")
+        .expect("session sink closed")
+}
+
+/// One accepted connection on the fake daemon: the requests it sent and its write half.
+struct ServerConn {
+    requests: mpsc::UnboundedReceiver<Request>,
+    writer: pu_transport::WriteHalf,
+    _reader: TaskGuard,
+}
+
+impl ServerConn {
+    async fn request(&mut self) -> Request {
+        timeout(WAIT, self.requests.recv())
+            .await
+            .expect("timed out waiting for a request")
+            .expect("client closed the connection")
+    }
+
+    async fn send(&mut self, response: &Response) {
+        let mut line = serde_json::to_vec(response).unwrap();
+        line.push(b'\n');
+        self.writer.write_all(&line).await.unwrap();
+        self.writer.flush().await.unwrap();
+    }
+}
+
+/// A fake daemon on a `pu_transport::Listener` handing each connection to the test.
+struct FakeDaemon {
+    connections: mpsc::UnboundedReceiver<ServerConn>,
+    task: tokio::task::JoinHandle<()>,
+    _home: tempfile::TempDir,
+    socket: PathBuf,
+}
+
+impl FakeDaemon {
+    fn start() -> Self {
+        let home = tempfile::TempDir::new().unwrap();
+        let socket = home.path().join("d.sock");
+        let endpoint = pu_transport::Endpoint::for_socket(&socket).unwrap();
+        let mut listener = pu_transport::Listener::bind(&endpoint).unwrap();
+        let (tx, connections) = mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _peer)) = listener.accept().await else {
+                    continue;
+                };
+                let (read, writer) = stream.into_split();
+                let (requests_tx, requests) = mpsc::unbounded_channel();
+                let reader = tokio::spawn(async move {
+                    let mut lines = BufReader::new(read).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if requests_tx
+                            .send(serde_json::from_str(&line).unwrap())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                if tx
+                    .send(ServerConn {
+                        requests,
+                        writer,
+                        _reader: TaskGuard(reader),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        Self {
+            connections,
+            task,
+            _home: home,
+            socket,
+        }
+    }
+
+    fn client(&self) -> DaemonClient {
+        DaemonClient::local(&self.socket).unwrap()
+    }
+
+    async fn accept(&mut self) -> ServerConn {
+        timeout(WAIT, self.connections.recv())
+            .await
+            .expect("timed out waiting for a connection")
+            .unwrap()
+    }
+}
+
+impl Drop for FakeDaemon {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// `Request` has no `PartialEq`; compare the wire form.
+fn assert_request(got: Request, want: serde_json::Value) {
+    assert_eq!(serde_json::to_value(got).unwrap(), want);
+}
+
+fn tab(id: &str, url: &str) -> BrowserTabInfo {
+    BrowserTabInfo {
+        tab_id: id.into(),
+        url: url.into(),
+        title: String::new(),
+        loading: false,
+        driver: BrowserDriver::Agent,
+        can_go_back: false,
+        can_go_forward: false,
+        width: 1280,
+        height: 800,
+    }
+}
+
+fn options(tab_id: Option<&str>, url: Option<&str>) -> BrowserOptions {
+    let mut options = BrowserOptions::new("/p", tab_id.map(Into::into), url.map(Into::into));
+    options.fast_delay = Duration::from_millis(10);
+    options.slow_delay = Duration::from_millis(40);
+    options
+}
+
+#[test]
+fn given_swift_schedule_should_retry_three_times_fast_then_slow() {
+    let (fast, slow) = (Duration::from_millis(300), Duration::from_secs(2));
+    let delays: Vec<_> = (1..=5).map(|n| retry_delay(n, fast, slow)).collect();
+    assert_eq!(delays, vec![fast, fast, fast, slow, slow]);
+    assert!(is_lost_tab("BROWSER_TAB_NOT_FOUND") && is_lost_tab("BROWSER_NO_TAB"));
+    assert!(!is_lost_tab("BROWSER_NOT_FOUND"));
+    assert!(describe("BROWSER_NOT_FOUND", "x").contains("Chrome"));
+    assert_eq!(describe("OTHER", "why"), "why");
+}
+
+#[tokio::test]
+async fn given_no_tab_should_open_one_on_the_last_page_then_attach_and_stream() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = BrowserSession::start(
+        daemon.client(),
+        options(None, Some("http://localhost:3000/")),
+        sink,
+    );
+
+    let mut open = daemon.accept().await;
+    assert_request(
+        open.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "open", "url": "http://localhost:3000/"}}),
+    );
+    open.send(&Response::BrowserTab {
+        tab: tab("t1", "http://localhost:3000/"),
+    })
+    .await;
+    assert_eq!(
+        next(&mut seen).await,
+        BrowserEvent::Tab {
+            tab: tab("t1", "http://localhost:3000/")
+        }
+    );
+
+    let mut stream = daemon.accept().await;
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser_attach", "project_root": "/p", "tab_id": "t1"}),
+    );
+    stream
+        .send(&Response::BrowserAttached {
+            tab: tab("t1", "http://localhost:3000/"),
+        })
+        .await;
+    assert!(matches!(next(&mut seen).await, BrowserEvent::Tab { .. }));
+    assert_eq!(next(&mut seen).await, BrowserEvent::Live);
+
+    stream
+        .send(&Response::BrowserFrame {
+            tab_id: "t1".into(),
+            seq: 1,
+            data: "/9j/".into(),
+            width: 1280.0,
+            height: 800.0,
+        })
+        .await;
+    assert_eq!(
+        next(&mut seen).await,
+        BrowserEvent::Frame {
+            seq: 1,
+            data: "/9j/".into(),
+            width: 1280.0,
+            height: 800.0
+        }
+    );
+
+    // Ops go out on the stream, defaulting to its tab.
+    session.send(BrowserOp::FrameAck {
+        tab_id: None,
+        seq: 1,
+    });
+    session.send(BrowserOp::History {
+        tab_id: None,
+        direction: BrowserHistory::Back,
+    });
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "frame_ack", "tab_id": null, "seq": 1}}),
+    );
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "history", "tab_id": null, "direction": "back"}}),
+    );
+
+    stream
+        .send(&Response::Error {
+            code: "BROWSER_NAVIGATION_FAILED".into(),
+            message: "net::ERR".into(),
+        })
+        .await;
+    assert_eq!(
+        next(&mut seen).await,
+        BrowserEvent::Notice {
+            code: "BROWSER_NAVIGATION_FAILED".into(),
+            message: "net::ERR".into()
+        }
+    );
+
+    stream
+        .send(&Response::BrowserTabClosed {
+            tab_id: "t1".into(),
+        })
+        .await;
+    assert_eq!(next(&mut seen).await, BrowserEvent::Closed);
+}
+
+#[tokio::test]
+async fn given_a_lost_tab_should_open_a_new_one_on_its_last_page() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = BrowserSession::start(
+        daemon.client(),
+        options(Some("old"), Some("http://localhost:5173/a")),
+        sink,
+    );
+
+    let mut stream = daemon.accept().await;
+    assert!(matches!(
+        stream.request().await,
+        Request::BrowserAttach { tab_id: Some(id), .. } if id == "old"
+    ));
+    stream
+        .send(&Response::Error {
+            code: "BROWSER_TAB_NOT_FOUND".into(),
+            message: "no tab old".into(),
+        })
+        .await;
+    assert!(matches!(
+        next(&mut seen).await,
+        BrowserEvent::Retrying { attempt: 1, .. }
+    ));
+
+    let mut open = daemon.accept().await;
+    assert_request(
+        open.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "open", "url": "http://localhost:5173/a"}}),
+    );
+    open.send(&Response::BrowserTab {
+        tab: tab("new", "about:blank"),
+    })
+    .await;
+    assert!(matches!(next(&mut seen).await, BrowserEvent::Tab { .. }));
+    let mut stream = daemon.accept().await;
+    assert!(matches!(
+        stream.request().await,
+        Request::BrowserAttach { tab_id: Some(id), .. } if id == "new"
+    ));
+}
+
+#[tokio::test]
+async fn given_a_final_daemon_error_should_fail_with_its_description() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = BrowserSession::start(daemon.client(), options(None, None), sink);
+    let mut open = daemon.accept().await;
+    let _ = open.request().await;
+    open.send(&Response::Error {
+        code: "BROWSER_NOT_FOUND".into(),
+        message: "no chrome".into(),
+    })
+    .await;
+    match next(&mut seen).await {
+        BrowserEvent::Failed { code, message } => {
+            assert_eq!(code, "BROWSER_NOT_FOUND");
+            assert!(message.contains("PU_BROWSER"));
+        }
+        other => panic!("expected failed, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn given_a_dropped_stream_should_reattach_and_replay_the_last_resize() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = BrowserSession::start(daemon.client(), options(Some("t1"), None), sink);
+
+    let mut stream = daemon.accept().await;
+    let _ = stream.request().await;
+    stream
+        .send(&Response::BrowserAttached {
+            tab: tab("t1", "http://localhost/"),
+        })
+        .await;
+    assert!(matches!(next(&mut seen).await, BrowserEvent::Tab { .. }));
+    assert_eq!(next(&mut seen).await, BrowserEvent::Live);
+    session.send(BrowserOp::Resize {
+        tab_id: None,
+        width: 640,
+        height: 480,
+        scale: 2.0,
+    });
+    let _ = stream.request().await;
+    drop(stream);
+    assert!(matches!(
+        next(&mut seen).await,
+        BrowserEvent::Retrying { attempt: 1, .. }
+    ));
+
+    let mut stream = daemon.accept().await;
+    let _ = stream.request().await;
+    stream
+        .send(&Response::BrowserAttached {
+            tab: tab("t1", "http://localhost/"),
+        })
+        .await;
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "resize", "tab_id": null, "width": 640, "height": 480, "scale": 2.0}}),
+    );
+}

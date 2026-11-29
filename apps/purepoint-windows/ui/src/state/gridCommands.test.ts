@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   agentContent,
+  browserContent,
   focusedAgentId,
   focusedSurface,
   leafIdOfSurface,
@@ -306,5 +307,107 @@ describe('grid commands', () => {
     apply(registry, { action: 'split' }, root + '-other');
 
     expect(registry.workspace('ws-ag-a')).toEqual(before);
+  });
+
+  it('open_browser: opens a tab showing the browser tab in the target pane', () => {
+    const registry = makeRegistry();
+
+    apply(registry, { action: 'open_browser', browser_tab: 'tab-1' });
+
+    const workspace = ws(registry);
+    expect(tabCount(workspace)).toBe(2);
+    expect(focusedSurface(workspace)?.content).toEqual(browserContent('tab-1', null));
+  });
+
+  it('open_browser: a browser tab already on screen is brought forward, not opened twice', () => {
+    const registry = makeRegistry();
+    apply(registry, { action: 'open_browser', browser_tab: 'tab-1' });
+    const browserSurface = focusedSurface(ws(registry))?.id;
+    registry.selectTabAt('ws-ag-a', 0, 0);
+
+    apply(registry, { action: 'open_browser', browser_tab: 'tab-1' });
+
+    const workspace = ws(registry);
+    expect(tabCount(workspace)).toBe(2);
+    expect(focusedSurface(workspace)?.id).toBe(browserSurface);
+  });
+
+  it('open_browser: an unknown leaf is ignored', () => {
+    const registry = makeRegistry();
+    const before = registry.workspace('ws-ag-a');
+
+    apply(registry, { action: 'open_browser', leaf_id: 9, browser_tab: 'tab-1' });
+
+    expect(registry.workspace('ws-ag-a')).toEqual(before);
+  });
+});
+
+describe('browser tabs', () => {
+  function closedBrowserTabs(registry: WorkspaceRegistry): string[] {
+    const closed: string[] = [];
+    registry.onCloseBrowserTab = (projectRoot, tabId) => {
+      expect(projectRoot).toBe(root);
+      closed.push(tabId);
+    };
+    return closed;
+  }
+
+  it('openBrowser shows a new browser in a tab, and updateBrowser records its tab and page', () => {
+    const registry = makeRegistry();
+    const surfaceId = registry.newTab('ws-ag-a', 0);
+    expect(surfaceId).not.toBeNull();
+    const id = surfaceId as number;
+
+    registry.openBrowser('ws-ag-a', id);
+    expect(focusedSurface(ws(registry))?.content).toEqual(browserContent(null, null));
+
+    registry.updateBrowser('ws-ag-a', id, 'tab-7', 'http://localhost:3000/');
+    expect(focusedSurface(ws(registry))?.content).toEqual(
+      browserContent('tab-7', 'http://localhost:3000/'),
+    );
+  });
+
+  it('updateBrowser leaves a tab that shows something else by now alone', () => {
+    const registry = makeRegistry();
+    const id = registry.newTab('ws-ag-a', 0) as number;
+
+    registry.updateBrowser('ws-ag-a', id, 'tab-7', 'http://localhost:3000/');
+
+    expect(focusedSurface(ws(registry))?.content).toEqual({ kind: 'empty' });
+  });
+
+  it('closing the last pane tab showing a browser tab closes it on the daemon', () => {
+    const registry = makeRegistry();
+    const closed = closedBrowserTabs(registry);
+    apply(registry, { action: 'open_browser', browser_tab: 'tab-1' });
+    const first = focusedSurface(ws(registry))?.id as number;
+    // A second pane tab on the same browser tab (a reload of the layout, a hand edit).
+    const second = registry.newTab('ws-ag-a', 0, browserContent('tab-1', null)) as number;
+
+    registry.closeTab('ws-ag-a', first);
+    expect(closed).toEqual([]);
+
+    registry.closeTab('ws-ag-a', second);
+    expect(closed).toEqual(['tab-1']);
+  });
+
+  it('a browser tab that never opened one closes nothing', () => {
+    const registry = makeRegistry();
+    const closed = closedBrowserTabs(registry);
+    const id = registry.newTab('ws-ag-a', 0, browserContent()) as number;
+
+    registry.closeTab('ws-ag-a', id);
+
+    expect(closed).toEqual([]);
+  });
+
+  it("openBrowserBesideAgent opens a loopback link in a new tab of the agent's workspace", () => {
+    const registry = makeRegistry();
+
+    expect(registry.openBrowserBesideAgent('ag-a', 'http://localhost:5173/')).toBe(true);
+    expect(focusedSurface(ws(registry))?.content).toEqual(
+      browserContent(null, 'http://localhost:5173/'),
+    );
+    expect(registry.openBrowserBesideAgent('ag-unknown', 'http://localhost/')).toBe(false);
   });
 });

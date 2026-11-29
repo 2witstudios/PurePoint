@@ -2,6 +2,7 @@
 
 pub mod attach;
 pub mod automation;
+pub mod browser;
 pub mod chrome;
 pub mod conversations;
 pub mod daemon;
@@ -36,9 +37,9 @@ pub fn protocol_version() -> u32 {
 
 /// The main window's page started loading (a reload, or the renderer restarted after a crash):
 /// nothing on the old page reads its channels or will close what it opened, so the backend
-/// drops it all before the new page starts its own. Terminal sessions and chat sockets close,
-/// watchers stop (and release tokens are forgotten), and subscriptions stop. Also runs on the
-/// first load, when everything is still empty.
+/// drops it all before the new page starts its own. Terminal and browser sessions and chat
+/// sockets close, watchers stop (and release tokens are forgotten), and subscriptions stop. Also
+/// runs on the first load, when everything is still empty.
 /// Build the main window from its `tauri.conf.json` declaration, with the WebDriver switches
 /// a debug build under tauri-driver needs ([`automation::browser_args`]).
 fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
@@ -66,6 +67,9 @@ fn reset_for_page_load<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
     if let Some(attach) = app.try_state::<attach::AttachState>() {
         attach.clear();
+    }
+    if let Some(browser) = app.try_state::<browser::BrowserState>() {
+        browser.clear();
     }
     if let Some(sockets) = app.try_state::<pointguard::chat::ChatSockets>() {
         sockets.clear();
@@ -100,6 +104,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(git::commands::GitState::default())
         .manage(attach::AttachState::default())
+        .manage(browser::BrowserState::default())
         // Each machine's daemon client over the ssh relay (WIN-8.14).
         .manage(daemon::machine::MachineClients::default())
         .manage(pointguard::chat::ChatSockets::default())
@@ -157,6 +162,9 @@ pub fn run() {
             attach::attach_claim_size,
             attach::attach_blur,
             attach::attach_close,
+            browser::browser_open,
+            browser::browser_send,
+            browser::browser_close,
             watchers::commands::watch_manifest,
             watchers::commands::watch_worktree,
             watchers::commands::watch_file_tree,

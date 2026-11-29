@@ -191,6 +191,25 @@ describe('PaneGridView', () => {
     fireEvent.mouseDown(screen.getByTestId('pane-empty-tab'));
     expect(ws().focusedLeafId).toBe(1);
   });
+
+  it("opens a browser from an empty tab, titled 'Browser' until a page loads", () => {
+    const { registry, ws } = setup();
+    let surfaceId: number | null = null;
+    act(() => {
+      surfaceId = registry.newTab('ws', 1);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Browser' }));
+    const id = surfaceId as unknown as number;
+    expect(ws().panes[1]?.tabs.find((t) => t.id === id)?.content).toEqual({
+      kind: 'browser',
+      tabId: null,
+      url: null,
+    });
+    expect(tab(id)).toHaveTextContent('Browser');
+    expect(tab(id).querySelector('[data-symbol="globe"]')).not.toBeNull();
+    // The test app has no project for the workspace, so there is no daemon to stream from.
+    expect(screen.getByText('The project is not connected')).toBeInTheDocument();
+  });
 });
 
 describe('PaneTabBar', () => {

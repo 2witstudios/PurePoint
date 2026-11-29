@@ -1,0 +1,145 @@
+// Tests for the BrowserPaneView.swift port: toolbar, overlays and input, over a fake stream.
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { BrowserOp, BrowserTabInfo } from '../../protocol';
+import type { BrowserStreamEvent, OpenBrowserStream } from '../../services/browser.ts';
+import { BrowserPaneView } from './BrowserPaneView.tsx';
+
+function tab(overrides: Partial<BrowserTabInfo> = {}): BrowserTabInfo {
+  return {
+    tab_id: 't1',
+    url: 'http://localhost:3000/',
+    title: '',
+    loading: false,
+    driver: 'agent',
+    can_go_back: false,
+    can_go_forward: false,
+    width: 1280,
+    height: 800,
+    ...overrides,
+  };
+}
+
+function setup(props: { tabId?: string | null; url?: string | null } = {}) {
+  const sent: BrowserOp[] = [];
+  const opens: { tabId: string | null; url: string | null }[] = [];
+  let emit: (event: BrowserStreamEvent) => void = () => undefined;
+  const open: OpenBrowserStream = (_root, options, onEvent) => {
+    opens.push({ tabId: options.tabId, url: options.url });
+    emit = onEvent;
+    return Promise.resolve({
+      id: opens.length,
+      send: (op) => {
+        sent.push(op);
+        return Promise.resolve();
+      },
+      close: () => Promise.resolve(),
+    });
+  };
+  const onTabChange = vi.fn();
+  const clipboard = {
+    readText: vi.fn(() => Promise.resolve('pasted')),
+    writeText: vi.fn(() => Promise.resolve()),
+  };
+  render(
+    <BrowserPaneView
+      projectRoot="/p"
+      machineId={null}
+      tabId={props.tabId ?? 't1'}
+      url={props.url ?? null}
+      isFocused
+      onFocus={() => undefined}
+      onTabChange={onTabChange}
+      open={open}
+      clipboard={clipboard}
+    />,
+  );
+  const send = async (event: BrowserStreamEvent) => {
+    await act(async () => {
+      await Promise.resolve();
+      emit(event);
+    });
+  };
+  return { sent, opens, send, onTabChange, clipboard };
+}
+
+describe('BrowserPaneView', () => {
+  it('connects, then follows the tab: address, history buttons and the driver', async () => {
+    const { send, onTabChange } = setup();
+    expect(screen.getByTestId('browser-connecting')).toBeInTheDocument();
+    await send({ type: 'tab', tab: tab({ can_go_back: true }) });
+    await send({ type: 'live' });
+    expect(screen.queryByTestId('browser-connecting')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Address')).toHaveValue('http://localhost:3000/');
+    expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled();
+    expect(onTabChange).toHaveBeenCalledWith('t1', 'http://localhost:3000/');
+    expect(screen.getByRole('button', { name: /Take Control/ })).toBeInTheDocument();
+    await send({ type: 'tab', tab: tab({ driver: 'human' }) });
+    expect(screen.getByRole('button', { name: /Hand Back/ })).toBeInTheDocument();
+  });
+
+  it('navigates to a typed address and sends toolbar actions', async () => {
+    const { send, sent } = setup();
+    await send({ type: 'live' });
+    const field = screen.getByLabelText('Address');
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: 'localhost:5173' } });
+    fireEvent.submit(field);
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    fireEvent.click(screen.getByRole('button', { name: /Take Control/ }));
+    expect(sent).toEqual([
+      { action: 'navigate', url: 'localhost:5173' },
+      { action: 'history', direction: 'reload' },
+      { action: 'control', driver: 'human' },
+    ]);
+  });
+
+  it('types into the page, pastes the clipboard as text and copies the selection', async () => {
+    const { send, sent, clipboard } = setup();
+    await send({ type: 'live' });
+    const canvas = screen.getByTestId('browser-canvas');
+    fireEvent.keyDown(canvas, { key: 'x', code: 'KeyX' });
+    fireEvent.keyUp(canvas, { key: 'x', code: 'KeyX' });
+    await act(async () => {
+      fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
+      await Promise.resolve();
+    });
+    fireEvent.keyDown(canvas, { key: 'c', code: 'KeyC', ctrlKey: true });
+    await send({ type: 'eval_result', value: 'chosen' });
+    expect(sent).toEqual([
+      {
+        action: 'input',
+        event: { kind: 'key', action: 'down', key: 'x', code: 'KeyX', text: 'x', modifiers: 0 },
+      },
+      {
+        action: 'input',
+        event: { kind: 'key', action: 'up', key: 'x', code: 'KeyX', text: null, modifiers: 0 },
+      },
+      { action: 'input', event: { kind: 'text', text: 'pasted' } },
+      { action: 'eval', expression: "String(getSelection ? getSelection() : '')" },
+    ]);
+    expect(clipboard.writeText).toHaveBeenCalledWith('chosen');
+  });
+
+  it('offers to reopen a closed tab, on its last page', async () => {
+    const { send, opens } = setup({ tabId: 't1', url: 'http://localhost:8080/' });
+    await send({ type: 'tab', tab: tab({ url: 'http://localhost:8080/x' }) });
+    await send({ type: 'closed' });
+    expect(screen.getByText('This browser tab was closed.')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reopen' }));
+      await Promise.resolve();
+    });
+    expect(opens.at(-1)).toEqual({ tabId: null, url: 'http://localhost:8080/x' });
+  });
+
+  it('shows a failure with Try Again, and a notice over the page', async () => {
+    const { send } = setup();
+    await send({ type: 'notice', code: 'BROWSER_NAVIGATION_FAILED', message: 'net::ERR' });
+    expect(screen.getByRole('status')).toHaveTextContent('net::ERR');
+    await send({ type: 'failed', code: 'BROWSER_NOT_FOUND', message: 'Install Chrome there' });
+    expect(screen.getByText('Install Chrome there')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
+  });
+});

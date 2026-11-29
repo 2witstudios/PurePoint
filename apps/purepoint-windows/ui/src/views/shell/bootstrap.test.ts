@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DaemonConnectionState } from '../../services/daemon.ts';
 import type { InstallerState } from '../../services/installer.ts';
 import type { AppState } from '../../state/appState.ts';
-import { startApp, type StartAppDeps } from './bootstrap.ts';
+import { closeBrowserTab, startApp, type StartAppDeps } from './bootstrap.ts';
 
 function fakeApp() {
   const stopListening = vi.fn();
@@ -101,5 +101,27 @@ describe('startApp', () => {
     await Promise.resolve();
     expect(app.handleDaemonState).not.toHaveBeenCalled();
     expect(app.restoreProjects).not.toHaveBeenCalled();
+  });
+});
+
+describe('closeBrowserTab', () => {
+  it("closes the tab on the project's own daemon, by its root on that machine", async () => {
+    const send = vi.fn(() => Promise.resolve({ type: 'ok' as const }));
+    const project = { projectRoot: '/home/dev/app', client: { send } };
+    const app = {
+      projectState: (id: string) => (id === 'machine:m1:/home/dev/app' ? project : null),
+    };
+    closeBrowserTab(app as unknown as AppState, 'machine:m1:/home/dev/app', 'tab-2');
+    closeBrowserTab(app as unknown as AppState, '/gone', 'tab-3');
+    await Promise.resolve();
+    expect(send.mock.calls).toEqual([
+      [
+        {
+          type: 'browser',
+          project_root: '/home/dev/app',
+          op: { action: 'close', tab_id: 'tab-2' },
+        },
+      ],
+    ]);
   });
 });

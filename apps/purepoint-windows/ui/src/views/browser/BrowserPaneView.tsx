@@ -1,0 +1,521 @@
+// Port of apps/purepoint-macos/purepoint-macos/Views/Browser/BrowserPaneView.swift and
+// BrowserCanvas.swift: a browser pane, a live view of a tab of the project's browser, which runs
+// headless on the project's machine (this PC, or a remote machine over the ssh relay). Agents
+// drive the same tab with `pu browser`; Take Control stops them until the person hands it back.
+//
+// The toolbar (back, forward, reload, address, Take Control / Hand Back) sits over a canvas that
+// draws the tab's frames and turns mouse, wheel and keyboard input into page input in CSS
+// pixels (model/browser.ts). The pane's size and `devicePixelRatio` become the page's viewport.
+//
+// Differences from Swift:
+// - Ctrl+V pastes the clipboard as typed text and Ctrl+C copies the page's selection (Cmd on
+//   the Mac). Other Ctrl chords go to the page and on to the app's shortcuts too (they are not
+//   swallowed), where the Mac sends Cmd chords to its menus first.
+// - SF Symbols without a Lucide entry in the parity matrix: Take Control shows `keyboard`
+//   (the Mac's `hand.raised`), Hand Back `person` (`person.fill`).
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type Ref,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { useStore } from 'zustand';
+import {
+  HOVER_INTERVAL_MS,
+  addressFieldText,
+  hoverInput,
+  isHumanDriving,
+  keyInput,
+  mouseInput,
+  viewportOf,
+  wheelInput,
+  type Size,
+} from '../../model/browser.ts';
+import type { BrowserInputEvent } from '../../protocol';
+import type { OpenBrowserStream } from '../../services/browser.ts';
+import { BrowserSession, type BrowserFrame } from '../../state/browserSession.ts';
+import { Icon } from '../../theme/Icon.tsx';
+import './browser.css';
+
+export interface BrowserPaneViewProps {
+  /** The project's root on its machine. */
+  projectRoot: string;
+  /** A remote project's machine; `null` for this PC. */
+  machineId: string | null;
+  tabId: string | null;
+  url: string | null;
+  isFocused: boolean;
+  onFocus: () => void;
+  /** The pane now shows another tab or page (`WorkspaceRegistry.updateBrowser`). */
+  onTabChange: (tabId: string, url: string | null) => void;
+  /** Tests stream from a fake; the app from the backend. */
+  open?: OpenBrowserStream;
+  clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
+}
+
+function systemClipboard(): Pick<Clipboard, 'readText' | 'writeText'> | null {
+  return typeof navigator !== 'undefined' && 'clipboard' in navigator ? navigator.clipboard : null;
+}
+
+export function BrowserPaneView({
+  projectRoot,
+  machineId,
+  tabId,
+  url,
+  isFocused,
+  onFocus,
+  onTabChange,
+  open,
+  clipboard,
+}: BrowserPaneViewProps) {
+  const clip = clipboard ?? systemClipboard();
+  const [session] = useState(
+    () =>
+      new BrowserSession({
+        projectRoot,
+        machineId,
+        tabId,
+        url,
+        ...(open === undefined ? {} : { open }),
+        copy: (text) => {
+          void clip?.writeText(text).catch(() => undefined);
+        },
+      }),
+  );
+  useLayoutEffect(() => {
+    session.setOnTabChange(onTabChange);
+  }, [onTabChange, session]);
+  const [startsBlank] = useState(tabId === null && url === null);
+  /** What the person is typing in the address field; `null` while it shows the page's URL. */
+  const [draft, setDraft] = useState<string | null>(null);
+  const addressRef = useRef<HTMLInputElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  const phase = useStore(session.store, (s) => s.phase);
+  const tab = useStore(session.store, (s) => s.tab);
+  const frame = useStore(session.store, (s) => s.frame);
+  const frameSize = useStore(session.store, (s) => s.frameSize);
+  const notice = useStore(session.store, (s) => s.notice);
+
+  useEffect(() => {
+    session.start();
+    return () => {
+      session.stop();
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (startsBlank) addressRef.current?.focus();
+  }, [startsBlank]);
+
+  // The field follows the tab's URL unless the person is typing an address.
+  const address = draft ?? addressFieldText(tab?.url ?? url);
+
+  // A pane that takes the grid's focus gives the page the keyboard.
+  useEffect(() => {
+    if (isFocused && !startsBlank && document.activeElement !== addressRef.current) {
+      canvasRef.current?.focus({ preventScroll: true });
+    }
+  }, [isFocused, startsBlank]);
+
+  const paste = useCallback(() => {
+    clip?.readText().then(
+      (text) => {
+        if (text !== '') session.input({ kind: 'text', text });
+      },
+      () => undefined,
+    );
+  }, [clip, session]);
+
+  const human = isHumanDriving(tab);
+  return (
+    <div className="browser-pane" data-testid="browser-pane">
+      <form
+        className="browser-toolbar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          session.navigate(address);
+          setDraft(null);
+          canvasRef.current?.focus({ preventScroll: true });
+        }}
+      >
+        <button
+          type="button"
+          className="browser-toolbar-button"
+          aria-label="Back"
+          title="Back"
+          disabled={!(tab?.can_go_back ?? false)}
+          onClick={() => {
+            session.goBack();
+          }}
+        >
+          <Icon name="chevron.left" size={14} />
+        </button>
+        <button
+          type="button"
+          className="browser-toolbar-button"
+          aria-label="Forward"
+          title="Forward"
+          disabled={!(tab?.can_go_forward ?? false)}
+          onClick={() => {
+            session.goForward();
+          }}
+        >
+          <Icon name="chevron.right" size={14} />
+        </button>
+        <button
+          type="button"
+          className="browser-toolbar-button"
+          aria-label="Reload"
+          title="Reload"
+          data-loading={tab?.loading === true}
+          onClick={() => {
+            session.reload();
+          }}
+        >
+          <Icon name="arrow.clockwise" size={14} />
+        </button>
+        <input
+          ref={addressRef}
+          className="browser-address"
+          aria-label="Address"
+          placeholder="Address, e.g. localhost:3000"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoComplete="off"
+          value={address}
+          onChange={(event) => {
+            setDraft(event.target.value);
+          }}
+          onFocus={(event) => {
+            setDraft(address);
+            event.target.select();
+          }}
+          onBlur={() => {
+            setDraft(null);
+          }}
+        />
+        {human ? (
+          <button
+            type="button"
+            className="browser-toolbar-button browser-driver"
+            data-driver="human"
+            title="You are driving; agents' browser actions wait. Hand the tab back to them."
+            onClick={() => {
+              session.setHumanDriving(false);
+            }}
+          >
+            <Icon name="person" size={14} />
+            <span>Hand Back</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="browser-toolbar-button browser-driver"
+            data-driver="agent"
+            title="Stop agents from acting in this tab until you hand it back."
+            onClick={() => {
+              session.setHumanDriving(true);
+            }}
+          >
+            <Icon name="keyboard" size={14} />
+            <span>Take Control</span>
+          </button>
+        )}
+      </form>
+      <div className="browser-body">
+        <BrowserCanvas
+          ref={canvasRef}
+          frame={frame}
+          cssSize={frameSize}
+          onInput={(event) => {
+            session.input(event);
+          }}
+          onResize={(width, height, scale) => {
+            session.resize(width, height, scale);
+          }}
+          onDrawn={(seq) => {
+            session.frameDrawn(seq);
+          }}
+          onCopy={() => {
+            session.copySelection();
+          }}
+          onPaste={paste}
+          onFocus={() => {
+            addressRef.current?.blur();
+            onFocus();
+          }}
+        />
+        {phase.kind === 'connecting' && frame === null && (
+          <div className="browser-overlay" data-testid="browser-connecting">
+            <span className="browser-spinner" aria-hidden="true" />
+            <span className="browser-overlay-text">Connecting to the browser…</span>
+          </div>
+        )}
+        {phase.kind === 'closed' && (
+          <BrowserMessage
+            text="This browser tab was closed."
+            action="Reopen"
+            onAction={() => {
+              session.reopen();
+            }}
+          />
+        )}
+        {phase.kind === 'failed' && (
+          <BrowserMessage
+            text={phase.message}
+            action="Try Again"
+            onAction={() => {
+              session.reopen();
+            }}
+          />
+        )}
+        {notice !== null && (
+          <div className="browser-notice" role="status">
+            {notice}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function BrowserMessage({
+  text,
+  action,
+  onAction,
+}: {
+  text: string;
+  action: string;
+  onAction: () => void;
+}) {
+  return (
+    <div className="browser-overlay browser-message" data-testid="browser-message">
+      <Icon name="globe" size={28} className="browser-message-icon" />
+      <span className="browser-overlay-text">{text}</span>
+      <button type="button" className="browser-message-button" onClick={onAction}>
+        {action}
+      </button>
+    </div>
+  );
+}
+
+interface BrowserCanvasProps {
+  ref: Ref<HTMLDivElement>;
+  frame: BrowserFrame | null;
+  /** The CSS viewport the frame shows. */
+  cssSize: Size;
+  onInput: (event: BrowserInputEvent) => void;
+  onResize: (width: number, height: number, scale: number) => void;
+  onDrawn: (seq: number) => void;
+  onCopy: () => void;
+  onPaste: () => void;
+  onFocus: () => void;
+}
+
+/** Decodes a frame's base64 JPEG (an `ImageBitmap` where the page has one). */
+async function decodeFrame(data: string): Promise<CanvasImageSource> {
+  const image = new Image();
+  image.src = `data:image/jpeg;base64,${data}`;
+  await image.decode();
+  return image;
+}
+
+/** Swift `BrowserCanvas`: draws frames, reports its size, and maps input to the page. */
+function BrowserCanvas({
+  ref,
+  frame,
+  cssSize,
+  onInput,
+  onResize,
+  onDrawn,
+  onCopy,
+  onPaste,
+  onFocus,
+}: BrowserCanvasProps) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const lastHover = useRef(0);
+  const drawnSeq = useRef(-1);
+  const handlers = useRef({ onResize, onDrawn });
+  useLayoutEffect(() => {
+    handlers.current = { onResize, onDrawn };
+  });
+
+  const setBox = useCallback(
+    (element: HTMLDivElement | null) => {
+      box.current = element;
+      if (typeof ref === 'function') ref(element);
+      else if (ref !== null) ref.current = element;
+    },
+    [ref],
+  );
+
+  // The pane's size (and density) is the page's viewport.
+  useEffect(() => {
+    const element = box.current;
+    if (element === null || typeof ResizeObserver === 'undefined') return;
+    const report = () => {
+      const rect = element.getBoundingClientRect();
+      const viewport = viewportOf(rect.width, rect.height, window.devicePixelRatio);
+      if (viewport === null) return;
+      const target = canvas.current;
+      if (target !== null) {
+        target.width = Math.round(viewport.width * viewport.scale);
+        target.height = Math.round(viewport.height * viewport.scale);
+      }
+      handlers.current.onResize(viewport.width, viewport.height, viewport.scale);
+    };
+    const observer = new ResizeObserver(report);
+    observer.observe(element);
+    report();
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  // Draw each frame, then ack it: the daemon sends at most two ahead of the screen.
+  useEffect(() => {
+    if (frame === null) {
+      // The tab closed (or reopens): blank the page; a new tab numbers its frames afresh.
+      if (drawnSeq.current >= 0) {
+        const target = canvas.current;
+        target?.getContext('2d')?.clearRect(0, 0, target.width, target.height);
+        drawnSeq.current = -1;
+      }
+      return;
+    }
+    let cancelled = false;
+    const { seq, data } = frame;
+    decodeFrame(data)
+      .then((image) => {
+        const target = canvas.current;
+        // A newer frame may have been drawn while this one decoded.
+        if (cancelled || target === null || seq < drawnSeq.current) return;
+        drawnSeq.current = seq;
+        target.getContext('2d')?.drawImage(image, 0, 0, target.width, target.height);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        handlers.current.onDrawn(seq);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [frame]);
+
+  const geometry = (clientX: number, clientY: number) => {
+    const rect = box.current?.getBoundingClientRect();
+    const view = { width: rect?.width ?? 0, height: rect?.height ?? 0 };
+    return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0), view };
+  };
+
+  const mouse = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const { x, y, view } = geometry(event.clientX, event.clientY);
+    return {
+      view,
+      input: {
+        x,
+        y,
+        button: event.button,
+        // The click count on `mousedown`/`mouseup` (0 on moves).
+        detail: event.detail,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+      },
+    };
+  };
+
+  return (
+    <div
+      ref={setBox}
+      className="browser-canvas"
+      data-testid="browser-canvas"
+      tabIndex={0}
+      onPointerDown={(event) => {
+        // Captured, so a drag that leaves the pane keeps reaching the page until release.
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onMouseDown={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onFocus();
+        const { view, input } = mouse(event);
+        onInput(mouseInput('down', input, view, cssSize));
+      }}
+      onMouseUp={(event) => {
+        const { view, input } = mouse(event);
+        onInput(mouseInput('up', input, view, cssSize));
+      }}
+      onMouseMove={(event) => {
+        const { view, input } = mouse(event);
+        if ((event.buttons & 1) !== 0) {
+          onInput(mouseInput('move', { ...input, button: 0, detail: 0 }, view, cssSize));
+          return;
+        }
+        const now = performance.now();
+        if (now - lastHover.current < HOVER_INTERVAL_MS) return;
+        lastHover.current = now;
+        onInput(hoverInput(input, view, cssSize));
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+      }}
+      onWheel={(event) => {
+        const { x, y, view } = geometry(event.clientX, event.clientY);
+        onInput(
+          wheelInput(
+            {
+              x,
+              y,
+              deltaX: event.deltaX,
+              deltaY: event.deltaY,
+              deltaMode: event.deltaMode,
+              altKey: event.altKey,
+              ctrlKey: event.ctrlKey,
+              metaKey: event.metaKey,
+              shiftKey: event.shiftKey,
+            },
+            view,
+            cssSize,
+          ),
+        );
+      }}
+      onKeyDown={(event) => {
+        handleKey(event, true);
+      }}
+      onKeyUp={(event) => {
+        handleKey(event, false);
+      }}
+    >
+      <canvas ref={canvas} className="browser-canvas-surface" />
+    </div>
+  );
+
+  function handleKey(event: ReactKeyboardEvent<HTMLDivElement>, down: boolean) {
+    const action = keyInput(event, down);
+    switch (action.kind) {
+      case 'paste':
+        event.preventDefault();
+        onPaste();
+        return;
+      case 'copy':
+        event.preventDefault();
+        onCopy();
+        return;
+      case 'ignore':
+        return;
+      case 'send':
+        onInput(action.event);
+        // A chord also reaches the app's shortcuts (hotkeys skip prevented keys); everything
+        // else is the page's alone (Tab must not move focus out of the pane).
+        if (!(event.ctrlKey && !event.altKey) && !event.metaKey) event.preventDefault();
+        return;
+    }
+  }
+}

@@ -55,6 +55,9 @@ const defaultDeps: StartAppDeps = {
   loadMachines: (app) => {
     configureTerminals({
       machineIdFor: (agentId) => app.projectStateForAgent(agentId)?.machineId ?? undefined,
+      // A remote agent's `http://localhost:…` is its machine's: open it in a browser pane.
+      openBrowserLink: (agentId, url) =>
+        app.registry?.openBrowserBesideAgent(agentId, url) ?? false,
     });
     app.loadMachines().catch(logged('loading machines'));
   },
@@ -121,7 +124,24 @@ export function createAppState(): AppState {
   registry.onCloseAgent = (projectId, agentId) => {
     app.projectState(projectId)?.removeAndKillAgent(agentId);
   };
+  // The last pane tab showing a browser tab closed: close the tab on the project's daemon.
+  registry.onCloseBrowserTab = (projectId, tabId) => {
+    closeBrowserTab(app, projectId, tabId);
+  };
   return app;
+}
+
+/** Closes a tab of a project's browser (one-shot, on the project's own daemon). */
+export function closeBrowserTab(app: AppState, projectId: string, tabId: string): void {
+  const project = app.projectState(projectId);
+  if (project === null) return;
+  project.client
+    .send({
+      type: 'browser',
+      project_root: project.projectRoot,
+      op: { action: 'close', tab_id: tabId },
+    })
+    .catch(logged('closing a browser tab'));
 }
 
 /** Starts everything; returns the function that stops the listeners. */

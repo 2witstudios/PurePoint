@@ -68,6 +68,8 @@ export interface TerminalPaneOptions {
   /** The daemon confirmed the agent is gone. */
   onGone?: () => void;
   machineId?: string;
+  /** Opens a link the person Ctrl+clicked (the system browser when unset). */
+  openLink?: (url: string) => void;
   fontSize?: number;
   heartbeatMs?: number;
 }
@@ -129,6 +131,7 @@ export class TerminalPaneController {
     const create = options.createSurface ?? ((o) => new ScrollableTerminal(o));
     this.surface = create({
       fontSize: options.fontSize ?? TERMINAL_DEFAULT_FONT_SIZE,
+      ...(options.openLink === undefined ? {} : { openLink: options.openLink }),
       onData: (data) => {
         this.send(data);
       },
