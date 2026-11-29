@@ -1,0 +1,328 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Observation
+
+/// Text helpers for browser panes.
+nonisolated enum BrowserAddress {
+    /// A pane tab's title: the page's host (and port), or "Browser" before a page loads.
+    static func tabTitle(for url: String?) -> String {
+        guard let url, !url.isEmpty, url != "about:blank" else { return "Browser" }
+        guard let components = URLComponents(string: url), let host = components.host, !host.isEmpty else {
+            return url
+        }
+        if let port = components.port { return "\(host):\(port)" }
+        return host
+    }
+
+    /// What the address field shows: blank for a blank page.
+    static func fieldText(for url: String?) -> String {
+        guard let url, url != "about:blank" else { return "" }
+        return url
+    }
+}
+
+/// Where a remote terminal's loopback links go. `http://localhost:3000` printed by an agent on
+/// another machine means that machine, so it opens in a browser pane of the agent's project
+/// (whose browser runs there) instead of this device's browser.
+@MainActor
+enum BrowserLinks {
+    /// Opens `url` in a browser pane beside the agent's terminal; false if it could not.
+    static var open: ((_ agentId: String, _ url: URL) -> Bool)?
+
+    nonisolated static func isLoopback(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = url.host?.lowercased()
+        else { return false }
+        return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "0.0.0.0"
+            || host == "::1" || host == "[::1]"
+    }
+
+    /// The terminal link handler: loopback links of a remote agent go to a browser pane.
+    static func handler(agentId: String, isRemote: @escaping () -> Bool, fallback: @escaping (URL) -> Void)
+        -> (URL) -> Void
+    {
+        { url in
+            if isRemote(), isLoopback(url), open?(agentId, url) == true { return }
+            fallback(url)
+        }
+    }
+}
+
+/// One browser pane's live view of a tab of the project's browser.
+///
+/// The browser runs on the project's daemon's machine; this holds a `browser_attach` stream to
+/// that daemon (local, or a machine's over SSH), draws its frames, and sends the person's
+/// input on the same stream. A pane opened without a tab opens one first. A tab that is gone
+/// (the browser or daemon restarted) is reopened on its last page.
+@MainActor @Observable
+final class BrowserSession {
+    enum Phase: Equatable {
+        case connecting
+        case live
+        /// The tab closed (from `pu browser close`, or the browser exited).
+        case closed
+        case failed(String)
+    }
+
+    private(set) var phase: Phase = .connecting
+    private(set) var tab: BrowserTabInfo?
+    private(set) var frame: CGImage?
+    /// The CSS viewport the current frame shows, for mapping input coordinates.
+    private(set) var frameSize = CGSize(width: 1280, height: 800)
+    /// A transient problem to show over the page (a failed navigation, a refused action).
+    private(set) var notice: String?
+
+    @ObservationIgnored let projectRoot: String
+    @ObservationIgnored private let client: DaemonClient
+    @ObservationIgnored private var tabId: String?
+    @ObservationIgnored private var lastURL: String?
+    @ObservationIgnored private let onTabChange: @MainActor (String, String?) -> Void
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private let writer = BrowserStreamWriter()
+    @ObservationIgnored private var viewport: (width: Int, height: Int, scale: Double)?
+    @ObservationIgnored private var pendingCopy = false
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+
+    init(
+        client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
+        onTabChange: @escaping @MainActor (String, String?) -> Void
+    ) {
+        self.client = client
+        self.projectRoot = projectRoot
+        self.tabId = tabId
+        self.lastURL = url
+        self.onTabChange = onTabChange
+    }
+
+    var isHumanDriving: Bool { tab?.isHumanDriving ?? false }
+
+    func start() {
+        guard streamTask == nil else { return }
+        phase = .connecting
+        streamTask = Task { [weak self] in await self?.run() }
+    }
+
+    func stop() {
+        streamTask?.cancel()
+        streamTask = nil
+        Task { [writer] in await writer.close() }
+    }
+
+    /// Opens a fresh tab on the last page, after the tab closed.
+    func reopen() {
+        stop()
+        tabId = nil
+        start()
+    }
+
+    // MARK: - Actions
+
+    func navigate(to address: String) {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { return }
+        send(.navigate(tabId: nil, url: address))
+    }
+
+    func goBack() { send(.history(tabId: nil, direction: "back")) }
+    func goForward() { send(.history(tabId: nil, direction: "forward")) }
+    func reload() { send(.history(tabId: nil, direction: "reload")) }
+
+    /// Take the tab from agents, or hand it back to them.
+    func setHumanDriving(_ human: Bool) {
+        send(.control(tabId: nil, driver: human ? "human" : "agent"))
+    }
+
+    func input(_ event: BrowserInputEvent) { send(.input(tabId: nil, event: event)) }
+
+    /// Copy the page's selected text to the clipboard (`copy` is called with it).
+    func copySelection() {
+        pendingCopy = true
+        send(.eval(tabId: nil, expression: "String(getSelection ? getSelection() : '')"))
+    }
+
+    @ObservationIgnored var copy: ((String) -> Void)?
+
+    /// The pane's size in points and its pixel density; the page's viewport follows it.
+    func resize(width: Int, height: Int, scale: Double) {
+        guard width > 0, height > 0 else { return }
+        if let viewport, viewport.width == width, viewport.height == height, viewport.scale == scale { return }
+        viewport = (width, height, scale)
+        send(.resize(tabId: nil, width: width, height: height, scale: scale))
+    }
+
+    private func send(_ op: BrowserOp) {
+        Task { [writer, projectRoot] in await writer.send(.browser(projectRoot: projectRoot, op: op)) }
+    }
+
+    private func show(notice text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
+    }
+
+    // MARK: - Stream
+
+    private func run() async {
+        var failures = 0
+        while !Task.isCancelled {
+            do {
+                try await attachOnce()
+                return  // the tab closed; the pane offers to reopen it
+            } catch is CancellationError {
+                return
+            } catch BrowserSessionError.daemon(let code, let message) {
+                // Unrecoverable without the person: say why.
+                phase = .failed(BrowserSession.describe(code: code, message: message))
+                return
+            } catch {
+                #if os(iOS)
+                if await AppActivity.shared.isInBackground {
+                    await AppActivity.shared.untilForeground()
+                    failures = 0
+                    continue
+                }
+                #endif
+                failures += 1
+                phase = failures > 3 ? .failed(error.localizedDescription) : .connecting
+                let delay: Duration = failures <= 3 ? .milliseconds(300) : .seconds(2)
+                try? await Task.sleep(for: delay)
+            }
+        }
+    }
+
+    private func attachOnce() async throws {
+        if tabId == nil {
+            let opened = try await client.send(.browser(projectRoot: projectRoot, op: .open(url: lastURL)))
+            switch opened {
+            case .browserTab(let info):
+                adopt(info)
+            case .error(let code, let message):
+                throw BrowserSessionError.daemon(code, message)
+            default:
+                throw BrowserSessionError.unexpected
+            }
+        }
+        let (stream, reader) = try await client.connect()
+        await writer.use(stream)
+        defer { Task { [writer] in await writer.close(stream) } }
+        try await DaemonClient.write(.browserAttach(projectRoot: projectRoot, tabId: tabId), to: stream)
+
+        let first = try await reader.readLine()
+        switch DaemonClient.parse(first) {
+        case .browserAttached(let info):
+            adopt(info)
+        case .error(let code, _) where code == "BROWSER_TAB_NOT_FOUND" || code == "BROWSER_NO_TAB":
+            // The tab is gone (browser or daemon restarted): open a new one on its last page.
+            tabId = nil
+            throw BrowserSessionError.retry
+        case .error(let code, let message):
+            throw BrowserSessionError.daemon(code, message)
+        default:
+            throw BrowserSessionError.unexpected
+        }
+        phase = .live
+        if let viewport {
+            await writer.send(
+                .browser(
+                    projectRoot: projectRoot,
+                    op: .resize(tabId: nil, width: viewport.width, height: viewport.height, scale: viewport.scale)))
+        }
+
+        while !Task.isCancelled {
+            let line = try await reader.readLine()
+            switch DaemonClient.parse(line) {
+            case .browserFrame(let payload):
+                let image = await Task.detached(priority: .userInitiated) { BrowserSession.decode(payload.data) }.value
+                if let image {
+                    frame = image
+                    frameSize = CGSize(width: payload.width, height: payload.height)
+                }
+                // Acked once drawn: the daemon sends at most two frames ahead of the screen.
+                await writer.send(.browser(projectRoot: projectRoot, op: .frameAck(tabId: nil, seq: payload.seq)))
+            case .browserTabState(let info):
+                adopt(info)
+            case .browserTabClosed:
+                phase = .closed
+                frame = nil
+                return
+            case .browserTab(let info):
+                adopt(info)
+            case .browserEvalResult(let value):
+                if pendingCopy, let value, !value.isEmpty { copy?(value) }
+                pendingCopy = false
+            case .error(_, let message):
+                show(notice: message)
+            default:
+                break
+            }
+        }
+    }
+
+    private func adopt(_ info: BrowserTabInfo) {
+        let changed = tab?.tabId != info.tabId || tab?.url != info.url
+        tab = info
+        tabId = info.tabId
+        if info.url != "about:blank" { lastURL = info.url }
+        if changed { onTabChange(info.tabId, lastURL) }
+    }
+
+    nonisolated static func decode(_ base64: String) -> CGImage? {
+        guard let data = Data(base64Encoded: base64),
+            let source = CGImageSourceCreateWithData(data as CFData, nil)
+        else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    static func describe(code: String, message: String) -> String {
+        switch code {
+        case "BROWSER_NOT_FOUND":
+            "No Chrome, Chromium or Edge on the project's machine. Install one there, or set PU_BROWSER for its daemon."
+        case "BROWSER_UNSUPPORTED":
+            "The browser runs on macOS and Linux machines."
+        default:
+            message
+        }
+    }
+}
+
+nonisolated enum BrowserSessionError: Error, LocalizedError {
+    case daemon(String, String)
+    case unexpected
+    /// The tab was gone; try again with a new one.
+    case retry
+
+    var errorDescription: String? {
+        switch self {
+        case .daemon(_, let message): message
+        case .unexpected: "Unexpected reply from the daemon"
+        case .retry: "Reopening the tab"
+        }
+    }
+}
+
+/// Serializes writes to a pane's attach stream so JSON lines never interleave.
+actor BrowserStreamWriter {
+    private var stream: (any DaemonByteStream)?
+
+    func use(_ stream: any DaemonByteStream) {
+        self.stream = stream
+    }
+
+    func send(_ request: DaemonRequest) async {
+        guard let stream else { return }
+        try? await DaemonClient.write(request, to: stream)
+    }
+
+    /// Closes `stream` if it is still the current one (or the current one, given none).
+    func close(_ which: (any DaemonByteStream)? = nil) {
+        guard let current = stream else { return }
+        if let which, which !== current { return }
+        current.close()
+        stream = nil
+    }
+}

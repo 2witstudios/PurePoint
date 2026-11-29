@@ -75,6 +75,7 @@ What PurePoint does. Each domain captures behavior, requirements, and interfaces
 | Linux Phone Host | LPH | SPECIFIED |
 | iPad App | IPAD | SPECIFIED |
 | Windows App | WINAPP | SPECIFIED |
+| Browser | BROWSER | SPECIFIED |
 
 ### Reference (Inventory)
 Reference material for existing codebases and PurePoint CLI commands.

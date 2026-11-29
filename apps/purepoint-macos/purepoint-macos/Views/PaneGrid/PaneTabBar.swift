@@ -213,6 +213,8 @@ private struct PaneTab: View {
             Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.secondary)
         case .file:
             Image(systemName: "doc.text").foregroundStyle(.secondary)
+        case .browser:
+            Image(systemName: "globe").foregroundStyle(.secondary)
         case .empty:
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
         }
@@ -246,6 +248,8 @@ private struct PaneTab: View {
             return "Point Guard"
         case .file(let path):
             return path.map { ($0 as NSString).lastPathComponent } ?? "Files"
+        case .browser(_, let url):
+            return BrowserAddress.tabTitle(for: url)
         case .empty:
             return "New Tab"
         }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A single pane cell in the grid: its tab strip above the active tab's content —
-/// a terminal, the file navigator, or the empty-tab placeholder.
+/// a terminal, the file navigator, a browser, or the empty-tab placeholder.
 ///
 /// Only the active tab is rendered. A background agent's terminal view stays alive in
 /// `TerminalViewCache` (keyed by agent ID), so switching back is instant and keeps scrollback.
@@ -73,6 +73,23 @@ struct PaneCellView: View {
                 // One view per tab; its state lives in the tab's FileTabSession, not the view.
                 .id(surface.id)
             }
+        case .browser(let tabId, let url):
+            if let surface = activeTab,
+                let project = appState.projectState(forWorkspace: workspaceId, registry: registry)
+            {
+                // The project's daemon runs the browser, so a remote project's pane shows its
+                // machine's browser through the same connection as its terminals.
+                BrowserPaneView(
+                    workspaceId: workspaceId, surfaceId: surface.id, client: project.client,
+                    projectRoot: project.projectRoot, tabId: tabId, url: url, registry: registry, onFocus: focus
+                )
+                .id(surface.id)
+            } else {
+                Text("The project is not connected")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onTapGesture(perform: focus)
+            }
         case .empty, nil:
             if let surface = activeTab {
                 EmptyTabView(workspaceId: workspaceId, surfaceId: surface.id)
@@ -103,11 +120,16 @@ private struct EmptyTabView: View {
             Text("Empty Tab")
                 .font(.title3)
                 .foregroundStyle(.tertiary)
-            Text("Spawn a new agent, or open files")
+            Text("Spawn a new agent, open files, or open a browser")
                 .font(.caption)
                 .foregroundStyle(.quaternary)
-            Button("New Agent\u{2026}") {
-                openCommandPalette()
+            HStack(spacing: 8) {
+                Button("New Agent\u{2026}") {
+                    openCommandPalette()
+                }
+                Button("Open Browser") {
+                    registry.openBrowser(workspaceId: workspaceId, surfaceId: surfaceId)
+                }
             }
             .buttonStyle(.bordered)
         }

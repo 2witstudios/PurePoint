@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+
+@testable import PurePoint
+
+/// Browser panes: the wire format they share with the daemon, how a browser tab persists,
+/// and which terminal links open in one.
+struct BrowserPaneTests {
+
+    private func json(_ value: some Encodable) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(value)
+        return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    @Test func attachAndOpsEncodeAsTheDaemonReadsThem() throws {
+        let attach = try json(DaemonRequest.browserAttach(projectRoot: "/p", tabId: "T1"))
+        #expect(attach["type"] as? String == "browser_attach")
+        #expect(attach["project_root"] as? String == "/p")
+        #expect(attach["tab_id"] as? String == "T1")
+
+        let click = try json(
+            DaemonRequest.browser(
+                projectRoot: "/p",
+                op: .input(
+                    tabId: nil,
+                    event: .mouse(action: .down, x: 3, y: 4, button: .left, clickCount: 2, modifiers: 8))))
+        #expect(click["type"] as? String == "browser")
+        let op = try #require(click["op"] as? [String: Any])
+        #expect(op["action"] as? String == "input")
+        #expect(op["tab_id"] == nil)
+        let event = try #require(op["event"] as? [String: Any])
+        #expect(event["kind"] as? String == "mouse")
+        #expect(event["action"] as? String == "down")
+        #expect(event["button"] as? String == "left")
+        #expect(event["click_count"] as? Int == 2)
+        #expect(event["modifiers"] as? Int == 8)
+
+        let ack = try json(BrowserOp.frameAck(tabId: nil, seq: 7))
+        #expect(ack["action"] as? String == "frame_ack")
+        #expect(ack["seq"] as? Int == 7)
+
+        let resize = try json(BrowserOp.resize(tabId: "T", width: 800, height: 600, scale: 2))
+        #expect(resize["width"] as? Int == 800)
+        #expect(resize["scale"] as? Double == 2)
+    }
+
+    @Test func framesTabStateAndCloseDecode() {
+        let frame = DaemonClient.parse(
+            Data(#"{"type":"browser_frame","tab_id":"T","seq":3,"data":"AAAA","width":1280.0,"height":800.0}"#.utf8))
+        guard case .browserFrame(let payload) = frame else {
+            Issue.record("expected a frame, got \(frame)")
+            return
+        }
+        #expect(payload.seq == 3)
+        #expect(payload.width == 1280)
+
+        let state = DaemonClient.parse(
+            Data(
+                #"{"type":"browser_tab_state","tab":{"tab_id":"T","url":"http://localhost:3000/","title":"App","loading":true,"driver":"human","can_go_back":true,"can_go_forward":false,"width":800,"height":600}}"#
+                    .utf8))
+        guard case .browserTabState(let tab) = state else {
+            Issue.record("expected tab state, got \(state)")
+            return
+        }
+        #expect(tab.isHumanDriving)
+        #expect(tab.canGoBack)
+        #expect(tab.loading)
+
+        let closed = DaemonClient.parse(Data(#"{"type":"browser_tab_closed","tab_id":"T"}"#.utf8))
+        guard case .browserTabClosed(let tabId) = closed else {
+            Issue.record("expected closed, got \(closed)")
+            return
+        }
+        #expect(tabId == "T")
+    }
+
+    @Test func openBrowserGridCommandRoundTrips() throws {
+        let payload = GridCommandPayload(.openBrowser(leafId: nil, browserTab: "T9"))
+        let data = try JSONEncoder().encode(payload)
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["action"] as? String == "open_browser")
+        #expect(object["browser_tab"] as? String == "T9")
+        let decoded = try JSONDecoder().decode(GridCommandPayload.self, from: data)
+        #expect(decoded.action == .openBrowser(leafId: nil, browserTab: "T9"))
+    }
+
+    @Test func browserTabsPersistTheirTabAndPage() throws {
+        let surface = Surface(id: 4, content: .browser(tabId: "T1", url: "http://localhost:5173/"))
+        let data = try JSONEncoder().encode(PersistedSurface(surface))
+        let restored = try JSONDecoder().decode(PersistedSurface.self, from: data).surface
+        #expect(restored == surface)
+
+        // Files written before browser tabs have neither field.
+        let old = try JSONDecoder().decode(
+            PersistedSurface.self, from: Data(#"{"id":1,"kind":"file","path":"/a"}"#.utf8))
+        #expect(old.surface == Surface(id: 1, content: .file(path: "/a")))
+    }
+
+    @Test func onlyLoopbackWebLinksCountAsTheMachines() throws {
+        for link in ["http://localhost:3000", "https://app.localhost/x", "http://127.0.0.1:8080", "http://0.0.0.0:4000"] {
+            #expect(BrowserLinks.isLoopback(try #require(URL(string: link))), "\(link)")
+        }
+        for link in ["https://example.com", "file:///tmp/a", "ssh://localhost", "http://192.168.1.4"] {
+            #expect(!BrowserLinks.isLoopback(try #require(URL(string: link))), "\(link)")
+        }
+    }
+
+    @Test @MainActor func aRemoteTerminalsLoopbackLinkOpensInABrowserPane() throws {
+        var opened: [String] = []
+        var fellBack: [URL] = []
+        BrowserLinks.open = { agentId, url in
+            opened.append("\(agentId) \(url.absoluteString)")
+            return true
+        }
+        defer { BrowserLinks.open = nil }
+        let remote = BrowserLinks.handler(agentId: "ag-1", isRemote: { true }, fallback: { fellBack.append($0) })
+        remote(try #require(URL(string: "http://localhost:3000")))
+        remote(try #require(URL(string: "https://example.com")))
+        #expect(opened == ["ag-1 http://localhost:3000"])
+        #expect(fellBack.map(\.absoluteString) == ["https://example.com"])
+
+        let local = BrowserLinks.handler(agentId: "ag-2", isRemote: { false }, fallback: { fellBack.append($0) })
+        local(try #require(URL(string: "http://localhost:3000")))
+        #expect(opened.count == 1)
+        #expect(fellBack.count == 2)
+    }
+
+    @Test func tabTitlesNameTheHost() {
+        #expect(BrowserAddress.tabTitle(for: nil) == "Browser")
+        #expect(BrowserAddress.tabTitle(for: "about:blank") == "Browser")
+        #expect(BrowserAddress.tabTitle(for: "http://localhost:3000/login") == "localhost:3000")
+        #expect(BrowserAddress.tabTitle(for: "https://docs.rs/tokio") == "docs.rs")
+        #expect(BrowserAddress.fieldText(for: "about:blank") == "")
+    }
+}

@@ -72,6 +72,7 @@ class TerminalPaneNSView: UIView {
         tv.terminalView.hideCursor(source: tv.terminalView.getTerminal())
         tv.acceptsFileDrops = false
         tv.usesRemoteHost = true
+        tv.openLink = BrowserLinks.handler(agentId: agent.id, isRemote: { true }, fallback: tv.openLink)
         terminal = tv
 
         // Show a small spinner while waiting for first output

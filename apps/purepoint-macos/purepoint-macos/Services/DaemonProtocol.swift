@@ -81,6 +81,8 @@ nonisolated enum GridAction: Codable, Equatable {
     case closeTab(leafId: Int?, tabId: Int?)
     case moveTab(tabId: Int, toLeaf: Int, index: Int?)
     case breakTab(tabId: Int?, axis: String)
+    /// Open a tab showing a browser tab (an id from `pu browser`), from `pu browser open --show`.
+    case openBrowser(leafId: Int?, browserTab: String)
     case getLayout
 
     private enum CodingKeys: String, CodingKey {
@@ -92,6 +94,7 @@ nonisolated enum GridAction: Codable, Equatable {
         case index
         case tabId = "tab_id"
         case toLeaf = "to_leaf"
+        case browserTab = "browser_tab"
     }
 
     init(from decoder: Decoder) throws {
@@ -129,6 +132,9 @@ nonisolated enum GridAction: Codable, Equatable {
             let tabId = try container.decodeIfPresent(Int.self, forKey: .tabId)
             let axis = try container.decodeIfPresent(String.self, forKey: .axis) ?? "v"
             self = .breakTab(tabId: tabId, axis: axis)
+        case "open_browser":
+            let browserTab = try container.decode(String.self, forKey: .browserTab)
+            self = .openBrowser(leafId: leafId, browserTab: browserTab)
         default:
             self = .getLayout
         }
@@ -174,6 +180,10 @@ nonisolated enum GridAction: Codable, Equatable {
             try container.encode("break_tab", forKey: .action)
             try container.encodeIfPresent(tabId, forKey: .tabId)
             try container.encode(axis, forKey: .axis)
+        case .openBrowser(let leafId, let browserTab):
+            try container.encode("open_browser", forKey: .action)
+            try container.encodeIfPresent(leafId, forKey: .leafId)
+            try container.encode(browserTab, forKey: .browserTab)
         case .getLayout:
             try container.encode("get_layout", forKey: .action)
         }
@@ -322,6 +332,10 @@ nonisolated enum DaemonRequest: Encodable {
     case subscribeGrid(projectRoot: String)
     case subscribeStatus(projectRoot: String)
     case gridCommand(projectRoot: String, command: GridCommandPayload)
+    /// An op on the project's browser, on the daemon's machine (protocol 15).
+    case browser(projectRoot: String, op: BrowserOp)
+    /// Watch and drive a browser tab: frames and tab state until it closes.
+    case browserAttach(projectRoot: String, tabId: String?)
     case createWorktree(projectRoot: String, name: String?, base: String? = nil)
     case deleteWorktree(projectRoot: String, worktreeId: String)
     case listTemplates(projectRoot: String)
@@ -493,6 +507,14 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("grid_command", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(command, forKey: .key("command"))
+        case .browser(let projectRoot, let op):
+            try container.encode("browser", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(op, forKey: .key("op"))
+        case .browserAttach(let projectRoot, let tabId):
+            try container.encode("browser_attach", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encodeIfPresent(tabId, forKey: .key("tab_id"))
         case .createWorktree(let projectRoot, let name, let base):
             try container.encode("create_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -712,6 +734,12 @@ nonisolated enum DaemonResponse: Decodable {
     case gridSubscribed
     case gridLayout(layout: Data)
     case gridEvent(projectRoot: String, command: GridCommandPayload)
+    case browserTab(BrowserTabInfo)
+    case browserAttached(BrowserTabInfo)
+    case browserTabState(BrowserTabInfo)
+    case browserFrame(BrowserFramePayload)
+    case browserTabClosed(tabId: String)
+    case browserEvalResult(value: String?)
     case statusSubscribed
     case statusEvent(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
     case createWorktreeResult(worktreeId: String)
@@ -817,6 +845,18 @@ nonisolated enum DaemonResponse: Decodable {
         case "grid_event":
             let p = try GridEventPayload(from: decoder)
             self = .gridEvent(projectRoot: p.projectRoot, command: p.command)
+        case "browser_tab":
+            self = .browserTab(try BrowserTabPayload(from: decoder).tab)
+        case "browser_attached":
+            self = .browserAttached(try BrowserTabPayload(from: decoder).tab)
+        case "browser_tab_state":
+            self = .browserTabState(try BrowserTabPayload(from: decoder).tab)
+        case "browser_frame":
+            self = .browserFrame(try BrowserFramePayload(from: decoder))
+        case "browser_tab_closed":
+            self = .browserTabClosed(tabId: try BrowserTabIdPayload(from: decoder).tabId)
+        case "browser_eval_result":
+            self = .browserEvalResult(value: try BrowserEvalPayload(from: decoder).value?.string)
         case "create_worktree_result":
             let p = try CreateWorktreeResultPayload(from: decoder)
             self = .createWorktreeResult(worktreeId: p.worktreeId)
@@ -1283,7 +1323,7 @@ private nonisolated struct GridEventPayload: Decodable {
 
 // MARK: - Helpers
 
-private nonisolated struct DynamicCodingKey: CodingKey {
+nonisolated struct DynamicCodingKey: CodingKey {
     var stringValue: String
     var intValue: Int? { nil }
 
@@ -1299,7 +1339,7 @@ private nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 14
+    static let version = 15
 }
 
 nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {

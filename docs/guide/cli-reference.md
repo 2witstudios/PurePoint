@@ -26,6 +26,7 @@
 | [`pu agent`](#agent) | Manage saved agent definitions |
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
 | [`pu grid`](#grid) | Control the pane grid layout |
+| [`pu browser`](#browser) | Drive the project's browser |
 | [`pu schedule`](#schedule) | Manage scheduled tasks |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
@@ -292,6 +293,36 @@ Every command except `show` also takes `--workspace <id>`.
 Each pane holds an ordered stack of tabs (an agent, a file, or empty). `--leaf` defaults to the focused pane; `assign` sets the content of that pane's active tab. Tab positions (`select <n>`, `--index`) are 1-based; `--tab` takes the stable tab id. `tab select` needs exactly one of `<n>`, `--next`, `--prev`. `grid show` lists each pane's tabs, marking the focused pane with `▸` and the active tab with `*`, and shows each tab's id as `#<id>`. It marks the workspace on screen in the app as `(active)`.
 
 Leaf and tab ids are only unique within a workspace. Without `--workspace`, a command acts on the workspace on screen. When you copy ids from `grid show`, pass that workspace's id with `--workspace`, so they can't land in a different one.
+
+## browser
+
+Drive the project's headless browser, which runs on the daemon's machine and is shared with browser panes in the app. See [Browser](../product/browser.md).
+
+```sh
+pu browser open [<url>] [--show]
+pu browser tabs
+pu browser close
+pu browser goto <url>
+pu browser back | forward | reload
+pu browser snapshot
+pu browser click <ref>
+pu browser type <ref|focused> <text> [--submit]
+pu browser press <key>                      # Enter, Tab, Escape, ArrowDown, Control+a
+pu browser scroll up|down|left|right [<px>]
+pu browser screenshot [<path>] [--full-page]
+pu browser console [--clear]
+pu browser eval <expression>
+pu browser wait [--text <text>] [--timeout <ms>]
+pu browser control human|agent
+```
+
+Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. Bare addresses get a scheme: `localhost:3000` and other local hosts become `http://`, anything else `https://`.
+
+`snapshot` prints the page as an indented accessibility outline. Links, buttons, fields and other interactive elements carry `[ref=eN]`; pass that ref to `click` and `type`. Refs last until the next snapshot or page load. `type` replaces the element's contents.
+
+`open --show` also asks the app to show the tab in a browser pane. While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
+
+The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_BROWSER` in the daemon's environment to choose one. Screenshots are saved on the daemon's machine (default `~/.pu/browser/screenshots/`). With `--machine`, pass `--project` and an absolute screenshot path.
 
 ## schedule
 

@@ -799,8 +799,25 @@ async fn wait_for_load(
     }
 }
 
+/// Resolves a path (`/login`) against the current page's origin; anything else is kept.
+pub fn resolve_against(current: &str, url: &str) -> String {
+    let url = url.trim();
+    if !url.starts_with('/') || url.starts_with("//") {
+        return url.to_string();
+    }
+    let Some(scheme_end) = current.find("://") else {
+        return url.to_string();
+    };
+    let after = &current[scheme_end + 3..];
+    let host_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    if after[..host_end].is_empty() {
+        return url.to_string();
+    }
+    format!("{}{url}", &current[..scheme_end + 3 + host_end])
+}
+
 async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
-    let url = normalize_url(url);
+    let url = normalize_url(&resolve_against(&tab.info().url, url));
     let mut events = cdp.subscribe();
     let result = cdp
         .call(
@@ -1249,6 +1266,24 @@ mod tests {
         assert_eq!(normalize_url(" https://a.b "), "https://a.b");
         assert_eq!(normalize_url("about:blank"), "about:blank");
         assert_eq!(normalize_url("file:///tmp/a.html"), "file:///tmp/a.html");
+    }
+
+    #[test]
+    fn given_a_path_should_resolve_it_against_the_current_origin() {
+        assert_eq!(
+            resolve_against("http://localhost:3000/a/b?x=1", "/login"),
+            "http://localhost:3000/login"
+        );
+        assert_eq!(
+            resolve_against("https://ex.com", "/docs"),
+            "https://ex.com/docs"
+        );
+        assert_eq!(resolve_against("about:blank", "/x"), "/x");
+        assert_eq!(resolve_against("http://a.com/", "b.com"), "b.com");
+        assert_eq!(
+            resolve_against("http://a.com/", "//cdn.com/x"),
+            "//cdn.com/x"
+        );
     }
 
     #[test]
