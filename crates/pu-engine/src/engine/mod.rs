@@ -1970,6 +1970,8 @@ mod windows_catalog_tests {
 
     fn agent(command: &str) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: None,
+            mode: None,
             name: "Agent".into(),
             command: command.into(),
             prompt_flag: None,

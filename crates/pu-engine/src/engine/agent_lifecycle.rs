@@ -840,6 +840,8 @@ mod resume_command_tests {
             ),
         ] {
             let cfg = pu_core::types::AgentConfig {
+                driver: None,
+                mode: None,
                 name: agent_type.into(),
                 command: format!(
                     "pwsh -NoProfile -File {} pwsh -NoProfile -File {} --configured shared",

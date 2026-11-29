@@ -634,6 +634,13 @@ async fn terminate(child: &mut Child) {
         }
         let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
     }
+    // Windows has no process group to signal, and most agent CLIs there are
+    // a `.cmd` shim over a node process: end the root and its descendants.
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ =
+            tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
+    }
     let _ = child.start_kill();
 }
 
