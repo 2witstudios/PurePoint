@@ -641,6 +641,10 @@ impl Driver for CodexDriver {
     fn busy(&self) -> bool {
         self.turns.busy()
     }
+
+    fn broken(&self) -> bool {
+        self.open_error.is_some()
+    }
 }
 
 fn request_key(rpc_id: &Value) -> String {

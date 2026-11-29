@@ -59,12 +59,25 @@ pub enum ChatError {
     NotRunning,
 }
 
+/// How a process opens the agent's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenPlan {
+    /// Reopen the session the conversation already has.
+    Resume,
+    /// Start a session. `new_id` drops the ID chosen at spawn, because the
+    /// agent could not reopen the session that ID named.
+    Fresh { new_id: bool },
+}
+
 struct Process {
     driver: Box<dyn Driver>,
     stdin: ChildStdin,
     pid: u32,
     stop: Option<oneshot::Sender<()>>,
     done: watch::Receiver<bool>,
+    plan: OpenPlan,
+    /// The agent produced conversation content, so its session is real.
+    opened: bool,
 }
 
 struct Inner {
@@ -72,6 +85,9 @@ struct Inner {
     process: Option<Process>,
     generation: u64,
     last_activity: Instant,
+    /// Set when the last process could not open the session, so the next
+    /// one tries the other way instead of failing the same way forever.
+    next_open: Option<OpenPlan>,
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -183,6 +199,7 @@ impl ChatSession {
                 process: None,
                 generation: 0,
                 last_activity: Instant::now(),
+                next_open: None,
             }),
             updates,
             on_change,
@@ -283,20 +300,43 @@ impl ChatSession {
             return Ok(());
         }
         let snapshot = inner.conversation.snapshot();
-        // A session the agent never ran a turn in may not exist on its side.
-        let resume = snapshot
-            .turn
-            .as_ref()
-            .and(snapshot.thread.native_session_id.clone());
+        let native = snapshot
+            .thread
+            .native_session_id
+            .clone()
+            .or(self.launch.session_id.clone());
+        // A session exists on the agent's side once the agent has said or
+        // done something in it; a turn that failed before that left nothing.
+        let agent_spoke = snapshot.items.iter().any(|item| {
+            !matches!(
+                item.body,
+                ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
+            )
+        });
+        let plan = inner
+            .next_open
+            .take()
+            .unwrap_or(if agent_spoke && native.is_some() {
+                OpenPlan::Resume
+            } else {
+                OpenPlan::Fresh { new_id: false }
+            });
+        let (resume, session_id) = match plan {
+            OpenPlan::Resume => (native, None),
+            OpenPlan::Fresh { new_id: false } => (None, self.launch.session_id.clone()),
+            OpenPlan::Fresh { new_id: true } => (
+                None,
+                self.launch
+                    .session_id
+                    .as_ref()
+                    .map(|_| pu_core::id::session_id()),
+            ),
+        };
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
                 cwd: self.launch.cwd.clone(),
-                session_id: if resume.is_some() {
-                    None
-                } else {
-                    self.launch.session_id.clone()
-                },
+                session_id,
                 resume,
                 permission: self.launch.permission,
                 model: self.launch.model.clone(),
@@ -343,6 +383,8 @@ impl ChatSession {
             pid,
             stop: Some(stop_tx),
             done: done_rx,
+            plan,
+            opened: false,
         });
         self.run(inner, effects).await;
 
@@ -431,6 +473,7 @@ impl ChatSession {
         let mut lines = stdout.lines();
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut stopped = false;
+        let mut failed_open = false;
         loop {
             tokio::select! {
                 line = lines.next_line() => {
@@ -445,7 +488,23 @@ impl ChatSession {
                     }
                     let Some(process) = inner.process.as_mut() else { break };
                     let effects = process.driver.handle(&frame);
+                    process.opened |= effects.iter().any(|effect| match effect {
+                        Effect::Event(Event::TextDelta { .. }) => true,
+                        // A notice is the driver reporting a problem, not the agent working.
+                        Effect::Event(Event::Item { item }) => !matches!(
+                            item.body,
+                            ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
+                        ),
+                        _ => false,
+                    });
+                    let broken = process.driver.broken();
                     self.run(&mut inner, effects).await;
+                    if broken {
+                        // The agent refused to open the session; this process
+                        // can do nothing more.
+                        failed_open = true;
+                        break;
+                    }
                 }
                 _ = &mut stop => {
                     stopped = true;
@@ -464,7 +523,7 @@ impl ChatSession {
                 }
             }
         }
-        if stopped {
+        if stopped || failed_open {
             terminate(&mut child).await;
         }
         let code = match tokio::time::timeout(STOP_GRACE, child.wait()).await {
@@ -480,6 +539,24 @@ impl ChatSession {
             && let Some(mut process) = inner.process.take()
         {
             let was_running = inner.conversation.snapshot().is_running();
+            // The session could not be opened this way: try the other way
+            // next time, so one bad session ID cannot fail every message.
+            let unopened = !stopped && !process.opened && (failed_open || code != Some(0));
+            let mut retry_notice = None;
+            if unopened {
+                let had_id = self.launch.session_id.is_some();
+                inner.next_open = match process.plan {
+                    OpenPlan::Resume => {
+                        retry_notice = Some(
+                            "The earlier session could not be reopened. Your next message starts a new one.",
+                        );
+                        Some(OpenPlan::Fresh { new_id: true })
+                    }
+                    // The ID chosen at spawn is taken: the session exists after all.
+                    OpenPlan::Fresh { new_id: false } if had_id => Some(OpenPlan::Resume),
+                    OpenPlan::Fresh { .. } => None,
+                };
+            }
             let mut effects = if stopped {
                 process.driver.interrupt();
                 process.driver.closed(None)
@@ -501,6 +578,19 @@ impl ChatSession {
                         body: ItemBody::Notice {
                             level: NoticeLevel::Error,
                             text: tail.join("\n"),
+                        },
+                    },
+                }));
+            }
+            if let Some(text) = retry_notice {
+                effects.push(Effect::Event(Event::Item {
+                    item: pu_core::conversation::Item {
+                        id: format!("reopen:{generation}"),
+                        turn_id: None,
+                        status: ItemStatus::Completed,
+                        body: ItemBody::Notice {
+                            level: NoticeLevel::Warning,
+                            text: text.into(),
                         },
                     },
                 }));
@@ -825,5 +915,81 @@ done
         assert!(s.items.iter().any(
             |i| matches!(&i.body, ItemBody::Notice { text, .. } if text.contains("not logged in"))
         ));
+    }
+    #[tokio::test]
+    async fn given_a_session_the_agent_cannot_reopen_should_start_a_new_one_on_the_next_message() {
+        // given: a saved conversation whose session the agent no longer has
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"session/load"'*) echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no such session"}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_new"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello again"}}}}'
+      echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+        let mut earlier = Conversation::new(
+            "ag-test",
+            Thread {
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_gone".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        earlier.apply(
+            &Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "m0".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::AssistantMessage {
+                        text: "from before".into(),
+                    },
+                },
+            },
+            1,
+        );
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), script).launch.clone(),
+            Some(earlier.snapshot().clone()),
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when: the first message meets the refusal, the second is sent after it
+        chat.send("are you there").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while chat.pid().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the refused process is stopped");
+        chat.send("are you there").await.unwrap();
+        until(
+            &mut updates,
+            |e| matches!(e, Event::TurnEnded { status, .. } if *status == TurnStatus::Completed),
+        )
+        .await;
+
+        // then
+        let s = chat.snapshot().await;
+        assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_new"));
+        assert!(s.items.iter().any(
+            |i| matches!(&i.body, ItemBody::AssistantMessage { text } if text == "hello again")
+        ));
+        assert!(s.items.iter().any(|i| matches!(
+            &i.body,
+            ItemBody::Notice { text, .. } if text.contains("could not be reopened")
+        )));
     }
 }

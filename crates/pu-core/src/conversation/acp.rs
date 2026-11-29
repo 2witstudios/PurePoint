@@ -646,6 +646,10 @@ impl Driver for AcpDriver {
     fn busy(&self) -> bool {
         self.turns.busy()
     }
+
+    fn broken(&self) -> bool {
+        self.open_error.is_some()
+    }
 }
 
 fn first<'a>(value: &'a Value, keys: &[&str]) -> &'a str {

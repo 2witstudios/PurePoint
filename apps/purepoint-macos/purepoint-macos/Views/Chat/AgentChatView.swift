@@ -187,7 +187,10 @@ struct ConversationItemView: View {
                     .font(PurePointTheme.chatFont)
             }
         case .reasoning(let text):
-            ConversationReasoningView(text: text, isRunning: item.status == .running)
+            // Some agents report that they thought without saying what.
+            if !text.isEmpty || item.status == .running {
+                ConversationReasoningView(text: text, isRunning: item.status == .running)
+            }
         case .command(let command, let output, let exitCode):
             ConversationCommandCard(command: command, output: output, exitCode: exitCode, status: item.status)
         case .fileChange(let changes):

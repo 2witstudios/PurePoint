@@ -384,6 +384,8 @@ export function ConversationItemView({ item }: { item: Item }) {
     case 'assistant_message':
       return item.text === '' ? null : <ChatMarkdown text={item.text} />;
     case 'reasoning':
+      // Some agents report that they thought without saying what.
+      if (item.text === '' && item.status !== 'running') return null;
       return (
         <details className="agent-chat-reasoning agent-chat-muted">
           <summary>{item.status === 'running' ? 'Thinking…' : 'Thought'}</summary>

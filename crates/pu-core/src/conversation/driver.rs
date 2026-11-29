@@ -84,6 +84,11 @@ pub trait Driver: Send {
     fn closed(&mut self, exit_code: Option<i32>) -> Vec<Effect>;
     /// True while a turn is running or messages are queued.
     fn busy(&self) -> bool;
+    /// The agent refused to open the session, so this driver and its process
+    /// can do nothing more. The host starts over with a new one.
+    fn broken(&self) -> bool {
+        false
+    }
 }
 
 pub fn open(kind: DriverKind, options: OpenOptions) -> Box<dyn Driver> {
