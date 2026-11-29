@@ -11,6 +11,8 @@ pub const BROWSER_ENV: &str = "PU_BROWSER";
 
 const DEFAULT_WIDTH: u32 = 1280;
 const DEFAULT_HEIGHT: u32 = 800;
+/// The density screencast frames are captured at (Retina and most HiDPI screens).
+const CAPTURE_SCALE: u32 = 2;
 
 /// Candidate executables, most preferred first.
 pub fn candidates(path_var: Option<&str>) -> Vec<PathBuf> {
@@ -98,6 +100,10 @@ pub fn args(profile: &Path, as_root: bool) -> Vec<String> {
         "--disable-features=Translate,MediaRouter,OptimizationHints".to_string(),
         "--mute-audio".to_string(),
         format!("--window-size={DEFAULT_WIDTH},{DEFAULT_HEIGHT}"),
+        // Screencast frames are captured at the browser's own scale, not the emulated one, so
+        // without this a Retina pane gets 1x frames. Each viewer's frames are still capped at
+        // its own width x scale, so a 1x pane gets 1x frames.
+        format!("--force-device-scale-factor={CAPTURE_SCALE}"),
     ];
     if as_root {
         // Chromium refuses to run its sandbox as root (containers, some servers).
@@ -256,6 +262,7 @@ mod tests {
         let as_user = args(profile, false);
         assert!(as_user.contains(&"--remote-debugging-pipe".to_string()));
         assert!(as_user.contains(&"--user-data-dir=/p".to_string()));
+        assert!(as_user.contains(&"--force-device-scale-factor=2".to_string()));
         assert!(
             !as_user
                 .iter()
