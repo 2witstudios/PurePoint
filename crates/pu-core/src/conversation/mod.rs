@@ -1,0 +1,472 @@
+//! The canonical conversation model: one shape for every agent the daemon
+//! drives over a structured protocol.
+//!
+//! Everything here is pure. Drivers (`claude`, `codex`, `acp`) turn native
+//! protocol frames into [`Event`]s; [`Conversation`] folds events into a
+//! [`Snapshot`]. Processes, pipes and files are the engine's job.
+
+pub mod acp;
+pub mod claude;
+pub mod codex;
+pub mod driver;
+mod reduce;
+#[cfg(test)]
+mod replay;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub use driver::{Driver, DriverError, Effect, OpenOptions, PermissionMode, SendIds};
+pub use reduce::Conversation;
+
+pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
+
+/// Which protocol the daemon speaks to the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DriverKind {
+    /// Claude Code's `stream-json` input/output with its control channel.
+    Claude,
+    /// Codex `app-server` JSON-RPC.
+    Codex,
+    /// Agent Client Protocol: OpenCode, Gemini, Cursor and any other ACP agent.
+    Acp,
+}
+
+impl DriverKind {
+    /// The driver an agent type uses by default, if it has one.
+    pub fn for_agent(agent_type: &str) -> Option<Self> {
+        match agent_type {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "opencode" | "gemini" | "cursor" => Some(Self::Acp),
+            _ => None,
+        }
+    }
+
+    /// Args that put the agent's own command into its structured mode.
+    pub fn default_protocol_args(agent_type: &str) -> &'static [&'static str] {
+        match agent_type {
+            "codex" => &["app-server"],
+            "opencode" | "cursor" => &["acp"],
+            "gemini" => &["--experimental-acp"],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ItemStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCategory {
+    Read,
+    Search,
+    Edit,
+    Execute,
+    Fetch,
+    Think,
+    Agent,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FileChangeKind {
+    Add,
+    Modify,
+    Delete,
+}
+
+/// One file touched by an edit. `diff` holds lines prefixed `+`, `-` or a space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct FileChange {
+    pub path: String,
+    pub kind: FileChangeKind,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PlanEntry {
+    pub text: String,
+    pub status: PlanStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// What an item is. Unknown native tools become `Tool`, never an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ItemBody {
+    UserMessage {
+        text: String,
+    },
+    AssistantMessage {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    Command {
+        command: String,
+        output: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        exit_code: Option<i32>,
+    },
+    FileChange {
+        changes: Vec<FileChange>,
+    },
+    Tool {
+        name: String,
+        category: ToolCategory,
+        /// Short human label, e.g. the path read or the pattern searched.
+        title: String,
+        input: String,
+        output: String,
+    },
+    Plan {
+        entries: Vec<PlanEntry>,
+    },
+    Notice {
+        level: NoticeLevel,
+        text: String,
+    },
+}
+
+/// One entry in the conversation. Sent whole; the same `id` replaces the
+/// earlier copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Item {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub turn_id: Option<String>,
+    pub status: ItemStatus,
+    #[serde(flatten)]
+    pub body: ItemBody,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RequestKind {
+    Command,
+    FileChange,
+    Tool,
+    Question,
+    Plan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKind {
+    AllowOnce,
+    AllowSession,
+    AllowAlways,
+    Deny,
+    Cancel,
+    Other,
+}
+
+/// A choice the agent offers. `id` is the agent's own option ID where it has
+/// one, and is what a [`Decision`] sends back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RequestOption {
+    pub id: String,
+    pub label: String,
+    pub kind: OptionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Question {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header: String,
+    pub question: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub allow_custom: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RequestStatus {
+    Pending,
+    Resolved,
+    Cancelled,
+}
+
+/// Something the agent is waiting on a person for: an approval or a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RuntimeRequest {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub turn_id: Option<String>,
+    /// The tool item this request is about, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub item_id: Option<String>,
+    pub kind: RequestKind,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<RequestOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
+    pub status: RequestStatus,
+}
+
+/// A person's answer to a [`RuntimeRequest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Decision {
+    /// One of the request's option IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub option_id: Option<String>,
+    /// Question ID to chosen labels (or typed text).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, Vec<String>>,
+    /// Free text, such as the reason for a denial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStatus {
+    Running,
+    Completed,
+    Failed,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Turn {
+    pub id: String,
+    pub status: TurnStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub ended_at_ms: Option<i64>,
+}
+
+/// Facts about the agent's own session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Thread {
+    pub driver: DriverKind,
+    /// The agent's own session or thread ID: the resume key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub native_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
+}
+
+/// What this agent supports. Clients show only what is true here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Capabilities {
+    /// Reply text arrives as it is written.
+    #[serde(default)]
+    pub streaming: bool,
+    /// A running turn can be stopped without ending the session.
+    #[serde(default)]
+    pub interrupt: bool,
+    /// Approval requests can be answered.
+    #[serde(default)]
+    pub approvals: bool,
+    /// Multiple-choice questions can be answered.
+    #[serde(default)]
+    pub questions: bool,
+    /// The session can be reopened after the process exits.
+    #[serde(default)]
+    pub resume: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Snapshot {
+    pub schema_version: u32,
+    pub agent_id: String,
+    /// Increases by one with every change; clients use it to detect gaps.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub revision: u64,
+    pub thread: Thread,
+    pub capabilities: Capabilities,
+    /// The current turn, or the last one that ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub turn: Option<Turn>,
+    pub items: Vec<Item>,
+    /// Requests still waiting for an answer.
+    pub requests: Vec<RuntimeRequest>,
+}
+
+impl Snapshot {
+    pub fn is_running(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| t.status == TurnStatus::Running)
+    }
+}
+
+/// One change to a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    Thread {
+        thread: Thread,
+    },
+    TurnStarted {
+        turn_id: String,
+    },
+    TurnEnded {
+        turn_id: String,
+        status: TurnStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        error: Option<String>,
+    },
+    /// Insert the item, or replace the one with the same ID.
+    Item {
+        item: Item,
+    },
+    /// Append to an item's text (message, reasoning) or output (command, tool).
+    TextDelta {
+        item_id: String,
+        text: String,
+    },
+    /// Insert or replace a request. One that is no longer pending is removed.
+    Request {
+        request: RuntimeRequest,
+    },
+}
+
+/// Project a conversation onto the record shape `pu read` already returns.
+pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
+    use crate::read::{ReadRecord, RecordKind, clean_text};
+    let rec = |id: &str, kind, text: &str| ReadRecord {
+        id: id.to_owned(),
+        kind,
+        text: clean_text(text),
+        tool_name: None,
+        tool_call_id: None,
+        is_error: None,
+    };
+    let mut out = Vec::new();
+    for item in &snapshot.items {
+        let failed = item.status == ItemStatus::Failed;
+        let mut tool = |name: &str, input: &str, output: &str| {
+            let mut call = rec(&format!("{}:call", item.id), RecordKind::ToolCall, input);
+            call.tool_name = Some(name.to_owned());
+            call.tool_call_id = Some(item.id.clone());
+            out.push(call);
+            if item.status != ItemStatus::Running {
+                let mut result =
+                    rec(&format!("{}:result", item.id), RecordKind::ToolResult, output);
+                result.tool_name = Some(name.to_owned());
+                result.tool_call_id = Some(item.id.clone());
+                result.is_error = Some(failed);
+                out.push(result);
+            }
+        };
+        match &item.body {
+            ItemBody::UserMessage { text } => out.push(rec(&item.id, RecordKind::User, text)),
+            ItemBody::AssistantMessage { text } => {
+                out.push(rec(&item.id, RecordKind::Assistant, text))
+            }
+            ItemBody::Reasoning { .. } => {}
+            ItemBody::Command {
+                command, output, ..
+            } => tool("command", command, output),
+            ItemBody::FileChange { changes } => {
+                let paths: Vec<&str> = changes.iter().map(|c| c.path.as_str()).collect();
+                let diff: Vec<&str> = changes.iter().map(|c| c.diff.as_str()).collect();
+                tool("edit", &paths.join("\n"), &diff.join("\n"));
+            }
+            ItemBody::Tool {
+                name,
+                input,
+                output,
+                ..
+            } => tool(name, input, output),
+            ItemBody::Plan { entries } => {
+                let text: Vec<String> = entries
+                    .iter()
+                    .map(|e| {
+                        let mark = match e.status {
+                            PlanStatus::Completed => "[x]",
+                            PlanStatus::InProgress => "[~]",
+                            PlanStatus::Pending => "[ ]",
+                        };
+                        format!("{mark} {}", e.text)
+                    })
+                    .collect();
+                out.push(rec(&item.id, RecordKind::Notice, &text.join("\n")));
+            }
+            ItemBody::Notice { text, .. } => out.push(rec(&item.id, RecordKind::Notice, text)),
+        }
+    }
+    out
+}
