@@ -21,6 +21,7 @@ use std::time::Instant;
 
 use pu_core::machines::{self, Machine};
 use pu_core::paths;
+use pu_core::ssh_failure::SshFailureCause;
 
 use crate::daemon_ctrl::{self, HealthProbe};
 use crate::error::CliError;
@@ -106,9 +107,23 @@ pub fn ssh_destination(host: &str) -> String {
 /// parking it on) a shared master connection.
 const NO_CONTROL_MASTER: [&str; 4] = ["-o", "ControlMaster=no", "-o", "ControlPath=none"];
 
+/// On every ssh command (MACH-017): a dial to an unreachable host fails within
+/// 10 s, and the kernel notices a dead path even when ssh's own keepalive is
+/// blocked.
+pub const CONNECT_OPTIONS: [&str; 4] = ["-o", "ConnectTimeout=10", "-o", "TCPKeepAlive=yes"];
+
+/// On every long-lived ssh command: ssh gives up after 45 s of silence.
+const SERVER_ALIVE: [&str; 4] = [
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+];
+
 #[cfg(unix)]
 pub fn home_query_args(host: &str) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-o".into(), "BatchMode=yes".into()];
+    args.extend(CONNECT_OPTIONS.map(OsString::from));
     args.extend(NO_CONTROL_MASTER.map(OsString::from));
     args.extend([ssh_destination(host).into(), r#"printf %s "$HOME""#.into()]);
     args
@@ -119,21 +134,20 @@ pub fn forward_args(local_socket: &Path, remote_home: &str, host: &str) -> Vec<O
     let mut spec = local_socket.as_os_str().to_os_string();
     spec.push(":");
     spec.push(remote_daemon_socket(remote_home));
-    let mut args: Vec<OsString> = vec!["-N".into(), "-T".into()];
-    for option in [
-        "BatchMode=yes",
-        "ExitOnForwardFailure=yes",
-        "ServerAliveInterval=15",
-        "ServerAliveCountMax=3",
-        "StreamLocalBindUnlink=yes",
-        // A user's ControlMaster config would otherwise hand the forward to a
-        // shared master that outlives this ssh process.
-        "ControlMaster=no",
-        "ControlPath=none",
-    ] {
-        args.push("-o".into());
-        args.push(option.into());
-    }
+    let mut args: Vec<OsString> = vec![
+        "-N".into(),
+        "-T".into(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+    ];
+    args.extend(CONNECT_OPTIONS.map(OsString::from));
+    args.extend(SERVER_ALIVE.map(OsString::from));
+    args.extend(["-o".into(), "StreamLocalBindUnlink=yes".into()]);
+    // A user's ControlMaster config would otherwise hand the forward to a
+    // shared master that outlives this ssh process.
+    args.extend(NO_CONTROL_MASTER.map(OsString::from));
     args.push("-L".into());
     // One argv element, so a remote home with spaces survives intact.
     args.push(spec);
@@ -142,7 +156,8 @@ pub fn forward_args(local_socket: &Path, remote_home: &str, host: &str) -> Vec<O
 }
 
 pub fn start_args(host: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = NO_CONTROL_MASTER.map(OsString::from).into();
+    let mut args: Vec<OsString> = CONNECT_OPTIONS.map(OsString::from).into();
+    args.extend(NO_CONTROL_MASTER.map(OsString::from));
     args.extend([ssh_destination(host).into(), START_COMMAND.into()]);
     args
 }
@@ -175,6 +190,31 @@ fn unreachable(machine: &Machine, detail: impl std::fmt::Display) -> CliError {
     ))
 }
 
+/// ssh's message for a failed command, followed by what it means (MACH-018):
+/// "offline" alone does not say whether to fix the network, keys or server.
+pub fn classified_ssh_detail(code: Option<i32>, stderr: &str) -> String {
+    let message = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let message = if message.is_empty() {
+        code.map_or("ssh did not finish".to_string(), |c| {
+            format!("ssh exited with status {c}")
+        })
+    } else {
+        message
+    };
+    let cause = SshFailureCause::classify(code, stderr);
+    format!("{message} — {}", cause.summary())
+}
+
+/// An ssh command for `machine` failed before the remote command could run.
+pub fn ssh_failed(machine: &Machine, code: Option<i32>, stderr: &str) -> CliError {
+    unreachable(machine, classified_ssh_detail(code, stderr))
+}
+
 /// Resolve the remote user's `$HOME` (once per connection).
 #[cfg(unix)]
 pub async fn resolve_remote_home(machine: &Machine) -> Result<String, CliError> {
@@ -187,7 +227,7 @@ pub async fn resolve_remote_home(machine: &Machine) -> Result<String, CliError> 
         .output();
     let output = tokio::time::timeout(HOME_QUERY_TIMEOUT, run)
         .await
-        .map_err(|_| unreachable(machine, "timed out"))?
+        .map_err(|_| ssh_failed(machine, None, "timed out"))?
         .map_err(|e| {
             CliError::Other(format!(
                 "failed to run {}: {e}",
@@ -196,11 +236,7 @@ pub async fn resolve_remote_home(machine: &Machine) -> Result<String, CliError> 
         })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = match stderr.trim() {
-            "" => output.status.to_string(),
-            message => message.to_string(),
-        };
-        return Err(unreachable(machine, detail));
+        return Err(ssh_failed(machine, output.status.code(), &stderr));
     }
     let home = String::from_utf8_lossy(&output.stdout)
         .trim_end_matches(['\r', '\n'])
@@ -469,11 +505,7 @@ pub async fn open_forward(machine: &Machine) -> Result<Forward, CliError> {
                 use std::io::Read;
                 let _ = pipe.read_to_string(&mut stderr);
             }
-            let detail = match stderr.trim() {
-                "" => format!("ssh exited ({status}) before the forward was ready"),
-                message => message.to_string(),
-            };
-            return Err(unreachable(machine, detail));
+            return Err(ssh_failed(machine, status.code(), &stderr));
         }
         if Instant::now() >= deadline {
             return Err(unreachable(
@@ -535,7 +567,8 @@ const OS_PROBE_COMMAND: &str = "uname -s";
 #[cfg_attr(unix, allow(dead_code))]
 const SSH_FAILED: i32 = 255;
 
-/// `ssh -T -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3
+/// `ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes
+/// -o ServerAliveInterval=15 -o ServerAliveCountMax=3
 /// -o ControlMaster=no -o ControlPath=none <ssh_host> <relay>` (machines.md,
 /// Windows relay). Win32-OpenSSH has no connection sharing, but the `ssh` on
 /// `PATH` may be another build (Git for Windows, MSYS2) honouring a user's
@@ -546,15 +579,9 @@ pub fn relay_args(host: &str, os: RemoteOs) -> Vec<OsString> {
         RemoteOs::Unix => UNIX_RELAY_COMMAND,
         RemoteOs::Windows => WINDOWS_RELAY_COMMAND,
     };
-    let mut args: Vec<OsString> = vec!["-T".into()];
-    for option in [
-        "BatchMode=yes",
-        "ServerAliveInterval=15",
-        "ServerAliveCountMax=3",
-    ] {
-        args.push("-o".into());
-        args.push(option.into());
-    }
+    let mut args: Vec<OsString> = vec!["-T".into(), "-o".into(), "BatchMode=yes".into()];
+    args.extend(CONNECT_OPTIONS.map(OsString::from));
+    args.extend(SERVER_ALIVE.map(OsString::from));
     args.extend(NO_CONTROL_MASTER.map(OsString::from));
     args.extend([ssh_destination(host).into(), relay.into()]);
     args
@@ -563,9 +590,16 @@ pub fn relay_args(host: &str, os: RemoteOs) -> Vec<OsString> {
 /// `ssh -T -o BatchMode=yes <ssh_host> 'uname -s'`, run once per connection.
 #[cfg_attr(unix, allow(dead_code))]
 pub fn os_probe_args(host: &str) -> Vec<OsString> {
+    batch_args(host, OS_PROBE_COMMAND)
+}
+
+/// `ssh -T -o BatchMode=yes` plus the connect and no-ControlMaster options,
+/// running `command`: a short command that must never prompt.
+pub fn batch_args(host: &str, command: &str) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-T".into(), "-o".into(), "BatchMode=yes".into()];
+    args.extend(CONNECT_OPTIONS.map(OsString::from));
     args.extend(NO_CONTROL_MASTER.map(OsString::from));
-    args.extend([ssh_destination(host).into(), OS_PROBE_COMMAND.into()]);
+    args.extend([ssh_destination(host).into(), command.into()]);
     args
 }
 
@@ -592,7 +626,8 @@ pub fn start_args_for(host: &str, os: RemoteOs) -> Vec<OsString> {
     match os {
         RemoteOs::Unix => start_args(host),
         RemoteOs::Windows => {
-            let mut args: Vec<OsString> = NO_CONTROL_MASTER.map(OsString::from).into();
+            let mut args: Vec<OsString> = CONNECT_OPTIONS.map(OsString::from).into();
+            args.extend(NO_CONTROL_MASTER.map(OsString::from));
             args.extend([ssh_destination(host).into(), WINDOWS_START_COMMAND.into()]);
             args
         }
@@ -610,14 +645,7 @@ pub fn relay_exit_error(machine: &Machine, code: Option<i32>, stderr: &str) -> C
             "PurePoint is not installed on machine {} (`pu` was not found there) — install it there and retry",
             machine.name
         )),
-        Some(SSH_FAILED) => unreachable(
-            machine,
-            if stderr.is_empty() {
-                "ssh exited with status 255"
-            } else {
-                stderr
-            },
-        ),
+        Some(SSH_FAILED) => ssh_failed(machine, code, stderr),
         _ => {
             let status = code.map_or("no exit status".to_string(), |c| format!("exit {c}"));
             let detail = if stderr.is_empty() {
@@ -695,7 +723,7 @@ pub async fn probe_remote_os(machine: &Machine) -> Result<RemoteOs, CliError> {
         .output();
     let output = tokio::time::timeout(HOME_QUERY_TIMEOUT, run)
         .await
-        .map_err(|_| unreachable(machine, "timed out"))?
+        .map_err(|_| ssh_failed(machine, None, "timed out"))?
         .map_err(|e| {
             CliError::Other(format!(
                 "failed to run {}: {e}",
@@ -704,11 +732,7 @@ pub async fn probe_remote_os(machine: &Machine) -> Result<RemoteOs, CliError> {
         })?;
     if output.status.code() == Some(SSH_FAILED) {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = match stderr.trim() {
-            "" => output.status.to_string(),
-            message => message.to_string(),
-        };
-        return Err(unreachable(machine, detail));
+        return Err(ssh_failed(machine, output.status.code(), &stderr));
     }
     Ok(remote_os_from_probe(
         output.status.success(),
@@ -917,6 +941,10 @@ mod tests {
                 "-o",
                 "ExitOnForwardFailure=yes",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=3",
@@ -942,6 +970,10 @@ mod tests {
                 "-o",
                 "BatchMode=yes",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
                 "ControlMaster=no",
                 "-o",
                 "ControlPath=none",
@@ -956,6 +988,10 @@ mod tests {
         assert_eq!(
             strings(start_args("studio")),
             vec![
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
                 "-o",
                 "ControlMaster=no",
                 "-o",
@@ -1199,6 +1235,10 @@ mod tests {
                 "-o",
                 "BatchMode=yes",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=3",
@@ -1221,6 +1261,10 @@ mod tests {
                 "-o",
                 "BatchMode=yes",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
                 "ServerAliveInterval=15",
                 "-o",
                 "ServerAliveCountMax=3",
@@ -1242,6 +1286,10 @@ mod tests {
                 "-T",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
                 "-o",
                 "ControlMaster=no",
                 "-o",
@@ -1275,6 +1323,10 @@ mod tests {
             strings(start_args_for("winbox", RemoteOs::Windows)),
             vec![
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
                 "ControlMaster=no",
                 "-o",
                 "ControlPath=none",
@@ -1304,7 +1356,9 @@ mod tests {
         }
         let message = relay_exit_error(&machine, Some(255), "Permission denied\r\n").to_string();
         assert!(
-            message.contains("unreachable over ssh: Permission denied"),
+            message.contains(
+                "unreachable over ssh: Permission denied — The server rejected the SSH key."
+            ),
             "{message}"
         );
         let message = relay_exit_error(&machine, Some(1), "boom").to_string();

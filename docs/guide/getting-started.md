@@ -130,3 +130,4 @@ pu clean --all
 - [Templates and Definitions](workflows/templates-and-definitions.md) -- reusable prompts and agent types
 - [Scheduling and Triggers](workflows/scheduling-and-triggers.md) -- automate agent workflows
 - [Concepts](concepts.md) -- the mental model
+- [Reliable Machine Connections](reliable-machine-connections.md) -- keep remote machines connected

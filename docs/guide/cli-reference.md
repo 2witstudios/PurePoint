@@ -30,6 +30,7 @@
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
+| [`pu doctor`](#doctor) | Check a machine for settings that drop connections |
 
 ## init
 
@@ -385,3 +386,20 @@ pu --machine studio attach ag-xxx
 - Project commands need `--project` with the project's path on that machine; your current directory is not used. Agent commands find the agent by id on that machine.
 - `init`, `channel` and `gate` work on local files and cannot be used with `--machine`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
+- Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
+
+## doctor
+
+Check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.
+
+```sh
+pu doctor --machine <name> [--json]
+```
+
+- On this computer: the options your ssh config sets for the host (`ssh -G`), and how long a `BatchMode=yes` login takes (a warning above 3 s).
+- On the machine, in one login: sshd's `MaxStartups`, `MaxSessions`, `ClientAliveInterval`/`ClientAliveCountMax` and `TCPKeepAlive` (from `sshd -T`), whether fail2ban or sshguard is running, any `ufw limit` rule on ssh, whether the machine can sleep (macOS `pmset`, Linux sleep targets), whether `pu` is installed and supports `pu daemon proxy --mux`, and whether the daemon answers. It never starts the daemon.
+- Each line is `ok`, `warn` with a `fix:` line, or `skip` with the reason. `sshd -T` and `ufw status` need root; when `sudo -n` needs a password they are reported as `skipped (needs sudo)`, never as passing.
+- A Windows machine has no `/bin/sh`, so only the checks on this computer and the login run.
+- Exits 1 only when the login fails, after reporting why. `--json` prints `{ machine, ssh_host, reachable, findings: [{ check, status, detail, fix? }] }` with `status` one of `ok`, `warn`, `skipped`, `fail`.
+
+See [Reliable machine connections](reliable-machine-connections.md).
