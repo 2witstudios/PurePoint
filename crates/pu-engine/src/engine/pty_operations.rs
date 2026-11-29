@@ -275,6 +275,12 @@ impl Engine {
                     code: "IO_ERROR".into(),
                     message: format!("write failed: {e}"),
                 },
+                // Distinct from DELIVERY_FAILED: the text most likely reached the
+                // agent, so callers must not treat it as safe to resend.
+                Err(e @ DeliveryError::Unconfirmed) => Response::Error {
+                    code: "DELIVERY_UNCONFIRMED".into(),
+                    message: format!("{agent_id}: {e}"),
+                },
                 Err(e) => Response::Error {
                     code: "DELIVERY_FAILED".into(),
                     message: format!("text was not delivered to {agent_id}: {e}"),

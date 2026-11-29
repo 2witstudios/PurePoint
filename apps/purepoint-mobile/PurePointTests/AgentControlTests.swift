@@ -55,6 +55,31 @@ final class AgentControlTests: XCTestCase {
             [[27], [3], [9], [13], [27, 91, 65], [27, 91, 66], [27, 91, 68], [27, 91, 67], [121], [110]])
     }
 
+    func testGivenEditKeysShouldSendBackspaceAndLineClearAsLiteralControlCharacters() {
+        XCTAssertEqual(AgentEditKey.allCases.map(\.bytes), [[127], [21]])
+        XCTAssertEqual(AgentEditKey.allCases.map(\.text), ["\u{7f}", "\u{15}"])
+    }
+
+    func testGivenFailedSendShouldRequireConfirmationOnlyToResendThatSameText() {
+        for outcome in [AgentPromptOutcome.confirmed, .sent, .blocked, .failed] {
+            var composer = AgentComposer(text: "Once")
+            composer.finish(composer.begin()!, outcome: outcome, reason: nil)
+            XCTAssertEqual(composer.resendNeedsConfirmation, outcome == .failed, "\(outcome)")
+        }
+        var composer = AgentComposer(text: "Once")
+        composer.finish(composer.begin()!, outcome: .failed, reason: "Delivery uncertain", uncertain: true)
+        composer.text = "Once, edited"
+        XCTAssertFalse(composer.resendNeedsConfirmation)
+        composer.text = "Once"
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        composer.finish(composer.begin()!, outcome: .confirmed, reason: nil)
+        XCTAssertFalse(composer.resendNeedsConfirmation)
+    }
+
+    @MainActor func testGivenEditKeysShouldReachOnlyTheOpenAgentAsRawInput() async throws {
+        try await AgentControlScenarios.editKeysAreRawAndFencedToTheirScreen()
+    }
+
     func testGivenHostMachineAndAgentScopesShouldNeverShareDrafts() throws {
         let a = AgentScope(host: "host-a", machine: "local", agent: "agent")
         XCTAssertNotEqual(a.storageKey, AgentScope(host: "host-b", machine: "local", agent: "agent").storageKey)

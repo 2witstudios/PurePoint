@@ -554,6 +554,10 @@ import UserNotifications
     func sendKey(_ key: AgentQuickKey, screen token: Int) {
         guard token == screen else { return }; input("terminal.keys", fields: ["key": key.rawValue])
     }
+    /// Edits the agent's own input box, so drafts typed earlier (on any device) can be fixed.
+    func sendEditKey(_ key: AgentEditKey, screen token: Int) {
+        guard token == screen else { return }; input("terminal.raw", fields: ["data": key.text])
+    }
     // Called only while the terminal synthesizes a deliberate mouse-wheel event.
     func sendScroll(_ data: ArraySlice<UInt8>, screen token: Int) {
         guard token == screen, controlEnabled, !data.isEmpty else { return }

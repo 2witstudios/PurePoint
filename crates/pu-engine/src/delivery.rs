@@ -60,7 +60,11 @@ pub enum DeliveryError {
     },
     #[error("Enter did not submit the prompt: text is still in the input box")]
     NotSubmitted,
-    #[error("input box cleared but the submitted turn was not echoed in full")]
+    /// Enter emptied the input box, so the agent almost certainly took the
+    /// turn; only the on-screen echo was not seen. Never retry on this.
+    #[error(
+        "Enter cleared the input box, so the prompt was probably submitted, but the turn was not seen echoed on screen; check the agent before sending again"
+    )]
     Unconfirmed,
     #[error("pty write failed: {0}")]
     Io(#[from] std::io::Error),
@@ -125,12 +129,14 @@ async fn wait_ready(
     }
 }
 
-/// Empties the input box after a bad attempt.
+/// Empties the input box after a bad attempt. `typed` bounds how many
+/// characters the box can hold: delivery only types into an empty box.
 async fn clear_box(
     host: &NativePtyHost,
     fd: &Pty,
     tracker: &mut ScreenTracker,
     output: &OutputBuffer,
+    typed: &str,
 ) -> Result<(), DeliveryError> {
     host.write_to_pty(fd, CTRL_U).await?;
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -141,7 +147,11 @@ async fn clear_box(
     {
         return Ok(());
     }
-    let n = box_text(tracker).map_or(0, |s| s.chars().count());
+    // The box text is whitespace-squashed, so its length undercounts typed
+    // spaces and newlines; leftovers would stack under the next attempt.
+    let n = box_text(tracker)
+        .map_or(0, |s| s.chars().count())
+        .max(typed.chars().count());
     host.write_to_pty(fd, &vec![BACKSPACE; n]).await?;
     let deadline = Instant::now() + Duration::from_secs(1);
     wait_until(tracker, output, deadline, |t| {
@@ -162,7 +172,7 @@ async fn type_text(
 ) -> Result<(), DeliveryError> {
     let want = squash(text);
     let mut seen = 0;
-    for attempt in 1..=opts.max_type_attempts {
+    for _ in 0..opts.max_type_attempts {
         host.write_chunked(fd, text.as_bytes()).await?;
         let hard = Instant::now() + opts.type_timeout;
         let mut last = box_text(tracker);
@@ -185,10 +195,9 @@ async fn type_text(
             break; // stalled or timed out
         }
         seen = box_text(tracker).map_or(0, |s| s.chars().count());
-        if attempt == opts.max_type_attempts {
-            break;
-        }
-        clear_box(host, fd, tracker, output).await?;
+        // Clear after the last attempt too: a partial prompt left in the box
+        // blocks the next delivery and invites a duplicate on resend.
+        clear_box(host, fd, tracker, output, text).await?;
     }
     Err(DeliveryError::TypeMismatch {
         attempts: opts.max_type_attempts,

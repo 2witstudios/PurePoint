@@ -268,6 +268,26 @@ import Foundation
         try check(!bridge.operations.contains { $0.0 == "terminal.keys" }, "Old key action must never target new agent")
     }
 
+    static func editKeysAreRawAndFencedToTheirScreen() async throws {
+        let (model, bridge, defaults, suite) = try await setup()
+        defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
+        try await open(model, bridge); try finishOpen(bridge)
+        try await wait { model.streamId != nil }
+        let screen = model.screenToken
+        model.sendEditKey(.backspace, screen: screen); model.sendEditKey(.clearLine, screen: screen)
+        try await wait { bridge.operations.filter { $0.0 == "terminal.raw" }.count == 2 }
+        let raw = bridge.operations.filter { $0.0 == "terminal.raw" }
+        try check(
+            raw.map { $0.1["data"] as? String } == ["\u{7f}", "\u{15}"] && raw.allSatisfy { $0.1["encoding"] == nil },
+            "Edit keys must send literal DEL and Ctrl-U that every bridge accepts")
+        try check(raw.allSatisfy { $0.1["streamId"] as? String == "s" }, "Edit keys must target the open stream")
+        model.closeScreen()
+        model.sendEditKey(.backspace, screen: screen)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        try check(
+            bridge.operations.filter { $0.0 == "terminal.raw" }.count == 2, "A closed screen must never forward edits")
+    }
+
     static func downgradeAndLateReceipt() async throws {
         let (model, bridge, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }

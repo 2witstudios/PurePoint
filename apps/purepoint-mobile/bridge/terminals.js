@@ -32,6 +32,13 @@ const ops = new Set([
   "agent.prompt",
 ]);
 export const terminalOperation = (op) => ops.has(op);
+// Older daemons report the same case as DELIVERY_FAILED with this message.
+const submittedUnconfirmed = (error) =>
+  error?.daemonCode === "DELIVERY_UNCONFIRMED" ||
+  (error?.daemonCode === "DELIVERY_FAILED" &&
+    /input box cleared but the submitted turn was not echoed/.test(
+      error.message,
+    ));
 
 /** Each instance is private to one authenticated WebSocket, including same-device sockets. */
 export function terminalConnection({
@@ -375,17 +382,32 @@ export function terminalConnection({
                       : `agent input is ${agent.phase ?? "not ready"}; use the keys or wait`,
                 };
               check();
-              const reply = await daemonRequest(
-                machine.socket,
-                {
-                  type: "input",
-                  agent_id: r.agentId,
-                  data: Buffer.from(r.text).toString("hex"),
-                  submit: true,
-                  ...(version >= 10 ? { cancel_on_disconnect: true } : {}),
-                },
-                { signal, timeout: 360000 },
-              );
+              let reply;
+              try {
+                reply = await daemonRequest(
+                  machine.socket,
+                  {
+                    type: "input",
+                    agent_id: r.agentId,
+                    data: Buffer.from(r.text).toString("hex"),
+                    submit: true,
+                    ...(version >= 10 ? { cancel_on_disconnect: true } : {}),
+                  },
+                  { signal, timeout: 360000 },
+                );
+              } catch (error) {
+                check();
+                // Enter emptied the input box: the agent took the turn and only
+                // the echo check missed it. Reporting this as failed invites a
+                // duplicate resend, so it is a delivered-but-unconfirmed send.
+                if (submittedUnconfirmed(error))
+                  return {
+                    outcome: "sent",
+                    reason:
+                      "Submitted, but the agent's screen did not echo it. Check the terminal before sending again.",
+                  };
+                throw error;
+              }
               check();
               if (reply.type !== "ok")
                 throw new Error("Unexpected daemon delivery response");

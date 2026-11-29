@@ -952,6 +952,7 @@ struct AgentControlView: View {
 private struct AgentControlBar: View {
     @ObservedObject var model: AgentControlModel
     @State private var showRecoveries = false
+    @State private var confirmResend = false
     private enum Field: Hashable { case prompt, raw }
     @FocusState private var field: Field?
     private var focused: Bool { field != nil }
@@ -1011,13 +1012,22 @@ private struct AgentControlBar: View {
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.07)))
             .accessibilityLabel("Agent prompt. Return inserts a new line.")
-            Button { model.sendPrompt(screen: token) } label: {
+            Button {
+                // A failed send may still have reached the agent; never repeat it on one tap.
+                if model.composer.resendNeedsConfirmation { confirmResend = true } else { model.sendPrompt(screen: token) }
+            } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold))
                     .foregroundStyle(model.canSend ? Theme.ground : Color(hex: 0x85858D))
                     .frame(width: 38, height: 38)
                     .background(model.canSend ? Theme.accent : Color(hex: 0x303034), in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.disabled(!model.canSend).accessibilityLabel("Send prompt")
+        }
+        .confirmationDialog("Send this prompt again?", isPresented: $confirmResend, titleVisibility: .visible) {
+            Button("Send again") { model.sendPrompt(screen: token) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The last send of this text may have reached the agent anyway. Check its terminal first so the same turn isn't submitted twice.")
         }
     }
     private func rawRow(_ token: Int) -> some View {
@@ -1044,22 +1054,36 @@ private struct AgentQuickKeys: View {
     private static let order: [AgentQuickKey] = [.enter, .up, .down, .yes, .no, .escape, .interrupt, .tab, .left, .right]
     var body: some View {
         let token = model.screenToken
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(Self.order) { key in
-                    Button {
-                        model.sendKey(key, screen: token)
-                    } label: {
-                        Text(Self.face(key)).font(.system(.footnote, design: .monospaced).weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                            .frame(minWidth: 38, minHeight: 34).padding(.horizontal, 2)
-                            .background(Color(hex: 0x26262A), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            // Compact key face, full 44-point hit area.
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(key.rawValue)
+        HStack(spacing: 5) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(Self.order) { key in
+                        Button {
+                            model.sendKey(key, screen: token)
+                        } label: {
+                            Self.keyFace(Text(Self.face(key)))
+                        }.buttonStyle(.plain).accessibilityLabel(key.rawValue)
+                    }
                 }
             }
+            // Editing keys stay pinned outside the scroller so a swipe never starts a delete.
+            Button { model.sendEditKey(.clearLine, screen: token) } label: { Self.keyFace(Text("clear")) }
+                .buttonStyle(.plain).accessibilityLabel(AgentEditKey.clearLine.rawValue)
+                .accessibilityHint("Deletes the agent's current input line.")
+            RepeatingKey(enabled: model.controlEnabled) { model.sendEditKey(.backspace, screen: token) } label: {
+                Self.keyFace(Image(systemName: "delete.left"))
+            }
+            .accessibilityLabel(AgentEditKey.backspace.rawValue)
+            .accessibilityHint("Deletes one character in the agent's input. Hold to keep deleting.")
         }.disabled(!model.controlEnabled).opacity(model.controlEnabled ? 1 : 0.4)
+    }
+    private static func keyFace(_ face: some View) -> some View {
+        face.font(.system(.footnote, design: .monospaced).weight(.medium))
+            .foregroundStyle(Theme.ink)
+            .frame(minWidth: 38, minHeight: 34).padding(.horizontal, 2)
+            .background(Color(hex: 0x26262A), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            // Compact key face, full 44-point hit area.
+            .frame(minHeight: 44).contentShape(Rectangle())
     }
     private static func face(_ key: AgentQuickKey) -> String {
         switch key {
@@ -1069,6 +1093,35 @@ private struct AgentQuickKeys: View {
         case .tab: return "tab"
         default: return key.label
         }
+    }
+}
+
+/// Fires on touch-down, then repeats while held, like the keyboard's delete key.
+private struct RepeatingKey<Label: View>: View {
+    let enabled: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var repeater: Task<Void, Never>?
+    var body: some View {
+        label()
+            .onLongPressGesture(minimumDuration: 3600, maximumDistance: 30, perform: {}, onPressingChanged: { pressing in
+                repeater?.cancel(); repeater = nil
+                guard pressing, enabled else { return }
+                action()
+                repeater = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    // Bounded so a stuck touch cannot erase an unbounded amount.
+                    for count in 0..<400 {
+                        guard !Task.isCancelled else { return }
+                        action()
+                        try? await Task.sleep(nanoseconds: count < 12 ? 90_000_000 : 40_000_000)
+                    }
+                }
+            })
+            .onDisappear { repeater?.cancel(); repeater = nil }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if enabled { action() } }
     }
 }
 

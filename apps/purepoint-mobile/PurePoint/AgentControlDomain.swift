@@ -75,7 +75,7 @@ struct ControlledAgent: Codable, Identifiable, Sendable {
         switch phase {
         case "dialog": return "Agent is waiting on a prompt. Use the keys below."
         case "has_draft":
-            return "Someone is already typing in this agent. Finish or clear that draft on its terminal before sending."
+            return "The agent's input box already has text. Clear it with ⌫ or clear, or press ⏎ to send it."
         case "busy": return "Agent is busy. Wait until it is ready before sending a prompt."
         default:
             if state == "broken" { return "This agent has stopped." }
@@ -130,17 +130,24 @@ struct AgentComposer: Sendable {
     private(set) var outcome: AgentPromptOutcome?
     private(set) var reason: String?
     private(set) var deliveryUncertain = false
+    /// Text from a failed send. A failure can still have reached the agent
+    /// (a lost receipt, an unseen echo), so resending it needs a deliberate choice.
+    private(set) var failedText: String?
+    /// Sending this draft again could submit the same turn twice.
+    var resendNeedsConfirmation: Bool { failedText != nil && failedText == text }
 
     mutating func begin() -> AgentSubmission? {
         guard pending == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 65536
         else { return nil }
         let submission = AgentSubmission(id: UUID(), text: text)
-        pending = submission; outcome = nil; reason = nil; deliveryUncertain = false
+        pending = submission; outcome = nil; reason = nil; deliveryUncertain = false; failedText = nil
         return submission
     }
     mutating func finish(_ submission: AgentSubmission, outcome: AgentPromptOutcome, reason: String?, uncertain: Bool = false) {
         guard pending?.id == submission.id else { return }
         pending = nil; self.outcome = outcome; self.reason = reason; deliveryUncertain = uncertain
+        // Blocked is decided before anything is typed, so only failures are ambiguous.
+        failedText = outcome == .failed ? submission.text : nil
         if (outcome == .confirmed || outcome == .sent) && text == submission.text { text = "" }
     }
 }
@@ -173,6 +180,20 @@ enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
         case .no: return [110]
         }
     }
+}
+
+/// Line editing for text already in an agent's input box. Sent as literal
+/// control characters through `terminal.raw`, which every bridge accepts.
+enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
+    case backspace = "Backspace", clearLine = "Clear line"
+    var id: String { rawValue }
+    var bytes: [UInt8] {
+        switch self {
+        case .backspace: return [127]
+        case .clearLine: return [21]  // Ctrl-U: delete to the start of the line
+        }
+    }
+    var text: String { String(decoding: bytes, as: UTF8.self) }
 }
 
 struct AgentTerminalOpen: Decodable, Sendable {

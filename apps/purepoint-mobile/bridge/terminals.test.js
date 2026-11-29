@@ -74,9 +74,9 @@ async function fixture(t) {
           inputs.push({ r, socket });
           if (r.submit && !hold)
             send(
-              fail
+              fail === true
                 ? { type: "error", message: "Echo mismatch" }
-                : { type: "ok" },
+                : fail || { type: "ok" },
             );
         }
       }
@@ -230,6 +230,44 @@ test("prompts report confirmed, sent, blocked and failed without waiting on unsa
     outcome: "failed",
     reason: "Echo mismatch",
   });
+});
+
+test("a prompt Enter submitted but the screen never echoed is sent, never failed", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  const prompt = () =>
+    c.request({
+      op: "agent.prompt",
+      machine: "local",
+      agentId: "ag-one",
+      text: "Hello",
+    });
+  // Reporting failure here leaves the text resendable and duplicates the turn.
+  for (const frame of [
+    {
+      type: "error",
+      code: "DELIVERY_UNCONFIRMED",
+      message: "ag-one: Enter cleared the input box",
+    },
+    {
+      type: "error",
+      code: "DELIVERY_FAILED",
+      message:
+        "text was not delivered to ag-one: input box cleared but the submitted turn was not echoed in full",
+    },
+  ]) {
+    f.fail(frame);
+    const result = await prompt();
+    assert.equal(result.outcome, "sent", frame.code);
+    assert.match(result.reason, /Check the terminal before sending again/);
+  }
+  f.fail({
+    type: "error",
+    code: "DELIVERY_FAILED",
+    message: "text was not delivered to ag-one: Enter did not submit the prompt",
+  });
+  assert.equal((await prompt()).outcome, "failed");
 });
 
 test("same-device attachments belong only to opening connection; keys cannot claim size", async (t) => {

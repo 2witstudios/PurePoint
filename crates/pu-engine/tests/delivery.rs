@@ -12,17 +12,20 @@ struct Fake {
     host: NativePtyHost,
     handle: AgentHandle,
     log: std::path::PathBuf,
+    box_log: std::path::PathBuf,
     _tmp: tempfile::TempDir,
 }
 
 async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
     let tmp = tempfile::TempDir::new().unwrap();
     let log = tmp.path().join("submits.jsonl");
+    let box_log = tmp.path().join("box.txt");
     let mut env: Vec<(String, String)> = env
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     env.push(("SUBMIT_LOG".into(), log.display().to_string()));
+    env.push(("BOX_LOG".into(), box_log.display().to_string()));
     env.push(("PYTHONUNBUFFERED".into(), "1".into()));
     #[cfg(unix)]
     let (command, script) = (
@@ -51,6 +54,7 @@ async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
         host,
         handle,
         log,
+        box_log,
         _tmp: tmp,
     }
 }
@@ -75,6 +79,11 @@ impl Fake {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    /// What the fake's input box holds right now.
+    fn input_box(&self) -> String {
+        std::fs::read_to_string(&self.box_log).unwrap_or_default()
     }
 }
 
@@ -193,4 +202,49 @@ async fn given_enter_that_never_works_should_fail_without_double_submit() {
     // then
     assert!(r.is_err());
     assert!(f.submits().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_keystrokes_that_keep_dropping_should_leave_an_empty_box_and_submit_nothing() {
+    // given: typing never matches and Ctrl-U does nothing, so every clear
+    // must backspace over the whole attempt, spaces included.
+    let f = spawn_fake(&[("DROP_EVERY", "7"), ("IGNORE_CTRL_U", "1")]).await;
+    // when
+    let r = deliver(&f, LONG_PROMPT).await;
+    settle().await;
+    // then
+    assert!(r.unwrap_err().contains("never fully appeared"));
+    assert!(f.submits().is_empty());
+    assert_eq!(
+        f.input_box(),
+        "",
+        "a failed delivery must not leave text stacked in the box"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_submitted_turn_that_is_not_echoed_should_report_unconfirmed_after_one_submit() {
+    // given
+    let f = spawn_fake(&[("NO_ECHO", "1")]).await;
+    // when
+    let r = deliver_prompt(
+        &f.host,
+        &f.handle.pty(),
+        &f.handle.output_buffer,
+        LONG_PROMPT,
+        &DeliveryOptions {
+            ready_timeout: Duration::from_secs(10),
+            submit_retry_after: Duration::from_millis(800),
+            submit_timeout: Duration::from_secs(2),
+            ..DeliveryOptions::default()
+        },
+    )
+    .await;
+    settle().await;
+    // then: the agent got the turn exactly once, and the error says so.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Unconfirmed)),
+        "{r:?}"
+    );
+    assert_eq!(f.submits(), vec![LONG_PROMPT.to_string()]);
 }

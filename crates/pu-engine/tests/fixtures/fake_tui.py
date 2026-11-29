@@ -8,14 +8,25 @@ Knobs (env):
                     arrives (models a loaded machine); Enter is handled
                     immediately on arrival, so it can submit a fragment
   SWALLOW_ENTER     number of leading Enter presses to ignore
+  DROP_EVERY        drop every Nth printable character (models a TUI that
+                    loses keystrokes, so typing never matches)
+  IGNORE_CTRL_U     ignore Ctrl-U, so clearing must fall back to Backspace
+  NO_ECHO           submit turns without drawing them above the box (models
+                    an echo the screen check cannot see)
   SUBMIT_LOG        file that receives one JSON line per submitted turn
+  BOX_LOG           file overwritten with the box contents on every redraw
 """
 import json, os, select, sys, termios, threading, time, tty
 
 READY_DELAY = int(os.environ.get("READY_DELAY_MS", "0")) / 1000
 PROCESS_DELAY = int(os.environ.get("PROCESS_DELAY_MS", "0")) / 1000
 swallow = int(os.environ.get("SWALLOW_ENTER", "0"))
+drop_every = int(os.environ.get("DROP_EVERY", "0"))
+no_echo = os.environ.get("NO_ECHO") == "1"
+ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
 log_path = os.environ.get("SUBMIT_LOG")
+box_log = os.environ.get("BOX_LOG")
+printable = 0
 COLS = 60
 
 fd = sys.stdin.fileno()
@@ -35,6 +46,9 @@ lock = threading.Lock()
 
 def draw():
     text = "".join(buf)
+    if box_log:
+        with open(box_log, "w") as f:
+            f.write(text)
     rows = ["\x1b[2J\x1b[H"]
     for t in transcript[-8:]:
         rows.append("\x1b[1m> " + t + "\x1b[0m\r\n")
@@ -51,7 +65,8 @@ def submit(text):
     if log_path:
         with open(log_path, "a") as f:
             f.write(json.dumps(text) + "\n")
-    transcript.append(text)
+    if not no_echo:
+        transcript.append(text)
     buf.clear()
     draw()
 
@@ -95,6 +110,8 @@ while True:
                     continue
                 submit("".join(buf))
             elif ch == "\x15":
+                if ignore_ctrl_u:
+                    continue
                 pending.clear()
                 buf.clear()
                 draw()
@@ -103,6 +120,9 @@ while True:
                     buf.pop()
                     draw()
             elif ch >= " ":
+                printable += 1
+                if drop_every and printable % drop_every == 0:
+                    continue
                 if PROCESS_DELAY:
                     last = pending[-1][0] if pending else time.time()
                     pending.append((max(last, time.time()) + PROCESS_DELAY, ch))

@@ -12,6 +12,12 @@ import Foundation
             AgentQuickKey.allCases.map(\.bytes) == [
                 [27], [3], [9], [13], [27, 91, 65], [27, 91, 66], [27, 91, 68], [27, 91, 67], [121], [110],
             ])
+        precondition(AgentEditKey.allCases.map(\.bytes) == [[127], [21]])
+        for outcome in [AgentPromptOutcome.confirmed, .sent, .blocked, .failed] {
+            var c = AgentComposer(text: "Once"); c.finish(c.begin()!, outcome: outcome, reason: nil)
+            precondition(c.resendNeedsConfirmation == (outcome == .failed))
+        }
+        try await AgentControlScenarios.editKeysAreRawAndFencedToTheirScreen()
         try await AgentControlScenarios.allPromptOutcomesAndNoResend()
         try await AgentControlScenarios.closeUsesOriginatingTransportAndNeverLeavesPendingDraft()
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()

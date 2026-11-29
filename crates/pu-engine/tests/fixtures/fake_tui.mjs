@@ -7,13 +7,24 @@
 //                     arrives (models a loaded machine); Enter is handled
 //                     immediately on arrival, so it can submit a fragment
 //   SWALLOW_ENTER     number of leading Enter presses to ignore
+//   DROP_EVERY        drop every Nth printable character (models a TUI that
+//                     loses keystrokes, so typing never matches)
+//   IGNORE_CTRL_U     ignore Ctrl-U, so clearing must fall back to Backspace
+//   NO_ECHO           submit turns without drawing them above the box (models
+//                     an echo the screen check cannot see)
 //   SUBMIT_LOG        file that receives one JSON line per submitted turn
-import { appendFileSync } from 'node:fs';
+//   BOX_LOG           file overwritten with the box contents on every redraw
+import { appendFileSync, writeFileSync } from 'node:fs';
 
 const READY_DELAY = Number(process.env.READY_DELAY_MS ?? '0');
 const PROCESS_DELAY = Number(process.env.PROCESS_DELAY_MS ?? '0');
 let swallow = Number(process.env.SWALLOW_ENTER ?? '0');
+const dropEvery = Number(process.env.DROP_EVERY ?? '0');
+const ignoreCtrlU = process.env.IGNORE_CTRL_U === '1';
+const noEcho = process.env.NO_ECHO === '1';
 const logPath = process.env.SUBMIT_LOG;
+const boxLog = process.env.BOX_LOG;
+let printable = 0;
 const COLS = 60;
 
 const transcript = [];
@@ -25,6 +36,7 @@ const emit = (s) => process.stdout.write(s);
 
 function draw() {
   const text = buf.join('');
+  if (boxLog) writeFileSync(boxLog, text);
   const rows = ['\x1b[2J\x1b[H'];
   for (const t of transcript.slice(-8)) rows.push('\x1b[1m> ' + t + '\x1b[0m\r\n');
   rows.push('╭' + '─'.repeat(COLS - 2) + '╮\r\n');
@@ -40,7 +52,7 @@ function draw() {
 
 function submit(text) {
   if (logPath) appendFileSync(logPath, JSON.stringify(text) + '\n');
-  transcript.push(text);
+  if (!noEcho) transcript.push(text);
   buf.length = 0;
   draw();
 }
@@ -60,6 +72,7 @@ process.stdin.on('data', (data) => {
       }
       submit(buf.join(''));
     } else if (ch === '\x15') {
+      if (ignoreCtrlU) continue;
       pending.length = 0;
       buf.length = 0;
       draw();
@@ -69,6 +82,8 @@ process.stdin.on('data', (data) => {
         draw();
       }
     } else if (ch >= ' ') {
+      printable += 1;
+      if (dropEvery && printable % dropEvery === 0) continue;
       if (PROCESS_DELAY) {
         const last = pending.length ? pending[pending.length - 1][0] : Date.now();
         pending.push([Math.max(last, Date.now()) + PROCESS_DELAY, ch]);
