@@ -83,6 +83,7 @@ final class BrowserSession {
     @ObservationIgnored private var viewport: (width: Int, height: Int, scale: Double)?
     @ObservationIgnored private var pendingCopy = false
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var attachedStream: (any DaemonByteStream)?
 
     init(
         client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
@@ -106,7 +107,10 @@ final class BrowserSession {
     func stop() {
         streamTask?.cancel()
         streamTask = nil
-        Task { [writer] in await writer.close() }
+        // The stream this session attached; a reopen's new stream is never closed by it.
+        let stream = attachedStream
+        attachedStream = nil
+        Task { [writer] in await writer.close(stream) }
     }
 
     /// Opens a fresh tab on the last page, after the tab closed.
@@ -180,8 +184,10 @@ final class BrowserSession {
                 phase = .failed(BrowserSession.describe(code: code, message: message))
                 return
             } catch {
+                // A stopped session's stream fails as it closes; that is not a reconnect.
+                guard !Task.isCancelled else { return }
                 #if os(iOS)
-                if await AppActivity.shared.isInBackground {
+                if AppActivity.shared.isInBackground {
                     await AppActivity.shared.untilForeground()
                     failures = 0
                     continue
@@ -209,6 +215,7 @@ final class BrowserSession {
         }
         let (stream, reader) = try await client.connect()
         await writer.use(stream)
+        attachedStream = stream
         defer { Task { [writer] in await writer.close(stream) } }
         try await DaemonClient.write(.browserAttach(projectRoot: projectRoot, tabId: tabId), to: stream)
 
@@ -237,8 +244,10 @@ final class BrowserSession {
             let line = try await reader.readLine()
             switch DaemonClient.parse(line) {
             case .browserFrame(let payload):
-                let image = await Task.detached(priority: .userInitiated) { BrowserSession.decode(payload.data) }.value
-                if let image {
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    DecodedFrame(image: BrowserSession.decode(payload.data))
+                }.value
+                if let image = decoded.image {
                     frame = image
                     frameSize = CGSize(width: payload.width, height: payload.height)
                 }
@@ -290,6 +299,11 @@ final class BrowserSession {
     }
 }
 
+/// A decoded frame handed back from the decoding task; a CGImage is immutable.
+nonisolated struct DecodedFrame: @unchecked Sendable {
+    let image: CGImage?
+}
+
 nonisolated enum BrowserSessionError: Error, LocalizedError {
     case daemon(String, String)
     case unexpected
@@ -318,11 +332,10 @@ actor BrowserStreamWriter {
         try? await DaemonClient.write(request, to: stream)
     }
 
-    /// Closes `stream` if it is still the current one (or the current one, given none).
+    /// Closes `which` (or, given none, the current stream), forgetting it if it is current.
     func close(_ which: (any DaemonByteStream)? = nil) {
-        guard let current = stream else { return }
-        if let which, which !== current { return }
-        current.close()
-        stream = nil
+        guard let target = which ?? stream else { return }
+        target.close()
+        if stream === target { stream = nil }
     }
 }
