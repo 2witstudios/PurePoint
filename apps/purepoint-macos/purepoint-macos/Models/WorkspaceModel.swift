@@ -26,6 +26,9 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
     var signal: AgentSignalSnapshot? = nil
     /// The tab this agent was spawned for, if any.
     var placement: SpawnPlacement? = nil
+    /// The daemon drives this agent over a structured protocol: it has a
+    /// conversation to render and no terminal to attach.
+    var isChat = false
 
     var displayName: String {
         name.isEmpty ? id : name
@@ -69,5 +72,6 @@ nonisolated struct AgentModel: Identifiable, Equatable, Sendable {
             placement: entry.placement
         )
         signal = entry.signal
+        isChat = entry.mode == "chat"
     }
 }

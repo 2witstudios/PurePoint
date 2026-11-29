@@ -313,7 +313,14 @@ nonisolated enum DaemonRequest: Encodable {
     case spawn(
         projectRoot: String, prompt: String, agent: String = "claude",
         name: String? = nil, base: String? = nil, root: Bool = false,
-        worktree: String? = nil, command: String? = nil, placement: SpawnPlacement? = nil)
+        worktree: String? = nil, command: String? = nil, placement: SpawnPlacement? = nil,
+        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses its configured mode.
+        mode: String? = nil)
+    case conversationGet(agentId: String)
+    case conversationSubscribe(agentId: String)
+    case conversationSend(agentId: String, text: String)
+    case conversationInterrupt(agentId: String)
+    case conversationRespond(agentId: String, requestId: String, decision: ConversationDecision)
     case spawnShell(cwd: String)
     case kill(projectRoot: String, target: KillTarget)
     case rename(projectRoot: String, agentId: String, name: String)
@@ -451,7 +458,7 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(rows, forKey: .key("rows"))
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
-            let placement
+            let placement, let mode
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -463,6 +470,25 @@ nonisolated enum DaemonRequest: Encodable {
             if let worktree { try container.encode(worktree, forKey: .key("worktree")) }
             if let command { try container.encode(command, forKey: .key("command")) }
             if let placement { try container.encode(placement, forKey: .key("placement")) }
+            if let mode { try container.encode(mode, forKey: .key("mode")) }
+        case .conversationGet(let agentId):
+            try container.encode("conversation_get", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationSubscribe(let agentId):
+            try container.encode("conversation_subscribe", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationSend(let agentId, let text):
+            try container.encode("conversation_send", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(text, forKey: .key("text"))
+        case .conversationInterrupt(let agentId):
+            try container.encode("conversation_interrupt", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationRespond(let agentId, let requestId, let decision):
+            try container.encode("conversation_respond", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(decision, forKey: .key("decision"))
         case .spawnShell(let cwd):
             try container.encode("spawn_shell", forKey: .key("type"))
             try container.encode(cwd, forKey: .key("cwd"))
@@ -743,6 +769,12 @@ nonisolated enum DaemonResponse: Decodable {
     case fsEvent(root: String, paths: [String])
     case gitExecResult(exitCode: Int32, stdout: Data, stderr: Data, truncated: Bool)
     case attachFileResult(received: UInt64, path: String?)
+    /// A chat agent's whole conversation.
+    case conversation(ConversationSnapshot)
+    /// First frame of a conversation stream; sent again if this client fell behind.
+    case conversationSubscribed(ConversationSnapshot)
+    case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
+    case conversationSent(agentId: String, turnId: String)
     case ok
     case shuttingDown
     case error(code: String, message: String)
@@ -892,6 +924,16 @@ nonisolated enum DaemonResponse: Decodable {
         case "attach_file_result":
             let p = try AttachFileResultPayload(from: decoder)
             self = .attachFileResult(received: p.received, path: p.path)
+        case "conversation":
+            self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
+        case "conversation_subscribed":
+            self = .conversationSubscribed(try ConversationSnapshotPayload(from: decoder).snapshot)
+        case "conversation_update":
+            let p = try ConversationUpdatePayload(from: decoder)
+            self = .conversationUpdate(agentId: p.agentId, revision: p.revision, event: p.event)
+        case "conversation_sent":
+            let p = try ConversationSentPayload(from: decoder)
+            self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
         case "ok":
             self = .ok
         case "shutting_down":
@@ -942,6 +984,31 @@ nonisolated struct AgentConfigPayload: Decodable {
     }
 }
 
+nonisolated struct ConversationSnapshotPayload: Decodable {
+    let snapshot: ConversationSnapshot
+}
+
+nonisolated struct ConversationUpdatePayload: Decodable {
+    let agentId: String
+    let revision: Int
+    let event: ConversationEvent
+
+    private enum CodingKeys: String, CodingKey {
+        case revision, event
+        case agentId = "agent_id"
+    }
+}
+
+nonisolated struct ConversationSentPayload: Decodable {
+    let agentId: String
+    let turnId: String
+
+    private enum CodingKeys: String, CodingKey {
+        case agentId = "agent_id"
+        case turnId = "turn_id"
+    }
+}
+
 nonisolated struct AgentStatusReport: Decodable {
     let id: String
     let name: String
@@ -957,9 +1024,11 @@ nonisolated struct AgentStatusReport: Decodable {
     let suspended: Bool
     let signal: AgentSignalSnapshot?
     let placement: SpawnPlacement?
+    /// `chat` when the daemon drives the agent; absent for terminal agents.
+    let mode: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, status, pid, prompt, suspended, signal, placement
+        case id, name, status, pid, prompt, suspended, signal, placement, mode
         case agentType = "agent_type"
         case exitCode = "exit_code"
         case idleSeconds = "idle_seconds"
@@ -984,6 +1053,7 @@ nonisolated struct AgentStatusReport: Decodable {
         signal = try? container.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         suspended = try container.decodeIfPresent(Bool.self, forKey: .suspended) ?? false
         placement = try? container.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
+        mode = try? container.decodeIfPresent(String.self, forKey: .mode)
     }
 }
 

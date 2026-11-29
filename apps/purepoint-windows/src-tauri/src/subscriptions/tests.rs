@@ -684,6 +684,7 @@ mod real_daemon {
         let spawned = lifecycle
             .client()
             .request(&Request::Spawn {
+                mode: None,
                 project_root: root.clone(),
                 prompt: String::new(),
                 agent: "terminal".into(),

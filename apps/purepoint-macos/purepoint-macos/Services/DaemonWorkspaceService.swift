@@ -16,7 +16,7 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
         case .statusReport(let worktrees, let agents):
             let worktreeModels = Self.parseWorktrees(worktrees)
             let rootAgents = agents.map { report in
-                AgentModel(
+                var model = AgentModel(
                     id: report.id,
                     name: report.name,
                     agentType: report.agentType,
@@ -28,6 +28,8 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                     signal: report.signal.flatMap { $0.identity.worktree_id == nil ? $0 : nil },
                     placement: report.placement
                 )
+                model.isChat = report.mode == "chat"
+                return model
             }
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)
         case .error(_, let message):

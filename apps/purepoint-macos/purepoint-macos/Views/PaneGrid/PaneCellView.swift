@@ -50,7 +50,13 @@ struct PaneCellView: View {
         switch activeTab?.content {
         case .agent(let agentId):
             if let agent = appState.agent(byId: agentId) {
-                TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
+                if agent.isChat {
+                    // The daemon drives this agent: render its conversation, not a terminal.
+                    AgentChatView(agent: agent, isFocused: isFocused, onFocus: focus)
+                        .id(agent.id)
+                } else {
+                    TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
+                }
             } else {
                 // Bound to an agent the manifest has not delivered yet.
                 Color(nsColor: TerminalTheme.background)

@@ -659,6 +659,7 @@ async fn given_real_daemon_should_stream_a_shell_and_apply_resizes() {
         std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
     let spawn = client
         .request(&Request::Spawn {
+            mode: None,
             project_root: repo.to_string_lossy().into_owned(),
             prompt: String::new(),
             agent: "terminal".into(),

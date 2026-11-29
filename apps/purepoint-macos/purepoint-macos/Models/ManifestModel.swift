@@ -68,11 +68,13 @@ nonisolated struct AgentEntry: Codable, Sendable {
     let command: String?
     var signal: AgentSignalSnapshot? = nil
     var placement: SpawnPlacement? = nil
+    /// `chat` when the daemon drives the agent; absent for terminal agents.
+    var mode: String? = nil
 
     // Explicit CodingKeys document the camelCase wire format
     // matching Rust's #[serde(rename_all = "camelCase")] on types::AgentEntry.
     private enum CodingKeys: String, CodingKey {
-        case id, name, status, prompt, error, pid, suspended, command, signal, placement
+        case id, name, status, prompt, error, pid, suspended, command, signal, placement, mode
         case agentType, startedAt, completedAt, exitCode, sessionId, suspendedAt
     }
 }
@@ -96,5 +98,6 @@ extension AgentEntry {
         command = try c.decodeIfPresent(String.self, forKey: .command)
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
         placement = try? c.decodeIfPresent(SpawnPlacement.self, forKey: .placement)
+        mode = try? c.decodeIfPresent(String.self, forKey: .mode)
     }
 }

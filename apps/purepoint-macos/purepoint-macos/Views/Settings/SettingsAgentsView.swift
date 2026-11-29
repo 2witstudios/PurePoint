@@ -4,6 +4,7 @@ import SwiftUI
 
 struct SettingsAgentsView: View {
     @Environment(AppState.self) private var appState
+    @AppStorage(AgentChatPreference.defaultsKey) private var openAgentsAsChat = true
 
     var body: some View {
         let state = appState.agentConfigState
@@ -25,6 +26,12 @@ struct SettingsAgentsView: View {
                         Text(error).font(.system(size: 12)).foregroundStyle(.red)
                         Button("Retry") { Task { await state.loadGlobalSettings() } }
                     }
+                    Divider()
+                    Toggle("Open new agents as chats", isOn: $openAgentsAsChat)
+                        .toggleStyle(.switch)
+                    Text("Claude Code, Codex, OpenCode, Gemini and Cursor open as a conversation instead of a terminal. PurePoint runs the agent's own program, so it keeps the account and plan it is already signed into. Turn this off to get terminals. Agents already running are not changed.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             } label: {
                 #if os(macOS)

@@ -5,12 +5,14 @@ import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
 import type { ChannelMessage } from './ChannelMessage';
+import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { GridCommand } from './GridCommand';
 import type { InventoryReport } from './InventoryReport';
 import type { ReadReport } from './ReadReport';
 import type { ScheduleInfo } from './ScheduleInfo';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
+import type { Snapshot } from './Snapshot';
 import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TemplateInfo } from './TemplateInfo';
@@ -88,6 +90,18 @@ export type Response =
   | { type: 'grid_subscribed' }
   | { type: 'grid_layout'; layout: JsonValue }
   | { type: 'grid_event'; project_root: string; command: GridCommand }
+  | { type: 'conversation'; snapshot: Snapshot }
+  | { type: 'conversation_subscribed'; snapshot: Snapshot }
+  | {
+      type: 'conversation_update';
+      agent_id: string;
+      /**
+       * The snapshot revision after this event. A gap means events were missed.
+       */
+      revision: number;
+      event: Event;
+    }
+  | { type: 'conversation_sent'; agent_id: string; turn_id: string }
   | { type: 'status_subscribed' }
   | { type: 'status_event'; worktrees: Array<WorktreeEntry>; agents: Array<AgentStatusReport> }
   | { type: 'rename_result'; agent_id: string; name: string }

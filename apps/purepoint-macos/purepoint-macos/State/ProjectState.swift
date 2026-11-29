@@ -427,7 +427,8 @@ final class ProjectState: Identifiable {
             .spawn(
                 projectRoot: root, prompt: prompt, agent: agent,
                 name: name, root: target.root, worktree: target.worktree,
-                command: command
+                command: command,
+                mode: AgentChatPreference.mode(forAgentType: agent, command: command)
             )
         ) { response in
             if case .spawnResult(_, let agentId, _) = response {
@@ -457,7 +458,8 @@ final class ProjectState: Identifiable {
         let request = DaemonRequest.spawn(
             projectRoot: projectRoot, prompt: prompt, agent: agent,
             name: name, root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
-            placement: SpawnPlacement(workspace: workspaceId, surface: surfaceId)
+            placement: SpawnPlacement(workspace: workspaceId, surface: surfaceId),
+            mode: AgentChatPreference.mode(forAgentType: agent, command: command)
         )
 
         // Another Mac showing this project must see the new tab before the agent appears, or

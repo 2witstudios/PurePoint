@@ -249,6 +249,7 @@ export const decodeAgentStatusReport: Decoder<AgentStatusReport> = (v, p) => {
   const prompt = at(o, 'prompt', optional(string, undefined), p);
   if (sessionId !== undefined) report.session_id = sessionId;
   if (prompt !== undefined) report.prompt = prompt;
+  if (o.mode === 'chat') report.mode = 'chat';
   return report;
 };
 
@@ -280,6 +281,7 @@ export const decodeAgentEntry: Decoder<AgentEntry> = (v, p) => {
   for (const [key, value] of Object.entries(optionalFields)) {
     if (value !== undefined) Object.assign(entry, { [key]: value });
   }
+  if (o.mode === 'chat') entry.mode = 'chat';
   return entry;
 };
 
@@ -408,6 +410,10 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   resume_result: passthrough(),
   logs_result: passthrough(),
   read_result: passthrough(),
+  conversation: passthrough(),
+  conversation_subscribed: passthrough(),
+  conversation_update: passthrough(),
+  conversation_sent: passthrough(),
   attach_ready: (o) => ({
     type: 'attach_ready',
     buffered_bytes: at(o, 'buffered_bytes', number, '$'),
