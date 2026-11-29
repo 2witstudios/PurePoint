@@ -213,6 +213,8 @@ pub struct AgentStatusReport {
     pub trigger_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<crate::types::SpawnPlacement>,
+    #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
+    pub mode: crate::types::AgentMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

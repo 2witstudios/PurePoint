@@ -261,11 +261,28 @@ impl Engine {
             Some(handle) => Response::AttachReady {
                 buffered_bytes: handle.output_buffer.len(),
             },
+            None if self.chat(agent_id).await.is_ok() => super::chat::not_a_terminal(agent_id),
             None => Self::agent_not_found(agent_id),
         }
     }
 
     pub(super) async fn handle_input(&self, agent_id: &str, data: &[u8], submit: bool) -> Response {
+        // A chat agent takes submitted text as a message; it has no keys to press.
+        if !self.sessions.lock().await.contains_key(agent_id)
+            && let Ok(session) = self.chat(agent_id).await
+        {
+            if !submit {
+                return super::chat::not_a_terminal(agent_id);
+            }
+            let text = String::from_utf8_lossy(data);
+            return match self
+                .handle_conversation_send(&session.agent_id, &text)
+                .await
+            {
+                Response::ConversationSent { .. } => Response::Ok,
+                other => other,
+            };
+        }
         if submit {
             let text = String::from_utf8_lossy(data);
             return match self.deliver_text(agent_id, &text).await {

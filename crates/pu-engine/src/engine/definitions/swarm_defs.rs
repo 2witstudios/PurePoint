@@ -298,6 +298,7 @@ impl Engine {
 
                     let resp = self
                         .handle_spawn(SpawnParams {
+                            mode: None,
                             project_root: project_root.to_string(),
                             prompt: prompt.to_string(),
                             agent_type: agent_def.agent_type.clone(),
@@ -345,6 +346,7 @@ impl Engine {
                 let term_name = format!("{swarm_name}-terminal-{wt_index}");
                 let resp = self
                     .handle_spawn(SpawnParams {
+                        mode: None,
                         project_root: project_root.to_string(),
                         prompt: String::new(),
                         agent_type: "terminal".into(),

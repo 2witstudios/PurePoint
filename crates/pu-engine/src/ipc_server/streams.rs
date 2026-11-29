@@ -306,6 +306,65 @@ pub(super) async fn handle_status_stream(
     true
 }
 
+/// Streaming conversation subscription: a full snapshot, then each change.
+/// A subscriber that falls behind is sent a fresh snapshot instead of a gap.
+pub(super) async fn handle_conversation_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    agent_id: &str,
+) -> bool {
+    let (snapshot, mut rx) = match engine.subscribe_conversation(agent_id).await {
+        Ok(subscription) => subscription,
+        Err(response) => return write_response(writer, &response).await.is_ok(),
+    };
+    let first = Response::ConversationSubscribed {
+        snapshot: Box::new(snapshot),
+    };
+    if write_response(writer, &first).await.is_err() {
+        return false;
+    }
+    loop {
+        tokio::select! {
+            update = rx.recv() => {
+                let response = match update {
+                    Ok(update) => Response::ConversationUpdate {
+                        agent_id: agent_id.to_owned(),
+                        revision: update.revision,
+                        event: Box::new(update.event),
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        match engine.subscribe_conversation(agent_id).await {
+                            Ok((snapshot, fresh)) => {
+                                rx = fresh;
+                                Response::ConversationSubscribed { snapshot: Box::new(snapshot) }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if write_response(writer, &response).await.is_err() {
+                    return false;
+                }
+            }
+            frame = read_frame(reader, partial) => {
+                match frame {
+                    // Any request ends the stream.
+                    Ok(Frame::Line(_)) | Ok(Frame::Eof) => break,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        return false;
+                    }
+                    Err(_) => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
 async fn send_projects(writer: &mut IpcWriter, engine: &Engine) -> bool {
     let projects = engine.registered_projects();
     write_response(writer, &Response::ProjectsChanged { projects })

@@ -55,6 +55,16 @@ impl Conversation {
         conversation
     }
 
+    /// Follow a live conversation from a snapshot of it, changing nothing.
+    pub fn mirror(snapshot: Snapshot) -> Self {
+        let mut conversation = Self {
+            snapshot,
+            index: HashMap::new(),
+        };
+        conversation.reindex();
+        conversation
+    }
+
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
@@ -400,7 +410,12 @@ mod tests {
         c.apply(&request("r1", RequestStatus::Resolved), 3);
 
         // then
-        let ids: Vec<&str> = c.snapshot().requests.iter().map(|r| r.id.as_str()).collect();
+        let ids: Vec<&str> = c
+            .snapshot()
+            .requests
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
         assert_eq!(ids, ["r2"]);
     }
 

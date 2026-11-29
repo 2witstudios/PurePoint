@@ -75,8 +75,11 @@ pub trait Driver: Send {
     fn send(&mut self, ids: SendIds, text: &str) -> Result<Vec<Effect>, DriverError>;
     /// Stop the running turn, keeping the session.
     fn interrupt(&mut self) -> Vec<Effect>;
-    fn respond(&mut self, request_id: &str, decision: &Decision)
-    -> Result<Vec<Effect>, DriverError>;
+    fn respond(
+        &mut self,
+        request_id: &str,
+        decision: &Decision,
+    ) -> Result<Vec<Effect>, DriverError>;
     /// The process exited.
     fn closed(&mut self, exit_code: Option<i32>) -> Vec<Effect>;
     /// True while a turn is running or messages are queued.

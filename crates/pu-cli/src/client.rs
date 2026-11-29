@@ -164,6 +164,7 @@ mod tests {
     #[test]
     fn given_prompted_or_plan_mode_spawn_should_wait_for_delivery() {
         let spawn = |prompt: &str, plan_mode| Request::Spawn {
+            mode: None,
             project_root: "/p".into(),
             prompt: prompt.into(),
             agent: "claude".into(),

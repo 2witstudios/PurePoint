@@ -1,0 +1,387 @@
+//! Commands for chat agents: follow, wait, stop and answer.
+
+use std::path::Path;
+use std::time::Duration;
+
+use pu_core::conversation::{
+    Conversation, Decision, Event, ItemStatus, OptionKind, RequestKind, RuntimeRequest, Snapshot,
+    TurnStatus,
+};
+use pu_core::protocol::{Request, Response};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+use crate::error::CliError;
+use crate::output::conversation::{format_item, format_request, print_snapshot, turn_line};
+use crate::{client, daemon_ctrl, output};
+
+/// Exit codes for `pu wait`, so a script can branch on how the turn ended.
+pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_INTERRUPTED: i32 = 2;
+pub const EXIT_NEEDS_INPUT: i32 = 3;
+pub const EXIT_TIMEOUT: i32 = 124;
+
+struct Stream {
+    reader: BufReader<pu_transport::ReadHalf>,
+    _writer: pu_transport::WriteHalf,
+    mirror: Conversation,
+}
+
+impl Stream {
+    async fn open(socket: &Path, agent_id: &str) -> Result<Self, CliError> {
+        daemon_ctrl::ensure_daemon(socket).await?;
+        let stream = client::connect(socket).await.map_err(CliError::Io)?;
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let request = serde_json::to_string(&Request::ConversationSubscribe {
+            agent_id: agent_id.to_owned(),
+        })?;
+        writer.write_all(request.as_bytes()).await?;
+        writer.write_all(b"\n").await?;
+        let mut line = String::new();
+        reader.read_line(&mut line).await?;
+        match serde_json::from_str::<Response>(line.trim())? {
+            Response::ConversationSubscribed { snapshot } => Ok(Self {
+                reader,
+                _writer: writer,
+                mirror: Conversation::mirror(*snapshot),
+            }),
+            Response::Error { code, message } => Err(CliError::DaemonError { code, message }),
+            other => Err(CliError::Other(format!("unexpected reply: {other:?}"))),
+        }
+    }
+
+    /// The next change, applied to the local copy. `None` when the daemon
+    /// closes the stream.
+    async fn next(&mut self) -> Result<Option<(Event, String)>, CliError> {
+        loop {
+            let mut line = String::new();
+            if self.reader.read_line(&mut line).await? == 0 {
+                return Ok(None);
+            }
+            match serde_json::from_str::<Response>(line.trim())? {
+                Response::ConversationUpdate { event, .. } => {
+                    self.mirror
+                        .apply(&event, chrono::Utc::now().timestamp_millis());
+                    return Ok(Some((*event, line)));
+                }
+                // The daemon starts over with a full snapshot if this client fell behind.
+                Response::ConversationSubscribed { snapshot } => {
+                    self.mirror = Conversation::mirror(*snapshot);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn snapshot(&self) -> &Snapshot {
+        self.mirror.snapshot()
+    }
+}
+
+/// `pu read --follow`: print what is there, then each item as it finishes.
+pub async fn follow(
+    socket: &Path,
+    agent_id: &str,
+    limit: usize,
+    json: bool,
+) -> Result<(), CliError> {
+    let mut stream = Stream::open(socket, agent_id).await?;
+    if json {
+        println!("{}", serde_json::to_string(stream.snapshot())?);
+    } else {
+        let items = &stream.snapshot().items;
+        for item in &items[items.len().saturating_sub(limit)..] {
+            if item.status != ItemStatus::Running
+                && let Some(text) = format_item(item)
+            {
+                println!("{text}");
+            }
+        }
+        for request in &stream.snapshot().requests {
+            println!("{}", format_request(agent_id, request));
+        }
+    }
+    while let Some((event, raw)) = stream.next().await? {
+        if json {
+            print!("{raw}");
+            continue;
+        }
+        match &event {
+            Event::Item { item } if item.status != ItemStatus::Running => {
+                if let Some(text) = format_item(item) {
+                    println!("{text}");
+                }
+            }
+            Event::Request { request }
+                if request.status == pu_core::conversation::RequestStatus::Pending =>
+            {
+                println!("{}", format_request(agent_id, request));
+            }
+            Event::TurnEnded { .. } => println!("{}\n", turn_line(stream.snapshot())),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `pu wait`: block until the agent's turn ends or it needs a person.
+/// Returns the process exit code.
+pub async fn wait(
+    socket: &Path,
+    agent_id: &str,
+    timeout: Option<u64>,
+    json: bool,
+) -> Result<i32, CliError> {
+    let mut stream = Stream::open(socket, agent_id).await?;
+    let settled = async {
+        loop {
+            let snapshot = stream.snapshot();
+            if !snapshot.requests.is_empty() {
+                return Ok::<_, CliError>(());
+            }
+            if !snapshot.is_running() {
+                // A queued message starts its turn right after the last one
+                // ends; give that a moment before calling the agent free.
+                match tokio::time::timeout(Duration::from_millis(250), stream.next()).await {
+                    Ok(Ok(Some(_))) => continue,
+                    Ok(Ok(None)) | Err(_) => return Ok(()),
+                    Ok(Err(e)) => return Err(e),
+                }
+            }
+            if stream.next().await?.is_none() {
+                return Ok(());
+            }
+        }
+    };
+    let timed_out = match timeout {
+        Some(seconds) => tokio::time::timeout(Duration::from_secs(seconds), settled)
+            .await
+            .map(|r| r.map(|()| false))
+            .unwrap_or(Ok(true))?,
+        None => {
+            settled.await?;
+            false
+        }
+    };
+    let snapshot = stream.snapshot();
+    let status = snapshot.turn.as_ref().map(|t| t.status);
+    let (state, code) = if timed_out {
+        ("timeout", EXIT_TIMEOUT)
+    } else if !snapshot.requests.is_empty() {
+        ("needs_input", EXIT_NEEDS_INPUT)
+    } else {
+        match status {
+            Some(TurnStatus::Failed) => ("failed", EXIT_FAILED),
+            Some(TurnStatus::Interrupted) => ("interrupted", EXIT_INTERRUPTED),
+            Some(TurnStatus::Completed) => ("completed", 0),
+            Some(TurnStatus::Running) => ("running", EXIT_TIMEOUT),
+            None => ("idle", 0),
+        }
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "agent_id": agent_id,
+                "state": state,
+                "turn": snapshot.turn,
+                "requests": snapshot.requests,
+            })
+        );
+    } else if timed_out {
+        println!("Timed out; the agent is still working.");
+    } else {
+        for request in &snapshot.requests {
+            println!("{}", format_request(agent_id, request));
+        }
+        if snapshot.requests.is_empty() {
+            println!("{}", turn_line(snapshot));
+        }
+    }
+    Ok(code)
+}
+
+async fn request(socket: &Path, request: &Request, json: bool) -> Result<Response, CliError> {
+    daemon_ctrl::ensure_daemon(socket).await?;
+    let response = client::send_request(socket, request).await?;
+    output::check_response(response, json)
+}
+
+/// `pu chat`: the whole conversation and anything it is waiting on.
+pub async fn show(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliError> {
+    let response = request(
+        socket,
+        &Request::ConversationGet {
+            agent_id: agent_id.to_owned(),
+        },
+        json,
+    )
+    .await?;
+    match response {
+        Response::Conversation { snapshot } if json => {
+            println!("{}", serde_json::to_string_pretty(&snapshot)?)
+        }
+        Response::Conversation { snapshot } => print_snapshot(&snapshot),
+        other => output::print_response(&other, json)?,
+    }
+    Ok(())
+}
+
+/// `pu stop`: end the running turn, keeping the agent.
+pub async fn stop(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliError> {
+    request(
+        socket,
+        &Request::ConversationInterrupt {
+            agent_id: agent_id.to_owned(),
+        },
+        json,
+    )
+    .await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"status": "ok", "agent_id": agent_id})
+        );
+    } else {
+        println!("Stopping {agent_id}'s turn");
+    }
+    Ok(())
+}
+
+async fn pending(
+    socket: &Path,
+    agent_id: &str,
+    request_id: Option<&str>,
+    wants_question: bool,
+) -> Result<RuntimeRequest, CliError> {
+    let response = request(
+        socket,
+        &Request::ConversationGet {
+            agent_id: agent_id.to_owned(),
+        },
+        false,
+    )
+    .await?;
+    let Response::Conversation { snapshot } = response else {
+        return Err(CliError::Other("unexpected reply".into()));
+    };
+    let mut matching: Vec<RuntimeRequest> = snapshot
+        .requests
+        .iter()
+        .filter(|r| match request_id {
+            Some(id) => r.id == id,
+            None => (r.kind == RequestKind::Question) == wants_question,
+        })
+        .cloned()
+        .collect();
+    match matching.len() {
+        0 => Err(CliError::Other(match request_id {
+            Some(id) => format!("{agent_id} has no pending request {id}"),
+            None if wants_question => format!("{agent_id} is not waiting on a question"),
+            None => format!("{agent_id} is not waiting on an approval"),
+        })),
+        1 => Ok(matching.remove(0)),
+        _ => Err(CliError::Other(format!(
+            "{agent_id} has several pending requests; name one with --request: {}",
+            matching
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+async fn respond(
+    socket: &Path,
+    agent_id: &str,
+    request_id: &str,
+    decision: Decision,
+    json: bool,
+) -> Result<(), CliError> {
+    request(
+        socket,
+        &Request::ConversationRespond {
+            agent_id: agent_id.to_owned(),
+            request_id: request_id.to_owned(),
+            decision,
+        },
+        json,
+    )
+    .await?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"status": "ok", "agent_id": agent_id, "request_id": request_id})
+        );
+    } else {
+        println!("Answered {request_id}");
+    }
+    Ok(())
+}
+
+/// `pu approve` and `pu deny`: choose one of an approval's options.
+#[allow(clippy::too_many_arguments)]
+pub async fn decide(
+    socket: &Path,
+    agent_id: &str,
+    request_id: Option<String>,
+    option: Option<String>,
+    wanted: &[OptionKind],
+    reason: Option<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    let request = pending(socket, agent_id, request_id.as_deref(), false).await?;
+    let chosen = match option {
+        Some(id) => request.options.iter().find(|o| o.id == id),
+        None => wanted
+            .iter()
+            .find_map(|kind| request.options.iter().find(|o| o.kind == *kind)),
+    };
+    let Some(chosen) = chosen else {
+        return Err(CliError::Other(format!(
+            "request {} does not offer that; its options are: {}",
+            request.id,
+            request
+                .options
+                .iter()
+                .map(|o| format!("{} ({})", o.id, o.label))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    };
+    let decision = Decision {
+        option_id: Some(chosen.id.clone()),
+        text: reason,
+        ..Decision::default()
+    };
+    respond(socket, agent_id, &request.id, decision, json).await
+}
+
+/// `pu answer`: one answer per question, in order.
+pub async fn answer(
+    socket: &Path,
+    agent_id: &str,
+    request_id: Option<String>,
+    answers: Vec<String>,
+    json: bool,
+) -> Result<(), CliError> {
+    let request = pending(socket, agent_id, request_id.as_deref(), true).await?;
+    if answers.len() != request.questions.len() {
+        return Err(CliError::Other(format!(
+            "request {} asks {} question(s); give one answer for each",
+            request.id,
+            request.questions.len()
+        )));
+    }
+    let mut decision = Decision::default();
+    for (question, answer) in request.questions.iter().zip(answers) {
+        let chosen = if question.multi_select {
+            answer.split(',').map(|s| s.trim().to_owned()).collect()
+        } else {
+            vec![answer]
+        };
+        decision.answers.insert(question.id.clone(), chosen);
+    }
+    respond(socket, agent_id, &request.id, decision, json).await
+}

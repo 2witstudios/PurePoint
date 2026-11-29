@@ -1,0 +1,187 @@
+//! Plain-text rendering of a chat agent's conversation.
+
+use pu_core::conversation::{
+    FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, PlanStatus, RuntimeRequest, Snapshot,
+    ToolCategory, TurnStatus,
+};
+use pu_core::read::clean_text;
+
+const MAX_OUTPUT_LINES: usize = 20;
+const MAX_DIFF_LINES: usize = 40;
+
+fn indent(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::new();
+    let skipped = lines.len().saturating_sub(max_lines);
+    if skipped > 0 {
+        out.push_str(&format!("  … {skipped} earlier lines\n"));
+    }
+    for line in &lines[skipped..] {
+        out.push_str("  ");
+        out.push_str(&clean_text(line));
+        out.push('\n');
+    }
+    out
+}
+
+fn state(status: ItemStatus) -> &'static str {
+    match status {
+        ItemStatus::Running => " (running)",
+        ItemStatus::Failed => " (failed)",
+        ItemStatus::Cancelled => " (cancelled)",
+        ItemStatus::Completed => "",
+    }
+}
+
+/// One item as a short block of text. Reasoning is left out.
+pub fn format_item(item: &Item) -> Option<String> {
+    let status = state(item.status);
+    Some(match &item.body {
+        ItemBody::UserMessage { text } => format!("You\n{}", indent(text, usize::MAX)),
+        ItemBody::AssistantMessage { text } => {
+            if text.trim().is_empty() {
+                return None;
+            }
+            format!("Agent{status}\n{}", indent(text, usize::MAX))
+        }
+        ItemBody::Reasoning { .. } => return None,
+        ItemBody::Command {
+            command,
+            output,
+            exit_code,
+        } => {
+            let exit = match exit_code {
+                Some(code) if *code != 0 => format!(" (exit {code})"),
+                _ => status.to_owned(),
+            };
+            format!(
+                "$ {}{exit}\n{}",
+                clean_text(command),
+                indent(output, MAX_OUTPUT_LINES)
+            )
+        }
+        ItemBody::FileChange { changes } => changes
+            .iter()
+            .map(|change| {
+                let verb = match change.kind {
+                    FileChangeKind::Add => "Created",
+                    FileChangeKind::Modify => "Edited",
+                    FileChangeKind::Delete => "Deleted",
+                };
+                let added = change.diff.lines().filter(|l| l.starts_with('+')).count();
+                let removed = change.diff.lines().filter(|l| l.starts_with('-')).count();
+                format!(
+                    "{verb} {} (+{added} -{removed}){status}\n{}",
+                    clean_text(&change.path),
+                    indent(&change.diff, MAX_DIFF_LINES)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+        ItemBody::Tool {
+            name,
+            category,
+            title,
+            ..
+        } => {
+            let verb = match category {
+                ToolCategory::Read => "Read",
+                ToolCategory::Search => "Searched",
+                ToolCategory::Fetch => "Fetched",
+                ToolCategory::Agent => "Delegated",
+                _ => "Used",
+            };
+            let what = if title.is_empty() { name } else { title };
+            format!("{verb} {}{status}\n", clean_text(what))
+        }
+        ItemBody::Plan { entries } => {
+            let mut out = String::from("Plan\n");
+            for entry in entries {
+                let mark = match entry.status {
+                    PlanStatus::Completed => "[x]",
+                    PlanStatus::InProgress => "[~]",
+                    PlanStatus::Pending => "[ ]",
+                };
+                out.push_str(&format!("  {mark} {}\n", clean_text(&entry.text)));
+            }
+            out
+        }
+        ItemBody::Notice { level, text } => {
+            let label = match level {
+                NoticeLevel::Error => "Error",
+                NoticeLevel::Warning => "Warning",
+                NoticeLevel::Info => "Note",
+            };
+            format!("{label}\n{}", indent(text, MAX_OUTPUT_LINES))
+        }
+    })
+}
+
+/// A pending request with the command that answers it.
+pub fn format_request(agent_id: &str, request: &RuntimeRequest) -> String {
+    let mut out = format!(
+        "Waiting on you: {}  [{}]\n",
+        clean_text(&request.title),
+        request.id
+    );
+    if !request.detail.is_empty() {
+        out.push_str(&indent(&request.detail, MAX_OUTPUT_LINES));
+    }
+    for question in &request.questions {
+        out.push_str(&format!("  {}\n", clean_text(&question.question)));
+        for option in &question.options {
+            let description = if option.description.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", clean_text(&option.description))
+            };
+            out.push_str(&format!(
+                "    - {}{description}\n",
+                clean_text(&option.label)
+            ));
+        }
+    }
+    if request.questions.is_empty() {
+        let options: Vec<String> = request
+            .options
+            .iter()
+            .map(|o| format!("{} ({})", o.id, clean_text(&o.label)))
+            .collect();
+        out.push_str(&format!("  options: {}\n", options.join(", ")));
+        out.push_str(&format!(
+            "  answer with: pu approve {agent_id}  or  pu deny {agent_id}\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "  answer with: pu answer {agent_id} \"<choice or text>\"\n"
+        ));
+    }
+    out
+}
+
+pub fn turn_line(snapshot: &Snapshot) -> String {
+    match &snapshot.turn {
+        None => "No turn has run yet.".into(),
+        Some(turn) => match turn.status {
+            TurnStatus::Running => "Working…".into(),
+            TurnStatus::Completed => "Turn finished.".into(),
+            TurnStatus::Interrupted => "Turn stopped.".into(),
+            TurnStatus::Failed => format!(
+                "Turn failed: {}",
+                clean_text(turn.error.as_deref().unwrap_or("no reason given"))
+            ),
+        },
+    }
+}
+
+pub fn print_snapshot(snapshot: &Snapshot) {
+    for item in &snapshot.items {
+        if let Some(text) = format_item(item) {
+            println!("{text}");
+        }
+    }
+    for request in &snapshot.requests {
+        println!("{}", format_request(&snapshot.agent_id, request));
+    }
+    println!("{}", turn_line(snapshot));
+}

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -152,6 +152,35 @@ pub enum Request {
         /// The app tab this agent is for; recorded on its manifest entry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<crate::types::SpawnPlacement>,
+        /// Host the agent as a chat the daemon drives, or as a terminal.
+        /// Unset uses the agent's configured mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<crate::types::AgentMode>,
+    },
+    /// The current state of a chat agent's conversation.
+    ConversationGet {
+        agent_id: String,
+    },
+    /// The current state, then every change as it happens. Any later
+    /// request on the connection ends the stream.
+    ConversationSubscribe {
+        agent_id: String,
+    },
+    /// Submit a message. It runs as its own turn, after any turn in progress.
+    ConversationSend {
+        agent_id: String,
+        text: String,
+    },
+    /// Stop the running turn without ending the session.
+    ConversationInterrupt {
+        agent_id: String,
+    },
+    /// Answer an approval or question the agent is waiting on.
+    ConversationRespond {
+        agent_id: String,
+        request_id: String,
+        #[serde(default)]
+        decision: crate::conversation::Decision,
     },
     Status {
         project_root: String,
@@ -652,6 +681,25 @@ pub enum Response {
     GridEvent {
         project_root: String,
         command: GridCommand,
+    },
+    Conversation {
+        snapshot: Box<crate::conversation::Snapshot>,
+    },
+    /// First frame of a conversation stream; also sent again if the
+    /// subscriber fell behind and must start over from a full snapshot.
+    ConversationSubscribed {
+        snapshot: Box<crate::conversation::Snapshot>,
+    },
+    ConversationUpdate {
+        agent_id: String,
+        /// The snapshot revision after this event. A gap means events were missed.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        revision: u64,
+        event: Box<crate::conversation::Event>,
+    },
+    ConversationSent {
+        agent_id: String,
+        turn_id: String,
     },
     StatusSubscribed,
     StatusEvent {

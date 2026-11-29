@@ -423,8 +423,11 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
             call.tool_call_id = Some(item.id.clone());
             out.push(call);
             if item.status != ItemStatus::Running {
-                let mut result =
-                    rec(&format!("{}:result", item.id), RecordKind::ToolResult, output);
+                let mut result = rec(
+                    &format!("{}:result", item.id),
+                    RecordKind::ToolResult,
+                    output,
+                );
                 result.tool_name = Some(name.to_owned());
                 result.tool_call_id = Some(item.id.clone());
                 result.is_error = Some(failed);

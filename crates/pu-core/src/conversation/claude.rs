@@ -203,7 +203,12 @@ impl ClaudeDriver {
                     }
                     self.unstreamed += 1;
                     let id = format!("{message_id}:a{}", self.unstreamed);
-                    out.push(self.message_item(&id, text, kind == "thinking", ItemStatus::Completed));
+                    out.push(self.message_item(
+                        &id,
+                        text,
+                        kind == "thinking",
+                        ItemStatus::Completed,
+                    ));
                 }
                 _ => {}
             }
@@ -230,7 +235,8 @@ impl ClaudeDriver {
                 ItemStatus::Completed
             };
             let item = tool_item(id, &call, status, &output);
-            let shows_output = matches!(item.body, ItemBody::Command { .. } | ItemBody::Tool { .. });
+            let shows_output =
+                matches!(item.body, ItemBody::Command { .. } | ItemBody::Tool { .. });
             out.push(Effect::Event(Event::Item { item }));
             if failed && !shows_output && !output.is_empty() {
                 out.push(Effect::Event(Event::Item {
@@ -255,9 +261,9 @@ impl ClaudeDriver {
         let input = body["input"].clone();
         let suggestions = body["permission_suggestions"].clone();
         let remembers = suggestions.as_array().is_some_and(|s| !s.is_empty());
-        let session_only = suggestions.as_array().is_some_and(|list| {
-            list.iter().all(|s| str_at(s, "destination") == "session")
-        });
+        let session_only = suggestions
+            .as_array()
+            .is_some_and(|list| list.iter().all(|s| str_at(s, "destination") == "session"));
         let mut options = vec![RequestOption {
             id: ALLOW.into(),
             label: "Allow once".into(),
@@ -462,9 +468,7 @@ impl Driver for ClaudeDriver {
         let mut out = Vec::new();
         // Frames from a subagent carry the tool call that spawned it; only the
         // root conversation is shown.
-        let root = frame
-            .get("parent_tool_use_id")
-            .is_none_or(Value::is_null);
+        let root = frame.get("parent_tool_use_id").is_none_or(Value::is_null);
         match str_at(frame, "type") {
             "system" if str_at(frame, "subtype") == "init" => {
                 let session = str_at(frame, "session_id");
@@ -657,10 +661,17 @@ fn tool_title(name: &str, input: &Value) -> String {
         "WebFetch" => "url",
         "WebSearch" => "query",
         "Task" | "Agent" => "description",
-        _ => ["description", "file_path", "path", "query", "url", "command"]
-            .into_iter()
-            .find(|k| input.get(*k).is_some_and(Value::is_string))
-            .unwrap_or(""),
+        _ => [
+            "description",
+            "file_path",
+            "path",
+            "query",
+            "url",
+            "command",
+        ]
+        .into_iter()
+        .find(|k| input.get(*k).is_some_and(Value::is_string))
+        .unwrap_or(""),
     };
     str_at(input, key).to_owned()
 }
@@ -692,9 +703,7 @@ fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Ite
                     .map(|edits| {
                         edits
                             .iter()
-                            .map(|e| {
-                                replace_diff(str_at(e, "old_string"), str_at(e, "new_string"))
-                            })
+                            .map(|e| replace_diff(str_at(e, "old_string"), str_at(e, "new_string")))
                             .collect::<Vec<_>>()
                             .join("\n")
                     })

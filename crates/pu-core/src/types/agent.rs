@@ -42,6 +42,28 @@ impl<'de> Deserialize<'de> for AgentStatus {
     }
 }
 
+/// How the daemon hosts an agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMode {
+    /// The agent's own terminal UI in a PTY.
+    #[default]
+    Terminal,
+    /// A structured session the daemon drives; clients render a conversation.
+    Chat,
+}
+
+impl AgentMode {
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal)
+    }
+
+    pub fn is_chat(&self) -> bool {
+        matches!(self, Self::Chat)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
@@ -124,6 +146,8 @@ pub struct AgentEntry {
     pub signal: Option<crate::signals::SignalSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<SpawnPlacement>,
+    #[serde(default, skip_serializing_if = "AgentMode::is_terminal")]
+    pub mode: AgentMode,
 }
 
 impl<'de> Deserialize<'de> for AgentEntry {
@@ -167,6 +191,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             signal: Option<crate::signals::SignalSnapshot>,
             #[serde(default)]
             placement: Option<SpawnPlacement>,
+            #[serde(default)]
+            mode: AgentMode,
         }
         let raw = Raw::deserialize(deserializer)?;
         // Backward compat: old manifests have suspended_at set but no suspended field.
@@ -197,6 +223,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
             trigger_name: raw.trigger_name,
             signal: raw.signal,
             placement: raw.placement,
+            mode: raw.mode,
         })
     }
 }
@@ -276,6 +303,7 @@ mod tests {
     #[test]
     fn given_agent_entry_should_serialize_camel_case_keys() {
         let entry = AgentEntry {
+            mode: Default::default(),
             id: "ag-abc".into(),
             name: "claude".into(),
             agent_type: "claude".into(),
@@ -353,6 +381,7 @@ mod tests {
     fn given_agent_entry_with_plan_mode_true_should_serialize() {
         // given
         let entry = AgentEntry {
+            mode: Default::default(),
             id: "ag-plan".into(),
             name: "claude".into(),
             agent_type: "claude".into(),

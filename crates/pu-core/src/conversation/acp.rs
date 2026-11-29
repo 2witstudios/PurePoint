@@ -55,6 +55,8 @@ pub struct AcpDriver {
     auth_hint: String,
     /// True while the agent replays an earlier session's history on load.
     replaying: bool,
+    /// The current turn's message, held until the session is open.
+    unsent: Option<String>,
     next_id: u64,
     calls: HashMap<u64, Call>,
     tools: HashMap<String, Tool>,
@@ -79,6 +81,7 @@ impl AcpDriver {
             can_load: false,
             auth_hint: String::new(),
             replaying: false,
+            unsent: None,
             next_id: 0,
             calls: HashMap::new(),
             tools: HashMap::new(),
@@ -113,6 +116,14 @@ impl AcpDriver {
 
     fn pump(&mut self, out: &mut Vec<Effect>) {
         if let Some(error) = self.open_error.clone() {
+            self.unsent = None;
+            if let Some(turn_id) = self.turns.finish() {
+                out.push(Effect::Event(Event::TurnEnded {
+                    turn_id,
+                    status: TurnStatus::Failed,
+                    error: Some(error.clone()),
+                }));
+            }
             while let Some((turn_id, _)) = self.turns.next() {
                 out.push(Effect::Event(Event::TurnStarted {
                     turn_id: turn_id.clone(),
@@ -126,11 +137,16 @@ impl AcpDriver {
             }
             return;
         }
+        if self.unsent.is_none()
+            && let Some((turn_id, text)) = self.turns.next()
+        {
+            out.push(Effect::Event(Event::TurnStarted { turn_id }));
+            self.unsent = Some(text);
+        }
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        if let Some((turn_id, text)) = self.turns.next() {
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
+        if let Some(text) = self.unsent.take() {
             let params = json!({
                 "sessionId": session_id,
                 "prompt": [{"type": "text", "text": text}],
@@ -538,13 +554,13 @@ impl Driver for AcpDriver {
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
-        let Some(session_id) = self.session_id.clone() else {
-            return Vec::new();
-        };
         if self.turns.current().is_none() {
             return Vec::new();
         }
         self.turns.interrupting = true;
+        let Some(session_id) = self.session_id.clone() else {
+            return Vec::new();
+        };
         let mut out = vec![Effect::Write(json!({
             "jsonrpc": "2.0",
             "method": "session/cancel",

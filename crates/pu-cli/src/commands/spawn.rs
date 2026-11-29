@@ -26,6 +26,7 @@ pub async fn run(
     plan_mode: bool,
     no_trigger: bool,
     trigger: Option<String>,
+    mode: Option<pu_core::types::AgentMode>,
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
@@ -74,6 +75,7 @@ pub async fn run(
     let resp = client::send_request(
         socket,
         &Request::Spawn {
+            mode,
             project_root,
             prompt: final_prompt,
             agent,

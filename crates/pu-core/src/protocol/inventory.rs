@@ -68,6 +68,8 @@ pub struct AgentInventoryEntry {
     pub exit_code: Option<i32>,
     pub idle_seconds: Option<u64>,
     pub started_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "crate::types::AgentMode::is_terminal")]
+    pub mode: crate::types::AgentMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

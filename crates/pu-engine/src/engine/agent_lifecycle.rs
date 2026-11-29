@@ -57,6 +57,7 @@ impl Engine {
 
         // Kill agents: remove pending inputs, extract handles, kill PTY processes.
         let handles_killed = self.kill_agents(&agent_ids).await;
+        self.remove_chats(project_root, &agent_ids).await;
         let exit_codes: HashMap<String, Option<i32>> = handles_killed
             .iter()
             .map(|(id, handle)| (id.clone(), *handle.exit_rx.borrow()))
@@ -272,6 +273,7 @@ impl Engine {
         }
 
         self.kill_agents(&agent_ids).await;
+        self.stop_chats(&agent_ids).await;
 
         // Update manifest: mark as suspended, clear pid, set suspended_at.
         // Status stays as-is (Waiting); suspended flag is metadata.
@@ -346,6 +348,30 @@ impl Engine {
             return Response::Error {
                 code: "INVALID_STATE".into(),
                 message: "agent is not suspended".into(),
+            };
+        }
+
+        // A chat agent has no process to bring back: clearing the flag is the
+        // whole resume, and its next message reopens the session.
+        if agent_entry.mode.is_chat() {
+            let pr = project_root.to_string();
+            let id = agent_id.to_string();
+            tokio::task::spawn_blocking(move || {
+                manifest::update_manifest(Path::new(&pr), move |mut m| {
+                    if let Some(agent) = m.find_agent_mut(&id) {
+                        agent.suspended = false;
+                        agent.suspended_at = None;
+                    }
+                    m
+                })
+                .ok();
+            })
+            .await
+            .ok();
+            self.notify_status_change(project_root).await;
+            return Response::ResumeResult {
+                agent_id: agent_id.to_string(),
+                status: AgentStatus::Running,
             };
         }
 
@@ -685,6 +711,8 @@ mod resume_command_tests {
         let engine = Engine::new();
         for kind in ["codex", "opencode"] {
             let config = pu_core::types::AgentConfig {
+                driver: Default::default(),
+                mode: Default::default(),
                 name: kind.into(),
                 command: kind.into(),
                 prompt_flag: None,
@@ -734,6 +762,8 @@ mod resume_command_tests {
             ),
         ] {
             let cfg = pu_core::types::AgentConfig {
+                driver: Default::default(),
+                mode: Default::default(),
                 name: agent_type.into(),
                 command: format!(
                     "/bin/sh {} /usr/bin/printf %s\\n --configured shared",
@@ -900,6 +930,7 @@ mod bare_launch_resume_tests {
         .unwrap();
         let agent_id = match engine
             .handle_request(Request::Spawn {
+                mode: None,
                 project_root: pr.clone(),
                 prompt: String::new(),
                 agent: "terminal".into(),

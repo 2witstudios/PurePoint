@@ -39,6 +39,8 @@ pub struct CodexDriver {
     /// Why the thread could not be opened; every message then fails with it.
     open_error: Option<String>,
     native_turn: Option<String>,
+    /// The current turn's message, held until the thread is open.
+    unsent: Option<String>,
     next_id: u64,
     calls: HashMap<u64, Call>,
     pending: HashMap<String, Pending>,
@@ -58,6 +60,7 @@ impl CodexDriver {
             thread_id: None,
             open_error: None,
             native_turn: None,
+            unsent: None,
             next_id: 0,
             calls: HashMap::new(),
             pending: HashMap::new(),
@@ -76,6 +79,14 @@ impl CodexDriver {
 
     fn pump(&mut self, out: &mut Vec<Effect>) {
         if let Some(error) = self.open_error.clone() {
+            self.unsent = None;
+            if let Some(turn_id) = self.turns.finish() {
+                out.push(Effect::Event(Event::TurnEnded {
+                    turn_id,
+                    status: TurnStatus::Failed,
+                    error: Some(error.clone()),
+                }));
+            }
             while let Some((turn_id, _)) = self.turns.next() {
                 out.push(Effect::Event(Event::TurnStarted {
                     turn_id: turn_id.clone(),
@@ -89,11 +100,16 @@ impl CodexDriver {
             }
             return;
         }
+        if self.unsent.is_none()
+            && let Some((turn_id, text)) = self.turns.next()
+        {
+            out.push(Effect::Event(Event::TurnStarted { turn_id }));
+            self.unsent = Some(text);
+        }
         let Some(thread_id) = self.thread_id.clone() else {
             return;
         };
-        if let Some((turn_id, text)) = self.turns.next() {
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
+        if let Some(text) = self.unsent.take() {
             let params = json!({
                 "threadId": thread_id,
                 "input": [{"type": "text", "text": text, "text_elements": []}],
@@ -133,7 +149,13 @@ impl CodexDriver {
         let error = frame
             .get("error")
             .map(|e| str_at(e, "message").to_owned())
-            .map(|m| if m.is_empty() { "request failed".to_owned() } else { m });
+            .map(|m| {
+                if m.is_empty() {
+                    "request failed".to_owned()
+                } else {
+                    m
+                }
+            });
         match call {
             Call::Initialize => {
                 if let Some(error) = error {
@@ -251,8 +273,7 @@ impl CodexDriver {
                 }
             }
             "item/started" | "item/completed" => {
-                if let Some(item) = item(&params["item"], method == "item/completed", self.turn())
-                {
+                if let Some(item) = item(&params["item"], method == "item/completed", self.turn()) {
                     out.push(Effect::Event(Event::Item { item }));
                 }
             }
@@ -339,7 +360,11 @@ impl CodexDriver {
         let approvals = || {
             vec![
                 option("accept", "Allow once", OptionKind::AllowOnce),
-                option("acceptForSession", "Allow for this session", OptionKind::AllowSession),
+                option(
+                    "acceptForSession",
+                    "Allow for this session",
+                    OptionKind::AllowSession,
+                ),
                 option("decline", "Deny", OptionKind::Deny),
                 option("cancel", "Deny and stop", OptionKind::Cancel),
             ]
@@ -394,7 +419,11 @@ impl CodexDriver {
                 },
                 vec![
                     option("turn", "Allow for this turn", OptionKind::AllowOnce),
-                    option("session", "Allow for this session", OptionKind::AllowSession),
+                    option(
+                        "session",
+                        "Allow for this session",
+                        OptionKind::AllowSession,
+                    ),
                     option("decline", "Deny", OptionKind::Deny),
                 ],
                 Vec::new(),
@@ -519,11 +548,14 @@ impl Driver for CodexDriver {
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
+        if self.turns.current().is_none() {
+            return Vec::new();
+        }
+        self.turns.interrupting = true;
         let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.native_turn.clone())
         else {
             return Vec::new();
         };
-        self.turns.interrupting = true;
         vec![self.call(
             Call::Other,
             "turn/interrupt",
@@ -621,7 +653,11 @@ fn request_key(rpc_id: &Value) -> String {
 fn legacy_approvals() -> Vec<RequestOption> {
     [
         ("approved", "Allow once", OptionKind::AllowOnce),
-        ("approved_for_session", "Allow for this session", OptionKind::AllowSession),
+        (
+            "approved_for_session",
+            "Allow for this session",
+            OptionKind::AllowSession,
+        ),
         ("denied", "Deny", OptionKind::Deny),
         ("abort", "Deny and stop", OptionKind::Cancel),
     ]

@@ -520,6 +520,7 @@ impl Engine {
                 }
                 if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
                     report.agents.push(AgentInventoryEntry {
+                        mode: agent.mode,
                         signal: self.signal_snapshot(&agent.id),
                         screen_aware: handle.is_some_and(|h| h.screen_aware),
                         phase: handle
@@ -608,6 +609,7 @@ impl Engine {
             }
             if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
                 report.agents.push(AgentInventoryEntry {
+                    mode: Default::default(),
                     signal: self.signal_snapshot(id),
                     screen_aware: handle.screen_aware,
                     phase: handle
@@ -691,6 +693,7 @@ impl Engine {
         if matches!(request, Request::Status { .. }) {
             let exit_code = *handle.exit_rx.borrow();
             return Some(Response::AgentStatus(AgentStatusReport {
+                mode: Default::default(),
                 signal: self.signal_snapshot(id).map(Box::new),
                 id: id.clone(),
                 name: "shell".into(),

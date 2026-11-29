@@ -108,7 +108,7 @@ pub fn native_root(runtime: Runtime, env: &[(String, String)]) -> Result<PathBuf
             .unwrap_or_else(|| home.join(".local").join("share"))
             .join("opencode"),
         Runtime::Pi => get("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi").join("agent")),
-        Runtime::Terminal => return Err(SourceError::IdentityUnavailable),
+        Runtime::Terminal | Runtime::Acp => return Err(SourceError::IdentityUnavailable),
     })
 }
 
@@ -135,7 +135,7 @@ pub fn validate_resume_root(
             .find(|p| p.file_name().is_some_and(|x| x == "storage"))
             .and_then(|p| p.parent()),
         Runtime::Opencode => binding.path.parent(),
-        Runtime::Terminal => return Ok(()),
+        Runtime::Terminal | Runtime::Acp => return Ok(()),
     }
     .ok_or(SourceError::IdentityMismatch)?;
     if native_root(binding.runtime, env)? != original {

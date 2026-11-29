@@ -16,7 +16,182 @@ use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
 use super::Engine;
 
+/// A chat agent ready to be recorded: everything `handle_spawn` resolved
+/// before the point where a terminal agent would get its PTY.
+struct ChatSpawn {
+    project_root: String,
+    agent_cfg: pu_core::types::AgentConfig,
+    agent_id: String,
+    agent_name: String,
+    agent_type: String,
+    prompt: String,
+    cwd: String,
+    worktree_id: Option<String>,
+    created_worktree: bool,
+    base_branch: String,
+    session_id: Option<String>,
+    extra_args: Vec<String>,
+    plan_mode: bool,
+    bare_launch: bool,
+    placement: Option<pu_core::types::SpawnPlacement>,
+}
+
 impl Engine {
+    /// Record a chat agent and submit its first message. No process starts
+    /// until there is a message to send.
+    async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
+        let ChatSpawn {
+            project_root,
+            agent_cfg,
+            agent_id,
+            agent_name,
+            agent_type,
+            prompt,
+            cwd,
+            worktree_id,
+            created_worktree,
+            base_branch,
+            session_id,
+            extra_args,
+            plan_mode,
+            bare_launch,
+            placement,
+        } = spawn;
+        let root_path = Path::new(&project_root);
+        let rollback_branch = created_worktree.then(|| format!("pu/{agent_name}"));
+        let agent_entry = AgentEntry {
+            mode: pu_core::types::AgentMode::Chat,
+            signal: None,
+            id: agent_id.clone(),
+            name: agent_name.clone(),
+            agent_type,
+            status: AgentStatus::Running,
+            prompt: Some(prompt.clone()),
+            started_at: chrono::Utc::now(),
+            completed_at: None,
+            exit_code: None,
+            error: None,
+            pid: None,
+            session_id,
+            suspended_at: None,
+            suspended: false,
+            command: None,
+            plan_mode,
+            trigger_seq_index: None,
+            trigger_state: None,
+            trigger_total: None,
+            gate_attempts: None,
+            no_trigger: true,
+            bare_launch,
+            trigger_name: None,
+            placement,
+        };
+        let launch = match self
+            .chat_launch(
+                &project_root,
+                &agent_cfg,
+                &agent_entry,
+                &cwd,
+                worktree_id.is_some(),
+                &extra_args,
+            )
+            .await
+        {
+            Ok(launch) => launch,
+            Err(e) => {
+                if created_worktree {
+                    self.rollback_worktree(
+                        root_path,
+                        worktree_id.as_deref(),
+                        rollback_branch.as_deref(),
+                    )
+                    .await;
+                }
+                return e;
+            }
+        };
+        // In the map before the manifest names it, so a client that reacts to
+        // the manifest write finds the session.
+        let session = self.open_chat(&project_root, &agent_id, launch, None);
+
+        let wt_id_for_manifest = worktree_id.clone();
+        let agent_id_clone = agent_id.clone();
+        let manifest_root = root_path.to_path_buf();
+        let manifest_cwd = cwd.clone();
+        let manifest_result = tokio::task::spawn_blocking(move || {
+            manifest::update_manifest(&manifest_root, move |mut m| {
+                if let Some(ref wt_id) = wt_id_for_manifest {
+                    let wt_entry =
+                        m.worktrees
+                            .entry(wt_id.clone())
+                            .or_insert_with(|| WorktreeEntry {
+                                id: wt_id.clone(),
+                                name: agent_name.clone(),
+                                path: manifest_cwd.clone(),
+                                branch: format!("pu/{agent_name}"),
+                                base_branch: Some(base_branch.clone()),
+                                status: WorktreeStatus::Active,
+                                agents: IndexMap::new(),
+                                created_at: chrono::Utc::now(),
+                                merged_at: None,
+                                error: None,
+                            });
+                    wt_entry.agents.insert(agent_id_clone, agent_entry);
+                } else {
+                    m.agents.insert(agent_id_clone, agent_entry);
+                }
+                m
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))));
+
+        let undo = async |message: String| {
+            self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
+                .await;
+            let pr = project_root.clone();
+            let id = agent_id.clone();
+            tokio::task::spawn_blocking(move || {
+                manifest::update_manifest(Path::new(&pr), move |mut m| {
+                    m.agents.shift_remove(&id);
+                    for wt in m.worktrees.values_mut() {
+                        wt.agents.shift_remove(&id);
+                    }
+                    m
+                })
+                .ok();
+            })
+            .await
+            .ok();
+            if created_worktree {
+                self.rollback_worktree(
+                    root_path,
+                    worktree_id.as_deref(),
+                    rollback_branch.as_deref(),
+                )
+                .await;
+            }
+            Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message,
+            }
+        };
+        if let Err(e) = manifest_result {
+            return undo(format!("failed to update manifest: {e}")).await;
+        }
+        if !prompt.trim().is_empty()
+            && let Err(e) = session.send(&prompt).await
+        {
+            return undo(e.to_string()).await;
+        }
+        self.notify_status_change(&project_root).await;
+        Response::SpawnResult {
+            worktree_id,
+            agent_id,
+            status: AgentStatus::Running,
+        }
+    }
+
     pub(super) async fn handle_spawn_shell(&self, cwd: &str) -> Response {
         let shell = crate::os::login_shell();
         let agent_id = pu_core::id::agent_id();
@@ -81,6 +256,7 @@ impl Engine {
             no_trigger,
             trigger: trigger_param,
             placement,
+            mode,
         } = params;
         let root_path = Path::new(&project_root);
 
@@ -111,6 +287,22 @@ impl Engine {
                 };
             }
         };
+
+        // Chat or terminal: the request decides, else the agent's configured mode.
+        let mode = mode.or(agent_cfg.mode).unwrap_or_default();
+        if mode.is_chat() {
+            if terminal_command.as_deref().is_some_and(|c| !c.is_empty())
+                || agent_type == "terminal"
+            {
+                return Response::Error {
+                    code: "INVALID_ARGUMENT".into(),
+                    message: "a terminal command cannot run as a chat".into(),
+                };
+            }
+            if let Err(e) = Self::chat_driver(&agent_cfg, &agent_type) {
+                return e;
+            }
+        }
 
         let agent_id = pu_core::id::agent_id();
         let creating_new_worktree = !root && worktree.is_none();
@@ -171,9 +363,12 @@ impl Engine {
         let prompt = &prompt;
 
         // When a terminal command is set, it becomes the PTY process directly
-        let (command, mut args, session_id, inject_prompt_via_stdin) = if let Some(ref cmd) =
-            terminal_command
-        {
+        let (command, mut args, session_id, inject_prompt_via_stdin) = if mode.is_chat() {
+            // The chat host builds its own command line. Claude accepts a
+            // session ID chosen up front; other agents assign their own.
+            let session_id = (agent_type == "claude").then(pu_core::id::session_id);
+            (String::new(), Vec::new(), session_id, false)
+        } else if let Some(ref cmd) = terminal_command {
             let has_metacharacters = cmd.contains('|')
                 || cmd.contains("&&")
                 || cmd.contains(';')
@@ -296,6 +491,28 @@ impl Engine {
 
             (wt_path.to_string_lossy().to_string(), Some(wt_id))
         };
+
+        if mode.is_chat() {
+            return self
+                .spawn_chat(ChatSpawn {
+                    project_root,
+                    agent_cfg,
+                    agent_id,
+                    agent_name,
+                    agent_type,
+                    prompt: prompt.clone(),
+                    cwd,
+                    worktree_id,
+                    created_worktree: creating_new_worktree,
+                    base_branch,
+                    session_id,
+                    extra_args,
+                    plan_mode,
+                    bare_launch: no_auto,
+                    placement,
+                })
+                .await;
+        }
 
         // Spawn PTY process
         let mut env = self.agent_env().await;
@@ -503,6 +720,7 @@ impl Engine {
 
         // Update manifest
         let agent_entry = AgentEntry {
+            mode,
             signal: None,
             id: agent_id.clone(),
             name: agent_name.clone(),
@@ -634,7 +852,7 @@ impl Engine {
         pu_core::types::resolved_launch_args(agent_type, agent_cfg.configured_launch_args())
     }
 
-    fn append_launch_args(args: &mut Vec<String>, launch_args: Vec<String>) {
+    pub(super) fn append_launch_args(args: &mut Vec<String>, launch_args: Vec<String>) {
         // Keep wrapper arguments (including the agent executable) first. Treat
         // launch args as an ordered sequence: deduplicating individual tokens
         // can remove values shared by unrelated options.

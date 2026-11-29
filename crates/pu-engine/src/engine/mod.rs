@@ -2,6 +2,7 @@ mod agent_lifecycle;
 mod attach_file;
 mod build_cache;
 mod channel;
+mod chat;
 #[cfg(all(test, windows))]
 mod conpty_tests;
 mod definitions;
@@ -61,6 +62,8 @@ pub(super) struct SpawnParams {
     trigger: Option<String>,
     /// The app tab the agent is for, stored on its manifest entry.
     placement: Option<pu_core::types::SpawnPlacement>,
+    /// Chat or terminal; unset uses the agent's configured mode.
+    mode: Option<pu_core::types::AgentMode>,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -107,6 +110,8 @@ pub struct Engine {
     /// must stay resumable, so their exits are not recorded as Broken; any
     /// other exit (including one that happened just before teardown) is.
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+    /// Live chat agents by agent id. Never held across an await.
+    chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
 }
 
 impl Default for Engine {
@@ -252,6 +257,7 @@ impl Engine {
             registry_ready: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            chats: Arc::default(),
         }
     }
 
@@ -348,7 +354,12 @@ impl Engine {
     }
 
     pub(super) fn signal_snapshot(&self, id: &str) -> Option<pu_core::signals::SignalSnapshot> {
-        self.signal_states.lock().ok()?.get(id)?.snapshot()
+        let observed = self
+            .signal_states
+            .lock()
+            .ok()
+            .and_then(|states| states.get(id)?.snapshot());
+        observed.or_else(|| self.chat_signal(id))
     }
 
     pub fn registered_projects(&self) -> Vec<String> {
@@ -613,6 +624,7 @@ impl Engine {
                 no_trigger,
                 trigger,
                 placement,
+                mode,
             } => {
                 self.handle_spawn(SpawnParams {
                     project_root,
@@ -629,6 +641,7 @@ impl Engine {
                     no_trigger,
                     trigger,
                     placement,
+                    mode,
                 })
                 .await
             }
@@ -651,6 +664,29 @@ impl Engine {
                 agent_id,
             } => self.handle_resume(&project_root, &agent_id).await,
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
+            Request::ConversationGet { agent_id } => self.handle_conversation_get(&agent_id).await,
+            // The IPC server answers this itself so the snapshot and the
+            // stream that follows it have no gap; here it only validates.
+            Request::ConversationSubscribe { agent_id } => match self.chat(&agent_id).await {
+                Ok(session) => Response::ConversationSubscribed {
+                    snapshot: Box::new(session.snapshot().await),
+                },
+                Err(e) => e,
+            },
+            Request::ConversationSend { agent_id, text } => {
+                self.handle_conversation_send(&agent_id, &text).await
+            }
+            Request::ConversationInterrupt { agent_id } => {
+                self.handle_conversation_interrupt(&agent_id).await
+            }
+            Request::ConversationRespond {
+                agent_id,
+                request_id,
+                decision,
+            } => {
+                self.handle_conversation_respond(&agent_id, &request_id, &decision)
+                    .await
+            }
             Request::Read {
                 project_root,
                 agent_id,
@@ -1207,6 +1243,7 @@ mod tests {
 
         let resp = engine
             .handle_request(Request::Spawn {
+                mode: None,
                 project_root: pr,
                 prompt: "hello world".into(),
                 agent: "terminal".into(),
@@ -1268,6 +1305,7 @@ mod tests {
             .await;
         let resp = engine
             .handle_request(Request::Spawn {
+                mode: None,
                 project_root: pr.clone(),
                 prompt: String::new(),
                 agent: "terminal".into(),
@@ -1352,6 +1390,8 @@ mod tests {
 
     fn agent_cfg(name: &str, launch_args: Option<Vec<String>>) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: Default::default(),
+            mode: Default::default(),
             name: name.into(),
             command: name.into(),
             prompt_flag: None,
@@ -1671,6 +1711,8 @@ mod tests {
 
     fn dummy_agent_cfg(name: &str) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: Default::default(),
+            mode: Default::default(),
             name: name.into(),
             command: name.into(),
             prompt_flag: None,
@@ -1729,6 +1771,8 @@ mod workspace_catalog_tests {
 
     fn agent(command: &str) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: Default::default(),
+            mode: Default::default(),
             name: "Friendly display label".into(),
             command: command.into(),
             prompt_flag: None,

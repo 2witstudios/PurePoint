@@ -96,6 +96,7 @@ mod tests {
         m.agents.insert(
             "ag-1".into(),
             AgentEntry {
+                mode: Default::default(),
                 id: "ag-1".into(),
                 name: "claude".into(),
                 agent_type: "claude".into(),
@@ -133,6 +134,7 @@ mod tests {
         agents.insert(
             "ag-2".to_string(),
             AgentEntry {
+                mode: Default::default(),
                 id: "ag-2".into(),
                 name: "claude".into(),
                 agent_type: "claude".into(),
@@ -185,6 +187,7 @@ mod tests {
         let mut m = Manifest::new("/test".into());
         let now = chrono::Utc::now();
         let make_agent = |id: &str| AgentEntry {
+            mode: Default::default(),
             id: id.into(),
             name: "claude".into(),
             agent_type: "claude".into(),

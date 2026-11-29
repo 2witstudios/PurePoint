@@ -1,4 +1,5 @@
 mod agents;
+pub mod conversation;
 mod definitions;
 mod execution;
 mod formatters;
@@ -44,6 +45,13 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     }
     match response {
         Response::Resync | Response::PtySize { .. } => {}
+        Response::Conversation { snapshot } | Response::ConversationSubscribed { snapshot } => {
+            conversation::print_snapshot(snapshot);
+        }
+        Response::ConversationUpdate { .. } => {}
+        Response::ConversationSent { agent_id, turn_id } => {
+            println!("Sent to {agent_id} (turn {turn_id})");
+        }
         Response::Inventory(report) => {
             let c = &report.summary;
             println!(

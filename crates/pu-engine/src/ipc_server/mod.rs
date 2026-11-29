@@ -40,6 +40,7 @@ enum StreamMode {
     Attach(String, Option<pu_core::protocol::Replay>, Option<String>),
     Grid(String),
     Status(String),
+    Conversation(String),
     Projects,
     Fs { root: String, recursive: bool },
 }
@@ -54,6 +55,7 @@ impl StreamMode {
             } => Self::Attach(agent_id.clone(), *replay, client_id.clone()),
             Request::SubscribeGrid { project_root } => Self::Grid(project_root.clone()),
             Request::SubscribeStatus { project_root } => Self::Status(project_root.clone()),
+            Request::ConversationSubscribe { agent_id } => Self::Conversation(agent_id.clone()),
             Request::SubscribeProjects => Self::Projects,
             Request::SubscribeFs { root, recursive } => Self::Fs {
                 root: root.clone(),
@@ -304,8 +306,10 @@ impl IpcServer {
         } else {
             engine.handle_prepared_request(request).await
         };
-        if !matches!(stream_mode, StreamMode::Attach(..))
-            && write_response(writer, &response).await.is_err()
+        if !matches!(
+            stream_mode,
+            StreamMode::Attach(..) | StreamMode::Conversation(..)
+        ) && write_response(writer, &response).await.is_err()
         {
             if is_shutdown {
                 shutdown.notify_one();
@@ -352,6 +356,17 @@ impl IpcServer {
                     )
                     .await;
                 }
+            }
+            StreamMode::Conversation(agent_id) => {
+                // The stream writes its own first frame, taken under the same
+                // lock as its subscription, so no change falls between them.
+                if !matches!(response, Response::ConversationSubscribed { .. }) {
+                    return write_response(writer, &response).await.is_ok();
+                }
+                return streams::handle_conversation_stream(
+                    reader, pending, writer, engine, &agent_id,
+                )
+                .await;
             }
             StreamMode::Projects => {
                 if matches!(response, Response::ProjectsSubscribed) {

@@ -153,7 +153,11 @@ fn given_a_claude_permission_prompt_should_surface_it_and_send_the_decision_back
     replay.play(CLAUDE);
 
     // then
-    assert_eq!(replay.requests.len(), 2, "one pending, then the same one resolved");
+    assert_eq!(
+        replay.requests.len(),
+        2,
+        "one pending, then the same one resolved"
+    );
     let asked = &replay.requests[0];
     assert_eq!(asked.detail, "/work/note.txt");
     assert_eq!(
@@ -175,8 +179,7 @@ fn given_a_claude_permission_prompt_should_surface_it_and_send_the_decision_back
 }
 
 #[test]
-fn given_a_recorded_codex_session_without_a_login_should_end_the_turn_as_failed_with_the_reason()
-{
+fn given_a_recorded_codex_session_without_a_login_should_end_the_turn_as_failed_with_the_reason() {
     // given
     let mut replay = Replay::new(DriverKind::Codex, options());
     replay.send("Reply with exactly: pong");
@@ -193,7 +196,11 @@ fn given_a_recorded_codex_session_without_a_login_should_end_the_turn_as_failed_
         s.thread.native_session_id.as_deref(),
         Some("01a22957-14ae-7b02-97f9-33dbd550f668")
     );
-    assert_eq!(s.items.len(), 1, "Codex's echo of the user message is not shown twice");
+    assert_eq!(
+        s.items.len(),
+        1,
+        "Codex's echo of the user message is not shown twice"
+    );
     let methods: Vec<&str> = replay
         .writes
         .iter()
@@ -258,7 +265,10 @@ fn given_a_message_sent_while_a_turn_runs_should_hold_it_until_the_turn_ends() {
 
     // then
     assert_eq!(sent(&replay), 2);
-    assert!(replay.snapshot().is_running(), "the second turn is now running");
+    assert!(
+        replay.snapshot().is_running(),
+        "the second turn is now running"
+    );
 }
 
 #[test]
