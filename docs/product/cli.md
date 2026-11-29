@@ -95,6 +95,7 @@ Key behaviors:
 | `pu machine remove <name>` | `--json` | Forget a machine; its daemon and agents keep running |
 | `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`. Never starts a daemon |
 | `pu machine start <name>` | — | Start a machine's daemon by running `pu health` there over ssh |
+| `pu doctor --machine <name>` | `--json` | Check a machine for settings that drop connections and print a fix for each; changes nothing (MACH-019, see below) |
 | `pu phone install` / `uninstall` | `--now`, `--port` | Linux only: write, enable (and start) or remove the `pu-pointguard.service` user unit for the payload matching this `pu` (LPH-003). Uninstall keeps device trust |
 | `pu phone start` / `stop` / `restart` / `status` | `--force` (stop, restart), `--json` (status) | Service lifecycle. `stop`/`restart` ask the bridge to stop only while idle; `restart` moves to this `pu`'s payload and prunes older ones |
 | `pu phone run` | `--port` | Run the bridge in the foreground with an empty, explicit environment (hosts without systemd) |
@@ -134,14 +135,25 @@ Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, 
 
 See [Machines over SSH](machines.md) (MACH-003, MACH-006, MACH-008). `pu --machine <name> <command>` looks the name up case-insensitively in `~/.pu/machines.json` and talks to that machine's daemon:
 
-- If the app's forward `~/.pu/machines/<id>/daemon.sock` answers `Health`, it is reused. Otherwise the CLI resolves the remote `$HOME` (`ssh -o BatchMode=yes <host> 'printf %s "$HOME"'`), opens a private `ssh -N -L ~/.pu/machines/<id>/cli-<pid>.sock:<home>/.pu/daemon.sock` forward, waits up to 10s for it, and kills ssh and removes the socket when the command ends. Sockets left by CLI processes that died are swept on the next run.
+- If the app's forward `~/.pu/machines/<id>/daemon.sock` answers `Health`, it is reused. Otherwise the CLI resolves the remote `$HOME` (`ssh -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none <host> 'printf %s "$HOME"'`), opens a private `ssh -N -L ~/.pu/machines/<id>/cli-<pid>.sock:<home>/.pu/daemon.sock` forward, waits up to 10s for it, and kills ssh and removes the socket when the command ends. Sockets left by CLI processes that died are swept on the next run.
 - The daemon is never auto-started. A stopped daemon fails with ``daemon not running on <name>; start it with `pu machine start <name>` ``; a protocol mismatch or unreachable host fails too. No local daemon is ever started.
 - Local paths are never sent: project-scoped commands require `--project <root on that machine>` (`PU_PROJECT_ROOT` and cwd are ignored); agent-targeted commands (`status --agent`, `kill --agent`, `send`, `attach`, `read`, `logs`, `bench`, `play`) resolve the agent by id on that daemon.
 - `init`, `channel` and `gate` work on local files and reject `--machine`. `spawn --template` fetches the template from the machine's daemon (`GetTemplate`); `spawn --file` still reads the local file. `prompt list` never falls back to local templates.
 - The global plugin freshness check is skipped, as for `--socket`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`); used by tests.
+- Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`; the forward and the Windows relay also pass `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` (MACH-017). An ssh failure is reported as `machine <name> (<host>) is unreachable over ssh: <ssh's message> — <SshFailureCause summary>` (MACH-018); `pu machine start` reports `failed to start the daemon on <name>: <ssh's message> — <summary>`.
 
 Validation: `crates/pu-cli/tests/machines.rs` drives real CLI processes through a fake `PU_SSH` against an in-process daemon, including a stopped daemon (no local daemon started, no sockets left) and an unreachable host.
+
+## Machine readiness check (`pu doctor`)
+
+See [Machines over SSH](machines.md) (MACH-019) for the remote script's contract. `pu doctor --machine <name>` needs `--machine` (without it, it fails with a usage error) and opens no daemon endpoint: it runs before `--machine` connects, so it works when the forward cannot open. It runs `ssh -G <host>`, a timed `ssh -T <batch options> <host> true` login, and, only if that login worked, one `ssh -T <batch options> <host> '/bin/sh -s'` with the check script on stdin. A pure `evaluate(report)` (`crates/pu-cli/src/commands/doctor.rs`) turns the results into findings, each `ok`, `warn` (with `fix`), `skipped` (with the reason) or `fail`.
+
+- Exit status is 1 only when the login fails (ssh exit 255 or timeout); the report is still printed, then `machine <name> (<host>) could not be reached: <summary>`.
+- `--json`: `{ machine, ssh_host, reachable, findings: [{ check, status, detail, fix? }] }`.
+- A check that needs root and could not run through `sudo -n` is `skipped (needs sudo)`, never `ok`. A key the script did not print is `skipped`.
+
+Validation: unit tests in `doctor.rs` evaluate fixture outputs; `tests/machines.rs` runs the real script through the fake ssh against stand-in `sshd`, `sudo`, `systemctl`, `ufw` and this build's `pu`, with and without sudo, and against an unreachable host.
 
 ## Daemon proxy (`pu daemon proxy`)
 
