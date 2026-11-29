@@ -36,6 +36,9 @@ nonisolated final class DaemonClient: @unchecked Sendable {
         #endif
     }
 
+    /// The machine this client's daemon runs on, nil for the local daemon.
+    var machineId: UUID? { DaemonEndpoint(socketPath: socketPath).machineId }
+
     /// Send a single request and return the response.
     /// Cancellation-aware: cancelling the task aborts a pending connect and closes the
     /// stream, which completes any pending receive with an error instead of leaving the

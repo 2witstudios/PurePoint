@@ -114,6 +114,9 @@ final class AppState {
     @ObservationIgnored private var binaryWatcher: ManifestWatcher?
     #endif
     @ObservationIgnored private var machineRegistryWatcher: MachineRegistryWatcher?
+    /// Wake, network path and app-activation events that make every machine reconnect or
+    /// probe at once (MACH-016).
+    @ObservationIgnored private var machineNetworkWatcher: MachineNetworkWatcher?
     #if os(macOS)
     /// Follows the local daemon's registered projects, which decide this Mac's sidebar.
     @ObservationIgnored private var localProjectsSubscription: DaemonProjectsSubscription?
@@ -523,6 +526,7 @@ final class AppState {
         FileIOService.removeLocalCopies()
         reloadMachines()
         startMachineRegistryWatcher()
+        startMachineNetworkWatcher()
     }
 
     /// Re-read `~/.pu/machines.json` and diff against the current machines: connect any new
@@ -564,6 +568,17 @@ final class AppState {
         machineRegistryWatcher = MachineRegistryWatcher { [weak self] in
             self?.reloadMachines()
         }
+    }
+
+    /// Tell every machine when a wake, a network path change or the app becoming active
+    /// makes waiting out its reconnect backoff pointless.
+    private func startMachineNetworkWatcher() {
+        guard machineNetworkWatcher == nil else { return }
+        let watcher = MachineNetworkWatcher { [weak self] in
+            for machine in self?.machines ?? [] { machine.networkChanged() }
+        }
+        watcher.start()
+        machineNetworkWatcher = watcher
     }
 
     /// The registry update takes a file lock shared with `pu machine`, so it runs off the
@@ -778,6 +793,8 @@ final class AppState {
         binaryWatcher = nil
         machineRegistryWatcher?.stop()
         machineRegistryWatcher = nil
+        machineNetworkWatcher?.stop()
+        machineNetworkWatcher = nil
         FileIOService.removeLocalCopies()
 
         // Block until daemon RPCs complete (macOS terminates shortly after willTerminate)

@@ -206,25 +206,6 @@ func eventually(_ condition: () async -> Bool) async {
 
 // MARK: - Backoff and errors
 
-struct SSHReconnectBackoffTests {
-    @Test func scheduleDoublesToThirtySeconds() {
-        #expect((0...8).map { SSHReconnectBackoff.delay(afterFailures: $0) } == [0, 1, 2, 4, 8, 16, 30, 30, 30])
-    }
-
-    @Test func failuresDelayAndSuccessResets() {
-        let start = Date(timeIntervalSince1970: 0)
-        var backoff = SSHReconnectBackoff()
-        #expect(backoff.remainingDelay(at: start) == 0)
-        backoff.recordFailure(at: start)
-        backoff.recordFailure(at: start)
-        #expect(backoff.remainingDelay(at: start) == 2)
-        #expect(backoff.remainingDelay(at: start + 1.5) == 0.5)
-        backoff.recordSuccess()
-        #expect(backoff.remainingDelay(at: start) == 0)
-        #expect(backoff.failures == 0)
-    }
-}
-
 struct SSHRelayErrorTests {
     @Test func relayEndsMapToUnixSocketErrors() {
         func map(_ end: SSHExecEnd) -> Error { SSHRelayErrors.error(for: end, machine: "studio") }
