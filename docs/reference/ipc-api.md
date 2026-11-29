@@ -352,6 +352,48 @@ Get a real-time workspace overview.
 
 **Response**: `{"type": "pulse_report", "worktrees": [...], "root_agents": [...]}`
 
+## Chat agents
+
+An agent spawned with `"mode": "chat"` is driven by the daemon over the agent's structured protocol and has a conversation instead of a terminal. Model and behaviour: [product/conversation.md](../product/conversation.md). Types: `crates/pu-core/src/conversation/mod.rs`.
+
+### ConversationGet
+
+**Request**: `{"type": "conversation_get", "agent_id": "ag-xyz"}`
+
+**Response**: `{"type": "conversation", "snapshot": {...}}`
+
+A snapshot holds `agent_id`, `revision`, `thread` (`driver`, `native_session_id`, `model`), `capabilities`, the current or last `turn`, `items` and the pending `requests`.
+
+### ConversationSubscribe
+
+**Request**: `{"type": "conversation_subscribe", "agent_id": "ag-xyz"}`
+
+**Response**: `{"type": "conversation_subscribed", "snapshot": {...}}`, then one `{"type": "conversation_update", "agent_id": "ag-xyz", "revision": 12, "event": {...}}` per change. `revision` is the snapshot's revision after the event. A subscriber that falls behind is sent `conversation_subscribed` again with a full snapshot. Any later request on the connection ends the stream.
+
+Events: `thread`, `turn_started`, `turn_ended`, `item` (insert or replace by `id`), `text_delta` (append to an item's text or output) and `request` (insert or replace; one that is no longer `pending` is removed).
+
+### ConversationSend
+
+**Request**: `{"type": "conversation_send", "agent_id": "ag-xyz", "text": "fix the test"}`
+
+**Response**: `{"type": "conversation_sent", "agent_id": "ag-xyz", "turn_id": "turn-…"}`
+
+Starts the agent's process if it is not running. A message sent during a turn is queued and runs as its own turn.
+
+### ConversationInterrupt
+
+**Request**: `{"type": "conversation_interrupt", "agent_id": "ag-xyz"}`
+
+**Response**: `{"type": "ok"}`, or `INVALID_STATE` when no turn is running.
+
+### ConversationRespond
+
+**Request**: `{"type": "conversation_respond", "agent_id": "ag-xyz", "request_id": "…", "decision": {"option_id": "allow"}}`
+
+For a question: `"decision": {"answers": {"q0": ["Blue"]}}`. `decision.text` carries free text, such as the reason for a denial.
+
+**Response**: `{"type": "ok"}`, or `NOT_FOUND` when that request is not pending.
+
 ## Shell Spawning
 
 ### SpawnShell
@@ -402,6 +444,8 @@ Send input to an agent's PTY.
 **Request**: `{"type": "input", "agent_id": "ag-xyz", "data": "hex-encoded-bytes", "submit": true}`
 
 **Response**: `{"type": "ok"}`
+
+A chat agent has no PTY. With `submit: true` the text is submitted as a message (the same as `conversation_send`); without it the reply is `NOT_A_TERMINAL`.
 
 ### Resize
 

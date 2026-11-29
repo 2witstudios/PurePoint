@@ -11,6 +11,7 @@ Maps every product domain to its architecture dependencies, API operations, stor
 | Worktree Mgmt | — | Create, Merge, Diff, Clean, Rename, Delete | worktrees | worktree, merge, diff, clean | Sidebar, WorktreeDetailView, DiffViewer |
 | Orchestration | — | Swarm, Spawn, Template CRUD, AgentDef CRUD, SwarmDef CRUD | templates, agent_defs, swarm_defs | prompt, agent, swarm | AgentsHub (prompts, agent defs, swarms), creation sheets, Chat/PointGuard court plays (global prompts) |
 | Scheduling | — | Schedule CRUD, Enable/Disable | schedules | schedule list/show/create/delete/enable/disable | ScheduleView, calendar views, ScheduleEventSheet |
+| Chat Agents & Conversation | Agent Execution, IPC & API | Spawn (mode), ConversationGet, ConversationSubscribe, ConversationSend, ConversationInterrupt, ConversationRespond | `.pu/conversations/<agent>.json` | spawn --chat, read --follow, chat, wait, stop, approve, deny, answer | AgentChatView (macOS, iPad, Windows) |
 | Output & Streaming | Agent Execution | Logs, Stream Output, Attach | output chunks, summaries | logs, attach, aggregate | Terminal panes, ChatAreaView |
 | Memory | — | Get/Set Memory | memory | — | — |
 | Recovery | Daemon Engine | Recover | agents, worktrees | recover | — |

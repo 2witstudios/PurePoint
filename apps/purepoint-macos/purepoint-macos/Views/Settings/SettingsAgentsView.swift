@@ -29,7 +29,7 @@ struct SettingsAgentsView: View {
                     Divider()
                     Toggle("Open new agents as chats", isOn: $openAgentsAsChat)
                         .toggleStyle(.switch)
-                    Text("Claude Code, Codex, OpenCode, Gemini and Cursor open as a conversation instead of a terminal. PurePoint runs the agent's own program, so it keeps the account and plan it is already signed into. Turn this off to get terminals. Agents already running are not changed.")
+                    Text("Claude Code, Codex and OpenCode open as a conversation instead of a terminal. PurePoint runs the agent's own program, so it keeps the account and plan it is already signed into. Turn this off to get terminals. Agents already running are not changed.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }

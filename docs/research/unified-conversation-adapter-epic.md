@@ -1,6 +1,6 @@
 # Unified Conversation Epic
 
-**Status**: PLANNED
+**Status**: IN PROGRESS (2026-11-29). Built on `claude/clever-sagan-p9yd0d`: the canonical model, the Claude, Codex and ACP drivers, the session host, conversation IPC, the CLI commands, answerable requests, and chat panes for macOS, iPad and Windows. Decisions are recorded in `docs/product/conversation.md`, which also lists what has been run and what has not. Still open: the observer feed, the default flip, observer retirement, the Point Guard decision, and proof on a signed-in Codex and in the built apps.
 **Goal**: Every supported agent runs behind one conversation model that the daemon owns, on the user's existing agent login, with the terminal as the fallback.
 
 ## Overview

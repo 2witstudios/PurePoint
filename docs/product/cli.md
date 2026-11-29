@@ -34,7 +34,7 @@ Key behaviors:
 | Command | Args/Flags | Description |
 |---|---|---|
 | `pu init` | `--json` | Add the current project to the daemon (same as `pu projects add`) |
-| `pu spawn [prompt]` | `--agent`, `--name`, `--base`, `--root`, `--worktree`, `--template`, `--file`, `--command`, `--var KEY=VALUE`, `--no-auto`, `--agent-args`, `--plan`, `--no-trigger`, `--trigger`, `--json` | Spawn an agent (in worktree or root) |
+| `pu spawn [prompt]` | `--agent`, `--name`, `--base`, `--root`, `--worktree`, `--template`, `--file`, `--command`, `--var KEY=VALUE`, `--no-auto`, `--agent-args`, `--plan`, `--no-trigger`, `--trigger`, `--chat`, `--terminal`, `--json` | Spawn an agent (in worktree or root), as a terminal or a chat ([conversation.md](conversation.md)) |
 | `pu status` | `--global`, `--agent <id>`, `--json` | Show project, global summary, or agent status |
 | `pu projects list` | `--global`, `--json` | List daemon-known projects |
 | `pu projects add [path]` | `--json` | Add a folder as a project, initializing it if needed; path defaults to `--project`, then cwd. Works with `--machine` given an absolute path |
@@ -46,6 +46,13 @@ Key behaviors:
 | `pu kill` | `--agent`, `--worktree`, `--all` (mutually exclusive), `--include-root` (requires `--all`), `--json` | Kill agent(s) |
 | `pu attach <agent_id>` | — | Interactive PTY attach to agent |
 | `pu read <agent_id>` | `--limit <n>` (default 50), `--since <cursor>`, `--session <exact-id>`, `--json` | Read exact native conversation or labeled terminal text |
+| `pu read <agent_id> --follow` | `--limit <n>`, `--json` | Chat agents: print the conversation, then each item as it finishes |
+| `pu chat <agent_id>` | `--json` | Chat agents: the conversation and anything it is waiting on |
+| `pu wait <agent_id>` | `--timeout <s>`, `--json` | Chat agents: block until the turn ends or the agent needs a person. Exit 0 finished, 1 failed, 2 stopped, 3 waiting on you, 124 timed out |
+| `pu stop <agent_id>` | `--json` | Chat agents: stop the running turn, keeping the agent |
+| `pu approve <agent_id>` | `--request <id>`, `--session`, `--always`, `--option <id>`, `--json` | Chat agents: allow a pending approval |
+| `pu deny <agent_id>` | `--request <id>`, `--reason <text>`, `--json` | Chat agents: refuse a pending approval |
+| `pu answer <agent_id> <answer>…` | `--request <id>`, `--json` | Chat agents: answer a pending question, one answer per question |
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
 | `pu send <agent_id> [text]` | `--no-enter`, `--keys <key>`, `--json` | Send text or control keys to agent terminal. Claude agents get screen-confirmed delivery (full text submitted as one turn, or non-zero exit); no nudge needed |
 | `pu health` | `--json` | Check daemon health |

@@ -2,6 +2,8 @@
 
 **Researched: 2026-11-29.** Reference: T3 Code (`pingdotgg/t3code`) at commit `df2cbe39`, read from a local clone. PurePoint baseline `5d6be37`. Research only: no spec is advanced and no decision is adopted by this document.
 
+**Outcome:** the owner chose to build it. The decisions and the built interfaces are in `docs/product/conversation.md`.
+
 ## Question
 
 T3 Code puts every coding agent behind one conversation model, so any of them can be the backend of the same chat UI. What would it take for PurePoint to do the same?

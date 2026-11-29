@@ -14,6 +14,7 @@
 | [`pu kill`](#kill) | Kill agents |
 | [`pu attach`](#attach) | Attach to an agent's terminal |
 | [`pu read`](#read) | Read native agent conversations |
+| [`pu chat`, `wait`, `stop`, `approve`, `deny`, `answer`](chat-agents.md) | Work with chat agents |
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
@@ -144,6 +145,8 @@ pu read <agent_id> [--limit <records>] [--since <cursor>] [--session <exact-id>]
 Default limit: 50 records; range: 1–200. JSON includes source metadata and `next_cursor`; use it with `--since` for incremental reads. On stale cursors, restart without `--since`. Missing identity or unsupported data fails explicitly. `--session` persists an explicitly verified native session binding; never select the newest transcript by timestamp.
 
 Requires CLI and daemon protocol 9 together. Upgrade without restarting active agents. Retained native sources can be read after an agent stops; reaped terminal captures are unavailable.
+
+For a [chat agent](chat-agents.md), `pu read` returns its conversation, and `pu read <agent_id> --follow` keeps printing each item as it finishes.
 
 ## logs
 
