@@ -133,3 +133,53 @@ Things worth copying directly from T3:
 - Does the daemon own protocol sessions (survives app quit, reachable from phone and CLI), or the app, as PGSET-002 does for Pi?
 - Is the conversation event log persisted by the daemon, or always rebuilt from the agent's native store? T3 persists; READ-002 rebuilds.
 - Does this become a new product spec (`docs/product/conversation.md`, SEED) with AGENT-001 amended to name the second execution path?
+
+## Audit: what the CLI and engine gain
+
+**Audited: 2026-11-29**, by reading the code at `5d6be37`. Nothing was run.
+
+### Verdict
+
+Yes. The gain is larger for the CLI and orchestration than for the UI. Most of the engine's agent-specific code exists to recover, from outside, facts that a protocol session reports directly. But the architecture only gets *better* rather than *bigger* if owned sessions become the default for agents that support them. If both paths stay equal, PurePoint keeps all of today's code and adds the new path on top.
+
+### What today's code is doing
+
+About 13,900 lines sit in modules whose job is outside-in recovery:
+
+| Job | Where | Lines |
+|---|---|---|
+| Work out turn state from hooks, files and polling | `pu-engine/src/signals/*`, `pu-core/src/signals.rs` | ~8,100 |
+| Find and parse the agent's private transcript store | `read_source.rs`, `engine/read.rs`, `pu-core/src/read/mod.rs` | ~2,800 |
+| Type a prompt into a screen and confirm it landed | `delivery.rs`, `screen.rs`, `session_repair.rs` | ~950 |
+
+Agent-name branches (`"claude"`, `"codex"`, `"opencode"`) appear in about 30 non-test source files.
+
+### Command by command
+
+| Command | Today | With an owned session |
+|---|---|---|
+| `pu read` | Re-parses the agent's private file or SQLite store on each call (up to 64 MiB). Pinned to Codex 0.162.1 with `--no-daemon` and OpenCode 2.0.19 schemas. A Codex worker that exits before its rollout file appears stays unbound. Cursors go stale when the store is rewritten. No live follow. | Items arrive with IDs as they happen. The thread ID comes back from the open call. Depends on a published protocol, not a private storage format. `--follow` becomes possible. |
+| `pu send` | Claude only: typed into the input box and confirmed against the emulated screen, retyping dropped characters (`delivery.rs`). Every other agent: chunked typing and a delayed Enter with no confirmation (`pty_operations.rs:336`). | A request with a real success or error. Steering a running turn and queued messages come from the protocol where the agent supports them. |
+| Triggers and swarms | Idle triggers fire after 30 seconds of output silence (`trigger_executor.rs:35`). AL-001 says silence is never completion, so this is the one place the engine still acts on that heuristic. | Fire on the turn-completed event. |
+| `pu status`, `pu pulse`, `pu watch`, `pu agents list` | Signal snapshot on a 30-second lease. Falls to Unknown on any gap. Pending requests are visible but `actionability` is false. | Authoritative turn state and request list for as long as the session is open. |
+| `pu spawn`, `pu play` | Per-agent launch and resume argument building (`agent_lifecycle.rs:579-604`). Session identity is preassigned for OpenCode and discovered from file descriptors for Codex. | Open or resume by thread ID through one interface. |
+| `pu attach`, `pu logs`, `pu grid` | Work on the PTY. | No meaning for an owned session. These stay terminal-only. |
+| `pu channel`, `pu diff`, `pu clean`, schedules | Unaffected. | Unaffected. |
+
+Commands that become possible and are not today: `pu wait AGENT` (block until the turn ends, with its outcome), `pu approve` and `pu answer` (respond to a pending request), `pu stop` (interrupt the turn without killing the agent), `pu read --follow`.
+
+The biggest beneficiary is Point Guard and any conductor agent. They drive workers through `pu`, so they inherit every weakness above: unconfirmed sends, guessed completion, and no way to answer a worker's question.
+
+### What it costs
+
+- **Two paths until one is retired.** Terminal agents still need the observer code. None of the 13,900 lines can be deleted while a supported agent can still be launched in terminal mode with full signal and read support.
+- **New per-agent code.** T3's Codex adapter alone is several thousand lines. Protocol drivers are simpler than outside-in recovery, but not small.
+- **The Claude driver is unproven** (see "Not verified here").
+- **Owned agents have no TUI.** `pu attach` and stepping into the terminal are lost for those agents.
+
+### Recommendation
+
+1. Define the canonical model and make `pu read`, `pu status` and triggers consume it. Feed it from the existing observers first. This changes no execution and fixes the trigger heuristic's interface.
+2. Build one owned driver end to end as a spike under `spikes/`: Codex `app-server`, proving open, send, turn completion, an approval round trip and resume on a ChatGPT login.
+3. If the spike holds, make owned mode the default for that agent and freeze its observer code. Repeat per agent.
+4. Once an agent's owned mode is the default, launch its terminal mode as a plain `terminal` runtime (labeled terminal text, no native signals). Only then delete that agent's observer and transcript-parsing code. This step is what makes the architecture smaller.
