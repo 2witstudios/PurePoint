@@ -20,6 +20,9 @@ Create `pu/conversation` from `main` and keep it releasable for the life of the 
 - Given any commit on the branch, should leave every agent launching in terminal mode by default with today's behaviour, until its default flip task.
 - Given `PROTOCOL_VERSION` changes on `main` during the epic, should keep conversation requests additive and take one version number above `main` at each merge.
 - Given macOS app changes, should be built and tested by the owner in Xcode, never from an agent session.
+- Given a task, should state where its proof runs: a Linux agent session (Rust crates, replayed frame logs), the owner's Mac (a signed-in agent, the macOS app), or Windows CI.
+- Given a driver, should be developed against frame logs captured once on the owner's signed-in machine and committed as fixtures, so a session with no agent installed can still test it.
+- Given work that was only proven by replay, should be reported as unproven against a live agent until the owner's machine confirms it.
 
 ---
 
