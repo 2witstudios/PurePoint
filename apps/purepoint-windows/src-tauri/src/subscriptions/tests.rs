@@ -845,3 +845,86 @@ async fn given_a_reload_should_stop_every_subscription() {
     assert!(subscriptions.start_projects(&client, async {}));
     assert_eq!(subscriptions.stop_all(), 0);
 }
+
+// MARK: - Machine gates (MACH-014)
+
+mod gated {
+    use super::*;
+    use crate::daemon::client::tests::gated_client;
+    use crate::daemon::gate::MachineGate;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn given_machine_down_status_should_wait_without_connecting_then_subscribe() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let (server, _requests) = fake_daemon(&socket, vec![hold(&[STATUS_SUBSCRIBED])]);
+        let gate = MachineGate::new("m1");
+        let (client, connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let task = tokio::spawn(status::run(
+            client,
+            "/srv/app".into(),
+            fast(RetryPolicy::STATUS),
+            emit,
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 0, "no attempt while down");
+        assert!(events.try_recv().is_err(), "no retries while down");
+
+        gate.set_open(true);
+        assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+        task.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn given_a_failure_while_up_grid_should_wait_for_the_next_probe() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let gate = MachineGate::new("m1");
+        gate.set_open(true);
+        let (client, connects) = gated_client(&tmp.path().join("none.sock"), &gate);
+        let (emit, mut events) = collector();
+        let task = tokio::spawn(grid::run(
+            client,
+            "/srv/app".into(),
+            fast(RetryPolicy::GRID),
+            emit,
+            grid::GridWriter::default(),
+        ));
+        assert_eq!(retrying(&next_state(&mut events).await), Some(1));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 1, "waits for a probe");
+
+        // A probe reached the daemon: one more attempt, then it waits again.
+        gate.confirm();
+        assert_eq!(retrying(&next_state(&mut events).await), Some(2));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+
+        // The machine went down: nothing until it is back.
+        gate.set_open(false);
+        gate.confirm();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+        task.abort();
+    }
+
+    #[test]
+    fn given_a_failure_while_down_should_not_count() {
+        let gate = MachineGate::new("m1");
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (client, _) = gated_client(&tmp.path().join("none.sock"), &gate);
+        let mut gated = Gated::new(&client);
+        assert!(gated.is_remote());
+        assert!(!gated.failure_counts());
+        gate.set_open(true);
+        assert!(gated.failure_counts());
+        assert_eq!(gated.failed_at, Some(1));
+
+        let mut local = Gated::new(&DaemonClient::local(&tmp.path().join("x.sock")).unwrap());
+        assert!(!local.is_remote());
+        assert!(local.failure_counts());
+    }
+}

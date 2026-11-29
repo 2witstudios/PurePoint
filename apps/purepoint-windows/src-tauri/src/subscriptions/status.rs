@@ -7,12 +7,16 @@
 //! (alive, at its connection limit) is retried. An `error` reply to the subscribe, or any
 //! other reply, ends the loop as `failed`.
 //!
+//! On a machine's daemon the loop follows the machine's gate (MACH-014): it waits while the
+//! machine is down, and failures then count toward neither `daemon_lost` nor the retry limit.
+//!
 //! Agent models are built from the raw payload by the front end (`DaemonWorkspaceService`).
 
 use pu_core::protocol::{Request, Response};
 
 use super::{
-    Emit, Failure, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind, SubscriptionState,
+    Emit, Failure, Gated, Retries, RetryPolicy, SubscriptionEvent, SubscriptionKind,
+    SubscriptionState,
 };
 use super::{emit_state, next_reply};
 use crate::daemon::client::{DaemonClient, DaemonError, write_request};
@@ -22,11 +26,20 @@ pub async fn run(client: DaemonClient, project_root: String, policy: RetryPolicy
     let report = |state| emit_state(&emit, SubscriptionKind::Status, Some(&project_root), state);
     let mut subscribed = false;
     let mut retries = Retries::new(policy);
+    let mut gated = Gated::new(&client);
     loop {
+        gated.before_attempt().await;
         let error = match stream(&client, &project_root, &emit, &mut subscribed).await {
             Failure::Fatal(message) => return report(SubscriptionState::Failed { message }),
             Failure::Retry(error) => error,
         };
+        if !gated.failure_counts() {
+            // The machine is down: wait for it. An established stream is still lost.
+            if subscribed {
+                return report(SubscriptionState::DaemonLost);
+            }
+            continue;
+        }
         if !retries.fail() {
             return report(SubscriptionState::Failed {
                 message: error.to_string(),
