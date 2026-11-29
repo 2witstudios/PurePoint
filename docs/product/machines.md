@@ -48,6 +48,13 @@ Alternative considered: a dedicated mTLS worker protocol with enrollment, ledger
 ! [MACH-010] On iPad, PurePoint stores one device SSH identity: an Ed25519 private key in the Keychain, device-only and never synchronized, generated on first launch or imported from an OpenSSH key. It also pins each machine's host key on first use, after explicit confirmation, and refuses a changed key until the pin is deliberately reset — iOS has no ssh agent, `~/.ssh` or `known_hosts`, so the app must hold the key and the trust MACH-001 leaves to the system.
 ! [MACH-011] On iPad, machines are registered in the app container's own `Application Support/PurePoint/machines.json` with the same schema, not synced with any Mac and without flock or `~/.ssh/config` — there is no shared home or CLI on iOS, and a Mac entry's ssh alias and key would not work from the iPad.
 ! [MACH-012] On Windows, a machine's daemon connection is one system `ssh.exe` (Win32-OpenSSH, or `PU_SSH`) per connection, running `pu daemon proxy` on the machine — Win32-OpenSSH has no `ControlMaster`, and a Unix-socket `-L` forward has no Windows endpoint to bind. The relay is the iPad's (MACH-009), and it still uses the user's own ssh config, agent and keys (MACH-001). The registry is `%USERPROFILE%\.pu\machines.json`, with the same schema, shared by the app and the CLI (MACH-008). See [windows-app.md](windows-app.md) WINAPP-013.
+! [MACH-013] On Windows, the app carries all of a machine's daemon connections as channels of one multiplexed relay, `pu daemon proxy --mux`, over one long-lived `ssh.exe` per machine. A Windows client otherwise logs in over SSH for every probe, request and stream, and on a network blip every stream logs in again at once, tripping sshd `MaxStartups`, fail2ban, sshguard and `ufw limit`. The CLI keeps the per-connection relay (MACH-012), since each invocation is short-lived. A machine whose `pu` predates `--mux` falls back to the per-connection relay.
+! [MACH-014] A client's work for a remote machine follows the machine's connection state. While the machine is not connected, its subscriptions, project refresh, file and git requests and attaches make no SSH attempts of their own: only the machine's supervisor reconnects. Once it is connected again, they resume with jitter. Independent retries multiply logins exactly when the server is most likely to refuse them.
+! [MACH-015] An attach to an agent that still exists never gives up because a machine is unreachable. Its retry count resets after every successful attach, and a failure while its machine is not connected waits for the machine instead of using up retries. The daemon replays the agent's buffer on every attach (IPC-002), so no output is lost across the gap.
+! [MACH-016] Reconnecting reacts to events as well as time. Waking from sleep, a network path change and returning to the foreground reset the reconnect backoff and probe or reconnect every machine at once. Reconnect backoff is 1, 2, 4, 8, then 15 s with equal jitter (a uniformly random delay between half and all of the step) on every client.
+! [MACH-017] Every ssh command PurePoint runs passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`, and every long-lived one also passes `-o ServerAliveInterval=15 -o ServerAliveCountMax=3`. A dial to an unreachable host fails within 10 s, and a dead path is noticed even when ssh's own keepalive is blocked.
+! [MACH-018] Every failed connection attempt is classified by cause (server refused the login, network, authentication, host key, `pu` missing, daemon stopped, other) from ssh's exit status and stderr. The machine shows that cause, and each client keeps an in-memory connection log of the last 50 drops and recoveries per machine. "Offline" alone does not tell a user whether to fix their network or their server.
+! [MACH-019] `pu doctor --machine <name>` checks a machine for settings that cause drops and names the exact fix, changing nothing. Most remaining disconnects are caused by the server or the network, not by PurePoint.
 
 ## Requirements
 
@@ -81,6 +88,24 @@ Alternative considered: a dedicated mTLS worker protocol with enrollment, ledger
 - Given the iPad machine registry, should read and write the `machines.json` schema in the app container, with atomic replacement, no flock, no `~/.ssh/config` and no sync.
 - Given Add Machine on iPad, should store `ssh_host` as `user@host` or `user@host:port`, since there are no ssh config aliases.
 
+### Connection resilience (MACH-013 – MACH-019)
+
+- Given a Windows app connected to a machine whose `pu` supports `--mux`, should hold exactly one `ssh.exe` for that machine, however many projects, panes and requests are open.
+- Given no `pong` within 10 s for two pings in a row on a multiplexed relay, should end that `ssh.exe` and reconnect, without waiting for ssh's own keepalive.
+- Given a machine whose `pu` predates `--mux`, should fall back to one `ssh.exe` per connection and say on the machine that upgrading PurePoint there improves reliability.
+- Given a channel whose consumer stops reading, should stop that channel's sender through its window and never buffer without limit, while the session's other channels keep flowing.
+- Given a machine that went offline, should start no SSH logins for it except its supervisor's, until it reports connected again.
+- Given a machine that reconnects, should resubscribe its streams and reattach its panes after a uniformly random delay of 0–1 s each.
+- Given an attach that succeeds after retrying, should reset its retry count.
+- Given an attach failing while its machine is not connected, should wait until the machine reports connected and reattach, however long the outage lasts.
+- Given a wake from sleep, a network path change or the app returning to the foreground, should reset every machine's reconnect backoff and probe or reconnect it at once.
+- Given no usable network path, should show machines as waiting for the network and make no SSH attempts until a path returns.
+- Given consecutive connect failures, should wait 1, 2, 4, 8, then 15 s, each scaled by a uniformly random factor in [0.5, 1].
+- Given a reconnect on macOS or Linux, should reuse the remote home directory resolved on the first connect.
+- Given ssh failing before authentication with `kex_exchange_identification`, `Connection closed by remote host` or `Connection reset by peer`, should report that the server refused the login (rate limit or `MaxStartups`), not merely offline.
+- Given a machine with drops, should list in its connection log the time, cause and ssh message of each of the last 50 drops, and how long each took to recover.
+- Given `pu doctor --machine <name>`, should report what it found, a fix for each problem, and every check it skipped, and change nothing on either machine.
+
 ## Sum Sheet
 
 Machine = SSH destination. Endpoint = forwarded socket (Mac, Linux) or exec relay per connection (iPad, Windows). Identity = (machine, root). Daemon owns work. Files and git over IPC. CLI targets explicitly. iPad keys and host pins live in the Keychain, and its registry lives in the container.
@@ -99,6 +124,7 @@ Machine = SSH destination. Endpoint = forwarded socket (Mac, Linux) or exec rela
 
 ```
 /usr/bin/ssh -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes \
+  -o ConnectTimeout=10 -o TCPKeepAlive=yes \
   -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StreamLocalBindUnlink=yes \
   -o ControlMaster=no -o ControlPath=none \
   -L <local sock>:<remote home>/.pu/daemon.sock <ssh_host>
@@ -120,7 +146,35 @@ Keychain items, registry location and the overflow-connection rule are specified
 
 ### Windows relay (MACH-012)
 
-The Windows app and `pu --machine` run `ssh.exe -T -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 <ssh_host> <relay>` per daemon connection (`pu --machine` also passes `-o ControlMaster=no -o ControlPath=none`, which matter only when `PU_SSH` or `PATH` names a non-Win32 ssh that multiplexes), where `<relay>` is the iPad relay command above for a Unix machine, or `pu daemon proxy` for a Windows machine. No `-L` forward, `forward.lock`, `cli-<pid>.sock` or stale-forward sweep exists on Windows. Exit codes are the relay's (0, 69, 1), plus 127 or 9009 when `pu` is missing. Full contract: [windows-app.md](windows-app.md) (Interfaces, Remote relay).
+The Windows app and `pu --machine` run `ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 <ssh_host> <relay>` per daemon connection (the app only when the machine lacks the multiplexed relay, MACH-013) (`pu --machine` also passes `-o ControlMaster=no -o ControlPath=none`, which matter only when `PU_SSH` or `PATH` names a non-Win32 ssh that multiplexes), where `<relay>` is the iPad relay command above for a Unix machine, or `pu daemon proxy` for a Windows machine. No `-L` forward, `forward.lock`, `cli-<pid>.sock` or stale-forward sweep exists on Windows. Exit codes are the relay's (0, 69, 1), plus 127 or 9009 when `pu` is missing. Full contract: [windows-app.md](windows-app.md) (Interfaces, Remote relay).
+
+### Multiplexed relay (MACH-013)
+
+`pu daemon proxy --mux [--socket <path>]` carries any number of daemon connections over stdin and stdout. On a Unix machine it runs inside the same `/bin/sh` wrapper as the plain relay, with `exec pu daemon proxy --mux`. It never starts a daemon, writes diagnostics to stderr only and exits 0 when stdin closes. The implementation, server and client, is `pu_transport::mux`.
+
+**Handshake.** The relay first writes the line `PUMUX 1\n`. The client checks it, then writes `PUMUX 1\n` itself, and frames follow in both directions. A `pu` without `--mux` exits 2 before writing anything (clap usage error), and the client treats that, or any first line other than `PUMUX <n>`, as no mux support and falls back to the per-connection relay. A relay that reads a client version other than `1` exits 1. Future versions bump `<n>`, and a client may offer only a version the relay announced.
+
+**Frames.** Each frame is a 4-byte big-endian length (of everything after it), a 1-byte type, a 4-byte big-endian channel id and a payload. The length is at least 5 and at most 65 541 (64 KiB of payload). A frame outside those bounds, an unknown type, or a frame for an unknown channel other than a late `data`, `eof`, `close` or `window` for a channel that just closed, is a protocol error: the side that sees it ends the whole session.
+
+| Type | Name | Direction | Channel | Payload |
+|---|---|---|---|---|
+| 1 | `open` | client → relay | new id, nonzero, never reused in the session | none |
+| 2 | `open_ok` | relay → client | the opened id | none |
+| 3 | `open_fail` | relay → client | the refused id | 1-byte reason (1 = no daemon, 2 = too many channels, 3 = other), then a UTF-8 message |
+| 4 | `data` | both | an open channel | 1 – 65 536 bytes |
+| 5 | `eof` | both | an open channel | none: the sender writes no more data (half-close) |
+| 6 | `close` | both | an open channel | none: the channel is gone; the receiver drops it and replies `close` unless it already sent one |
+| 7 | `window` | both | an open channel | 4-byte big-endian credit increase |
+| 8 | `ping` | both | 0 | 8 opaque bytes |
+| 9 | `pong` | both | 0 | the `ping`'s 8 bytes |
+
+**Channels.** On `open` the relay connects to the daemon socket and answers `open_ok` or `open_fail`. Reason 1 matches the plain relay's exit 69, and the client reports it the same way (daemon stopped). A session holds at most 1024 open channels, the daemon's own connection limit (IPC-001). The daemon closing its side sends `eof`, then `close`. A client `eof` half-closes the daemon socket. A `close` from the client drops the daemon connection.
+
+**Flow control.** Each side may send at most 256 KiB of `data` on a channel beyond what the other side has granted with `window`. A receiver grants credit only as it delivers bytes onward (to the daemon socket, or to the channel's reader), so a stalled consumer stops only its own channel. Sending beyond the window is a protocol error.
+
+**Liveness.** The client sends `ping` every 5 s. Two pings in a row unanswered within 10 s each mean the session is dead: the client ends `ssh.exe`, fails every channel and reconnects through the supervisor. The relay exits after 60 s with nothing received on stdin, so a relay left by a vanished client does not keep holding daemon connections.
+
+**Windows client.** The app's per-machine session runs `ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none <ssh_host> <mux relay>`, where `<mux relay>` is the wrapped command above for a Unix machine and `pu daemon proxy --mux` for a Windows machine. Every probe, request, subscription and attach for the machine is a channel. Opening a channel while the session is down waits for it, up to the request's own timeout.
 
 ### Daemon file and git requests (protocol version 9)
 
@@ -178,4 +232,7 @@ The app then types the returned path, shell-escaped, into the agent's terminal w
 - **Two app instances, one machine** (macOS): the instance holding `~/.pu/machines/<id>/forward.lock` (flock) owns the forward; another instance follows that forward and never launches or ends one of its own.
 - **Remote layout changed elsewhere** (another Mac, or `pu grid` on the machine): layout saves are conditional on the document's modification time; on a conflict the app adopts the machine's document instead of overwriting it, and quitting only writes layouts with unsaved changes.
 - **Remote files the editor cannot save** (over the ~750 KB request limit) open read-only; files over the 1 MB read limit show why they cannot open. Local copies for other apps are limited to 8 MB, quarantined (Gatekeeper checks them before anything runs), and removed when the app quits.
+- **Network change under a live connection**: TCP cannot follow an address change, so the connection dies even if ssh has not noticed yet. The path-change probe (MACH-016) replaces it at once instead of after keepalive (up to 45 s). A WireGuard overlay such as Tailscale gives each device a stable address, so short roams do not drop the connection at all (`docs/guide/reliable-machine-connections.md`).
+- **Server refusing logins**: sshd `MaxStartups` (default `10:30:100`) randomly drops unauthenticated connections once 10 are in progress, and fail2ban, sshguard and `ufw limit` (6 connections per 30 s) ban the client. ssh then fails before authentication; PurePoint reports it as such (MACH-018) and `pu doctor --machine` names the setting.
+- **Mux relay outlives its client**: a client that vanished without closing stdin (a killed `ssh.exe` whose sshd has not noticed yet) leaves the relay with no input; the 60 s input timeout ends it and its daemon connections.
 - **Slow or stalled links**: every remote file and git call runs off Swift's shared concurrency pool (a dedicated queue per git service and for host I/O), so a degraded machine cannot stall local projects.

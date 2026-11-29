@@ -101,6 +101,7 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 ! [WINAPP-012] `~/.pu` is `%USERPROFILE%\.pu`, and `pu.exe` and `pu-engine.exe` install to `%USERPROFILE%\.pu\bin`. App-private state (windows, selection, preferences) lives in the Tauri app data directory — this matches the README and the Unix layout, so docs, scripts and the remote start command stay the same (plan DEC-3).
 
 ! [WINAPP-013] Remote machines are reached by system `ssh.exe` running `pu daemon proxy` on the machine, one `ssh.exe` process per daemon connection — Win32-OpenSSH has no `ControlMaster`, and the Unix-socket `ssh -L` forward has no Windows endpoint to bind. The exec relay is the transport the iPad already uses (plan DEC-5, IPAD-004).
+! [WINAPP-013a] The app carries a machine's daemon connections as channels of one multiplexed relay per machine (`pu daemon proxy --mux` over one long-lived `ssh.exe`), falling back to one `ssh.exe` per connection when the machine's `pu` predates `--mux` — one login per connection tripped servers' login rate limits (`machines.md` MACH-013).
 
 ! [WINAPP-014] Paths are stored without `\\?\` prefixes. They are canonicalized through `dunce`, with `\` separators, an uppercase drive letter and no trailing separator. Paths are compared case-insensitively — manifests, `.projects.json` and protocol payloads are shared with other clients and must not drift. NTFS directories are case-insensitive by default.
 
@@ -216,6 +217,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 - REQ-WINAPP-053: Given a daemon connection to a machine, should start `ssh.exe` (found with `which` under `System32\OpenSSH`, or `PU_SSH`) per the relay command in Interfaces, and frame NDJSON over its stdio exactly as over the pipe.
 - REQ-WINAPP-054: Given a relay that exits 69, should show the machine as daemon-stopped and offer Start daemon. Given exit 127 or 9009 (`pu` not found), should report that PurePoint must be installed on that machine. It should never start a daemon automatically (MACH-003).
+- REQ-WINAPP-053a: Given a machine whose `pu` supports `--mux`, the app should carry every daemon connection to it as a channel of one `ssh.exe` running the multiplexed relay (`machines.md`, Multiplexed relay), and fall back to REQ-WINAPP-053 otherwise.
 - REQ-WINAPP-055: Given `pu --machine <name>` on Windows, should use the same relay, with no forward socket, `forward.lock` or stale-forward sweep compiled in.
 - REQ-WINAPP-056: Given the machine registry, should read and write `%USERPROFILE%\.pu\machines.json` with the `machines.md` schema, shared by the app and the CLI. Writes are private atomic replaces under an `fs4` lock on `machines.json.lock`.
 
@@ -455,8 +457,10 @@ Admin requests go over the owner pipe as `POST /admin/v1` with the bearer token 
 ### Remote relay (Windows client)
 
 ```
-ssh.exe -T -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 <ssh_host> <relay>
+ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 <ssh_host> <relay>
 ```
+
+- The app runs this per connection only when the machine's `pu` lacks `--mux`. Otherwise it holds one multiplexed session per machine (`machines.md`, Multiplexed relay, MACH-013).
 
 - `pu --machine` also passes `-o ControlMaster=no -o ControlPath=none` before `<ssh_host>`, as on its other ssh commands: Win32-OpenSSH ignores connection sharing, but `PU_SSH` or `PATH` may name an ssh (Git for Windows, MSYS2) that honours a user's ControlMaster config.
 
