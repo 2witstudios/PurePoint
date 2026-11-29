@@ -20,6 +20,8 @@ use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+pub mod mux;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]

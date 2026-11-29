@@ -855,7 +855,7 @@ async fn async_main() {
     let proxy = matches!(
         cli.command,
         Commands::Daemon {
-            action: commands::daemon::DaemonAction::Proxy
+            action: commands::daemon::DaemonAction::Proxy { .. }
         }
     );
 

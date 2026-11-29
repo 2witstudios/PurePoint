@@ -154,11 +154,11 @@ The Windows app and `pu --machine` run `ssh.exe -T -o BatchMode=yes -o ConnectTi
 
 **Handshake.** The relay first writes the line `PUMUX 1\n`. The client checks it, then writes `PUMUX 1\n` itself, and frames follow in both directions. A `pu` without `--mux` exits 2 before writing anything (clap usage error), and the client treats that, or any first line other than `PUMUX <n>`, as no mux support and falls back to the per-connection relay. A relay that reads a client version other than `1` exits 1. Future versions bump `<n>`, and a client may offer only a version the relay announced.
 
-**Frames.** Each frame is a 4-byte big-endian length (of everything after it), a 1-byte type, a 4-byte big-endian channel id and a payload. The length is at least 5 and at most 65 541 (64 KiB of payload). A frame outside those bounds, an unknown type, or a frame for an unknown channel other than a late `data`, `eof`, `close` or `window` for a channel that just closed, is a protocol error: the side that sees it ends the whole session.
+**Frames.** Each frame is a 4-byte big-endian length (of everything after it), a 1-byte type, a 4-byte big-endian channel id and a payload. The length is at least 5 and at most 65 541 (64 KiB of payload). A frame outside those bounds, an unknown type, a payload of the wrong size for its type, a frame sent in the wrong direction, or a frame for a channel id that was never opened is a protocol error: the side that sees it ends the whole session. A frame for a channel that already closed (any type, including an `open_ok` or `open_fail` answering an `open` the client abandoned with `close`) was in flight when it closed and is ignored. Because ids only increase, "never opened" is any id above the highest opened so far, and neither side has to remember closed ids.
 
 | Type | Name | Direction | Channel | Payload |
 |---|---|---|---|---|
-| 1 | `open` | client → relay | new id, nonzero, never reused in the session | none |
+| 1 | `open` | client → relay | new id, nonzero and greater than every id opened before in the session (so never reused) | none |
 | 2 | `open_ok` | relay → client | the opened id | none |
 | 3 | `open_fail` | relay → client | the refused id | 1-byte reason (1 = no daemon, 2 = too many channels, 3 = other), then a UTF-8 message |
 | 4 | `data` | both | an open channel | 1 – 65 536 bytes |
@@ -172,7 +172,7 @@ The Windows app and `pu --machine` run `ssh.exe -T -o BatchMode=yes -o ConnectTi
 
 **Flow control.** Each side may send at most 256 KiB of `data` on a channel beyond what the other side has granted with `window`. A receiver grants credit only as it delivers bytes onward (to the daemon socket, or to the channel's reader), so a stalled consumer stops only its own channel. Sending beyond the window is a protocol error.
 
-**Liveness.** The client sends `ping` every 5 s. Two pings in a row unanswered within 10 s each mean the session is dead: the client ends `ssh.exe`, fails every channel and reconnects through the supervisor. The relay exits after 60 s with nothing received on stdin, so a relay left by a vanished client does not keep holding daemon connections.
+**Liveness.** The client sends `ping` every 5 s. Two pings in a row unanswered within 10 s each mean the session is dead: the client ends `ssh.exe`, fails every channel and reconnects through the supervisor. The relay exits (status 1) after 60 s with nothing received on stdin, so a relay left by a vanished client does not keep holding daemon connections. Both sides write `ping`, `pong` and `window` ahead of queued `data` (they carry no channel bytes, so reordering them is safe), so bulk data on a slow link cannot hold a `pong` past its timeout.
 
 **Windows client.** The app's per-machine session runs `ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none <ssh_host> <mux relay>`, where `<mux relay>` is the wrapped command above for a Unix machine and `pu daemon proxy --mux` for a Windows machine. Every probe, request, subscription and attach for the machine is a channel. Opening a channel while the session is down waits for it, up to the request's own timeout.
 

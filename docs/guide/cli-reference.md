@@ -189,9 +189,12 @@ pu daemon stop           # stop; running agents are suspended and resume on next
 pu daemon status         # health and service state
 pu daemon install [--now]  # run as a user service (systemd on Linux, launchd on macOS); --now also starts it
 pu daemon uninstall      # remove that service
+pu daemon proxy [--mux]  # relay stdin/stdout to the daemon for SSH clients (used by the apps)
 ```
 
 `install` supervises the default socket (`~/.pu/daemon.sock`) only, so it can't be combined with `--socket`. The service restarts the daemon after a crash, but not after `pu daemon stop`. On Linux, also run `sudo loginctl enable-linger $USER` so it runs without a login session. See [Run PurePoint on a Linux server](linux-server.md).
+
+`proxy` is what the iPad and Windows apps run over SSH; you don't run it yourself. It never starts the daemon. Plain `proxy` carries one daemon connection; `--mux` carries all of an app's connections to the machine over one SSH session, so a network blip doesn't make every pane log in again at once.
 
 ## pulse
 
