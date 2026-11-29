@@ -15,6 +15,7 @@ pub mod client;
 pub mod gate;
 pub mod lifecycle;
 pub mod machine;
+pub mod mux;
 pub mod relay;
 
 use std::sync::Arc;

@@ -185,7 +185,11 @@ export function suggestedMachineName(alias: string): string {
  * failure's cause and that cause's summary (MACH-018).
  */
 export type HealthProbe =
-  | { readonly kind: 'running' }
+  /**
+   * `legacyRelay`: the machine's `pu` predates `pu daemon proxy --mux`, so every connection is its
+   * own SSH login (MACH-013); upgrading PurePoint there makes the machine more reliable.
+   */
+  | { readonly kind: 'running'; readonly legacyRelay?: boolean }
   | { readonly kind: 'incompatible'; readonly version: number }
   | { readonly kind: 'busy' }
   | { readonly kind: 'stopped' }
@@ -223,7 +227,9 @@ export class HealthProbeTracker {
     switch (probe.kind) {
       case 'running':
         this.failures = 0;
-        return { kind: 'running' };
+        return probe.legacyRelay === true
+          ? { kind: 'running', legacyRelay: true }
+          : { kind: 'running' };
       case 'incompatible':
         this.failures = 0;
         return { kind: 'incompatible', version: probe.version };
@@ -237,6 +243,10 @@ export class HealthProbeTracker {
     }
   }
 }
+
+/** Shown on a machine whose `pu` predates the multiplexed relay (MACH-013). */
+export const LEGACY_RELAY_NOTE =
+  'PurePoint on this machine is older and needs one SSH login per connection. Upgrade it there for a steadier connection.';
 
 // MARK: - Status text (Swift `MachineState.statusText`)
 
@@ -283,6 +293,9 @@ export function connectionStatesEqual(
     const [x, y] = [a.daemon, b.daemon];
     if (x.kind === 'incompatible' || y.kind === 'incompatible') {
       return x.kind === 'incompatible' && y.kind === 'incompatible' && x.version === y.version;
+    }
+    if (x.kind === 'running' && y.kind === 'running') {
+      return (x.legacyRelay ?? false) === (y.legacyRelay ?? false);
     }
     return x.kind === y.kind;
   }

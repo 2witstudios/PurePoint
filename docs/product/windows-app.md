@@ -27,7 +27,7 @@ PurePoint for Windows (apps/purepoint-windows)
   src-tauri/ (Rust)      daemon client, attach and subscription streams, watchers,
                          git, conversation indexes, secrets, CLI installer
     └─ pu-transport ──→ \\.\pipe\purepoint-<hash16>-daemon ──→ pu-engine.exe (local)
-    └─ ssh.exe <host> pu daemon proxy  (one process per daemon connection) ──→ remote daemon
+    └─ ssh.exe <host> pu daemon proxy --mux  (one process per machine; every daemon connection a channel) ──→ remote daemon
 
 pu-engine.exe (native Windows daemon, %USERPROFILE%\.pu\bin)
   IPC server             private named pipe, same NDJSON protocol as the Unix socket
@@ -275,7 +275,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 
 ## Sum Sheet
 
-Windows app = Mac app on Windows 11 22H2+, with a native daemon. Endpoint = private pipe named by hash(normalized socket path). Client trusts server ⇐ SID match ∧ PID = live `<socket>.pid`. Agent = ConPTY + suspended spawn + kill-on-close job, with the desktop-app policy set. Stop = agent keystrokes → `ClosePseudoConsole` → `TerminateJobObject`. Shim forwarder ⇒ launch the target exe, else `cmd /d /s /c`. Environment = daemon env + HKCU/system PATH − `NO_COLOR`. Private = protected DACL (user and SYSTEM full, Administrators read), reparse points refused. Single instance = `fs4` lock. Autostart = HKCU Run. Install = `%USERPROFILE%\.pu\bin`. Paths: no `\\?\`, case-insensitive compare. Worktree delete = watchers released → job empty → retried remove → locked path named. Remote = `ssh.exe … pu daemon proxy` per connection. UI = Tauri 2 + React/TS + xterm.js + Zustand + ts-rs types. Unix and protocol 14 unchanged.
+Windows app = Mac app on Windows 11 22H2+, with a native daemon. Endpoint = private pipe named by hash(normalized socket path). Client trusts server ⇐ SID match ∧ PID = live `<socket>.pid`. Agent = ConPTY + suspended spawn + kill-on-close job, with the desktop-app policy set. Stop = agent keystrokes → `ClosePseudoConsole` → `TerminateJobObject`. Shim forwarder ⇒ launch the target exe, else `cmd /d /s /c`. Environment = daemon env + HKCU/system PATH − `NO_COLOR`. Private = protected DACL (user and SYSTEM full, Administrators read), reparse points refused. Single instance = `fs4` lock. Autostart = HKCU Run. Install = `%USERPROFILE%\.pu\bin`. Paths: no `\\?\`, case-insensitive compare. Worktree delete = watchers released → job empty → retried remove → locked path named. Remote = one `ssh.exe … pu daemon proxy --mux` per machine (per connection for an older `pu`). UI = Tauri 2 + React/TS + xterm.js + Zustand + ts-rs types. Unix and protocol 14 unchanged.
 
 ## Interfaces
 
@@ -460,7 +460,7 @@ Admin requests go over the owner pipe as `POST /admin/v1` with the bearer token 
 ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 <ssh_host> <relay>
 ```
 
-- The app runs this per connection only when the machine's `pu` lacks `--mux`. Otherwise it holds one multiplexed session per machine (`machines.md`, Multiplexed relay, MACH-013).
+- The app runs this per connection only when the machine's `pu` lacks `--mux`. Otherwise it holds one multiplexed session per machine (`machines.md`, Multiplexed relay, MACH-013): `<relay>` is the same command with `pu daemon proxy --mux`, every probe, request, stream and attach is a channel of it, and the machine's probe is what establishes it. A relay that exits 2, or ends before its hello with exit 0 or 1, is an older `pu`: the app uses one `ssh.exe` per connection for that machine for 10 minutes before trying `--mux` again, and its tooltip suggests upgrading PurePoint there. Exit 255, 127 or 9009 before the hello are classified like a per-connection relay's.
 
 - `pu --machine` also passes `-o ControlMaster=no -o ControlPath=none` before `<ssh_host>`, as on its other ssh commands: Win32-OpenSSH ignores connection sharing, but `PU_SSH` or `PATH` may name an ssh (Git for Windows, MSYS2) that honours a user's ControlMaster config.
 
@@ -571,7 +571,7 @@ These Mac and iPad items are not ported. Each one's Windows replacement is liste
 | Keychain (`PiPairingSecret` and other Keychain items) | Windows Credential Manager through `keyring` (REQ-WINAPP-075) |
 | `NSOpenPanel`, `NSWorkspace.open`, Reveal in Finder | Tauri dialog plugin folder picker, opener plugin (default app, Reveal in Explorer) (REQ-WINAPP-074) |
 | Citadel SSH (`Services/SSH/*`: transport, identity store, host-key pins, key format, sessions) | system `ssh.exe` running `pu daemon proxy` (REQ-WINAPP-053). Keys, agent and `known_hosts` are the user's own OpenSSH setup, as on the Mac |
-| `ssh -L` Unix-socket forward, `forward.lock`, stale-forward sweep | the same exec relay, one `ssh.exe` per connection (WINAPP-013) |
+| `ssh -L` Unix-socket forward, `forward.lock`, stale-forward sweep | the multiplexed exec relay, one `ssh.exe` per machine (WINAPP-013a; per connection for an older `pu`) |
 | `HotkeyMonitor` (`NSEvent` monitor) | a WebView `keydown` handler on `KeyboardEvent.code` (REQ-WINAPP-067) |
 | Dock tile badge, `NSUserNotification`/`UNUserNotificationCenter` | taskbar overlay badge and toasts through `tauri-plugin-notification` (REQ-WINAPP-078) |
 | `BundleSeal` (`SecStaticCodeCheckValidity`) | the runtime manifest's SHA-256 seal over every file of the installed Point Guard runtime, checked before each launch (WIN-9.3, REQ-WINAPP-085; Authenticode is not provisioned) |

@@ -104,7 +104,8 @@ export function projectAgent(project: ProjectSnapshot, id: string): AgentModel |
 
 /** Swift `DaemonAvailability`. */
 export type DaemonAvailability =
-  | { readonly kind: 'running' }
+  /** `legacyRelay`: the machine's `pu` lacks `--mux` (MACH-013); see `HealthProbe`. */
+  | { readonly kind: 'running'; readonly legacyRelay?: boolean }
   | { readonly kind: 'stopped' }
   /** The daemon speaks another protocol version; no other requests are made. */
   | { readonly kind: 'incompatible'; readonly version: number };

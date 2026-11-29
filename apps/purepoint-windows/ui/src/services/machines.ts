@@ -2,9 +2,11 @@
 // front end of `src-tauri/src/daemon/machine.rs`.
 //
 // The Mac's `MachineConnection` keeps an `ssh -L` forward up and probes the daemon through it.
-// Windows has no forward (WINAPP-013): the backend reaches a machine with one `ssh.exe … pu daemon
-// proxy` per connection, so `MachineConnection` here only supervises — it probes the daemon with a
-// relayed `health` (never starting it, MACH-003) and reports the machine's state.
+// Windows has no forward (WINAPP-013): the backend reaches a machine through one `ssh.exe … pu
+// daemon proxy --mux` session per machine (MACH-013, `src-tauri/src/daemon/mux.rs`; one `ssh.exe`
+// per connection for an older `pu`), so `MachineConnection` here only supervises — it probes the
+// daemon with a relayed `health` (never starting it, MACH-003), which also re-establishes a dropped
+// session, and reports the machine's state.
 //
 // Differences from Swift:
 // - No forward, `forward.lock`, pid file or stale-forward sweep (REQ-WINAPP-055). Several app

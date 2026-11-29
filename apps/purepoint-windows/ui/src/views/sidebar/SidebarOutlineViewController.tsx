@@ -72,6 +72,7 @@ import {
   workspaceRenderState,
 } from '../../model/sidebarOutline.ts';
 import { primaryAgentId } from '../../model/workspace.ts';
+import { LEGACY_RELAY_NOTE } from '../../model/machine.ts';
 import { signalAccessibilityDescription } from '../../model/agentSignalSnapshot.ts';
 import { agentSignalPresentation, structurallyEqual } from '../../model/workspaceModel.ts';
 import {
@@ -472,6 +473,9 @@ function cellFor({
       if (machine.state.kind === 'offline') {
         tooltip += ' — ' + machine.state.reason;
         if (machine.state.summary !== undefined) tooltip += '\n' + machine.state.summary;
+      }
+      if (machine.state.kind === 'connected' && machine.state.daemon.kind === 'running') {
+        if (machine.state.daemon.legacyRelay === true) tooltip += '\n' + LEGACY_RELAY_NOTE;
       }
       if (machine.actionError !== null) tooltip += '\n' + machine.actionError;
       return {

@@ -2,8 +2,10 @@
 //! (WIN-8.14): machines reachable over SSH, through the `ssh.exe` exec relay ([`super::relay`]).
 //!
 //! The Mac keeps one `ssh -L` forward per machine and probes the daemon through it. Windows has
-//! no forward (WINAPP-013): every connection is its own relay, so a probe is one relayed
-//! `health` whose exit status tells the states apart (REQ-WINAPP-054): a reply is a running (or
+//! no forward (WINAPP-013). A probe is one `health` on a channel of the machine's multiplexed
+//! session ([`super::mux`], MACH-013), which it establishes when there is none; for a machine
+//! whose `pu` lacks `--mux` it is one relay process. Either way the relay's exit status tells the
+//! states apart (REQ-WINAPP-054), or, on a session, the channel's refusal: a reply is a running (or
 //! incompatible) daemon, exit 69 is no daemon (stopped), 127 or 9009 is no `pu` on the machine,
 //! and 255 is ssh itself failing (offline). The front end's `MachineConnection`
 //! (`ui/src/services/machines.ts`) runs the supervision loop and the probe tracker on top.
@@ -38,7 +40,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::client::{DaemonClient, DaemonError, parse, timeout_for};
 use super::gate;
+use super::mux::{HandshakeFailure, Session};
 use super::relay::{self, RemoteShell, SSH_CONNECT_FAILED, SshRelayConnector};
+use pu_transport::mux::OpenError;
 
 /// `pu daemon proxy`'s exit status when nothing listens on the machine's socket.
 pub const EXIT_NO_DAEMON: i32 = 69;
@@ -57,7 +61,17 @@ pub const MACHINE_SUSPECT_EVENT: &str = "machine-suspect";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum HealthProbe {
-    Running,
+    /// The daemon answered. `legacy_relay`: the machine's `pu` predates `pu daemon proxy --mux`,
+    /// so every connection is its own SSH login; upgrading PurePoint there makes the machine
+    /// more reliable (MACH-013).
+    Running {
+        #[serde(
+            rename = "legacyRelay",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        legacy_relay: bool,
+    },
     Incompatible {
         version: u32,
     },
@@ -84,7 +98,9 @@ pub fn classify(response: Result<Response, DaemonError>) -> HealthProbe {
     match response {
         Ok(Response::HealthReport {
             protocol_version, ..
-        }) if protocol_version == PROTOCOL_VERSION => HealthProbe::Running,
+        }) if protocol_version == PROTOCOL_VERSION => HealthProbe::Running {
+            legacy_relay: false,
+        },
         Ok(Response::HealthReport {
             protocol_version, ..
         }) => HealthProbe::Incompatible {
@@ -149,8 +165,92 @@ pub fn classify_exit(machine: &str, code: Option<i32>, stderr: &str) -> HealthPr
     }
 }
 
-/// Probe the machine's daemon with one relayed `health`. Never starts anything.
+/// Probe the machine's daemon with one `health`. Never starts anything.
+///
+/// It goes through the machine's multiplexed session (MACH-013), establishing it if there is
+/// none, so a probe of a connected machine costs no SSH login, and the probe is what brings a
+/// dropped session back. A machine whose `pu` lacks `--mux` is probed with one relay process,
+/// as before, and the verdict says so (`legacy_relay`).
 pub async fn probe(connector: &SshRelayConnector) -> HealthProbe {
+    let result = match connector.mux_session().await {
+        Ok(Session::Ready(client)) => probe_channel(&client).await,
+        Ok(Session::Unsupported) => match probe_per_connection(connector).await {
+            HealthProbe::Running { .. } => HealthProbe::Running { legacy_relay: true },
+            other => other,
+        },
+        Ok(Session::Failed(failure)) => {
+            let name = relay::machine_target(connector.machine())
+                .map(|target| target.name)
+                .unwrap_or_else(|_| connector.machine().to_owned());
+            handshake_probe(&name, &failure)
+        }
+        // No ssh, an unknown machine, or the `uname -s` probe could not reach the host.
+        Err(DaemonError::NotRunning(reason)) => offline_from_message(reason),
+        Err(error) => HealthProbe::Failed {
+            reason: error.to_string(),
+        },
+    };
+    if reached_daemon(&result) {
+        connector.machine_gate().confirm();
+    }
+    result
+}
+
+/// What a session that never sent its hello says about the machine: the relay's exit status
+/// and stderr classify it as for a per-connection relay; a timeout is one failed probe.
+pub fn handshake_probe(machine: &str, failure: &HandshakeFailure) -> HealthProbe {
+    if failure.timed_out {
+        return HealthProbe::Failed {
+            reason: format!(
+                "No reply within {} s",
+                super::mux::HANDSHAKE_TIMEOUT.as_secs()
+            ),
+        };
+    }
+    classify_exit(machine, failure.code, &failure.stderr)
+}
+
+/// One `health` on a channel of the machine's session.
+async fn probe_channel(client: &pu_transport::mux::MuxClient) -> HealthProbe {
+    let mut line = serde_json::to_string(&Request::Health).unwrap_or_default();
+    line.push('\n');
+    let reply = async {
+        let (read, mut write) = client.open().await.map_err(ChannelProbe::Open)?;
+        write
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|_| ChannelProbe::Closed)?;
+        write.flush().await.map_err(|_| ChannelProbe::Closed)?;
+        let mut reader = BufReader::new(read);
+        let mut text = String::new();
+        match reader.read_line(&mut text).await {
+            Ok(0) | Err(_) => Err(ChannelProbe::Closed),
+            Ok(_) => Ok(text),
+        }
+    };
+    match tokio::time::timeout(PROBE_TIMEOUT, reply).await {
+        Ok(Ok(text)) => classify(parse(text.trim_end().as_bytes())),
+        Ok(Err(ChannelProbe::Open(OpenError::NoDaemon(_)))) => HealthProbe::Stopped,
+        Ok(Err(ChannelProbe::Open(error))) => HealthProbe::Failed {
+            reason: relay::open_error(error).to_string(),
+        },
+        Ok(Err(ChannelProbe::Closed)) => HealthProbe::Failed {
+            reason: "The daemon closed the connection without a reply".into(),
+        },
+        Err(_) => HealthProbe::Failed {
+            reason: format!("No reply within {} s", PROBE_TIMEOUT.as_secs()),
+        },
+    }
+}
+
+/// Why a probe on a channel got no reply line.
+enum ChannelProbe {
+    Open(OpenError),
+    Closed,
+}
+
+/// One `health` through its own relay process (a machine without `--mux`).
+async fn probe_per_connection(connector: &SshRelayConnector) -> HealthProbe {
     let (mut child, target) = match connector.spawn(Stdio::piped()).await {
         Ok(spawned) => spawned,
         // No ssh, an unknown machine, or the `uname -s` probe could not reach the host.
@@ -207,9 +307,6 @@ pub async fn probe(connector: &SshRelayConnector) -> HealthProbe {
         },
     };
     let _ = child.start_kill();
-    if reached_daemon(&result) {
-        connector.machine_gate().confirm();
-    }
     result
 }
 
@@ -217,7 +314,7 @@ pub async fn probe(connector: &SshRelayConnector) -> HealthProbe {
 pub fn reached_daemon(probe: &HealthProbe) -> bool {
     matches!(
         probe,
-        HealthProbe::Running | HealthProbe::Incompatible { .. } | HealthProbe::Busy
+        HealthProbe::Running { .. } | HealthProbe::Incompatible { .. } | HealthProbe::Busy
     )
 }
 
@@ -475,6 +572,61 @@ mod tests {
     const ID: &str = "6f1c2b3a-1111-4222-8333-944455556666";
 
     #[test]
+    fn given_failed_handshake_should_classify_like_a_relay_exit() {
+        // given
+        let refused = HandshakeFailure {
+            code: Some(255),
+            stderr: "kex_exchange_identification: Connection closed by remote host".into(),
+            timed_out: false,
+        };
+        let missing = HandshakeFailure {
+            code: Some(127),
+            stderr: "sh: 1: exec: pu: not found".into(),
+            timed_out: false,
+        };
+        let slow = HandshakeFailure {
+            code: None,
+            stderr: String::new(),
+            timed_out: true,
+        };
+
+        // when / then
+        assert!(matches!(
+            handshake_probe("studio", &refused),
+            HealthProbe::Offline {
+                cause: SshFailureCause::ServerRefused,
+                ..
+            }
+        ));
+        assert!(matches!(
+            handshake_probe("studio", &missing),
+            HealthProbe::Offline {
+                cause: SshFailureCause::PuMissing,
+                ..
+            }
+        ));
+        assert!(matches!(
+            handshake_probe("studio", &slow),
+            HealthProbe::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn given_legacy_relay_should_serialize_the_flag_only_when_set() {
+        assert_eq!(
+            serde_json::to_string(&HealthProbe::Running {
+                legacy_relay: false
+            })
+            .unwrap(),
+            r#"{"kind":"running"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&HealthProbe::Running { legacy_relay: true }).unwrap(),
+            r#"{"kind":"running","legacyRelay":true}"#
+        );
+    }
+
+    #[test]
     fn given_cli_registry_should_decode() {
         // MachinesTests.givenCLIRegistryShouldDecode
         let tmp = tempfile::TempDir::new().unwrap();
@@ -569,7 +721,12 @@ mod tests {
             projects: vec![],
             agent_count: 0,
         };
-        assert_eq!(classify(Ok(report(PROTOCOL_VERSION))), HealthProbe::Running);
+        assert_eq!(
+            classify(Ok(report(PROTOCOL_VERSION))),
+            HealthProbe::Running {
+                legacy_relay: false
+            }
+        );
         assert_eq!(
             classify(Ok(report(2))),
             HealthProbe::Incompatible { version: 2 }
@@ -662,7 +819,9 @@ mod tests {
 
     #[test]
     fn given_probe_verdicts_should_confirm_only_answers_from_the_daemon() {
-        assert!(reached_daemon(&HealthProbe::Running));
+        assert!(reached_daemon(&HealthProbe::Running {
+            legacy_relay: false
+        }));
         assert!(reached_daemon(&HealthProbe::Busy));
         assert!(reached_daemon(&HealthProbe::Incompatible { version: 2 }));
         assert!(!reached_daemon(&HealthProbe::Stopped));

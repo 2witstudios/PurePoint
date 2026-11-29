@@ -1,7 +1,10 @@
-//! A machine's daemon over the system `ssh.exe` (WINAPP-013): one
-//! `ssh.exe -T … <ssh_host> <relay>` process per daemon connection, whose stdio carries the
-//! same NDJSON as the local pipe. `<relay>` runs `pu daemon proxy` on the machine; see
-//! "Remote relay (Windows client)" in `docs/product/windows-app.md`.
+//! A machine's daemon over the system `ssh.exe` (WINAPP-013, WINAPP-013a). Every daemon
+//! connection to the machine is a channel of the machine's one multiplexed relay,
+//! `ssh.exe -T … <ssh_host> <pu daemon proxy --mux>` ([`super::mux`], MACH-013). When the
+//! machine's `pu` predates `--mux`, each connection is its own
+//! `ssh.exe -T … <ssh_host> <pu daemon proxy>` process instead, whose stdio carries the same
+//! NDJSON as the local pipe; see "Remote relay (Windows client)" in
+//! `docs/product/windows-app.md`.
 //!
 //! This is the transport [`super::client::DaemonClient`] uses for every remote request and
 //! stream. A connection opens only while the machine's gate ([`super::gate`]) is open: while the
@@ -17,7 +20,7 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -26,6 +29,8 @@ use tokio::process::{Child, ChildStdout, Command};
 
 use super::client::{BoxRead, BoxWrite, Connector, DaemonError, OpenFuture};
 use super::gate::{self, MachineGate};
+use super::mux::{self, HandshakeFailure, MuxSlot, RelayMode, Session};
+use pu_transport::mux::OpenError;
 
 /// The shell the relay runs in, detected once by probing `uname -s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +54,16 @@ impl RemoteShell {
                 r#"/bin/sh -c 'PATH="$HOME/.pu/bin:$HOME/.cargo/bin:$PATH"; export PATH; exec pu daemon proxy'"#
             }
             Self::Windows => "pu daemon proxy",
+        }
+    }
+
+    /// The remote command line of the multiplexed relay (MACH-013).
+    pub fn mux_relay_command(self) -> &'static str {
+        match self {
+            Self::Unix => {
+                r#"/bin/sh -c 'PATH="$HOME/.pu/bin:$HOME/.cargo/bin:$PATH"; export PATH; exec pu daemon proxy --mux'"#
+            }
+            Self::Windows => "pu daemon proxy --mux",
         }
     }
 
@@ -232,6 +247,8 @@ pub struct SshRelayConnector {
     machine: String,
     shell: Mutex<Option<RemoteShell>>,
     gate: MachineGate,
+    /// The machine's multiplexed session, shared by every connector for the machine.
+    mux: Arc<MuxSlot>,
 }
 
 impl SshRelayConnector {
@@ -239,15 +256,22 @@ impl SshRelayConnector {
     pub fn new(machine: impl Into<String>) -> Self {
         let machine = machine.into();
         let gate = gate::registry().gate(&machine);
-        Self::with_gate(machine, gate)
+        let mux = mux::registry().slot(&machine);
+        Self {
+            machine,
+            shell: Mutex::new(None),
+            gate,
+            mux,
+        }
     }
 
-    /// A connector behind `gate` (tests).
+    /// A connector behind `gate`, with a session of its own (tests).
     pub fn with_gate(machine: impl Into<String>, gate: MachineGate) -> Self {
         Self {
             machine: machine.into(),
             shell: Mutex::new(None),
             gate,
+            mux: Arc::default(),
         }
     }
 
@@ -265,9 +289,29 @@ impl SshRelayConnector {
         Ok(shell)
     }
 
-    /// Forget the probed shell (the machine's host changed).
+    /// Forget the probed shell and end the multiplexed session (the machine's host changed).
     pub fn reset(&self) {
         *self.shell.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.mux.reset();
+    }
+
+    /// How this machine's connections travel now.
+    pub fn relay_mode(&self) -> RelayMode {
+        self.mux.mode()
+    }
+
+    /// The machine's multiplexed session, established if there is none. Not gated: the
+    /// supervisor's probe uses it to find out whether the machine is back; connections go
+    /// through [`Connector::open`], which is.
+    pub async fn mux_session(&self) -> Result<Session, DaemonError> {
+        self.mux
+            .session(|| async {
+                let (child, _) = self
+                    .spawn_relay(RemoteShell::mux_relay_command, Stdio::piped())
+                    .await?;
+                Ok(child)
+            })
+            .await
     }
 
     /// The machine's connection gate.
@@ -278,6 +322,15 @@ impl SshRelayConnector {
     /// Start one relay process: ssh with piped stdio and stderr captured as `stderr`. Not
     /// gated: the supervisor's probe uses it to find out whether the machine is back.
     pub async fn spawn(&self, stderr: Stdio) -> Result<(Child, MachineTarget), DaemonError> {
+        self.spawn_relay(RemoteShell::relay_command, stderr).await
+    }
+
+    /// Start `ssh.exe` running the remote command `remote_command` picks for the machine's shell.
+    async fn spawn_relay(
+        &self,
+        remote_command: fn(RemoteShell) -> &'static str,
+        stderr: Stdio,
+    ) -> Result<(Child, MachineTarget), DaemonError> {
         let target = machine_target(&self.machine)?;
         let ssh = find_ssh().ok_or_else(|| {
             DaemonError::NotRunning("Could not find ssh.exe; install the OpenSSH client".into())
@@ -286,7 +339,7 @@ impl SshRelayConnector {
         let mut relay = command(&ssh);
         relay
             .args(ssh_args(&target.ssh_host))
-            .arg(shell.relay_command())
+            .arg(remote_command(shell))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)
@@ -305,6 +358,22 @@ impl Connector for SshRelayConnector {
             if !self.gate.is_open() {
                 return Err(self.gate.closed_error());
             }
+            // MACH-013: a channel of the machine's one session. A session that died between
+            // being handed out and opening the channel is replaced once.
+            for attempt in 0..2 {
+                match self.mux_session().await? {
+                    Session::Ready(client) => match client.open().await {
+                        Ok((read, write)) => {
+                            return Ok((Box::new(read) as BoxRead, Box::new(write) as BoxWrite));
+                        }
+                        Err(OpenError::SessionClosed(_)) if attempt == 0 => continue,
+                        Err(error) => return Err(open_error(error)),
+                    },
+                    Session::Failed(failure) => return Err(handshake_error(&failure)),
+                    Session::Unsupported => break,
+                }
+            }
+            // The machine's `pu` predates `--mux`: one relay process per connection.
             let (mut child, _) = self.spawn(Stdio::null()).await?;
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
                 return Err(DaemonError::Io("ssh has no stdio".into()));
@@ -325,6 +394,34 @@ impl Connector for SshRelayConnector {
     fn gate(&self) -> Option<MachineGate> {
         Some(self.gate.clone())
     }
+}
+
+/// A channel the relay would not open, as a daemon error: no daemon there reads like the
+/// local pipe with nothing listening.
+pub fn open_error(error: OpenError) -> DaemonError {
+    match error {
+        OpenError::NoDaemon(message) => DaemonError::NotRunning(message),
+        OpenError::TooManyChannels(message) => DaemonError::Busy(message),
+        OpenError::Refused(message) => DaemonError::Io(message),
+        OpenError::SessionClosed(reason) => {
+            DaemonError::NotRunning(format!("The SSH session to the machine ended ({reason})"))
+        }
+    }
+}
+
+/// A session that could not be established, as a daemon error naming ssh's reason.
+pub fn handshake_error(failure: &HandshakeFailure) -> DaemonError {
+    if failure.timed_out {
+        return DaemonError::NotRunning(format!(
+            "No reply from the machine within {} s",
+            mux::HANDSHAKE_TIMEOUT.as_secs()
+        ));
+    }
+    let reason = last_line(failure.stderr.as_bytes()).unwrap_or_else(|| match failure.code {
+        Some(code) => format!("ssh exited with status {code}"),
+        None => "ssh exited".into(),
+    });
+    DaemonError::NotRunning(reason)
 }
 
 /// How long a relay whose stdout closed gets to report its exit status.
@@ -547,6 +644,73 @@ mod tests {
             panic!("a closed gate opens nothing");
         };
         assert_eq!(error, gate.closed_error());
+    }
+
+    #[test]
+    fn given_each_shell_should_run_the_multiplexed_relay() {
+        assert_eq!(
+            RemoteShell::Unix.mux_relay_command(),
+            r#"/bin/sh -c 'PATH="$HOME/.pu/bin:$HOME/.cargo/bin:$PATH"; export PATH; exec pu daemon proxy --mux'"#
+        );
+        assert_eq!(
+            RemoteShell::Windows.mux_relay_command(),
+            "pu daemon proxy --mux"
+        );
+    }
+
+    #[test]
+    fn given_refused_channels_should_map_to_daemon_errors() {
+        assert!(matches!(
+            open_error(OpenError::NoDaemon("no daemon".into())),
+            DaemonError::NotRunning(_)
+        ));
+        assert!(matches!(
+            open_error(OpenError::TooManyChannels("full".into())),
+            DaemonError::Busy(_)
+        ));
+        assert!(matches!(
+            open_error(OpenError::Refused("odd".into())),
+            DaemonError::Io(_)
+        ));
+        assert!(matches!(
+            open_error(OpenError::SessionClosed(
+                pu_transport::mux::CloseReason::PingTimeout
+            )),
+            DaemonError::NotRunning(_)
+        ));
+    }
+
+    #[test]
+    fn given_failed_handshake_should_name_ssh_reason() {
+        // given
+        let refused = HandshakeFailure {
+            code: Some(255),
+            stderr: "debug\nkex_exchange_identification: Connection closed by remote host\n".into(),
+            timed_out: false,
+        };
+        let silent = HandshakeFailure {
+            code: Some(255),
+            stderr: String::new(),
+            timed_out: false,
+        };
+        let slow = HandshakeFailure {
+            code: None,
+            stderr: String::new(),
+            timed_out: true,
+        };
+
+        // when / then
+        assert_eq!(
+            handshake_error(&refused),
+            DaemonError::NotRunning(
+                "kex_exchange_identification: Connection closed by remote host".into()
+            )
+        );
+        assert_eq!(
+            handshake_error(&silent),
+            DaemonError::NotRunning("ssh exited with status 255".into())
+        );
+        assert!(matches!(handshake_error(&slow), DaemonError::NotRunning(m) if m.contains("20 s")));
     }
 
     #[test]

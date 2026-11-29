@@ -7,6 +7,7 @@ import {
   HealthProbeTracker,
   INVALID_HOST_MESSAGE,
   INVALID_NAME_MESSAGE,
+  LEGACY_RELAY_NOTE,
   connectionStatesEqual,
   isValidMachineName,
   isValidSshHost,
@@ -119,6 +120,34 @@ describe('HealthProbeTracker', () => {
       kind: 'incompatible',
       version: 7,
     });
+  });
+});
+
+describe('legacy relay (MACH-013)', () => {
+  it('given a running probe from a machine without --mux, should keep the flag in its state', () => {
+    const tracker = new HealthProbeTracker();
+    expect(tracker.record({ kind: 'running', legacyRelay: true })).toEqual({
+      kind: 'running',
+      legacyRelay: true,
+    });
+    expect(tracker.record({ kind: 'running' })).toEqual({ kind: 'running' });
+  });
+
+  it('given the flag changing, should report a new state', () => {
+    const plain = { kind: 'connected', daemon: { kind: 'running' } } as const;
+    const legacy = { kind: 'connected', daemon: { kind: 'running', legacyRelay: true } } as const;
+    expect(connectionStatesEqual(plain, legacy)).toBe(false);
+    expect(connectionStatesEqual(legacy, legacy)).toBe(true);
+    expect(
+      connectionStatesEqual(plain, {
+        kind: 'connected',
+        daemon: { kind: 'running', legacyRelay: false },
+      }),
+    ).toBe(true);
+  });
+
+  it('given a legacy machine, should say to upgrade PurePoint there', () => {
+    expect(LEGACY_RELAY_NOTE).toContain('Upgrade');
   });
 });
 
