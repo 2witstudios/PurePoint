@@ -57,7 +57,6 @@ impl Engine {
 
         // Kill agents: remove pending inputs, extract handles, kill PTY processes.
         let handles_killed = self.kill_agents(&agent_ids).await;
-        self.remove_chats(project_root, &agent_ids).await;
         let exit_codes: HashMap<String, Option<i32>> = handles_killed
             .iter()
             .map(|(id, handle)| (id.clone(), *handle.exit_rx.borrow()))
@@ -82,6 +81,9 @@ impl Engine {
         .await
         .ok();
 
+        // After the manifest no longer names them, so a request arriving now
+        // cannot rebuild a session for an agent that is being killed.
+        self.remove_chats(project_root, &agent_ids).await;
         self.notify_status_change(project_root).await;
 
         Response::KillResult {

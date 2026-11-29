@@ -10,6 +10,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -19,12 +20,17 @@ use pu_core::conversation::{
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Mutex, broadcast, oneshot, watch};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 /// How long a process with nothing to do is kept before it is stopped.
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const STDERR_TAIL_LINES: usize = 20;
+/// A single frame larger than this is skipped.
+const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long to keep reading stdout after the agent has exited.
+const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
 /// Everything needed to start the agent's process.
 #[derive(Debug, Clone)]
@@ -71,13 +77,20 @@ enum OpenPlan {
 
 struct Process {
     driver: Box<dyn Driver>,
-    stdin: ChildStdin,
+    /// Frames for the agent's stdin. A writer task owns the pipe, so a
+    /// hung agent can never block the session behind a full pipe.
+    stdin: mpsc::UnboundedSender<Vec<u8>>,
     pid: u32,
-    stop: Option<oneshot::Sender<()>>,
-    done: watch::Receiver<bool>,
     plan: OpenPlan,
     /// The agent produced conversation content, so its session is real.
     opened: bool,
+}
+
+/// How to stop the running process, kept outside the session lock so a stop
+/// never waits behind anything else.
+struct Control {
+    stop: Option<oneshot::Sender<()>>,
+    done: watch::Receiver<bool>,
 }
 
 struct Inner {
@@ -130,14 +143,21 @@ impl Summary {
     }
 }
 
+/// Where a conversation is saved. One writer task takes the newest snapshot,
+/// so saves never land out of order, and it alone touches the file.
+struct Store {
+    latest: watch::Sender<Option<Arc<Snapshot>>>,
+    /// The agent was killed: the file is deleted and never written again.
+    forgotten: Arc<AtomicBool>,
+}
+
 pub struct ChatSession {
     pub agent_id: String,
     pub project_root: String,
     summary: StdMutex<Summary>,
     launch: Launch,
-    /// The latest snapshot to save. One writer task takes the newest value,
-    /// so saves can never land out of order.
-    save: Option<watch::Sender<Option<Arc<Vec<u8>>>>>,
+    store: Option<Store>,
+    control: StdMutex<Option<Control>>,
     inner: Mutex<Inner>,
     updates: broadcast::Sender<Update>,
     /// Called when the turn state or pending requests change.
@@ -167,33 +187,49 @@ impl ChatSession {
             ),
         };
         let (updates, _) = broadcast::channel(1024);
-        let save = store.map(|path| {
-            let (tx, mut rx) = watch::channel(None::<Arc<Vec<u8>>>);
+        let store = store.map(|path| {
+            let (latest, mut rx) = watch::channel(None::<Arc<Snapshot>>);
+            let forgotten = Arc::new(AtomicBool::new(false));
+            let gone = forgotten.clone();
             tokio::spawn(async move {
                 while rx.changed().await.is_ok() {
-                    let Some(bytes) = rx.borrow_and_update().clone() else {
-                        continue;
-                    };
+                    // Let a burst of changes settle into one write.
+                    tokio::time::sleep(SAVE_DEBOUNCE).await;
+                    let snapshot = rx.borrow_and_update().clone();
                     let path = path.clone();
+                    let gone = gone.clone();
                     let _ = tokio::task::spawn_blocking(move || {
+                        if gone.load(Ordering::SeqCst) {
+                            let _ = std::fs::remove_file(&path);
+                            return;
+                        }
+                        let Some(snapshot) = snapshot else { return };
+                        let Ok(bytes) = serde_json::to_vec(&*snapshot) else {
+                            return;
+                        };
                         if let Some(dir) = path.parent() {
                             let _ = std::fs::create_dir_all(dir);
                         }
                         if let Err(e) = pu_core::private_fs::write_private_file(&path, &bytes) {
                             tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
                         }
+                        // Forgotten while this write was in flight.
+                        if gone.load(Ordering::SeqCst) {
+                            let _ = std::fs::remove_file(&path);
+                        }
                     })
                     .await;
                 }
             });
-            tx
+            Store { latest, forgotten }
         });
         Arc::new(Self {
             agent_id: agent_id.to_owned(),
             project_root: project_root.to_owned(),
             summary: StdMutex::new(Summary::of(conversation.snapshot())),
             launch,
-            save,
+            store,
+            control: StdMutex::new(None),
             inner: Mutex::new(Inner {
                 conversation,
                 process: None,
@@ -252,20 +288,20 @@ impl ChatSession {
             .expect("ensured above")
             .driver
             .send(ids, text)?;
-        self.run(&mut inner, effects).await;
+        self.run(&mut inner, effects);
         Ok(turn_id)
     }
 
     pub async fn interrupt(&self) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        if !inner.conversation.snapshot().is_running() {
+            return Err(ChatError::NotRunning);
+        }
         let Some(process) = inner.process.as_mut() else {
             return Err(ChatError::NotRunning);
         };
         let effects = process.driver.interrupt();
-        if effects.is_empty() {
-            return Err(ChatError::NotRunning);
-        }
-        self.run(&mut inner, effects).await;
+        self.run(&mut inner, effects);
         Ok(())
     }
 
@@ -275,24 +311,34 @@ impl ChatSession {
             return Err(DriverError::UnknownRequest(request_id.to_owned()).into());
         };
         let effects = process.driver.respond(request_id, decision)?;
-        self.run(&mut inner, effects).await;
+        self.run(&mut inner, effects);
         Ok(())
     }
 
     /// Stop the agent's process and wait for it to go. The conversation and
     /// its resume key are kept.
     pub async fn stop(&self) {
-        let mut done = {
-            let mut inner = self.inner.lock().await;
-            let Some(process) = inner.process.as_mut() else {
+        let done = {
+            let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(control) = control.as_mut() else {
                 return;
             };
-            if let Some(stop) = process.stop.take() {
+            if let Some(stop) = control.stop.take() {
                 let _ = stop.send(());
             }
-            process.done.clone()
+            control.done.clone()
         };
+        let mut done = done;
         let _ = tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await;
+    }
+
+    /// The agent was killed: delete its saved conversation for good.
+    pub fn forget(&self) {
+        if let Some(store) = &self.store {
+            store.forgotten.store(true, Ordering::SeqCst);
+            // Wake the writer, which deletes the file.
+            store.latest.send_modify(|_| {});
+        }
     }
 
     async fn ensure_process(self: &Arc<Self>, inner: &mut Inner) -> Result<(), ChatError> {
@@ -372,6 +418,12 @@ impl ChatSession {
 
         let (stop_tx, stop_rx) = oneshot::channel();
         let (done_tx, done_rx) = watch::channel(false);
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
+        tokio::spawn(write_stdin(stdin, stdin_rx));
+        *self.control.lock().unwrap_or_else(|e| e.into_inner()) = Some(Control {
+            stop: Some(stop_tx),
+            done: done_rx,
+        });
         inner.generation += 1;
         inner.last_activity = Instant::now();
         let generation = inner.generation;
@@ -379,14 +431,12 @@ impl ChatSession {
         let effects = driver.start();
         inner.process = Some(Process {
             driver,
-            stdin,
+            stdin: stdin_tx,
             pid,
-            stop: Some(stop_tx),
-            done: done_rx,
             plan,
             opened: false,
         });
-        self.run(inner, effects).await;
+        self.run(inner, effects);
 
         let tail = Arc::new(StdMutex::new(VecDeque::new()));
         tokio::spawn(collect_stderr(stderr, tail.clone()));
@@ -401,8 +451,9 @@ impl ChatSession {
         Ok(())
     }
 
-    /// Write frames, apply events, publish what changed.
-    async fn run(&self, inner: &mut Inner, effects: Vec<Effect>) {
+    /// Queue frames for the agent, apply events, publish what changed.
+    /// Never waits: the caller holds the session lock.
+    fn run(&self, inner: &mut Inner, effects: Vec<Effect>) {
         let mut persist = false;
         let mut notify = false;
         for effect in effects {
@@ -412,12 +463,9 @@ impl ChatSession {
                         continue;
                     };
                     log_frame(&self.agent_id, "out", &frame);
-                    let mut line = frame.to_string();
-                    line.push('\n');
-                    if let Err(e) = process.stdin.write_all(line.as_bytes()).await {
-                        tracing::debug!(agent_id = %self.agent_id, "write to agent failed: {e}");
-                    }
-                    let _ = process.stdin.flush().await;
+                    let mut line = frame.to_string().into_bytes();
+                    line.push(b'\n');
+                    let _ = process.stdin.send(line);
                 }
                 Effect::Event(event) => {
                     if !inner
@@ -445,92 +493,132 @@ impl ChatSession {
         if let Ok(mut summary) = self.summary.lock() {
             *summary = Summary::of(inner.conversation.snapshot());
         }
-        if persist {
-            self.persist(inner.conversation.snapshot());
+        if persist
+            && let Some(store) = &self.store
+            && !store.forgotten.load(Ordering::SeqCst)
+        {
+            let _ = store
+                .latest
+                .send(Some(Arc::new(inner.conversation.snapshot().clone())));
         }
         if notify {
             (self.on_change)();
         }
     }
 
-    fn persist(&self, snapshot: &Snapshot) {
-        if let Some(save) = &self.save
-            && let Ok(bytes) = serde_json::to_vec(snapshot)
-        {
-            let _ = save.send(Some(Arc::new(bytes)));
+    /// Feed one stdout line to the driver. Returns false when this process
+    /// can do nothing more.
+    async fn handle_line(&self, generation: u64, line: &[u8], failed_open: &mut bool) -> bool {
+        let Ok(frame) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return true;
+        };
+        log_frame(&self.agent_id, "in", &frame);
+        let mut inner = self.inner.lock().await;
+        if inner.generation != generation {
+            return false;
         }
+        let Some(process) = inner.process.as_mut() else {
+            return false;
+        };
+        let effects = process.driver.handle(&frame);
+        process.opened |= effects.iter().any(|effect| match effect {
+            Effect::Event(Event::TextDelta { .. }) => true,
+            // A notice is the driver reporting a problem, not the agent working.
+            Effect::Event(Event::Item { item }) => !matches!(
+                item.body,
+                ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
+            ),
+            _ => false,
+        });
+        let broken = process.driver.broken();
+        self.run(&mut inner, effects);
+        if broken {
+            // The agent refused to open the session.
+            *failed_open = true;
+            return false;
+        }
+        true
     }
 
     async fn supervise(
         self: Arc<Self>,
         generation: u64,
         mut child: Child,
-        stdout: BufReader<tokio::process::ChildStdout>,
+        mut stdout: BufReader<tokio::process::ChildStdout>,
         mut stop: oneshot::Receiver<()>,
         done: watch::Sender<bool>,
         stderr_tail: Arc<StdMutex<VecDeque<String>>>,
     ) {
-        let mut lines = stdout.lines();
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut stopped = false;
         let mut failed_open = false;
+        let mut exit: Option<Option<i32>> = None;
+        let mut line = Vec::new();
         loop {
             tokio::select! {
-                line = lines.next_line() => {
-                    let Ok(Some(line)) = line else { break };
-                    let Ok(frame) = serde_json::from_str::<serde_json::Value>(&line) else {
-                        continue;
-                    };
-                    log_frame(&self.agent_id, "in", &frame);
-                    let mut inner = self.inner.lock().await;
-                    if inner.generation != generation {
+                read = read_line(&mut stdout, &mut line) => {
+                    if !read {
                         break;
                     }
-                    let Some(process) = inner.process.as_mut() else { break };
-                    let effects = process.driver.handle(&frame);
-                    process.opened |= effects.iter().any(|effect| match effect {
-                        Effect::Event(Event::TextDelta { .. }) => true,
-                        // A notice is the driver reporting a problem, not the agent working.
-                        Effect::Event(Event::Item { item }) => !matches!(
-                            item.body,
-                            ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
-                        ),
-                        _ => false,
-                    });
-                    let broken = process.driver.broken();
-                    self.run(&mut inner, effects).await;
-                    if broken {
-                        // The agent refused to open the session; this process
-                        // can do nothing more.
-                        failed_open = true;
+                    if !self.handle_line(generation, &line, &mut failed_open).await {
                         break;
                     }
+                }
+                // Watched separately from stdout: a descendant that inherited
+                // the pipe can hold it open long after the agent is gone.
+                status = child.wait() => {
+                    exit = Some(status.ok().and_then(|s| s.code()));
+                    // Take what the agent wrote before it exited.
+                    while let Ok(true) =
+                        tokio::time::timeout(EXIT_DRAIN, read_line(&mut stdout, &mut line)).await
+                    {
+                        if !self.handle_line(generation, &line, &mut failed_open).await {
+                            break;
+                        }
+                    }
+                    break;
                 }
                 _ = &mut stop => {
                     stopped = true;
                     break;
                 }
                 _ = tick.tick() => {
-                    let inner = self.inner.lock().await;
-                    let idle = inner.process.as_ref().is_some_and(|p| {
-                        !p.driver.busy() && p.driver.capabilities().resume
-                    }) && inner.conversation.snapshot().requests.is_empty()
+                    let mut inner = self.inner.lock().await;
+                    let idle = inner.generation == generation
+                        && inner.process.as_ref().is_some_and(|p| {
+                            !p.driver.busy() && p.driver.capabilities().resume
+                        })
+                        && inner.conversation.snapshot().requests.is_empty()
                         && inner.last_activity.elapsed() >= IDLE_STOP;
                     if idle {
-                        stopped = true;
-                        break;
+                        // Taken under the same lock that decided, so a message
+                        // sent from here on starts a new process instead of
+                        // being written to this one as it dies.
+                        inner.process = None;
+                        drop(inner);
+                        terminate(&mut child).await;
+                        let _ = done.send(true);
+                        return;
                     }
                 }
             }
         }
-        if stopped || failed_open {
-            terminate(&mut child).await;
-        }
-        let code = match tokio::time::timeout(STOP_GRACE, child.wait()).await {
-            Ok(status) => status.ok().and_then(|s| s.code()),
-            Err(_) => {
-                terminate(&mut child).await;
-                child.wait().await.ok().and_then(|s| s.code())
+        let code = match exit {
+            Some(code) => {
+                kill_group(&child);
+                code
+            }
+            None => {
+                if stopped || failed_open {
+                    terminate(&mut child).await;
+                }
+                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    Ok(status) => status.ok().and_then(|s| s.code()),
+                    Err(_) => {
+                        terminate(&mut child).await;
+                        child.wait().await.ok().and_then(|s| s.code())
+                    }
+                }
             }
         };
 
@@ -539,12 +627,19 @@ impl ChatSession {
             && let Some(mut process) = inner.process.take()
         {
             let was_running = inner.conversation.snapshot().is_running();
+            let tail: Vec<String> = stderr_tail
+                .lock()
+                .map(|t| t.iter().cloned().collect())
+                .unwrap_or_default();
             // The session could not be opened this way: try the other way
             // next time, so one bad session ID cannot fail every message.
             let unopened = !stopped && !process.opened && (failed_open || code != Some(0));
             let mut retry_notice = None;
             if unopened {
-                let had_id = self.launch.session_id.is_some();
+                // Only the agent saying the ID is taken means the session
+                // exists; any other failure (not signed in, a bad flag) would
+                // fail a resume too.
+                let id_taken = tail.iter().any(|l| l.contains("already in use"));
                 inner.next_open = match process.plan {
                     OpenPlan::Resume => {
                         retry_notice = Some(
@@ -552,8 +647,7 @@ impl ChatSession {
                         );
                         Some(OpenPlan::Fresh { new_id: true })
                     }
-                    // The ID chosen at spawn is taken: the session exists after all.
-                    OpenPlan::Fresh { new_id: false } if had_id => Some(OpenPlan::Resume),
+                    OpenPlan::Fresh { new_id: false } if id_taken => Some(OpenPlan::Resume),
                     OpenPlan::Fresh { .. } => None,
                 };
             }
@@ -565,10 +659,6 @@ impl ChatSession {
             };
             // An unexpected exit usually explains itself on stderr: a missing
             // login, an unknown flag, a version that lacks this mode.
-            let tail: Vec<String> = stderr_tail
-                .lock()
-                .map(|t| t.iter().cloned().collect())
-                .unwrap_or_default();
             if !stopped && (was_running || code != Some(0)) && !tail.is_empty() {
                 effects.push(Effect::Event(Event::Item {
                     item: pu_core::conversation::Item {
@@ -595,7 +685,7 @@ impl ChatSession {
                     },
                 }));
             }
-            self.run(&mut inner, effects).await;
+            self.run(&mut inner, effects);
             (self.on_change)();
         }
         drop(inner);
@@ -603,23 +693,81 @@ impl ChatSession {
     }
 }
 
+/// Owns the agent's stdin. Ends when the session drops its sender or the
+/// agent stops reading.
+async fn write_stdin(mut stdin: ChildStdin, mut frames: mpsc::UnboundedReceiver<Vec<u8>>) {
+    while let Some(frame) = frames.recv().await {
+        if stdin.write_all(&frame).await.is_err() || stdin.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Read one line into `line`, without its newline. False at end of stream.
+/// Bytes are taken as they are (a frame need not be valid UTF-8 to be
+/// skipped), and a line past the cap is dropped rather than held in memory.
+async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, line: &mut Vec<u8>) -> bool {
+    line.clear();
+    let mut oversized = false;
+    loop {
+        let chunk = match reader.fill_buf().await {
+            Ok(chunk) if !chunk.is_empty() => chunk,
+            _ => return !line.is_empty() && !oversized,
+        };
+        let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !oversized {
+            line.extend_from_slice(&chunk[..take - usize::from(found)]);
+            if line.len() > MAX_FRAME_BYTES {
+                oversized = true;
+                line.clear();
+            }
+        }
+        reader.consume(take);
+        if found {
+            if oversized {
+                // Skip it and read the next line.
+                oversized = false;
+                continue;
+            }
+            return true;
+        }
+    }
+}
+
 async fn collect_stderr(
     stderr: tokio::process::ChildStderr,
     tail: Arc<StdMutex<VecDeque<String>>>,
 ) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let line = pu_core::read::clean_text(&line);
-        if line.trim().is_empty() {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    // Keep draining whatever arrives: a full stderr pipe would block the agent.
+    while read_line(&mut reader, &mut line).await {
+        let text = pu_core::read::clean_text(&String::from_utf8_lossy(&line));
+        if text.trim().is_empty() {
             continue;
         }
         if let Ok(mut tail) = tail.lock() {
             if tail.len() == STDERR_TAIL_LINES {
                 tail.pop_front();
             }
-            tail.push_back(line);
+            tail.push_back(text);
         }
     }
+}
+
+/// Signal the agent's process group without waiting, for an agent that has
+/// already exited but may have left descendants.
+fn kill_group(child: &Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+        use nix::sys::signal::{Signal, killpg};
+        let _ = killpg(nix::unistd::Pid::from_raw(pid), Signal::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = child;
 }
 
 /// Ask the agent's whole process group to exit, then force it.
@@ -998,5 +1146,50 @@ done
             &i.body,
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
+    }
+    #[tokio::test]
+    async fn given_an_agent_that_never_reads_or_answers_should_still_stop_promptly() {
+        // given: an agent that ignores its input entirely
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), "sleep 60");
+        let big = "x".repeat(512 * 1024);
+        chat.send(&big).await.unwrap();
+        chat.send(&big).await.unwrap();
+
+        // when
+        let started = Instant::now();
+        chat.stop().await;
+
+        // then
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(chat.pid().await, None);
+        assert!(!chat.snapshot().await.is_running());
+    }
+
+    #[tokio::test]
+    async fn given_output_that_is_not_text_should_skip_it_and_keep_reading() {
+        // given: a junk line of invalid UTF-8 before the real frames
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) printf '\377\376 not json\n'; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*) echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then
+        assert_eq!(
+            chat.snapshot().await.turn.unwrap().status,
+            TurnStatus::Completed
+        );
     }
 }

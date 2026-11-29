@@ -64,10 +64,15 @@ impl Stream {
                         .apply(&event, chrono::Utc::now().timestamp_millis());
                     return Ok(Some((*event, line)));
                 }
-                // The daemon starts over with a full snapshot if this client fell behind.
+                // The daemon starts over with a full snapshot if this client fell
+                // behind. Returned as a change so the caller looks at the new state.
                 Response::ConversationSubscribed { snapshot } => {
+                    let thread = snapshot.thread.clone();
                     self.mirror = Conversation::mirror(*snapshot);
+                    return Ok(Some((Event::Thread { thread }, line)));
                 }
+                // The agent was killed.
+                Response::Error { .. } => return Ok(None),
                 _ => {}
             }
         }

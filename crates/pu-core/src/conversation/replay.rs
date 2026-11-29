@@ -311,3 +311,55 @@ fn given_an_answer_for_a_request_that_does_not_exist_should_refuse_it() {
         );
     }
 }
+
+#[test]
+fn given_messages_still_queued_when_the_agent_exits_should_fail_each_rather_than_drop_it() {
+    for kind in [DriverKind::Claude, DriverKind::Codex, DriverKind::Acp] {
+        // given
+        let mut replay = Replay::new(kind, options());
+        replay.send("first");
+        replay.send("second");
+
+        // when
+        let effects = replay.driver.closed(Some(1));
+        let ended = effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Event(Event::TurnEnded { .. })))
+            .count();
+        replay.absorb(effects);
+
+        // then
+        assert_eq!(ended, 2, "{kind:?}: both turns are accounted for");
+        assert!(!replay.driver.busy(), "{kind:?}");
+        assert!(!replay.snapshot().is_running(), "{kind:?}");
+    }
+}
+
+#[test]
+fn given_a_stop_before_the_session_is_open_should_end_the_turn_without_sending_it() {
+    for (kind, fixture, opened_after) in [(DriverKind::Codex, CODEX, 5), (DriverKind::Acp, ACP, 2)]
+    {
+        // given
+        let mut replay = Replay::new(kind, options());
+        replay.send("hello");
+        let effects = replay.driver.interrupt();
+        replay.absorb(effects);
+
+        // when: the handshake completes
+        let opening: String = fixture
+            .lines()
+            .take(opened_after)
+            .collect::<Vec<_>>()
+            .join("\n");
+        replay.play(&opening);
+
+        // then
+        let turn = replay.snapshot().turn.as_ref().unwrap();
+        assert_eq!(turn.status, TurnStatus::Interrupted, "{kind:?}");
+        let sent = replay
+            .writes
+            .iter()
+            .any(|w| matches!(w["method"].as_str(), Some("turn/start" | "session/prompt")));
+        assert!(!sent, "{kind:?}: the message was never given to the agent");
+    }
+}

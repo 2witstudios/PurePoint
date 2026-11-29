@@ -343,7 +343,15 @@ pub(super) async fn handle_conversation_stream(
                             Err(_) => break,
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        // The agent was killed. Say so, or the client waits forever.
+                        let gone = Response::Error {
+                            code: "CONVERSATION_CLOSED".into(),
+                            message: format!("agent {agent_id} no longer exists"),
+                        };
+                        let _ = write_response(writer, &gone).await;
+                        break;
+                    }
                 };
                 if write_response(writer, &response).await.is_err() {
                     return false;

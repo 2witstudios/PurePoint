@@ -41,6 +41,7 @@ pub struct CodexDriver {
     native_turn: Option<String>,
     /// The current turn's message, held until the thread is open.
     unsent: Option<String>,
+    interrupt_sent: bool,
     next_id: u64,
     calls: HashMap<u64, Call>,
     pending: HashMap<String, Pending>,
@@ -61,6 +62,7 @@ impl CodexDriver {
             open_error: None,
             native_turn: None,
             unsent: None,
+            interrupt_sent: false,
             next_id: 0,
             calls: HashMap::new(),
             pending: HashMap::new(),
@@ -109,6 +111,12 @@ impl CodexDriver {
         let Some(thread_id) = self.thread_id.clone() else {
             return;
         };
+        // Stopped before it was ever sent: end it here.
+        if self.unsent.is_some() && self.turns.interrupting {
+            self.unsent = None;
+            self.end_turn(TurnStatus::Interrupted, None, out);
+            return;
+        }
         if let Some(text) = self.unsent.take() {
             let params = json!({
                 "threadId": thread_id,
@@ -120,6 +128,7 @@ impl CodexDriver {
 
     fn end_turn(&mut self, status: TurnStatus, error: Option<String>, out: &mut Vec<Effect>) {
         let interrupted = self.turns.interrupting;
+        self.interrupt_sent = false;
         self.native_turn = None;
         self.pending.clear();
         if let Some(turn_id) = self.turns.finish() {
@@ -224,6 +233,10 @@ impl CodexDriver {
                     let id = str_at(&frame["result"]["turn"], "id");
                     if !id.is_empty() {
                         self.native_turn = Some(id.to_owned());
+                    }
+                    // A stop that arrived before the turn had an ID.
+                    if self.turns.interrupting && !self.interrupt_sent {
+                        out.extend(self.interrupt());
                     }
                 }
             },
@@ -554,8 +567,13 @@ impl Driver for CodexDriver {
         self.turns.interrupting = true;
         let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.native_turn.clone())
         else {
+            // Remembered, and sent as soon as the turn has an ID.
             return Vec::new();
         };
+        if self.interrupt_sent {
+            return Vec::new();
+        }
+        self.interrupt_sent = true;
         vec![self.call(
             Call::Other,
             "turn/interrupt",

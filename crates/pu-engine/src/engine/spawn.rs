@@ -147,8 +147,6 @@ impl Engine {
         .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))));
 
         let undo = async |message: String| {
-            self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
-                .await;
             let pr = project_root.clone();
             let id = agent_id.clone();
             tokio::task::spawn_blocking(move || {
@@ -163,6 +161,8 @@ impl Engine {
             })
             .await
             .ok();
+            self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
+                .await;
             if created_worktree {
                 self.rollback_worktree(
                     root_path,

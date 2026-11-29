@@ -601,22 +601,35 @@ impl Driver for ClaudeDriver {
         let interrupted = self.turns.interrupting;
         self.pending.clear();
         self.blocks.clear();
-        match self.turns.finish() {
-            Some(turn_id) if interrupted => vec![Effect::Event(Event::TurnEnded {
+        let reason = match exit_code {
+            Some(code) => format!("Claude Code exited with code {code}"),
+            None => "Claude Code exited".into(),
+        };
+        let mut out = Vec::new();
+        if let Some(turn_id) = self.turns.finish() {
+            out.push(Effect::Event(Event::TurnEnded {
                 turn_id,
-                status: TurnStatus::Interrupted,
-                error: None,
-            })],
-            Some(turn_id) => vec![Effect::Event(Event::TurnEnded {
+                status: if interrupted {
+                    TurnStatus::Interrupted
+                } else {
+                    TurnStatus::Failed
+                },
+                error: (!interrupted).then(|| reason.clone()),
+            }));
+        }
+        // Messages still waiting were never given to the agent: say so,
+        // rather than leave them looking as if they will run.
+        for turn_id in self.turns.drain() {
+            out.push(Effect::Event(Event::TurnStarted {
+                turn_id: turn_id.clone(),
+            }));
+            out.push(Effect::Event(Event::TurnEnded {
                 turn_id,
                 status: TurnStatus::Failed,
-                error: Some(match exit_code {
-                    Some(code) => format!("Claude Code exited with code {code}"),
-                    None => "Claude Code exited".into(),
-                }),
-            })],
-            None => Vec::new(),
+                error: Some(format!("{reason} before this message was sent")),
+            }));
         }
+        out
     }
 
     fn busy(&self) -> bool {

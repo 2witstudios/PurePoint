@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{Decision, DriverKind, PermissionMode, Snapshot, TurnStatus};
 use pu_core::protocol::Response;
@@ -156,19 +157,23 @@ impl Engine {
         launch: Launch,
         stored: Option<Snapshot>,
     ) -> Arc<ChatSession> {
-        let session = ChatSession::new(
-            agent_id,
-            project_root,
-            launch,
-            stored,
-            Some(Self::chat_store(Path::new(project_root), agent_id)),
-            self.status_notifier(project_root),
-        );
-        let first = {
+        // Checked and inserted under one lock: two requests that both find no
+        // session must end up sharing one.
+        let (session, first) = {
             let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-            let first = chats.is_empty();
+            if let Some(existing) = chats.get(agent_id) {
+                return existing.clone();
+            }
+            let session = ChatSession::new(
+                agent_id,
+                project_root,
+                launch,
+                stored,
+                Some(Self::chat_store(Path::new(project_root), agent_id)),
+                self.status_notifier(project_root),
+            );
             chats.insert(agent_id.to_owned(), session.clone());
-            first
+            (session, !self.chat_heartbeat.swap(true, Ordering::SeqCst))
         };
         if first {
             self.start_chat_heartbeat();
@@ -182,17 +187,20 @@ impl Engine {
     fn start_chat_heartbeat(&self) {
         let chats = self.chats.clone();
         let channels = self.status_channels.clone();
+        // Started once and kept: it costs one wakeup every ten seconds.
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(10));
             loop {
                 tick.tick().await;
-                let roots: std::collections::HashSet<String> = {
-                    let chats = chats.lock().unwrap_or_else(|e| e.into_inner());
-                    if chats.is_empty() {
-                        return;
-                    }
-                    chats.values().map(|c| c.project_root.clone()).collect()
-                };
+                let roots: std::collections::HashSet<String> = chats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .map(|c| c.project_root.clone())
+                    .collect();
+                if roots.is_empty() {
+                    continue;
+                }
                 let channels = channels.lock().await;
                 for root in roots {
                     if let Some(tx) = channels.get(&root) {
@@ -288,13 +296,16 @@ impl Engine {
 
     /// Stop and forget chat agents, deleting their stored conversations.
     pub(super) async fn remove_chats(&self, project_root: &str, agent_ids: &[String]) {
-        self.stop_chats(agent_ids).await;
-        {
+        let sessions: Vec<Arc<ChatSession>> = {
             let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
-            for id in agent_ids {
-                chats.remove(id);
-            }
+            agent_ids.iter().filter_map(|id| chats.remove(id)).collect()
+        };
+        for session in sessions {
+            // Forgotten first, so nothing the stop saves can outlive the kill.
+            session.forget();
+            session.stop().await;
         }
+        // Also covers an agent this daemon never loaded a session for.
         let stores: Vec<PathBuf> = agent_ids
             .iter()
             .map(|id| Self::chat_store(Path::new(project_root), id))

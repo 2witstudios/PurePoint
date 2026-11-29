@@ -112,6 +112,7 @@ pub struct Engine {
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
+    chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for Engine {
@@ -258,6 +259,7 @@ impl Engine {
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
+            chat_heartbeat: Arc::default(),
         }
     }
 

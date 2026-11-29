@@ -146,6 +146,18 @@ impl AcpDriver {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
+        // Stopped before it was ever sent: end it here.
+        if self.unsent.is_some() && self.turns.interrupting {
+            self.unsent = None;
+            if let Some(turn_id) = self.turns.finish() {
+                out.push(Effect::Event(Event::TurnEnded {
+                    turn_id,
+                    status: TurnStatus::Interrupted,
+                    error: None,
+                }));
+            }
+            return self.pump(out);
+        }
         if let Some(text) = self.unsent.take() {
             let params = json!({
                 "sessionId": session_id,

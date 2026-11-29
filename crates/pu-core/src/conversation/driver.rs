@@ -146,6 +146,11 @@ impl Turns {
         Some((ids.turn_id, text))
     }
 
+    /// Take every message still waiting; returns their turn IDs.
+    pub fn drain(&mut self) -> Vec<String> {
+        self.waiting.drain(..).map(|(ids, _)| ids.turn_id).collect()
+    }
+
     /// End the current turn; returns its ID.
     pub fn finish(&mut self) -> Option<String> {
         self.interrupting = false;
