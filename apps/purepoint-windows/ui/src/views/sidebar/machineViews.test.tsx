@@ -8,6 +8,7 @@ import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { AddMachineSheet } from './AddMachineSheet.tsx';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
+import { ConnectionLogDialog } from './ConnectionLogDialog.tsx';
 import { SidebarOutlineViewController } from './SidebarOutlineViewController.tsx';
 
 describe('AddMachineSheet', () => {
@@ -142,5 +143,46 @@ describe('RemoteFolderPicker', () => {
       expect(onDismiss).toHaveBeenCalled();
     });
     expect(openProject).toHaveBeenCalledWith('/home/me/app');
+  });
+});
+
+describe('ConnectionLogDialog', () => {
+  function renderLog(connectionLog: MachineState['connectionLog']) {
+    const machine = {
+      machine: { id: 'm1', name: 'studio', sshHost: 'studio' },
+      connectionLog,
+    } as unknown as MachineState;
+    const onDismiss = vi.fn();
+    render(
+      <AppStateContext.Provider value={makeTestApp()}>
+        <ConnectionLogDialog machine={machine} onDismiss={onDismiss} />
+      </AppStateContext.Provider>,
+    );
+    return onDismiss;
+  }
+
+  it('given drops, should list them newest first with cause, message and recovery', () => {
+    const onDismiss = renderLog([
+      { at: 1_000, cause: 'network', message: 'ssh: timed out', recoveredAfterMs: 2_500 },
+      { at: 9_000, cause: 'server_refused', message: 'Connection closed by 10.0.0.5' },
+    ]);
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Connection Log for studio');
+    const items = screen.getAllByRole('listitem');
+    expect(items.map((item) => item.querySelector('.connection-log-cause')?.textContent)).toEqual([
+      'Login refused',
+      'Network',
+    ]);
+    expect(items[0]).toHaveTextContent('Connection closed by 10.0.0.5');
+    expect(items[0]).toHaveTextContent('Not recovered yet');
+    expect(items[1]).toHaveTextContent('Recovered after 2.5 s');
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(onDismiss).toHaveBeenCalled();
+  });
+
+  it('given no drops, should say so', () => {
+    renderLog([]);
+    expect(screen.queryAllByRole('listitem')).toEqual([]);
+    expect(screen.getByText(/No drops since PurePoint started/)).toBeInTheDocument();
   });
 });

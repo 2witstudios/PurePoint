@@ -11,10 +11,22 @@
 //   instances each probe on their own.
 // - A probe's relay exit status is definitive where the Mac has to infer: exit 69 reports the
 //   daemon stopped at once, and ssh failing (or no `pu` on the machine) reports offline with the
-//   reason. Other failures still count toward `HealthProbeTracker`'s verdict.
-// - Offline retries back off from 2 s to 60 s, as the Mac's forward does.
+//   reason, its cause and the cause's summary (MACH-018). Other failures still count toward
+//   `HealthProbeTracker`'s verdict.
+//
+// Connection hardening (machines.md MACH-014, MACH-016):
+// - Offline retries wait 1, 2, 4, 8, then 15 s, each scaled by a random factor in [0.5, 1].
+// - Coming online, a network change, the window returning to the foreground or gaining focus, and
+//   waking from sleep (services/networkMonitor.ts) reset that backoff and probe at once. While the
+//   PC has no network the machine shows as waiting for it, and nothing is probed.
+// - Every change of whether the machine is reachable (connected, daemon running) is reported to
+//   the backend (`machine_set_reachable`), whose subscriptions, attaches and requests for the
+//   machine wait while it is not; a connected state reaches the app only once the backend knows,
+//   so nothing asked of the machine afterwards is refused. A remote stream failing while the
+//   machine looks up raises `machine-suspect`, which probes now.
 
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { Request, Response } from '../protocol';
 import type { DaemonAvailability, MachineConnectionState } from '../model/sidebarItem';
 import {
@@ -23,7 +35,15 @@ import {
   type Machine,
   connectionStatesEqual,
 } from '../model/machine';
+import {
+  NETWORK_RECHECK_MS,
+  isReachable,
+  reconnectDelayMs,
+  triggerProbesNow,
+  type NetworkEvent,
+} from '../model/machineConnectionPolicy';
 import type { DaemonRequester } from './daemonConnection';
+import { type NetworkMonitor, sharedNetworkMonitor } from './networkMonitor';
 import { onMachinesChanged, unwatch, watchMachines } from './watchers';
 
 // MARK: - Backend commands
@@ -79,11 +99,37 @@ export interface MachineBackend {
   probe(machineId: string): Promise<HealthProbe>;
   /** The error Start daemon met, or null. */
   startDaemon(machineId: string): Promise<string | null>;
+  /** Open or close the machine's gate (MACH-014). */
+  setReachable?(machineId: string, reachable: boolean): Promise<void>;
+  /** Call `listener` when a remote stream failed while the machine looked up; returns unlisten. */
+  onSuspect?(machineId: string, listener: () => void): () => void;
 }
+
+/** Raised by the backend with a machine's id: probe it now (`daemon/gate.rs`). */
+export const MACHINE_SUSPECT_EVENT = 'machine-suspect';
 
 export const tauriMachineBackend: MachineBackend = {
   probe: (machineId) => invoke<HealthProbe>('machine_probe', { machineId }),
   startDaemon: (machineId) => invoke<string | null>('machine_start_daemon', { machineId }),
+  setReachable: (machineId, reachable) =>
+    invoke<null>('machine_set_reachable', { machineId, reachable }).then(() => undefined),
+  onSuspect: (machineId, listener) => {
+    let stopped = false;
+    let stop: (() => void) | null = null;
+    void listen<string>(MACHINE_SUSPECT_EVENT, (event) => {
+      if (event.payload.toLowerCase() === machineId.toLowerCase()) listener();
+    }).then(
+      (unlisten) => {
+        if (stopped) unlisten();
+        else stop = unlisten;
+      },
+      () => {},
+    );
+    return () => {
+      stopped = true;
+      stop?.();
+    };
+  },
 };
 
 /** Watch `machines.json`; resolves the function that stops watching. */
@@ -107,13 +153,24 @@ export interface MachineConnectionOptions {
   readonly backend?: MachineBackend;
   /** Resolves after `ms`, or early when `signal` aborts. */
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** Coming online, network changes, focus and wake (MACH-016). */
+  readonly network?: NetworkMonitor;
+  /** A uniform sample in [0, 1) for the backoff's jitter. */
+  readonly random?: () => number;
+  readonly now?: () => number;
 }
 
 /** Probe intervals (Swift `MachineConnection.supervise`). */
 export const PROBE_INTERVAL_MS = 10_000;
 export const INCONCLUSIVE_PROBE_INTERVAL_MS = 2_000;
-export const OFFLINE_BACKOFF_INITIAL_MS = 2_000;
-export const OFFLINE_BACKOFF_MAX_MS = 60_000;
+
+/** The offline state while this PC has no network. */
+export const WAITING_FOR_NETWORK: MachineConnectionState = {
+  kind: 'offline',
+  reason: 'This PC has no network connection.',
+  cause: 'network',
+  waitingForNetwork: true,
+};
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -148,10 +205,22 @@ export class MachineConnection {
   private readonly onState: (state: MachineConnectionState) => void;
   private readonly backend: MachineBackend;
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  private readonly network: NetworkMonitor;
+  private readonly random: () => number;
+  private readonly now: () => number;
   private generation = 0;
   private running = false;
   private lastReported: MachineConnectionState = { kind: 'disconnected' };
   private wake: AbortController | null = null;
+  /** A device event asked for the backoff to start over. */
+  private resetBackoff = false;
+  private lastProbeStartedMs: number | null = null;
+  /** What the backend was last told (null: nothing yet, so the first report syncs it). */
+  private reportedReachable: boolean | null = null;
+  private gateUpdate: Promise<void> = Promise.resolve();
+  /** Bumped by every report, so a connected state held for the gate update can be superseded. */
+  private reportToken = 0;
+  private stopListening: (() => void) | null = null;
 
   constructor(
     machine: Machine,
@@ -162,6 +231,9 @@ export class MachineConnection {
     this.onState = onState;
     this.backend = options.backend ?? tauriMachineBackend;
     this.sleep = options.sleep ?? abortableSleep;
+    this.network = options.network ?? sharedNetworkMonitor();
+    this.random = options.random ?? Math.random;
+    this.now = options.now ?? Date.now;
   }
 
   get isSupervising(): boolean {
@@ -172,14 +244,44 @@ export class MachineConnection {
     if (this.running) return;
     this.running = true;
     this.generation += 1;
+    this.listen();
     void this.supervise(this.generation);
   }
 
   disconnect(): void {
     this.running = false;
     this.generation += 1;
+    this.stopListening?.();
+    this.stopListening = null;
     this.wake?.abort();
     this.report({ kind: 'disconnected' });
+  }
+
+  private listen(): void {
+    this.stopListening?.();
+    const stopNetwork = this.network.subscribe((event) => {
+      this.handleNetworkEvent(event);
+    });
+    const stopSuspect = this.backend.onSuspect?.(this.machine.id, () => {
+      // Only while it looks up: offline, the backoff already decides when to try.
+      if (this.lastReported.kind === 'connected') this.refreshNow();
+    });
+    this.stopListening = () => {
+      stopNetwork();
+      stopSuspect?.();
+    };
+  }
+
+  /** MACH-016: device events reset the backoff and probe at once. */
+  private handleNetworkEvent(event: NetworkEvent): void {
+    if (!this.running) return;
+    if (event.kind === 'offline') {
+      // The loop sees `isOnline` false and waits for the network.
+      this.wake?.abort();
+      return;
+    }
+    this.resetBackoff = true;
+    if (triggerProbesNow(event.trigger, this.lastProbeStartedMs, this.now())) this.wake?.abort();
   }
 
   /** Probe now rather than at the next interval — after Start daemon, for instance. */
@@ -205,10 +307,22 @@ export class MachineConnection {
   }
 
   private async supervise(generation: number): Promise<void> {
-    let backoff = OFFLINE_BACKOFF_INITIAL_MS;
+    let failures = 0;
     let tracker = new HealthProbeTracker();
     this.report({ kind: 'connecting' });
     while (this.isCurrent(generation)) {
+      if (this.resetBackoff) {
+        this.resetBackoff = false;
+        failures = 0;
+      }
+      if (!this.network.isOnline) {
+        // No network: nothing to try until it is back (an `online` event wakes this early).
+        tracker = new HealthProbeTracker();
+        this.report(WAITING_FOR_NETWORK);
+        await this.pause(NETWORK_RECHECK_MS);
+        continue;
+      }
+      this.lastProbeStartedMs = this.now();
       let probe: HealthProbe;
       try {
         probe = await this.backend.probe(this.machine.id);
@@ -219,11 +333,16 @@ export class MachineConnection {
       let delay: number;
       if (probe.kind === 'offline') {
         tracker = new HealthProbeTracker();
-        this.report({ kind: 'offline', reason: probe.reason });
-        delay = backoff;
-        backoff = Math.min(backoff * 2, OFFLINE_BACKOFF_MAX_MS);
+        this.report({
+          kind: 'offline',
+          reason: probe.reason,
+          ...(probe.cause === undefined ? {} : { cause: probe.cause }),
+          ...(probe.summary === undefined ? {} : { summary: probe.summary }),
+        });
+        failures += 1;
+        delay = reconnectDelayMs(failures, this.random);
       } else {
-        backoff = OFFLINE_BACKOFF_INITIAL_MS;
+        failures = 0;
         let availability: DaemonAvailability | null;
         if (probe.kind === 'stopped') {
           tracker = new HealthProbeTracker();
@@ -235,16 +354,43 @@ export class MachineConnection {
         // An inconclusive probe (BUSY, or a failure short of the limit) retries soon.
         delay = availability === null ? INCONCLUSIVE_PROBE_INTERVAL_MS : PROBE_INTERVAL_MS;
       }
-      const wake = new AbortController();
-      this.wake = wake;
-      await this.sleep(delay, wake.signal);
-      if (this.wake === wake) this.wake = null;
+      await this.pause(delay);
     }
+  }
+
+  /** Sleep `ms`, or until `refreshNow` or a device event wakes the loop. */
+  private async pause(ms: number): Promise<void> {
+    const wake = new AbortController();
+    this.wake = wake;
+    await this.sleep(ms, wake.signal);
+    if (this.wake === wake) this.wake = null;
   }
 
   private report(state: MachineConnectionState): void {
     if (connectionStatesEqual(state, this.lastReported)) return;
     this.lastReported = state;
-    this.onState(state);
+    this.reportToken += 1;
+    const token = this.reportToken;
+    const reachable = isReachable(state);
+    if (reachable !== this.reportedReachable) {
+      this.reportedReachable = reachable;
+      this.gateUpdate = this.updateGate(reachable);
+    }
+    if (!reachable) {
+      this.onState(state);
+      return;
+    }
+    // MACH-014: the backend's gate opens first, so what the app then asks of the machine passes.
+    void this.gateUpdate.then(() => {
+      if (token === this.reportToken) this.onState(state);
+    });
+  }
+
+  private async updateGate(reachable: boolean): Promise<void> {
+    try {
+      await this.backend.setReachable?.(this.machine.id, reachable);
+    } catch (error) {
+      console.warn('PurePoint: could not report the machine state', error);
+    }
   }
 }

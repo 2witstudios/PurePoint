@@ -4,11 +4,16 @@
 //! "Remote relay (Windows client)" in `docs/product/windows-app.md`.
 //!
 //! This is the transport [`super::client::DaemonClient`] uses for every remote request and
-//! stream. The machine's health probe, Start daemon and the relay's exit-code reporting are
+//! stream. A connection opens only while the machine's gate ([`super::gate`]) is open: while the
+//! supervisor reports the machine down, nothing but its own probe logs in (MACH-014). Every ssh
+//! command passes `ConnectTimeout=10` and `TCPKeepAlive=yes` (MACH-017), so an unreachable host
+//! fails within 10 s and a dead path is noticed even when ssh's own keepalive is blocked. The machine's health probe, Start daemon and the relay's exit-code reporting are
 //! `daemon/machine.rs` (WIN-8.14); the argv builders here mirror `pu --machine`
 //! (`crates/pu-cli/src/machine_target.rs`).
 
 use std::ffi::OsString;
+use std::future::Future;
+use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
@@ -20,6 +25,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::{Child, ChildStdout, Command};
 
 use super::client::{BoxRead, BoxWrite, Connector, DaemonError, OpenFuture};
+use super::gate::{self, MachineGate};
 
 /// The shell the relay runs in, detected once by probing `uname -s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +112,10 @@ pub fn ssh_destination(host: &str) -> String {
     }
 }
 
+/// MACH-017: a dial to an unreachable host fails within 10 s, and TCP keepalive notices a dead
+/// path even when ssh's own (`ServerAlive*`) is blocked.
+const CONNECT_OPTIONS: [&str; 4] = ["-o", "ConnectTimeout=10", "-o", "TCPKeepAlive=yes"];
+
 /// Keeps a user's ControlMaster config from routing a call through (or parking it on) a
 /// shared master: Win32-OpenSSH ignores it, but `PU_SSH` or `PATH` may name an ssh (Git for
 /// Windows, MSYS2) that honours it.
@@ -115,35 +125,39 @@ fn strings(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// `-T -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3
-/// -o ControlMaster=no -o ControlPath=none <destination>`: the relay's options.
+/// `-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15
+/// -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none <destination>`: the relay's
+/// options.
 pub fn ssh_args(host: &str) -> Vec<OsString> {
-    let mut args = strings(&[
-        "-T",
-        "-o",
-        "BatchMode=yes",
+    let mut args = strings(&["-T", "-o", "BatchMode=yes"]);
+    args.extend(strings(&CONNECT_OPTIONS));
+    args.extend(strings(&[
         "-o",
         "ServerAliveInterval=15",
         "-o",
         "ServerAliveCountMax=3",
-    ]);
+    ]));
     args.extend(strings(&NO_CONTROL_MASTER));
     args.push(ssh_destination(host).into());
     args
 }
 
-/// `-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none <destination> 'uname -s'`.
+/// `-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no
+/// -o ControlPath=none <destination> 'uname -s'`.
 pub fn os_probe_args(host: &str) -> Vec<OsString> {
     let mut args = strings(&["-T", "-o", "BatchMode=yes"]);
+    args.extend(strings(&CONNECT_OPTIONS));
     args.extend(strings(&NO_CONTROL_MASTER));
     args.push(ssh_destination(host).into());
     args.push(OS_PROBE_COMMAND.into());
     args
 }
 
-/// `-o BatchMode=yes -o ControlMaster=no -o ControlPath=none <destination> <start command>`.
+/// `-o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no
+/// -o ControlPath=none <destination> <start command>`.
 pub fn start_args(host: &str, shell: RemoteShell) -> Vec<OsString> {
     let mut args = strings(&["-o", "BatchMode=yes"]);
+    args.extend(strings(&CONNECT_OPTIONS));
     args.extend(strings(&NO_CONTROL_MASTER));
     args.push(ssh_destination(host).into());
     args.push(shell.start_command().into());
@@ -217,13 +231,23 @@ pub async fn probe_shell(ssh: &PathBuf, host: &str) -> Result<RemoteShell, Daemo
 pub struct SshRelayConnector {
     machine: String,
     shell: Mutex<Option<RemoteShell>>,
+    gate: MachineGate,
 }
 
 impl SshRelayConnector {
+    /// A connector behind the machine's gate in the process-wide registry.
     pub fn new(machine: impl Into<String>) -> Self {
+        let machine = machine.into();
+        let gate = gate::registry().gate(&machine);
+        Self::with_gate(machine, gate)
+    }
+
+    /// A connector behind `gate` (tests).
+    pub fn with_gate(machine: impl Into<String>, gate: MachineGate) -> Self {
         Self {
             machine: machine.into(),
             shell: Mutex::new(None),
+            gate,
         }
     }
 
@@ -246,7 +270,13 @@ impl SshRelayConnector {
         *self.shell.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
-    /// Start one relay process: ssh with piped stdio and stderr captured as `stderr`.
+    /// The machine's connection gate.
+    pub fn machine_gate(&self) -> &MachineGate {
+        &self.gate
+    }
+
+    /// Start one relay process: ssh with piped stdio and stderr captured as `stderr`. Not
+    /// gated: the supervisor's probe uses it to find out whether the machine is back.
     pub async fn spawn(&self, stderr: Stdio) -> Result<(Child, MachineTarget), DaemonError> {
         let target = machine_target(&self.machine)?;
         let ssh = find_ssh().ok_or_else(|| {
@@ -271,13 +301,18 @@ impl SshRelayConnector {
 impl Connector for SshRelayConnector {
     fn open(&self) -> OpenFuture<'_> {
         Box::pin(async move {
+            // MACH-014: while the supervisor reports the machine down, only its probe logs in.
+            if !self.gate.is_open() {
+                return Err(self.gate.closed_error());
+            }
             let (mut child, _) = self.spawn(Stdio::null()).await?;
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
                 return Err(DaemonError::Io("ssh has no stdio".into()));
             };
             let read = RelayRead {
                 stdout,
-                _child: child,
+                child: Some(child),
+                exit: None,
             };
             Ok((Box::new(read) as BoxRead, Box::new(stdin) as BoxWrite))
         })
@@ -286,12 +321,36 @@ impl Connector for SshRelayConnector {
     fn describe(&self) -> String {
         format!("machine {}", self.machine)
     }
+
+    fn gate(&self) -> Option<MachineGate> {
+        Some(self.gate.clone())
+    }
 }
 
-/// The relay's stdout. Owns the `ssh.exe` process, which ends when the connection drops.
+/// How long a relay whose stdout closed gets to report its exit status.
+const RELAY_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// What the end of a relay's stdout means, from ssh's exit status. The daemon closing the
+/// stream ends `pu daemon proxy` cleanly, so it reads as end of file (an attach's agent exited);
+/// ssh itself failing (exit 255: the link dropped) is an error, so the stream is retried rather
+/// than taken for the daemon's own close (MACH-015).
+pub fn relay_eof_error(code: Option<i32>) -> Option<io::Error> {
+    (code == Some(SSH_CONNECT_FAILED)).then(|| {
+        io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "the SSH connection to the machine dropped",
+        )
+    })
+}
+
+type ExitFuture = Pin<Box<dyn Future<Output = Option<i32>> + Send>>;
+
+/// The relay's stdout. Owns the `ssh.exe` process, which ends when the connection drops; at
+/// end of file it waits (briefly) for ssh's exit status ([`relay_eof_error`]).
 struct RelayRead {
     stdout: ChildStdout,
-    _child: Child,
+    child: Option<Child>,
+    exit: Option<ExitFuture>,
 }
 
 impl AsyncRead for RelayRead {
@@ -299,8 +358,28 @@ impl AsyncRead for RelayRead {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.stdout).poll_read(cx, buf)
+    ) -> Poll<io::Result<()>> {
+        loop {
+            if let Some(exit) = self.exit.as_mut() {
+                let code = std::task::ready!(exit.as_mut().poll(cx));
+                self.exit = None;
+                return Poll::Ready(relay_eof_error(code).map_or(Ok(()), Err));
+            }
+            let before = buf.filled().len();
+            std::task::ready!(Pin::new(&mut self.stdout).poll_read(cx, buf))?;
+            if buf.filled().len() > before || buf.remaining() == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let Some(mut child) = self.child.take() else {
+                return Poll::Ready(Ok(()));
+            };
+            self.exit = Some(Box::pin(async move {
+                match tokio::time::timeout(RELAY_EXIT_WAIT, child.wait()).await {
+                    Ok(Ok(status)) => status.code(),
+                    _ => None,
+                }
+            }));
+        }
     }
 }
 
@@ -326,6 +405,10 @@ mod tests {
                 "-T",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
                 "-o",
                 "ServerAliveInterval=15",
                 "-o",
@@ -378,6 +461,10 @@ mod tests {
                 "-o",
                 "BatchMode=yes",
                 "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
                 "ControlMaster=no",
                 "-o",
                 "ControlPath=none",
@@ -397,6 +484,10 @@ mod tests {
                 "-T",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "TCPKeepAlive=yes",
                 "-o",
                 "ControlMaster=no",
                 "-o",
@@ -421,6 +512,41 @@ mod tests {
             RemoteShell::from_probe(true, "CYGWIN_NT"),
             RemoteShell::Windows
         );
+    }
+
+    #[test]
+    fn given_every_ssh_command_should_bound_the_dial_and_keep_tcp_alive() {
+        // MACH-017
+        for args in [
+            text(ssh_args("studio")),
+            text(os_probe_args("studio")),
+            text(start_args("studio", RemoteShell::Unix)),
+            text(start_args("studio", RemoteShell::Windows)),
+        ] {
+            let joined = args.join(" ");
+            assert!(joined.contains("-o ConnectTimeout=10"), "{joined}");
+            assert!(joined.contains("-o TCPKeepAlive=yes"), "{joined}");
+        }
+    }
+
+    #[test]
+    fn given_relay_end_should_tell_a_dropped_link_from_a_closed_stream() {
+        let dropped = relay_eof_error(Some(255)).unwrap();
+        assert_eq!(dropped.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(relay_eof_error(Some(0)).is_none());
+        assert!(relay_eof_error(Some(1)).is_none());
+        assert!(relay_eof_error(None).is_none());
+    }
+
+    #[tokio::test]
+    async fn given_closed_gate_should_refuse_to_open_without_running_ssh() {
+        let gate = MachineGate::new("m1");
+        let connector = SshRelayConnector::with_gate("m1", gate.clone());
+        assert!(connector.gate().is_some());
+        let Err(error) = connector.open().await else {
+            panic!("a closed gate opens nothing");
+        };
+        assert_eq!(error, gate.closed_error());
     }
 
     #[test]

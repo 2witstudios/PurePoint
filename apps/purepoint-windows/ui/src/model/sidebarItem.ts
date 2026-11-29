@@ -8,6 +8,7 @@
 import type { AgentModel, WorktreeModel } from './workspaceModel.ts';
 import { type Workspace, containersEqual, isPointGuard, worktreeContainer } from './workspace.ts';
 import { lastPathComponent, parseProjectKey } from './projectKey.ts';
+import type { SshFailureCause } from './machineConnectionPolicy.ts';
 
 // MARK: - Nav items
 
@@ -113,7 +114,16 @@ export type MachineConnectionState =
   | { readonly kind: 'disconnected' }
   | { readonly kind: 'connecting' }
   | { readonly kind: 'connected'; readonly daemon: DaemonAvailability }
-  | { readonly kind: 'offline'; readonly reason: string };
+  | {
+      readonly kind: 'offline';
+      /** ssh's own message, or what the app saw. */
+      readonly reason: string;
+      /** Why the last attempt failed (MACH-018), and what that means for the user. */
+      readonly cause?: SshFailureCause;
+      readonly summary?: string;
+      /** This PC has no network: nothing is tried until it has (MACH-016). */
+      readonly waitingForNetwork?: boolean;
+    };
 
 export function isDaemonRunning(state: MachineConnectionState): boolean {
   return state.kind === 'connected' && state.daemon.kind === 'running';

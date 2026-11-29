@@ -233,6 +233,7 @@ describe('sidebar context menus', () => {
       onConnectMachine: vi.fn(),
       onShowHiddenProjects: vi.fn(),
       onDismissMachineError: vi.fn(),
+      onShowConnectionLog: vi.fn(),
       onRemoveMachine: vi.fn(),
     };
     const view = renderOutline({
@@ -265,6 +266,9 @@ describe('sidebar context menus', () => {
     openMenu(key);
     choose('Dismiss Error');
     expect(callbacks.onDismissMachineError).toHaveBeenCalledWith(machine.id);
+    openMenu(key);
+    choose('Connection Log…');
+    expect(callbacks.onShowConnectionLog).toHaveBeenCalledWith(machine.id);
     // Unsaved files make Disconnect ask first.
     openMenu(key);
     choose('Disconnect');

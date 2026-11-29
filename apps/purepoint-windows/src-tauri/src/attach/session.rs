@@ -6,12 +6,19 @@
 //! [`AttachSink`]: PTY output as raw bytes, everything else as an [`AttachEvent`]. Input,
 //! `resize` and `claim_size` go out on the same connection.
 //!
-//! Retries follow the Swift loop exactly:
+//! Retries (MACH-015: a pane never gives up while its agent lives):
 //! - the daemon closing an attached stream means the agent exited ([`AttachEvent::Exited`]);
-//!   no reattach, since every attach replays the whole buffer again;
+//!   no reattach, since every attach replays the whole buffer again. On a machine, ssh dropping
+//!   the link is not that close: the relay reports it as an error (`relay_eof_error`);
 //! - `AGENT_NOT_FOUND` means the agent is gone ([`AttachEvent::Gone`]);
 //! - any other failure reconnects with [`Backoff::SWIFT`] (5 tries 100 ms apart, then 2 s,
-//!   20 in all; like the Mac, the count is not reset by a successful attach).
+//!   20 in all). Every successful attach (`attach_ready`) starts the count again, so only 20
+//!   failures in a row end the session;
+//! - on a machine's daemon the session follows the machine's gate (MACH-014,
+//!   `crate::daemon::gate`): it attaches only while the machine is connected, and a failure
+//!   while the machine is down uses up no retries. It waits, however long the outage lasts,
+//!   and reattaches a uniformly random 0–1 s after the machine is back. A failure while the
+//!   machine still looks up also waits for the supervisor's next probe before retrying.
 //!
 //! The ESC c rule: the daemon replays its buffer on every attach, so a terminal that already
 //! shows output gets [`AttachEvent::Reset`] right before the first replayed chunk. That holds
@@ -32,6 +39,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::daemon::client::{BoxWrite, DaemonClient, DaemonError, parse, write_request};
+use crate::daemon::gate::MachineGate;
 
 /// What the session tells the view, besides output bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -104,6 +112,36 @@ impl Backoff {
         } else {
             Some(self.slow_delay)
         }
+    }
+}
+
+/// What the session does after a failed attach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// The machine is down: wait for it, using up no retry.
+    WaitForMachine,
+    /// Retry number `attempt` after `delay`.
+    Retry { attempt: u32, delay: Duration },
+    /// The retries ran out.
+    GiveUp,
+}
+
+/// The decision after a failed attempt (MACH-015). `retries` is the count before it, reset
+/// when the attempt had attached; returns the new count and what to do.
+pub fn after_failure(
+    backoff: &Backoff,
+    retries: u32,
+    attached: bool,
+    machine_down: bool,
+) -> (u32, Next) {
+    let retries = if attached { 0 } else { retries };
+    if machine_down {
+        return (retries, Next::WaitForMachine);
+    }
+    let attempt = retries + 1;
+    match backoff.delay(attempt) {
+        Some(delay) => (attempt, Next::Retry { attempt, delay }),
+        None => (attempt, Next::GiveUp),
     }
 }
 
@@ -270,25 +308,65 @@ struct Worker {
 
 impl Worker {
     async fn run(mut self) {
+        let gate = self.client.gate();
         let mut retries = 0;
+        // The gate's confirmation count at the last failure (remote only).
+        let mut failed_at = None;
         loop {
-            let message = match self.attach_once().await {
+            if let Some(gate) = &gate
+                && !self.wait_for_machine(gate, failed_at.take()).await
+            {
+                return;
+            }
+            let mut attached = false;
+            let message = match self.attach_once(&mut attached).await {
                 End::Closed => return,
                 End::StreamEnded => return self.sink.event(AttachEvent::Exited),
                 End::AgentGone => return self.sink.event(AttachEvent::Gone),
                 End::Failed(message) => message,
             };
-            retries += 1;
-            let Some(delay) = self.backoff.delay(retries) else {
-                return self.sink.event(AttachEvent::Failed { message });
-            };
-            self.sink.event(AttachEvent::Retrying {
-                attempt: retries,
-                delay_ms: delay.as_millis() as u64,
-                message,
+            let machine_down = gate.as_ref().is_some_and(|gate| {
+                let state = gate.state();
+                failed_at = Some(state.confirmed);
+                !state.open
             });
-            if !self.wait(delay).await {
-                return;
+            let (count, next) = after_failure(&self.backoff, retries, attached, machine_down);
+            retries = count;
+            match next {
+                Next::WaitForMachine => {
+                    self.sink.event(AttachEvent::Retrying {
+                        attempt: retries,
+                        delay_ms: 0,
+                        message: format!("{message} (waiting for the machine to reconnect)"),
+                    });
+                }
+                Next::GiveUp => return self.sink.event(AttachEvent::Failed { message }),
+                Next::Retry { attempt, delay } => {
+                    self.sink.event(AttachEvent::Retrying {
+                        attempt,
+                        delay_ms: delay.as_millis() as u64,
+                        message,
+                    });
+                    if !self.wait(delay).await {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Wait until the machine's gate allows an attempt (plus the resume jitter), still taking
+    /// commands. False once the session is closed.
+    async fn wait_for_machine(&mut self, gate: &MachineGate, after: Option<u64>) -> bool {
+        let resume = gate.resume(after);
+        tokio::pin!(resume);
+        loop {
+            tokio::select! {
+                _ = &mut resume => return true,
+                command = self.commands.recv() => match command {
+                    None => return false,
+                    Some(command) => self.apply(command, None).await,
+                },
             }
         }
     }
@@ -360,8 +438,9 @@ impl Worker {
         }
     }
 
-    /// `runAttachLoop`: one connection, from `attach` to its end.
-    async fn attach_once(&mut self) -> End {
+    /// `runAttachLoop`: one connection, from `attach` to its end. `attached` is set once the
+    /// daemon accepted the attach.
+    async fn attach_once(&mut self, attached: &mut bool) -> End {
         // Dropping the session aborts this task, so a connect needs no close check.
         let (mut reader, mut writer) = match self.client.connect().await {
             Ok(halves) => halves,
@@ -424,6 +503,7 @@ impl Worker {
                             return End::Failed("Unexpected response during attach".into());
                         };
                         ready = true;
+                        *attached = true;
                         replay_remaining = buffered_bytes;
                         self.sink.event(AttachEvent::AttachReady { buffered_bytes });
                         if buffered_bytes == 0 {

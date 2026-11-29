@@ -171,6 +171,8 @@ export interface SidebarOutlineCallbacks {
   readonly onDisconnectMachine?: (machineId: string) => void;
   readonly onShowHiddenProjects?: (machineId: string) => void;
   readonly onDismissMachineError?: (machineId: string) => void;
+  /** A machine's Connection Log… (MACH-018). */
+  readonly onShowConnectionLog?: (machineId: string) => void;
 }
 
 export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbacks {
@@ -467,7 +469,10 @@ function cellFor({
     case 'machine': {
       const machine = node.machine;
       let tooltip = `${machine.name} (${machine.sshHost}): ${machine.statusText}`;
-      if (machine.state.kind === 'offline') tooltip += ' — ' + machine.state.reason;
+      if (machine.state.kind === 'offline') {
+        tooltip += ' — ' + machine.state.reason;
+        if (machine.state.summary !== undefined) tooltip += '\n' + machine.state.summary;
+      }
       if (machine.actionError !== null) tooltip += '\n' + machine.actionError;
       return {
         label: tooltip,

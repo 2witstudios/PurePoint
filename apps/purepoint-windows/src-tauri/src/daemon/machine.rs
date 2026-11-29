@@ -14,10 +14,15 @@
 //!   probe, and every remote request, subscription and fs stream uses it.
 //! - Start daemon runs the machine's start command with a 60 s limit; nothing else ever starts
 //!   a remote daemon (MACH-003).
+//! - An offline verdict carries its [`SshFailureCause`] and that cause's summary (MACH-018),
+//!   classified from ssh's exit status and stderr, for the machine row and its connection log.
+//! - The supervisor reports its verdict with `machine_set_reachable`, which opens or closes the
+//!   machine's gate ([`super::gate`], MACH-014); a probe that reaches the daemon confirms it.
 //!
 //! Tauri surface (front end: `ui/src/services/machines.ts`): `machines_load`, `machines_add`,
 //! `machines_remove`, `machines_ssh_config`, `machine_request`, `machine_probe`,
-//! `machine_start_daemon` and `machine_test_connection`.
+//! `machine_set_reachable`, `machine_start_daemon` and `machine_test_connection`, and the
+//! `machine-suspect` event (a remote stream failed: probe now).
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -26,11 +31,13 @@ use std::time::Duration;
 
 use pu_core::machines::{self, Machine};
 use pu_core::protocol::{PROTOCOL_VERSION, Request, Response};
+use pu_core::ssh_failure::SshFailureCause;
 use serde::Serialize;
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use super::client::{DaemonClient, DaemonError, parse, timeout_for};
+use super::gate;
 use super::relay::{self, RemoteShell, SSH_CONNECT_FAILED, SshRelayConnector};
 
 /// `pu daemon proxy`'s exit status when nothing listens on the machine's socket.
@@ -41,6 +48,9 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Start daemon's limit (`docs/product/windows-app.md`, Remote relay).
 pub const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// Raised with the machine's id when a remote stream failed while its gate was open: the
+/// supervisor probes now instead of at its next interval (`gate::MachineGate::suspect`).
+pub const MACHINE_SUSPECT_EVENT: &str = "machine-suspect";
 
 /// One `health` probe through the relay (Swift `HealthProbe`, plus what the relay's exit
 /// status says on Windows).
@@ -56,9 +66,12 @@ pub enum HealthProbe {
     /// ssh reached the machine and `pu daemon proxy` found no daemon (exit 69).
     Stopped,
     /// ssh could not reach the machine (exit 255, or no ssh at all), or `pu` is not installed
-    /// there (exit 127 or 9009).
+    /// there (exit 127 or 9009). `reason` is ssh's own message, `cause` its classification and
+    /// `summary` what that cause means for the user (MACH-018).
     Offline {
         reason: String,
+        cause: SshFailureCause,
+        summary: String,
     },
     /// No answer, an error, or the deadline passed: one failure, not yet a verdict.
     Failed {
@@ -89,20 +102,40 @@ pub fn classify(response: Result<Response, DaemonError>) -> HealthProbe {
     }
 }
 
-/// What a relay that closed without a reply means, from its exit status (the CLI's
-/// `relay_exit_error`).
-pub fn classify_exit(machine: &str, code: Option<i32>, stderr: Option<String>) -> HealthProbe {
+/// An offline verdict with `cause` and its summary.
+pub fn offline(reason: String, cause: SshFailureCause) -> HealthProbe {
+    HealthProbe::Offline {
+        reason,
+        cause,
+        summary: cause.summary().to_owned(),
+    }
+}
+
+/// An offline verdict from an error message alone (a failed shell probe, no ssh): classified
+/// by the message's text, else [`SshFailureCause::Other`].
+pub fn offline_from_message(reason: String) -> HealthProbe {
+    let cause = SshFailureCause::from_stderr(&reason).unwrap_or(SshFailureCause::Other);
+    offline(reason, cause)
+}
+
+/// What a relay that closed without a reply means, from its exit status and everything it
+/// wrote to stderr (the CLI's `relay_exit_error`); the cause is [`SshFailureCause::classify`]'s.
+pub fn classify_exit(machine: &str, code: Option<i32>, stderr: &str) -> HealthProbe {
+    let last = relay::last_line(stderr.as_bytes());
     match code {
         Some(EXIT_NO_DAEMON) => HealthProbe::Stopped,
-        Some(127 | 9009) => HealthProbe::Offline {
-            reason: format!(
+        Some(127 | 9009) => offline(
+            format!(
                 "PurePoint is not installed on {machine} (`pu` was not found there). Install it there and connect again."
             ),
-        },
-        Some(SSH_CONNECT_FAILED) => HealthProbe::Offline {
-            reason: stderr.unwrap_or_else(|| "ssh exited with status 255".into()),
-        },
+            SshFailureCause::PuMissing,
+        ),
+        Some(SSH_CONNECT_FAILED) => offline(
+            last.unwrap_or_else(|| "ssh exited with status 255".into()),
+            SshFailureCause::classify(code, stderr),
+        ),
         _ => {
+            let stderr = last;
             let status = code.map_or("no exit status".to_string(), |c| format!("exit {c}"));
             HealthProbe::Failed {
                 reason: match stderr {
@@ -121,7 +154,7 @@ pub async fn probe(connector: &SshRelayConnector) -> HealthProbe {
     let (mut child, target) = match connector.spawn(Stdio::piped()).await {
         Ok(spawned) => spawned,
         // No ssh, an unknown machine, or the `uname -s` probe could not reach the host.
-        Err(DaemonError::NotRunning(reason)) => return HealthProbe::Offline { reason },
+        Err(DaemonError::NotRunning(reason)) => return offline_from_message(reason),
         Err(error) => {
             return HealthProbe::Failed {
                 reason: error.to_string(),
@@ -166,15 +199,26 @@ pub async fn probe(connector: &SshRelayConnector) -> HealthProbe {
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .and_then(|bytes| relay::last_line(&bytes));
-            classify_exit(&target.name, code, stderr)
+                .unwrap_or_default();
+            classify_exit(&target.name, code, &String::from_utf8_lossy(&stderr))
         }
         Err(_) => HealthProbe::Failed {
             reason: format!("No reply within {} s", PROBE_TIMEOUT.as_secs()),
         },
     };
     let _ = child.start_kill();
+    if reached_daemon(&result) {
+        connector.machine_gate().confirm();
+    }
     result
+}
+
+/// Whether a probe got an answer from the daemon (so streams waiting on the gate may retry).
+pub fn reached_daemon(probe: &HealthProbe) -> bool {
+    matches!(
+        probe,
+        HealthProbe::Running | HealthProbe::Incompatible { .. } | HealthProbe::Busy
+    )
 }
 
 /// Run the machine's start command over ssh; the error ssh gave, or none.
@@ -394,6 +438,13 @@ pub async fn machine_probe(
     Ok(probe(&connector).await)
 }
 
+/// The supervisor's verdict on a machine (MACH-014): `reachable` while it reports the machine
+/// connected with its daemon running. Opens or closes the machine's gate.
+#[tauri::command]
+pub fn machine_set_reachable(machine_id: String, reachable: bool) {
+    gate::registry().gate(&machine_id).set_open(reachable);
+}
+
 /// Start the machine's daemon (an explicit user action); the error, or null.
 #[tauri::command]
 pub async fn machine_start_daemon(
@@ -542,33 +593,81 @@ mod tests {
 
     #[test]
     fn given_relay_exit_status_should_tell_stopped_from_offline() {
-        assert_eq!(
-            classify_exit("studio", Some(69), None),
-            HealthProbe::Stopped
-        );
+        assert_eq!(classify_exit("studio", Some(69), ""), HealthProbe::Stopped);
         for code in [127, 9009] {
-            let HealthProbe::Offline { reason } = classify_exit("studio", Some(code), None) else {
+            let HealthProbe::Offline { reason, cause, .. } =
+                classify_exit("studio", Some(code), "")
+            else {
                 panic!("{code} is offline");
             };
             assert!(
                 reason.contains("PurePoint is not installed on studio"),
                 "{reason}"
             );
+            assert_eq!(cause, SshFailureCause::PuMissing);
         }
         assert_eq!(
-            classify_exit("studio", Some(255), Some("ssh: connect refused".into())),
-            HealthProbe::Offline {
-                reason: "ssh: connect refused".into()
-            }
+            classify_exit(
+                "studio",
+                Some(255),
+                "ssh: connect to host studio port 22: Connection refused\n"
+            ),
+            offline(
+                "ssh: connect to host studio port 22: Connection refused".into(),
+                SshFailureCause::Network
+            )
         );
         assert!(matches!(
-            classify_exit("studio", Some(1), None),
+            classify_exit("studio", Some(1), ""),
             HealthProbe::Failed { .. }
         ));
         assert!(matches!(
-            classify_exit("studio", None, None),
+            classify_exit("studio", None, ""),
             HealthProbe::Failed { .. }
         ));
+    }
+
+    #[test]
+    fn given_a_refused_login_should_classify_from_all_of_stderr() {
+        // MACH-018: the kex line comes first; the last line alone is what the row shows.
+        let stderr = "kex_exchange_identification: read: Connection reset by peer\r\nConnection reset by 10.0.0.5 port 22\r\n";
+        let HealthProbe::Offline {
+            reason,
+            cause,
+            summary,
+        } = classify_exit("studio", Some(255), stderr)
+        else {
+            panic!("255 is offline");
+        };
+        assert_eq!(reason, "Connection reset by 10.0.0.5 port 22");
+        assert_eq!(cause, SshFailureCause::ServerRefused);
+        assert_eq!(summary, SshFailureCause::ServerRefused.summary());
+    }
+
+    #[test]
+    fn given_an_offline_message_should_classify_its_text() {
+        let HealthProbe::Offline { cause, .. } =
+            offline_from_message("Timed out reaching studio".into())
+        else {
+            panic!("offline");
+        };
+        assert_eq!(cause, SshFailureCause::Network);
+        let HealthProbe::Offline { cause, .. } =
+            offline_from_message("Could not find ssh.exe; install the OpenSSH client".into())
+        else {
+            panic!("offline");
+        };
+        assert_eq!(cause, SshFailureCause::Other);
+    }
+
+    #[test]
+    fn given_probe_verdicts_should_confirm_only_answers_from_the_daemon() {
+        assert!(reached_daemon(&HealthProbe::Running));
+        assert!(reached_daemon(&HealthProbe::Busy));
+        assert!(reached_daemon(&HealthProbe::Incompatible { version: 2 }));
+        assert!(!reached_daemon(&HealthProbe::Stopped));
+        assert!(!reached_daemon(&offline_from_message("x".into())));
+        assert!(!reached_daemon(&HealthProbe::Failed { reason: "x".into() }));
     }
 
     #[test]
@@ -580,6 +679,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(HealthProbe::Stopped).unwrap(),
             serde_json::json!({ "kind": "stopped" })
+        );
+        assert_eq!(
+            serde_json::to_value(offline("x".into(), SshFailureCause::ServerRefused)).unwrap(),
+            serde_json::json!({
+                "kind": "offline",
+                "reason": "x",
+                "cause": "server_refused",
+                "summary": SshFailureCause::ServerRefused.summary(),
+            })
         );
     }
 }
