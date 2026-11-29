@@ -357,7 +357,7 @@ struct MachineRowSummary: View {
                 }
                 .padding(.leading, 20)
             }
-            if case .offline(let reason) = machine.state {
+            if let reason = machine.state.offlineDescription {
                 Text(reason).font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -381,7 +381,7 @@ struct MachineRowSummary: View {
         case .connected(.running): .green
         case .connected(.stopped): .orange
         case .connected(.incompatible): .red
-        case .connecting: .yellow
+        case .connecting, .waitingForNetwork: .yellow
         case .offline: .red
         case .disconnected: Color(uiColor: .tertiaryLabel)
         }

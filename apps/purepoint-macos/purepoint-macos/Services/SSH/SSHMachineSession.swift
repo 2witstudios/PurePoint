@@ -44,37 +44,6 @@ nonisolated protocol SSHConnector: Sendable {
     func connect(onDisconnect: @escaping @Sendable () -> Void) async throws -> any SSHExecConnection
 }
 
-// MARK: - Backoff
-
-/// Reconnect pacing after failed connects: 1, 2, 4, 8, 16, then every 30 s. A success resets it.
-nonisolated struct SSHReconnectBackoff: Sendable {
-    static let schedule: [TimeInterval] = [1, 2, 4, 8, 16, 30]
-
-    private(set) var failures = 0
-    private(set) var notBefore: Date?
-
-    static func delay(afterFailures failures: Int) -> TimeInterval {
-        guard failures > 0 else { return 0 }
-        return schedule[min(failures, schedule.count) - 1]
-    }
-
-    mutating func recordFailure(at now: Date) {
-        failures += 1
-        notBefore = now.addingTimeInterval(Self.delay(afterFailures: failures))
-    }
-
-    mutating func recordSuccess() {
-        failures = 0
-        notBefore = nil
-    }
-
-    /// Seconds until the next connect may start.
-    func remainingDelay(at now: Date) -> TimeInterval {
-        guard let notBefore else { return 0 }
-        return max(0, notBefore.timeIntervalSince(now))
-    }
-}
-
 // MARK: - Session
 
 /// A channel opened through a machine session, with the hook that hands its slot back.

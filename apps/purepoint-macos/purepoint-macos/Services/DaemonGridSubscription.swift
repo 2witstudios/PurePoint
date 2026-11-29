@@ -44,6 +44,14 @@ actor DaemonGridSubscription {
                     continue
                 }
                 #endif
+                // A remote machine that is down: only its supervisor reconnects. Resubscribe
+                // once it is back, without spending retries (MACH-014).
+                if let machineId = client.machineId, MachineConnectivity.shared.shouldWait(forMachine: machineId) {
+                    guard await waitForMachine(machineId) else { break }
+                    retries = 0
+                    backoff = 500_000_000
+                    continue
+                }
                 retries += 1
                 guard !stopped, retries <= maxRetries else { break }
                 do {
@@ -73,6 +81,17 @@ actor DaemonGridSubscription {
     }
 
     // MARK: - Private
+
+    /// Wait until the machine reports connected, then a random 0–1 s so its streams do not
+    /// all resubscribe at once (MACH-014). False when stopped or cancelled meanwhile.
+    private func waitForMachine(_ machineId: UUID) async -> Bool {
+        while !stopped, !MachineConnectivity.shared.isConnected(machineId) {
+            do { try await Task.sleep(for: MachineConnectivity.pollInterval) } catch { return false }
+        }
+        guard !stopped else { return false }
+        do { try await Task.sleep(for: MachineConnectivity.resumeDelay()) } catch { return false }
+        return !stopped
+    }
 
     private func runSubscriptionLoop() async throws {
         let reg = self.registry

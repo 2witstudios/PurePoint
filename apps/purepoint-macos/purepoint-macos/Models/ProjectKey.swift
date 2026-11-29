@@ -101,10 +101,9 @@ nonisolated struct DaemonEndpoint: Hashable, Sendable {
     nonisolated(unsafe) private static var installedProvider: TransportProvider?
 }
 
-#if os(iOS)
 nonisolated extension DaemonEndpoint {
     /// The endpoint a socket path names: a machine's when it is `MachinePaths.socketPath` for
-    /// that machine, otherwise the (unreachable) local one.
+    /// that machine, otherwise the local one (unreachable on iOS).
     init(socketPath: String) {
         let parts = socketPath.split(separator: "/")
         if parts.count >= 2, parts.last == "daemon.sock", let id = UUID(uuidString: String(parts[parts.count - 2])),
@@ -116,7 +115,6 @@ nonisolated extension DaemonEndpoint {
         }
     }
 }
-#endif
 
 /// Filesystem locations shared with the CLI (`crates/pu-core/src/paths.rs`).
 nonisolated enum MachinePaths {

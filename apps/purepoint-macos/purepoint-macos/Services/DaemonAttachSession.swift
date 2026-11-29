@@ -16,6 +16,8 @@ actor DaemonAttachSession {
     /// when the agent's process exits. Callers must not blindly reattach: each
     /// attach replays the agent's whole output buffer.
     private(set) var didStreamEnd = false
+    /// Attaches the daemon has confirmed (`attach_ready`); each one resets the retry count.
+    private var successfulAttaches = 0
     private var onFirstOutput: (() -> Void)?
     /// Called on the main actor after each chunk of *live* output is fed to the terminal —
     /// never for the replay of the daemon's buffer that every attach starts with.
@@ -51,13 +53,11 @@ actor DaemonAttachSession {
     func start() async {
         guard !stopped else { return }
 
-        let fastRetries = 5
-        let fastDelay: UInt64 = 100_000_000  // 100ms
-        let slowDelay: UInt64 = 2_000_000_000  // 2s
-        var retries = 0
-        let maxRetries = 20
+        var policy = AttachRetryPolicy()
+        let machineId = client.machineId
 
-        while !stopped {
+        attaching: while !stopped {
+            let attachedBefore = successfulAttaches
             do {
                 try await runAttachLoop()
                 // Normal exit (agent completed) — don't reconnect
@@ -79,22 +79,44 @@ actor DaemonAttachSession {
                 // without spending retries while it is in the background.
                 if await AppActivity.shared.isInBackground {
                     await AppActivity.shared.untilForeground()
-                    retries = 0
+                    policy.reset()
                     continue
                 }
                 #endif
-                // Connection lost — attempt reconnect with backoff
-                retries += 1
-                print("[DaemonAttach \(agentId.prefix(8))] retry \(retries): \(error.localizedDescription)")
-                guard !stopped, retries <= maxRetries else { break }
-                let delay = retries <= fastRetries ? fastDelay : slowDelay
-                do {
-                    try await Task.sleep(nanoseconds: delay)
-                } catch {
-                    break  // CancellationError — exit immediately
+                let decision = policy.recordFailure(
+                    attached: successfulAttaches != attachedBefore,
+                    machineIsDown: MachineConnectivity.shared.shouldWait(forMachine: machineId))
+                switch decision {
+                case .waitForMachine:
+                    // The machine's connection is down: wait for it however long it takes, then
+                    // reattach; the daemon replays the buffer, so nothing is lost (MACH-015).
+                    print("[DaemonAttach \(agentId.prefix(8))] waiting for the machine: \(error.localizedDescription)")
+                    guard let machineId, await waitForMachine(machineId) else { break attaching }
+                case .retry(let delay):
+                    // Connection lost — attempt reconnect with backoff
+                    print("[DaemonAttach \(agentId.prefix(8))] retry \(policy.retries): \(error.localizedDescription)")
+                    guard !stopped else { break attaching }
+                    do {
+                        try await Task.sleep(for: delay)
+                    } catch {
+                        break attaching  // CancellationError — exit immediately
+                    }
+                case .giveUp:
+                    break attaching
                 }
             }
         }
+    }
+
+    /// Wait until the machine reports connected, then a random 0–1 s so its panes do not all
+    /// reattach at once (MACH-014). False when stopped or cancelled meanwhile.
+    private func waitForMachine(_ machineId: UUID) async -> Bool {
+        while !stopped, !MachineConnectivity.shared.isConnected(machineId) {
+            do { try await Task.sleep(for: MachineConnectivity.pollInterval) } catch { return false }
+        }
+        guard !stopped else { return false }
+        do { try await Task.sleep(for: MachineConnectivity.resumeDelay()) } catch { return false }
+        return !stopped
     }
 
     /// Send terminal input to the daemon. Awaiting ensures actor serializes writes.
@@ -184,6 +206,7 @@ actor DaemonAttachSession {
             throw DaemonAttachError.unexpectedResponse
         }
         print("[DaemonAttach \(agentId.prefix(8))] attached successfully")
+        successfulAttaches += 1
 
         let focused = await MainActor.run {
             guard let tv else { return false }
@@ -334,6 +357,41 @@ actor DaemonAttachSession {
             i += 1
         }
         return result
+    }
+}
+
+/// What an attach does after its connection failed (MACH-015). The retry count resets after
+/// every successful attach, so a pane that keeps reattaching never runs out. A remote pane
+/// whose machine is down waits for the machine instead of spending retries, however long the
+/// outage lasts. A pane that cannot attach while its daemon is reachable still gives up after
+/// `maxRetries`.
+nonisolated struct AttachRetryPolicy: Sendable {
+    static let fastRetries = 5
+    static let maxRetries = 20
+    static let fastDelay: Duration = .milliseconds(100)
+    static let slowDelay: Duration = .seconds(2)
+
+    enum Decision: Equatable, Sendable {
+        case retry(after: Duration)
+        case waitForMachine
+        case giveUp
+    }
+
+    private(set) var retries = 0
+
+    /// `attached`: the failed run attached before it failed. `machineIsDown`: the pane is
+    /// remote and its machine does not report connected.
+    mutating func recordFailure(attached: Bool, machineIsDown: Bool) -> Decision {
+        if attached { retries = 0 }
+        if machineIsDown { return .waitForMachine }
+        retries += 1
+        guard retries <= Self.maxRetries else { return .giveUp }
+        return .retry(after: retries <= Self.fastRetries ? Self.fastDelay : Self.slowDelay)
+    }
+
+    /// Start counting again (the iPad app came back from the background).
+    mutating func reset() {
+        retries = 0
     }
 }
 

@@ -106,6 +106,26 @@ actor MachineConnection {
         await probeAndReport(afterForeground: true)
     }
 
+    /// A network path change (MACH-016): forget the backoff and act now. A session that is up
+    /// is probed at once, as after the foreground, and replaced if that probe times out; one
+    /// that is down, waiting out its backoff or the network, connects again now. A supervisor
+    /// stopped for a host-key decision stays stopped.
+    func nudge() async {
+        guard supervisor != nil else { return }
+        await session.resetBackoff()
+        let isConnected = await session.isConnected
+        // A disconnect may have run meanwhile; it must not be undone.
+        guard supervisor != nil else { return }
+        if isConnected {
+            // Without a path a probe can only time out; the supervisor waits for one instead.
+            guard NetworkPathStatus.shared.isSatisfied else { return }
+            await probeAndReport(afterForeground: true)
+        } else {
+            stopSupervising()
+            connect()
+        }
+    }
+
     /// Probe now rather than at the next interval — after Start daemon, for instance.
     func refreshNow() async {
         guard supervisor != nil, await session.isConnected else { return }
@@ -175,6 +195,17 @@ actor MachineConnection {
             Task { await self?.primaryDropped() }
         }
         while isCurrent(generation) {
+            if !NetworkPathStatus.shared.isSatisfied, !(await session.isConnected) {
+                // No usable path: no connect until one returns (MACH-016). The path change
+                // nudges this connection, which restarts the supervisor at once.
+                report(.waitingForNetwork)
+                while isCurrent(generation), !NetworkPathStatus.shared.isSatisfied {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                guard isCurrent(generation) else { return }
+                await session.resetBackoff()
+                continue
+            }
             // As on the Mac, a machine whose last attempt failed reads Offline while it waits
             // out the backoff, and Connecting only once the next attempt starts.
             let retryDelay = await session.pendingRetryDelay
@@ -189,12 +220,12 @@ actor MachineConnection {
                 guard isCurrent(generation) else { return }
                 // Never retried on its own: the user confirms, compares or resets.
                 onTrust(refusal)
-                report(.offline(refusal.localizedDescription))
+                report(.offline(refusal.localizedDescription, cause: .hostKey))
                 supervisor = nil
                 return
             } catch {
                 guard isCurrent(generation) else { return }
-                report(.offline(error.localizedDescription))
+                report(.offline(error.localizedDescription, cause: SSHFailureCause.of(error)))
                 // The session paces the next attempt (backoff); a short pause keeps a cancelled
                 // sleep from spinning.
                 try? await Task.sleep(for: .milliseconds(100))
@@ -203,8 +234,21 @@ actor MachineConnection {
             guard isCurrent(generation) else { return }
             onTrust(nil)
             tracker = HealthProbeTracker()
+            var afterPathReturned = false
             while isCurrent(generation), await session.isConnected {
-                let conclusive = await probeAndReport()
+                if !NetworkPathStatus.shared.isSatisfied {
+                    // Probes cannot pass without a path and would replace a connection that
+                    // may survive a short gap; wait for the path, then probe at once.
+                    report(.waitingForNetwork)
+                    while isCurrent(generation), !NetworkPathStatus.shared.isSatisfied {
+                        guard await session.isConnected else { break }
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                    afterPathReturned = true
+                    continue
+                }
+                let conclusive = await probeAndReport(afterForeground: afterPathReturned)
+                afterPathReturned = false
                 guard isCurrent(generation) else { return }
                 // An inconclusive probe (BUSY, or a failure short of the limit) retries soon.
                 let seconds = conclusive ? 10 : 2
@@ -214,7 +258,7 @@ actor MachineConnection {
                 }
             }
             guard isCurrent(generation) else { return }
-            report(.offline("SSH connection closed"))
+            report(.offline("SSH connection closed", cause: .network))
         }
     }
 
@@ -222,7 +266,7 @@ actor MachineConnection {
     /// waiting out a probe or its interval, so it reconnects (with the session's backoff).
     private func primaryDropped() async {
         guard supervisor != nil, !(await session.isConnected) else { return }
-        report(.offline("SSH connection closed"))
+        report(.offline("SSH connection closed", cause: .network))
         stopSupervising()
         connect()
     }
@@ -258,8 +302,8 @@ actor MachineConnection {
             tracker = HealthProbeTracker()
             report(.connected(.stopped))
             return true
-        case .unusable(let message):
-            report(.offline(message))
+        case .unusable(let message, let cause):
+            report(.offline(message, cause: cause))
             return true
         case .timedOut:
             return false
@@ -273,7 +317,7 @@ actor MachineConnection {
         case timedOut
         /// SSH works but the relay cannot serve: `pu` missing, a failing relay, or a login
         /// shell that writes to stdout.
-        case unusable(String)
+        case unusable(String, SSHFailureCause)
     }
 
     private func probe() async -> Probe {
@@ -297,7 +341,7 @@ actor MachineConnection {
         switch outcome {
         case .success(.unknown(type: "parse_error")):
             return .unusable(
-                "Unexpected output from the login shell on \(machine). Make sure your shell startup files print nothing for non-interactive sessions.")
+                "Unexpected output from the login shell on \(machine). Make sure your shell startup files print nothing for non-interactive sessions.", .other)
         case .success(let response):
             return .health(MachineHealth.classify(response))
         case .failure(DaemonClientError.notRunning):
@@ -305,7 +349,7 @@ actor MachineConnection {
         case .failure(DaemonClientError.requestTimeout), .failure(DaemonClientError.connectTimeout):
             return .timedOut
         case .failure(let error as SSHTransportError):
-            return .unusable(error.localizedDescription)
+            return .unusable(error.localizedDescription, SSHFailureCause.of(error))
         case .failure:
             return .health(.failed)
         }
@@ -375,6 +419,24 @@ nonisolated struct UnusableDestinationConnector: SSHConnector {
 
     func connect(onDisconnect: @escaping @Sendable () -> Void) async throws -> any SSHExecConnection {
         throw SSHTransportError.unsupportedDestination(machine: machine.name)
+    }
+}
+
+nonisolated extension SSHFailureCause {
+    /// The cause of a failed iPad connect or relay (MACH-018). Citadel reports what OpenSSH
+    /// prints as typed errors; the relay's exit status and stderr go through `classify`.
+    static func of(_ error: Error) -> SSHFailureCause {
+        if error is SSHTrustError { return .hostKey }
+        guard let error = error as? SSHTransportError else {
+            return classify(exit: nil, stderr: error.localizedDescription)
+        }
+        switch error {
+        case .authenticationFailed: return .auth
+        case .puNotInstalled: return .puMissing
+        case .relayFailed(_, let status, let detail): return classify(exit: status, stderr: detail)
+        case .connectFailed(_, let detail): return classify(exit: nil, stderr: detail)
+        case .unsupportedDestination: return .other
+        }
     }
 }
 #endif
