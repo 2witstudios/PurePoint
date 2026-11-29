@@ -658,7 +658,9 @@ async fn ping_loop(inner: &Inner, config: &ClientConfig) -> CloseReason {
                 data: seq.to_be_bytes(),
             });
             seq += 1;
-            next_ping += config.ping_interval;
+            // After a stall (a suspended process) the schedule restarts from now, rather than
+            // catching up with one ping per missed interval.
+            next_ping = (next_ping + config.ping_interval).max(now + config.ping_interval);
         }
     }
 }

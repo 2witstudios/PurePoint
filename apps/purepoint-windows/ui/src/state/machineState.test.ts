@@ -481,6 +481,57 @@ describe('MachineConnection', () => {
     expect(c.network.listening).toBe(0);
   });
 
+  it('given a network change during a probe, should probe again at once with the backoff reset', async () => {
+    const offline: HealthProbe = { kind: 'offline', reason: 'x', cause: 'network' };
+    const pending: ((probe: HealthProbe) => void)[] = [];
+    const delays: number[] = [];
+    const network = new FakeNetwork();
+    const subject = new MachineConnection(MACHINE, () => {}, {
+      backend: {
+        probe: () =>
+          new Promise<HealthProbe>((resolve) => {
+            pending.push(resolve);
+          }),
+        startDaemon: () => Promise.resolve(null),
+      },
+      network,
+      random: () => 1,
+      now: () => 0,
+      sleep: (ms, signal) => {
+        delays.push(ms);
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            resolve();
+          });
+        });
+      },
+    });
+    subject.connect();
+    await settle();
+    // Two failures: the backoff is at 2 s.
+    pending.shift()?.(offline);
+    await settle();
+    subject.refreshNow();
+    await settle();
+    pending.shift()?.(offline);
+    await settle();
+    expect(delays).toEqual([1_000, 2_000]);
+    subject.refreshNow();
+    await settle();
+    // The network changes while the third probe is in flight.
+    network.emit({ kind: 'trigger', trigger: 'network-change' });
+    pending.shift()?.(offline);
+    await settle();
+    // No 4 s pause: the next probe is already out.
+    expect(delays).toEqual([1_000, 2_000]);
+    expect(pending.length).toBe(1);
+    pending.shift()?.(offline);
+    await settle();
+    // Paced from a reset backoff (second failure since the change), not the sixth.
+    expect(delays).toEqual([1_000, 2_000, 2_000]);
+    subject.disconnect();
+  });
+
   it('given focus right after a probe, should not probe again', async () => {
     const c = connection([{ kind: 'running' }]);
     c.subject.connect();

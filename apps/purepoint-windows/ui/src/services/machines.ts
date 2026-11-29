@@ -214,6 +214,8 @@ export class MachineConnection {
   private running = false;
   private lastReported: MachineConnectionState = { kind: 'disconnected' };
   private wake: AbortController | null = null;
+  /** A wake was asked for while no pause was running (`requestWake`). */
+  private pendingWake = false;
   /** A device event asked for the backoff to start over. */
   private resetBackoff = false;
   private lastProbeStartedMs: number | null = null;
@@ -279,16 +281,25 @@ export class MachineConnection {
     if (!this.running) return;
     if (event.kind === 'offline') {
       // The loop sees `isOnline` false and waits for the network.
-      this.wake?.abort();
+      this.requestWake();
       return;
     }
     this.resetBackoff = true;
-    if (triggerProbesNow(event.trigger, this.lastProbeStartedMs, this.now())) this.wake?.abort();
+    if (triggerProbesNow(event.trigger, this.lastProbeStartedMs, this.now())) this.requestWake();
   }
 
   /** Probe now rather than at the next interval — after Start daemon, for instance. */
   refreshNow(): void {
-    this.wake?.abort();
+    this.requestWake();
+  }
+
+  /**
+   * End the current pause, or, while a probe is in flight (no pause to end), skip the next one: an
+   * event that arrives mid-probe still gets its immediate probe.
+   */
+  private requestWake(): void {
+    if (this.wake === null) this.pendingWake = true;
+    else this.wake.abort();
   }
 
   /** Start the remote daemon over ssh (an explicit user action); the error, or null. */
@@ -313,10 +324,7 @@ export class MachineConnection {
     let tracker = new HealthProbeTracker();
     this.report({ kind: 'connecting' });
     while (this.isCurrent(generation)) {
-      if (this.resetBackoff) {
-        this.resetBackoff = false;
-        failures = 0;
-      }
+      if (this.takeBackoffReset()) failures = 0;
       if (!this.network.isOnline) {
         // No network: nothing to try until it is back (an `online` event wakes this early).
         tracker = new HealthProbeTracker();
@@ -332,6 +340,8 @@ export class MachineConnection {
         probe = { kind: 'failed', reason: reason(error) };
       }
       if (!this.isCurrent(generation)) return;
+      // A device event during the probe resets the backoff this probe's verdict is paced by.
+      if (this.takeBackoffReset()) failures = 0;
       let delay: number;
       if (probe.kind === 'offline') {
         tracker = new HealthProbeTracker();
@@ -360,8 +370,19 @@ export class MachineConnection {
     }
   }
 
+  /** Whether a device event asked for the backoff to start over since the last call. */
+  private takeBackoffReset(): boolean {
+    const reset = this.resetBackoff;
+    this.resetBackoff = false;
+    return reset;
+  }
+
   /** Sleep `ms`, or until `refreshNow` or a device event wakes the loop. */
   private async pause(ms: number): Promise<void> {
+    if (this.pendingWake) {
+      this.pendingWake = false;
+      return;
+    }
     const wake = new AbortController();
     this.wake = wake;
     await this.sleep(ms, wake.signal);

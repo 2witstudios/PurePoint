@@ -245,7 +245,8 @@ pub async fn probe_shell(ssh: &PathBuf, host: &str) -> Result<RemoteShell, Daemo
 /// Opens daemon connections to one machine through `ssh.exe`.
 pub struct SshRelayConnector {
     machine: String,
-    shell: Mutex<Option<RemoteShell>>,
+    /// The probed shell, shared with session attempts that outlive the call that began them.
+    shell: Arc<Mutex<Option<RemoteShell>>>,
     gate: MachineGate,
     /// The machine's multiplexed session, shared by every connector for the machine.
     mux: Arc<MuxSlot>,
@@ -259,7 +260,7 @@ impl SshRelayConnector {
         let mux = mux::registry().slot(&machine);
         Self {
             machine,
-            shell: Mutex::new(None),
+            shell: Arc::default(),
             gate,
             mux,
         }
@@ -269,7 +270,7 @@ impl SshRelayConnector {
     pub fn with_gate(machine: impl Into<String>, gate: MachineGate) -> Self {
         Self {
             machine: machine.into(),
-            shell: Mutex::new(None),
+            shell: Arc::default(),
             gate,
             mux: Arc::default(),
         }
@@ -281,12 +282,7 @@ impl SshRelayConnector {
 
     /// The machine's shell, probed once ssh reached the host and cached from then on.
     pub async fn shell(&self, ssh: &PathBuf, host: &str) -> Result<RemoteShell, DaemonError> {
-        if let Some(shell) = *self.shell.lock().unwrap_or_else(|p| p.into_inner()) {
-            return Ok(shell);
-        }
-        let shell = probe_shell(ssh, host).await?;
-        *self.shell.lock().unwrap_or_else(|p| p.into_inner()) = Some(shell);
-        Ok(shell)
+        cached_shell(&self.shell, ssh, host).await
     }
 
     /// Forget the probed shell and end the multiplexed session (the machine's host changed).
@@ -301,14 +297,20 @@ impl SshRelayConnector {
     }
 
     /// The machine's multiplexed session, established if there is none. Not gated: the
-    /// supervisor's probe uses it to find out whether the machine is back; connections go
-    /// through [`Connector::open`], which is.
-    pub async fn mux_session(&self) -> Result<Session, DaemonError> {
+    /// supervisor's probe uses it (`fresh`, so it always makes a real attempt) to find out
+    /// whether the machine is back; connections go through [`Connector::open`], which is.
+    pub async fn mux_session(&self, fresh: bool) -> Result<Session, DaemonError> {
+        let machine = self.machine.clone();
+        let shell = Arc::clone(&self.shell);
         self.mux
-            .session(|| async {
-                let (child, _) = self
-                    .spawn_relay(RemoteShell::mux_relay_command, Stdio::piped())
-                    .await?;
+            .session(fresh, move || async move {
+                let (child, _) = spawn_relay(
+                    &machine,
+                    &shell,
+                    RemoteShell::mux_relay_command,
+                    Stdio::piped(),
+                )
+                .await?;
                 Ok(child)
             })
             .await
@@ -322,33 +324,55 @@ impl SshRelayConnector {
     /// Start one relay process: ssh with piped stdio and stderr captured as `stderr`. Not
     /// gated: the supervisor's probe uses it to find out whether the machine is back.
     pub async fn spawn(&self, stderr: Stdio) -> Result<(Child, MachineTarget), DaemonError> {
-        self.spawn_relay(RemoteShell::relay_command, stderr).await
+        spawn_relay(
+            &self.machine,
+            &self.shell,
+            RemoteShell::relay_command,
+            stderr,
+        )
+        .await
     }
+}
 
-    /// Start `ssh.exe` running the remote command `remote_command` picks for the machine's shell.
-    async fn spawn_relay(
-        &self,
-        remote_command: fn(RemoteShell) -> &'static str,
-        stderr: Stdio,
-    ) -> Result<(Child, MachineTarget), DaemonError> {
-        let target = machine_target(&self.machine)?;
-        let ssh = find_ssh().ok_or_else(|| {
-            DaemonError::NotRunning("Could not find ssh.exe; install the OpenSSH client".into())
-        })?;
-        let shell = self.shell(&ssh, &target.ssh_host).await?;
-        let mut relay = command(&ssh);
-        relay
-            .args(ssh_args(&target.ssh_host))
-            .arg(remote_command(shell))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(stderr)
-            .kill_on_drop(true);
-        let child = relay
-            .spawn()
-            .map_err(|e| DaemonError::Io(format!("Could not run ssh: {e}")))?;
-        Ok((child, target))
+/// The machine's shell from `cache`, probed (one `uname -s` login) the first time.
+async fn cached_shell(
+    cache: &Mutex<Option<RemoteShell>>,
+    ssh: &PathBuf,
+    host: &str,
+) -> Result<RemoteShell, DaemonError> {
+    if let Some(shell) = *cache.lock().unwrap_or_else(|p| p.into_inner()) {
+        return Ok(shell);
     }
+    let shell = probe_shell(ssh, host).await?;
+    *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(shell);
+    Ok(shell)
+}
+
+/// Start `ssh.exe` to `machine` running the remote command `remote_command` picks for its
+/// shell, with stdin and stdout piped and stderr as given.
+async fn spawn_relay(
+    machine: &str,
+    shell_cache: &Mutex<Option<RemoteShell>>,
+    remote_command: fn(RemoteShell) -> &'static str,
+    stderr: Stdio,
+) -> Result<(Child, MachineTarget), DaemonError> {
+    let target = machine_target(machine)?;
+    let ssh = find_ssh().ok_or_else(|| {
+        DaemonError::NotRunning("Could not find ssh.exe; install the OpenSSH client".into())
+    })?;
+    let shell = cached_shell(shell_cache, &ssh, &target.ssh_host).await?;
+    let mut relay = command(&ssh);
+    relay
+        .args(ssh_args(&target.ssh_host))
+        .arg(remote_command(shell))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .kill_on_drop(true);
+    let child = relay
+        .spawn()
+        .map_err(|e| DaemonError::Io(format!("Could not run ssh: {e}")))?;
+    Ok((child, target))
 }
 
 impl Connector for SshRelayConnector {
@@ -361,7 +385,7 @@ impl Connector for SshRelayConnector {
             // MACH-013: a channel of the machine's one session. A session that died between
             // being handed out and opening the channel is replaced once.
             for attempt in 0..2 {
-                match self.mux_session().await? {
+                match self.mux_session(false).await? {
                     Session::Ready(client) => match client.open().await {
                         Ok((read, write)) => {
                             return Ok((Box::new(read) as BoxRead, Box::new(write) as BoxWrite));

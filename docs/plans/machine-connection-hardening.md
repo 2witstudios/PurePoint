@@ -1,6 +1,6 @@
 # Machine Connection Hardening Epic
 
-**Status**: PLANNED
+**Status**: IMPLEMENTED (2026-11-29), awaiting Windows CI and an Xcode build and test run before COMPLETED
 **Goal**: Remote machines stay connected through network blips, roaming and sleep on every client, and recover within seconds when a link really drops.
 
 ## Overview

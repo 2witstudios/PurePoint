@@ -85,23 +85,44 @@ pub fn is_unsupported(handshake_said_unsupported: bool, code: Option<i32>, stder
             || lower.contains("found argument"));
     match code {
         Some(2) => true,
-        Some(0 | 1) => rejected_flag || handshake_said_unsupported,
+        // An early exit is an old `pu` only when it rejected the flag; a relay that started and
+        // printed something other than the hello is one too. A shell that could not run `pu`
+        // at all (PowerShell exits 1, "not recognized") is a failure the user must see.
+        Some(0 | 1) => {
+            rejected_flag || (handshake_said_unsupported && !stderr_says_missing(&lower))
+        }
         _ => false,
     }
+}
+
+/// How long a failed attempt answers `open` callers that arrive after it, instead of each of
+/// them logging in again; the supervisor's probe (`fresh`) ignores it.
+pub const FAILURE_HOLD: Duration = Duration::from_secs(5);
+
+/// The outcome of one attempt, shared by every caller that waited for it.
+type Outcome = Result<Session, DaemonError>;
+
+/// stderr of a shell that found no `pu` to run.
+fn stderr_says_missing(lower: &str) -> bool {
+    lower.contains("not recognized")
+        || lower.contains("not found")
+        || lower.contains("no such file")
 }
 
 #[derive(Default)]
 struct SlotState {
     client: Option<MuxClient>,
     unsupported_at: Option<Instant>,
+    /// The last failed attempt and when it ended.
+    failure: Option<(Instant, Outcome)>,
+    /// The attempt in progress, if any: every caller waits on it.
+    pending: Option<tokio::sync::watch::Receiver<Option<Outcome>>>,
 }
 
 /// One machine's multiplexed session.
 #[derive(Default)]
 pub struct MuxSlot {
     state: Mutex<SlotState>,
-    /// Held while a session is being established, so only one login runs at a time.
-    establishing: tokio::sync::Mutex<()>,
 }
 
 impl MuxSlot {
@@ -132,6 +153,7 @@ impl MuxSlot {
         let client = {
             let mut state = self.lock();
             state.unsupported_at = None;
+            state.failure = None;
             state.client.take()
         };
         if let Some(client) = client {
@@ -139,51 +161,99 @@ impl MuxSlot {
         }
     }
 
-    /// The live session, or the result of establishing one with `spawn` (which starts
+    /// The live session, or the outcome of establishing one with `spawn` (which starts
     /// `ssh.exe` running the mux relay with stdin, stdout and stderr piped).
-    pub async fn session<F, Fut>(&self, spawn: F) -> Result<Session, DaemonError>
+    ///
+    /// The attempt runs on its own task, so a caller that stops waiting (a connect timeout)
+    /// does not kill an ssh login halfway: the login finishes and the next caller finds its
+    /// session. Callers that arrive while an attempt runs wait for that attempt and share its
+    /// outcome. Unless `fresh`, a failed attempt also answers callers for [`FAILURE_HOLD`]
+    /// after it ended, so a burst of opens behind a refused login makes no logins of its own.
+    pub async fn session<F, Fut>(self: &Arc<Self>, fresh: bool, spawn: F) -> Outcome
     where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<Child, DaemonError>>,
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<Child, DaemonError>> + Send + 'static,
     {
-        if let Some(known) = self.known() {
-            return Ok(known);
-        }
-        let _one_at_a_time = self.establishing.lock().await;
-        // Someone else may have finished establishing while this caller waited.
-        if let Some(known) = self.known() {
-            return Ok(known);
-        }
-        let child = spawn().await?;
-        let session = establish(child).await?;
-        let mut state = self.lock();
-        match &session {
-            Session::Ready(client) => {
-                state.client = Some(client.clone());
-                state.unsupported_at = None;
+        let mut pending = {
+            let mut state = self.lock();
+            if let Some(known) = Self::known(&mut state, fresh, Instant::now()) {
+                return known;
             }
-            Session::Unsupported => {
-                state.client = None;
-                state.unsupported_at = Some(Instant::now());
+            match &state.pending {
+                Some(pending) => pending.clone(),
+                None => {
+                    let (done, pending) = tokio::sync::watch::channel(None);
+                    state.pending = Some(pending.clone());
+                    let slot = Arc::clone(self);
+                    tokio::spawn(async move {
+                        let outcome = match spawn().await {
+                            Ok(child) => establish(child).await,
+                            Err(error) => Err(error),
+                        };
+                        slot.record(&outcome);
+                        let _ = done.send(Some(outcome));
+                    });
+                    pending
+                }
             }
-            Session::Failed(_) => state.client = None,
+        };
+        loop {
+            if let Some(outcome) = pending.borrow_and_update().clone() {
+                return outcome;
+            }
+            if pending.changed().await.is_err() {
+                // The attempt's task ended without an outcome (the runtime is shutting down).
+                return Err(DaemonError::Io(
+                    "The SSH session attempt was abandoned".into(),
+                ));
+            }
         }
-        Ok(session)
     }
 
-    /// A live session, or a recent "unsupported" verdict; `None` when one must be established.
-    fn known(&self) -> Option<Session> {
+    /// Store an attempt's outcome and end the attempt.
+    fn record(&self, outcome: &Outcome) {
         let mut state = self.lock();
+        state.pending = None;
+        match outcome {
+            Ok(Session::Ready(client)) => {
+                state.client = Some(client.clone());
+                state.unsupported_at = None;
+                state.failure = None;
+            }
+            Ok(Session::Unsupported) => {
+                state.client = None;
+                state.unsupported_at = Some(Instant::now());
+                state.failure = None;
+            }
+            Ok(Session::Failed(_)) | Err(_) => {
+                state.client = None;
+                state.failure = Some((Instant::now(), outcome.clone()));
+            }
+        }
+    }
+
+    /// A live session, a recent "unsupported" verdict or (unless `fresh`) a recent failure;
+    /// `None` when an attempt must be made.
+    fn known(state: &mut SlotState, fresh: bool, now: Instant) -> Option<Outcome> {
         if let Some(client) = &state.client {
             if !client.is_closed() {
-                return Some(Session::Ready(client.clone()));
+                return Some(Ok(Session::Ready(client.clone())));
             }
             state.client = None;
         }
-        state
+        if state
             .unsupported_at
-            .filter(|at| at.elapsed() < UNSUPPORTED_RETRY)
-            .map(|_| Session::Unsupported)
+            .is_some_and(|at| now.duration_since(at) < UNSUPPORTED_RETRY)
+        {
+            return Some(Ok(Session::Unsupported));
+        }
+        if !fresh
+            && let Some((at, outcome)) = &state.failure
+            && now.duration_since(*at) < FAILURE_HOLD
+        {
+            return Some(outcome.clone());
+        }
+        None
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, SlotState> {
@@ -194,7 +264,7 @@ impl MuxSlot {
 /// Run the handshake over a freshly spawned relay. On success a task owns the `ssh.exe`
 /// process from then on: it ends the process when the session ends, and ends the session
 /// when the process exits.
-async fn establish(mut child: Child) -> Result<Session, DaemonError> {
+async fn establish(mut child: Child) -> Outcome {
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -356,13 +426,16 @@ mod tests {
     #[test]
     fn given_unsupported_verdict_should_report_per_connection_until_it_expires() {
         // given
-        let slot = MuxSlot::default();
+        let slot = Arc::new(MuxSlot::default());
         let then = Instant::now();
         slot.lock().unsupported_at = Some(then);
 
         // when / then
         assert_eq!(slot.mode_at(then), RelayMode::PerConnection);
-        assert!(matches!(slot.known(), Some(Session::Unsupported)));
+        assert!(matches!(
+            MuxSlot::known(&mut slot.lock(), false, Instant::now()),
+            Some(Ok(Session::Unsupported))
+        ));
         assert_eq!(
             slot.mode_at(then + UNSUPPORTED_RETRY + Duration::from_secs(1)),
             RelayMode::Mux
@@ -372,7 +445,7 @@ mod tests {
     #[test]
     fn given_reset_should_forget_the_fallback() {
         // given
-        let slot = MuxSlot::default();
+        let slot = Arc::new(MuxSlot::default());
         slot.lock().unsupported_at = Some(Instant::now());
 
         // when
@@ -380,7 +453,7 @@ mod tests {
 
         // then
         assert_eq!(slot.mode(), RelayMode::Unknown);
-        assert!(slot.known().is_none());
+        assert!(MuxSlot::known(&mut slot.lock(), false, Instant::now()).is_none());
     }
 
     /// A child with every stdio piped, running `cmd /C <script>` (these tests run on Windows).
@@ -398,11 +471,11 @@ mod tests {
     #[tokio::test]
     async fn given_relay_rejecting_mux_should_fall_back_and_remember_it() {
         // given: an old `pu`, which exits 2 on the unknown flag before writing anything
-        let slot = MuxSlot::default();
+        let slot = Arc::new(MuxSlot::default());
 
         // when
         let session = slot
-            .session(|| async {
+            .session(false, || async {
                 cmd("echo error: unexpected argument '--mux' found 1>&2 & exit 2")
             })
             .await
@@ -413,7 +486,9 @@ mod tests {
         assert_eq!(slot.mode(), RelayMode::PerConnection);
         // the next use falls back without starting anything
         let again = slot
-            .session(|| async { panic!("must not spawn while the fallback holds") })
+            .session(false, || async {
+                panic!("must not spawn while the fallback holds")
+            })
             .await
             .unwrap();
         assert!(matches!(again, Session::Unsupported));
@@ -422,11 +497,11 @@ mod tests {
     #[tokio::test]
     async fn given_ssh_refused_should_fail_with_its_status_and_stderr() {
         // given: ssh failing before authentication
-        let slot = MuxSlot::default();
+        let slot = Arc::new(MuxSlot::default());
 
         // when
         let session = slot
-            .session(|| async {
+            .session(false, || async {
                 cmd("echo kex_exchange_identification: Connection closed by remote host 1>&2 & exit 255")
             })
             .await
@@ -443,23 +518,140 @@ mod tests {
             failure.stderr
         );
         assert!(!failure.timed_out);
-        // a failure is not remembered: the next use tries again
-        assert!(slot.known().is_none());
+        // opens just after share the failure; the probe, and anything after the hold, try again
+        assert!(matches!(
+            MuxSlot::known(&mut slot.lock(), false, Instant::now()),
+            Some(Ok(Session::Failed(_)))
+        ));
+        assert!(MuxSlot::known(&mut slot.lock(), true, Instant::now()).is_none());
+        assert!(
+            MuxSlot::known(
+                &mut slot.lock(),
+                false,
+                Instant::now() + FAILURE_HOLD + Duration::from_secs(1)
+            )
+            .is_none()
+        );
     }
 
     #[tokio::test]
-    async fn given_spawn_error_should_return_it_and_cache_nothing() {
+    async fn given_spawn_error_should_return_it_and_keep_the_mode_unknown() {
         // given
-        let slot = MuxSlot::default();
+        let slot = Arc::new(MuxSlot::default());
 
         // when
         let result = slot
-            .session(|| async { Err(DaemonError::NotRunning("Unknown machine m1".into())) })
+            .session(false, || async {
+                Err(DaemonError::NotRunning("Unknown machine m1".into()))
+            })
             .await;
 
         // then
         assert!(matches!(result, Err(DaemonError::NotRunning(_))));
         assert_eq!(slot.mode(), RelayMode::Unknown);
+    }
+
+    /// A spawn that counts its calls and, after `delay`, fails like an unknown machine.
+    fn failing_spawn(
+        calls: &Arc<std::sync::atomic::AtomicUsize>,
+        delay: Duration,
+    ) -> impl FnOnce() -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Child, DaemonError>> + Send>,
+    > + Send
+    + 'static {
+        let calls = Arc::clone(calls);
+        move || {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                Err(DaemonError::NotRunning("Unknown machine m1".into()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn given_concurrent_callers_should_share_one_attempt() {
+        // given: ten opens arriving while one login runs
+        let slot = Arc::new(MuxSlot::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        // when
+        let waiters: Vec<_> = (0..10)
+            .map(|_| {
+                let slot = Arc::clone(&slot);
+                let spawn = failing_spawn(&calls, Duration::from_millis(100));
+                tokio::spawn(async move { slot.session(false, spawn).await })
+            })
+            .collect();
+        let mut outcomes = Vec::new();
+        for waiter in waiters {
+            outcomes.push(waiter.await.unwrap());
+        }
+
+        // then: one login, and every caller got its outcome
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            outcomes
+                .iter()
+                .all(|o| matches!(o, Err(DaemonError::NotRunning(_))))
+        );
+    }
+
+    #[tokio::test]
+    async fn given_recent_failure_should_answer_opens_but_not_the_probe() {
+        // given: a failed attempt
+        let slot = Arc::new(MuxSlot::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _ = slot
+            .session(false, failing_spawn(&calls, Duration::ZERO))
+            .await;
+
+        // when: an open right after, then the supervisor's probe
+        let open = slot
+            .session(false, failing_spawn(&calls, Duration::ZERO))
+            .await;
+        let after_open = calls.load(std::sync::atomic::Ordering::SeqCst);
+        let probe = slot
+            .session(true, failing_spawn(&calls, Duration::ZERO))
+            .await;
+
+        // then: the open shared the failure, the probe tried again
+        assert!(matches!(open, Err(DaemonError::NotRunning(_))));
+        assert_eq!(after_open, 1);
+        assert!(matches!(probe, Err(DaemonError::NotRunning(_))));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn given_caller_giving_up_should_let_the_attempt_finish() {
+        // given: a login slower than the caller's connect timeout
+        let slot = Arc::new(MuxSlot::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        // when
+        let gave_up = tokio::time::timeout(
+            Duration::from_millis(20),
+            slot.session(false, failing_spawn(&calls, Duration::from_millis(150))),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let later = slot
+            .session(false, failing_spawn(&calls, Duration::ZERO))
+            .await;
+
+        // then: the attempt ran to its end on its own, and its outcome is what came next
+        assert!(gave_up.is_err());
+        assert!(matches!(later, Err(DaemonError::NotRunning(_))));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn given_powershell_without_pu_should_not_fall_back() {
+        assert!(!is_unsupported(
+            true,
+            Some(1),
+            "pu : The term 'pu' is not recognized as the name of a cmdlet, function, script file"
+        ));
     }
 
     #[test]

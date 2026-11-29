@@ -92,6 +92,20 @@ describe('BrowserNetworkMonitor', () => {
     stop();
   });
 
+  it('given a hidden page whose timers are throttled, should not report a wake', () => {
+    const e = environment();
+    const monitor = new BrowserNetworkMonitor(e.env);
+    const events: NetworkEvent[] = [];
+    const stop = monitor.subscribe((event) => events.push(event));
+    e.doc.visibilityState = 'hidden';
+    e.clock.now = 60_000;
+    e.tick();
+    e.clock.now = 120_000;
+    e.tick();
+    expect(events).toEqual([]);
+    stop();
+  });
+
   it('given its last listener leaving, should stop listening; it reads onLine', () => {
     const e = environment();
     const monitor = new BrowserNetworkMonitor(e.env);

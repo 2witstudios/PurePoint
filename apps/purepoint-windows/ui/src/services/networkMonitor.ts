@@ -111,7 +111,10 @@ export class BrowserNetworkMonitor implements NetworkMonitor {
     let lastTick = env.now();
     const timer = env.setInterval(() => {
       const now = env.now();
-      const slept = isWakeFromSleep(lastTick, now);
+      // A hidden page's timers are throttled (Chromium aligns them to once a minute after five
+      // minutes hidden), so a late tick there is not a wake; returning to view, `online` and
+      // network changes still report one.
+      const slept = env.document.visibilityState !== 'hidden' && isWakeFromSleep(lastTick, now);
       lastTick = now;
       if (slept) this.emit('wake');
     }, WAKE_CHECK_INTERVAL_MS);

@@ -116,7 +116,7 @@ if pu_path=$(command -v pu 2>/dev/null); then
   fi
   case "$(pu --socket "$HOME/.pu/daemon.sock" daemon status 2>/dev/null)" in
     "daemon running"*) echo "daemon=running" ;;
-    "daemon answered"*) echo "daemon=busy" ;;
+    "daemon answered [BUSY]"*) echo "daemon=busy" ;;
     "daemon not running"*) echo "daemon=stopped" ;;
     *) echo "daemon=unknown" ;;
   esac

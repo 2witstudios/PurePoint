@@ -31,6 +31,8 @@ actor MachineConnection {
     private var generation = 0
     private var tracker = HealthProbeTracker()
     private var timeouts = ProbeTimeoutPolicy()
+    /// A connect attempt is running; a nudge then lets it finish instead of starting another.
+    private var connectInFlight = false
     private let probeDeadline: TimeInterval
 
     init(
@@ -108,8 +110,9 @@ actor MachineConnection {
 
     /// A network path change (MACH-016): forget the backoff and act now. A session that is up
     /// is probed at once, as after the foreground, and replaced if that probe times out; one
-    /// that is down, waiting out its backoff or the network, connects again now. A supervisor
-    /// stopped for a host-key decision stays stopped.
+    /// that is down, waiting out its backoff or the network, connects again now; one that is
+    /// connecting keeps its attempt (only the backoff after it is reset), so a nudge never
+    /// abandons a login halfway. A supervisor stopped for a host-key decision stays stopped.
     func nudge() async {
         guard supervisor != nil else { return }
         await session.resetBackoff()
@@ -120,7 +123,7 @@ actor MachineConnection {
             // Without a path a probe can only time out; the supervisor waits for one instead.
             guard NetworkPathStatus.shared.isSatisfied else { return }
             await probeAndReport(afterForeground: true)
-        } else {
+        } else if !connectInFlight {
             stopSupervising()
             connect()
         }
@@ -215,6 +218,8 @@ actor MachineConnection {
             }
             if !(await session.isConnected) { report(.connecting) }
             do {
+                connectInFlight = true
+                defer { connectInFlight = false }
                 try await session.connect()
             } catch let refusal as SSHTrustError {
                 guard isCurrent(generation) else { return }

@@ -172,7 +172,7 @@ pub fn classify_exit(machine: &str, code: Option<i32>, stderr: &str) -> HealthPr
 /// dropped session back. A machine whose `pu` lacks `--mux` is probed with one relay process,
 /// as before, and the verdict says so (`legacy_relay`).
 pub async fn probe(connector: &SshRelayConnector) -> HealthProbe {
-    let result = match connector.mux_session().await {
+    let result = match connector.mux_session(true).await {
         Ok(Session::Ready(client)) => probe_channel(&client).await,
         Ok(Session::Unsupported) => match probe_per_connection(connector).await {
             HealthProbe::Running { .. } => HealthProbe::Running { legacy_relay: true },
