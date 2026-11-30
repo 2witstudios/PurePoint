@@ -172,21 +172,30 @@ impl Tab {
         self.document.load(Ordering::SeqCst)
     }
 
-    /// Stores a snapshot's refs if the page is still on `generation`.
-    pub fn store_refs_for(&self, generation: u64, refs: HashMap<String, i64>) -> bool {
+    /// Stores a snapshot's refs if the page is still on `generation`, and returns
+    /// the tab as it is at that moment. Both happen under the refs lock, which a
+    /// navigation also holds while it publishes the new page and drops the old
+    /// refs, so the refs and the page info a snapshot returns always match.
+    pub fn store_refs_for(
+        &self,
+        generation: u64,
+        refs: HashMap<String, i64>,
+    ) -> Option<BrowserTabInfo> {
         let mut current = self.refs.lock().unwrap_or_else(|e| e.into_inner());
         if self.document.load(Ordering::SeqCst) != generation {
-            return false;
+            return None;
         }
         *current = refs;
-        true
+        Some(self.info())
     }
 
-    /// A new document: its refs start empty and earlier snapshots are stale.
-    fn new_document(&self) {
+    /// A new document at `url`: under the refs lock, earlier snapshots become
+    /// stale, the old refs go, and only then is the new page published.
+    fn new_document(&self, url: Option<&str>) {
         let mut refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
         self.document.fetch_add(1, Ordering::SeqCst);
         refs.clear();
+        self.set_page(url, None);
     }
 
     pub fn resolve_ref(&self, reference: &str) -> Option<i64> {
@@ -312,9 +321,8 @@ impl Tab {
                 let top = frame.is_some_and(|f| f.get("parentId").is_none());
                 if top {
                     let url = frame.and_then(|f| f.get("url")).and_then(Value::as_str);
-                    self.set_page(url, None);
                     // Old refs point into the previous document.
-                    self.new_document();
+                    self.new_document(url);
                 }
             }
             "Page.navigatedWithinDocument" if self.is_main_frame(params) => {
@@ -541,13 +549,44 @@ mod tests {
             ),
             &cdp,
         );
-        assert!(!tab.store_refs_for(generation, HashMap::from([("e1".to_string(), 1)])));
+        assert!(
+            tab.store_refs_for(generation, HashMap::from([("e1".to_string(), 1)]))
+                .is_none()
+        );
         assert_eq!(tab.resolve_ref("e1"), None);
-        assert!(tab.store_refs_for(
-            tab.document_generation(),
-            HashMap::from([("e1".to_string(), 1)])
-        ));
+        // A snapshot of the new page returns its refs with the new page's info.
+        let info = tab
+            .store_refs_for(
+                tab.document_generation(),
+                HashMap::from([("e1".to_string(), 1)]),
+            )
+            .expect("current generation");
+        assert_eq!(info.url, "http://b/");
         assert_eq!(tab.resolve_ref("e1"), Some(1));
+    }
+
+    #[test]
+    fn given_navigations_racing_snapshots_should_never_pair_refs_with_another_page() {
+        // Generation n is page `p{n}`. A snapshot commit that succeeds for generation
+        // n must return page p{n}, however the navigation thread interleaves.
+        let tab = Arc::new(tab());
+        let navigator = {
+            let tab = tab.clone();
+            std::thread::spawn(move || {
+                for n in 1..=5000u64 {
+                    tab.new_document(Some(&format!("http://p{n}/")));
+                }
+            })
+        };
+        while !navigator.is_finished() {
+            let generation = tab.document_generation();
+            if let Some(info) = tab.store_refs_for(generation, HashMap::new())
+                && generation > 0
+            {
+                assert_eq!(info.url, format!("http://p{generation}/"));
+            }
+        }
+        navigator.join().unwrap();
     }
 
     #[tokio::test]

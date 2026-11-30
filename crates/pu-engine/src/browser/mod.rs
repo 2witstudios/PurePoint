@@ -723,14 +723,14 @@ impl BrowserManager {
                 let snapshot = snapshot::format(&nodes);
                 // The page may have navigated while the outline was built; its refs
                 // would then point into a document that is gone.
-                if !tab.store_refs_for(generation, snapshot.refs) {
+                let Some(info) = tab.store_refs_for(generation, snapshot.refs) else {
                     return Err(BrowserError::new(
                         "BROWSER_PAGE_CHANGED",
                         "the page navigated while it was read; take a new snapshot",
                     ));
-                }
+                };
                 Ok(Response::BrowserSnapshot {
-                    tab: tab.info(),
+                    tab: info,
                     tree: snapshot.tree,
                 })
             }
