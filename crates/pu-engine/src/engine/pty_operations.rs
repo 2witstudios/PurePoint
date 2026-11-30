@@ -40,12 +40,11 @@ struct SizeClaim {
 }
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pu_core::paths;
 use pu_core::protocol::Response;
 
-use crate::delivery::{DeliveryError, DeliveryOptions, deliver_prompt_watching};
+use crate::delivery::{DeliveryError, DeliveryOptions, OtherInput, deliver_prompt_watching};
 use crate::output_buffer::OutputBuffer;
 use crate::pty_manager::Pty;
 
@@ -401,9 +400,9 @@ impl Engine {
         self.pty_host.write_to_pty(pty, data).await
     }
 
-    /// Counts writes to `agent_id` from anything but prompt delivery, so a
-    /// delivery can tell an Enter that emptied the box from an edit that did.
-    pub(crate) fn other_input(&self, agent_id: &str) -> Arc<AtomicU64> {
+    /// Writes to `agent_id` from anything but prompt delivery, so a delivery
+    /// can tell an Enter that emptied the box from an edit that did.
+    pub(crate) fn other_input(&self, agent_id: &str) -> Arc<OtherInput> {
         let mut counts = self
             .other_input
             .lock()
@@ -415,23 +414,30 @@ impl Engine {
     /// an agent. Deliberately not serialized with delivery, so keys such as
     /// Esc or Ctrl-C always get through; delivery notices them instead.
     ///
-    /// The count moves when the write starts and again once its bytes are in,
-    /// so a delivery that begins while a write is still in flight sees it land.
-    /// The second bump runs inside the blocking task, so it happens even if the
-    /// caller stops waiting.
+    /// The write is recorded as started before any byte goes out and stays
+    /// "landing" until the blocking write returns, so a delivery that begins
+    /// while it is in flight never mistakes its effect for a submit. Landing
+    /// is marked by a guard inside the blocking task, so it is recorded even
+    /// if the caller stops waiting or the write panics.
     pub async fn write_user_input(
         &self,
         agent_id: &str,
         pty: &Pty,
         data: &[u8],
     ) -> Result<(), std::io::Error> {
-        let count = self.other_input(agent_id);
-        count.fetch_add(1, Ordering::SeqCst);
+        struct Landing(Arc<OtherInput>);
+        impl Drop for Landing {
+            fn drop(&mut self) {
+                self.0.landed();
+            }
+        }
+        let other_input = self.other_input(agent_id);
+        other_input.started();
+        let landing = Landing(other_input);
         let (pty, data) = (pty.clone(), data.to_vec());
         tokio::task::spawn_blocking(move || {
-            let written = pty.write(&data);
-            count.fetch_add(1, Ordering::SeqCst);
-            written
+            let _landing = landing;
+            pty.write(&data)
         })
         .await
         .map_err(std::io::Error::other)?
@@ -559,20 +565,16 @@ mod tests {
     async fn given_raw_and_attach_input_should_count_as_other_input_for_that_agent_only() {
         // given
         let (engine, id, _tmp) = super::Engine::quiet_screen_session().await;
-        let count = |agent: &str| {
-            engine
-                .other_input(agent)
-                .load(std::sync::atomic::Ordering::SeqCst)
-        };
+        let count = |agent: &str| engine.other_input(agent).snapshot();
         let pty = engine.sessions.lock().await[&id].pty();
         // when: a raw `input` request and an attach stream's input
         let raw = engine.handle_input(&id, b"x", false).await;
         engine.write_user_input(&id, &pty, b"y").await.unwrap();
-        // then: delivery to this agent can see both edits, each counted when it
-        // started and again when it landed; others are unaffected.
+        // then: delivery to this agent can see both edits, both have landed,
+        // and other agents are unaffected.
         assert!(matches!(raw, pu_core::protocol::Response::Ok), "{raw:?}");
-        assert_eq!(count(&id), 4);
-        assert_eq!(count("another-agent"), 0);
+        assert_eq!(count(&id), (2, 0));
+        assert_eq!(count("another-agent"), (0, 0));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

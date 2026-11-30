@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use pu_engine::delivery::{DeliveryOptions, deliver_prompt, deliver_prompt_watching};
+use pu_engine::delivery::{DeliveryOptions, OtherInput, deliver_prompt, deliver_prompt_watching};
 use pu_engine::pty_manager::{AgentHandle, NativePtyHost, SpawnConfig};
 
 const LONG_PROMPT: &str = "Run: pagespace pages read abc123 and follow it exactly. Then report back with a summary of every file you touched.";
@@ -278,17 +278,35 @@ async fn given_box_unreadable_after_enter_should_report_unobserved_and_not_retry
     assert_eq!(f.input_box(), LONG_PROMPT);
 }
 
-/// Delivers like the engine does for a screen-aware agent. The engine bumps
-/// `other_input` when a person or the phone starts a write to the agent and
-/// again once it lands. `start` is the count when delivery begins (odd: a
-/// write is still in flight), and `edit` bumps it once the prompt is fully
-/// typed, i.e. a write starts or lands mid-delivery.
+/// When another writer's input (a person typing, the phone's clear key)
+/// reaches the agent relative to a delivery. In every case the fake's
+/// `SWALLOW_CLEARS` empties the box after Enter, standing in for its effect.
+#[derive(Clone, Copy)]
+enum OtherWrite {
+    /// Started and landed before delivery began.
+    Before,
+    /// Started and landed while the prompt sat typed in the box.
+    During,
+    /// Started before delivery began and still not returned when it ends:
+    /// its bytes are in, but the writer is paused before marking it landed.
+    StillLanding,
+}
+
+/// Delivers like the engine does for a screen-aware agent, with the engine's
+/// record of another write placed as `other` says.
 async fn deliver_watching(
     f: &Fake,
-    start: u64,
-    edit: bool,
+    other: OtherWrite,
 ) -> Result<(), pu_engine::delivery::DeliveryError> {
-    let other_input = std::sync::atomic::AtomicU64::new(start);
+    let other_input = OtherInput::default();
+    match other {
+        OtherWrite::Before => {
+            other_input.started();
+            other_input.landed();
+        }
+        OtherWrite::StillLanding => other_input.started(),
+        OtherWrite::During => {}
+    }
     let opts = DeliveryOptions {
         ready_timeout: Duration::from_secs(10),
         submit_timeout: Duration::from_secs(2),
@@ -304,14 +322,15 @@ async fn deliver_watching(
         &other_input,
     );
     let editor = async {
-        if !edit {
+        if !matches!(other, OtherWrite::During) {
             return;
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while f.input_box() != LONG_PROMPT && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        other_input.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        other_input.started();
+        other_input.landed();
     };
     let (r, ()) = tokio::join!(delivery, editor);
     r
@@ -323,7 +342,7 @@ async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirm
     // while other input reached the agent during delivery.
     let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
     // when
-    let r = deliver_watching(&f, 0, true).await;
+    let r = deliver_watching(&f, OtherWrite::During).await;
     settle().await;
     // then: the empty box is not taken as proof the prompt was submitted.
     assert!(
@@ -334,12 +353,12 @@ async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirm
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn given_write_in_flight_when_delivery_starts_should_report_interfered() {
-    // given: a raw write had started (counted once) before delivery began,
-    // and only lands (counted again) after the swallowed Enter, clearing the box.
+async fn given_write_still_landing_when_delivery_starts_should_report_interfered() {
+    // given: a write began before delivery and its writer has not returned by
+    // the verdict, so nothing about it changes during delivery.
     let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
     // when
-    let r = deliver_watching(&f, 1, true).await;
+    let r = deliver_watching(&f, OtherWrite::StillLanding).await;
     settle().await;
     // then
     assert!(
@@ -354,7 +373,7 @@ async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
     // given: the same screen, and the only other write landed before delivery.
     let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
     // when
-    let r = deliver_watching(&f, 2, false).await;
+    let r = deliver_watching(&f, OtherWrite::Before).await;
     settle().await;
     // then: an empty box after Enter alone keeps its "probably submitted" meaning.
     assert!(

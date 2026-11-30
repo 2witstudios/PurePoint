@@ -6,7 +6,6 @@
 //! cleared and the turn was echoed. Anything else is a loud error.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -231,25 +230,60 @@ pub async fn deliver_prompt(
     text: &str,
     opts: &DeliveryOptions,
 ) -> Result<(), DeliveryError> {
-    deliver_prompt_watching(host, fd, output, text, opts, &AtomicU64::new(0)).await
+    deliver_prompt_watching(host, fd, output, text, opts, &OtherInput::default()).await
 }
 
-/// [`deliver_prompt`], where `other_input` counts writes to the same agent
-/// that did not come from this delivery. Its writers bump it when a write
-/// starts and again when it lands, so any edit that could have emptied the
-/// box, including one already in flight when delivery began, moves it.
+/// Writes to one agent from anything but prompt delivery (a person typing,
+/// the phone's keys). Lets a delivery tell an Enter that emptied the input
+/// box from an edit that did, without ever holding those keys back.
+#[derive(Debug, Default)]
+pub struct OtherInput {
+    /// `(writes started, writes still landing)`, read and changed together.
+    state: std::sync::Mutex<(u64, u32)>,
+}
+
+impl OtherInput {
+    fn state(&self) -> std::sync::MutexGuard<'_, (u64, u32)> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Call before writing; pair with [`OtherInput::landed`] once the write
+    /// returns, whatever its result.
+    pub fn started(&self) {
+        let mut state = self.state();
+        state.0 += 1;
+        state.1 += 1;
+    }
+
+    pub fn landed(&self) {
+        let mut state = self.state();
+        state.1 = state.1.saturating_sub(1);
+    }
+
+    /// `(writes started, writes still landing)`.
+    pub fn snapshot(&self) -> (u64, u32) {
+        *self.state()
+    }
+}
+
+/// [`deliver_prompt`], where `other_input` tracks writes to the same agent
+/// that did not come from this delivery. An empty box is only taken as a
+/// probable submit when no such write started during delivery and none was
+/// still landing when it began.
 pub async fn deliver_prompt_watching(
     host: &NativePtyHost,
     fd: &Pty,
     output: &Arc<OutputBuffer>,
     text: &str,
     opts: &DeliveryOptions,
-    other_input: &AtomicU64,
+    other_input: &OtherInput,
 ) -> Result<(), DeliveryError> {
     if text.trim().is_empty() {
         return Ok(());
     }
-    let inputs_before = other_input.load(Ordering::SeqCst);
+    let (started_before, landing_before) = other_input.snapshot();
     let (rows, cols) = winsize(fd);
     let mut tracker = ScreenTracker::new(output, rows, cols);
     let want = squash(text);
@@ -282,7 +316,7 @@ pub async fn deliver_prompt_watching(
     match box_text(&tracker) {
         Some(s) if !s.is_empty() => Err(DeliveryError::NotSubmitted),
         // Only an Enter that alone emptied the box counts as probably submitted.
-        Some(_) if other_input.load(Ordering::SeqCst) != inputs_before => {
+        Some(_) if landing_before > 0 || other_input.snapshot().0 != started_before => {
             Err(DeliveryError::Interfered)
         }
         Some(_) => Err(DeliveryError::Unconfirmed),

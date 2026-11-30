@@ -87,8 +87,8 @@ pub struct Engine {
     pending_initial_inputs: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     /// Per-agent locks so concurrent sends/triggers never interleave keystrokes.
     delivery_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
-    /// Per-agent count of input written outside prompt delivery.
-    other_input: Arc<std::sync::Mutex<HashMap<String, Arc<std::sync::atomic::AtomicU64>>>>,
+    /// Per-agent input written outside prompt delivery.
+    other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
     login_env: Arc<OnceCell<Vec<(String, String)>>>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
     /// Per-project broadcast channels for grid commands.
