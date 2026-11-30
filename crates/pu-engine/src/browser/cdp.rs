@@ -66,16 +66,24 @@ struct Shared {
     alive: AtomicBool,
     closed: tokio::sync::Notify,
     queued: std::sync::atomic::AtomicUsize,
+    /// Tells the writer to stop (level-triggered, so it is seen however late).
+    stop: tokio::sync::watch::Sender<bool>,
+    /// Set once the writer has stopped and dropped the browser's input pipe.
+    writer_done: tokio::sync::watch::Sender<bool>,
 }
 
 impl Shared {
     /// Marks the browser gone, fails every waiting call and wakes `closed()`
     /// waiters. Idempotent: the reader and the writer may both get here.
+    ///
+    /// The writer is stopped first and waited for (it drops the browser's input
+    /// pipe as it ends), so once a caller holds `Closed` nothing more can be written
+    /// for it. The writer itself calls this only after it has stopped.
     async fn shut_down(&self) {
         self.alive.store(false, Ordering::SeqCst);
-        // The writer is told first: its next poll then stops (its select checks
-        // `closed` before anything else), so a caller that already holds `Closed`
-        // can never see its command written afterwards.
+        self.stop.send_replace(true);
+        let mut done = self.writer_done.subscribe();
+        let _ = done.wait_for(|done| *done).await;
         self.closed.notify_waiters();
         for (_, (_, tx)) in self.pending.lock().await.drain() {
             let _ = tx.send(Err(CdpError::Closed));
@@ -137,13 +145,25 @@ impl Cdp {
             alive: AtomicBool::new(true),
             closed: tokio::sync::Notify::new(),
             queued: std::sync::atomic::AtomicUsize::new(0),
+            stop: tokio::sync::watch::channel(false).0,
+            writer_done: tokio::sync::watch::channel(false).0,
         });
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
 
         let mut writer = writer;
         let writer_shared = shared.clone();
         tokio::spawn(async move {
-            while let Some(message) = outbox_rx.recv().await {
+            let mut stop = writer_shared.stop.subscribe();
+            loop {
+                // A stop (the reader ended the connection) is seen even while idle.
+                let message = tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|stop| *stop) => break,
+                    message = outbox_rx.recv() => match message {
+                        Some(message) => message,
+                        None => break,
+                    },
+                };
                 writer_shared.queued.fetch_sub(1, Ordering::SeqCst);
                 // Its caller may give up while the pipe is full: the deadline holds until
                 // the first byte is written (a pending write writes nothing, so dropping
@@ -154,15 +174,12 @@ impl Cdp {
                 // writer gets to it.
                 // A connection the reader already closed takes nothing more: its callers
                 // were told `Closed`, so nothing may be sent for them afterwards.
-                let closed = writer_shared.closed.notified();
-                tokio::pin!(closed);
-                closed.as_mut().enable();
                 if !writer_shared.alive.load(Ordering::SeqCst) {
                     break;
                 }
                 let first = tokio::select! {
                     biased;
-                    () = &mut closed => break,
+                    _ = stop.wait_for(|stop| *stop) => break,
                     () = tokio::time::sleep_until(message.deadline) => continue,
                     written = writer.write(&message.bytes) => match written {
                         Ok(0) | Err(_) => break,
@@ -186,7 +203,7 @@ impl Cdp {
                 // callers were told `Closed`, so the command must not complete.
                 let finished = tokio::select! {
                     biased;
-                    () = &mut closed => false,
+                    _ = stop.wait_for(|stop| *stop) => false,
                     () = tokio::time::sleep_until(message.deadline) => false,
                     written = &mut rest => written.is_ok(),
                 };
@@ -194,8 +211,10 @@ impl Cdp {
                     break;
                 }
             }
-            // The browser stopped taking commands: nothing sent from now on will be
-            // answered, whatever its output pipe still does.
+            // Stopped: the pipe goes first, so nothing more can reach the browser,
+            // then the connection ends (if the reader has not ended it already).
+            drop(writer);
+            writer_shared.writer_done.send_replace(true);
             writer_shared.shut_down().await;
         });
 
@@ -802,6 +821,38 @@ mod tests {
             !written.contains(&0),
             "{:?}",
             String::from_utf8_lossy(&written)
+        );
+    }
+
+    #[tokio::test]
+    async fn given_closed_reaches_a_caller_should_have_stopped_the_writer_first() {
+        let pipe = Trickle::default();
+        pipe.0.lock().unwrap().0 = 8;
+        let (browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, pipe.clone());
+        let call = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(Duration::from_secs(30), None, "Half.type", json!({}))
+                    .await
+            }
+        });
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            while pipe.0.lock().unwrap().1.is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the writer is blocked partway through the command");
+        // The browser's output closes. Whatever order the tasks run in, a caller may
+        // only be told `Closed` once the writer has let go of the input pipe: the
+        // writer's copy of it must be gone by then (only this test's remains).
+        drop(browser_out);
+        assert_eq!(call.await.unwrap(), Err(CdpError::Closed));
+        assert_eq!(
+            Arc::strong_count(&pipe.0),
+            1,
+            "a caller was told Closed while the writer still held the pipe"
         );
     }
 
