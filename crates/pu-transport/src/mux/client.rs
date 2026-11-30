@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -152,6 +153,9 @@ struct Inner {
     state: Mutex<State>,
     /// Pings sent since the last pong, oldest first: (sequence, sent at).
     pings: Mutex<VecDeque<(u64, Instant)>>,
+    /// Frames the reader has taken from the relay: how [`ping_loop`] tells a
+    /// reader that is still delivering from one that has nothing.
+    frames_read: AtomicU64,
     closed_tx: watch::Sender<Option<CloseReason>>,
     driver: Mutex<Option<AbortHandle>>,
 }
@@ -266,6 +270,7 @@ impl MuxClient {
                 closed: None,
             }),
             pings: Mutex::new(VecDeque::new()),
+            frames_read: AtomicU64::new(0),
             closed_tx: watch::Sender::new(None),
             driver: Mutex::new(None),
         });
@@ -606,6 +611,7 @@ async fn drive<R, W>(
         loop {
             match frame::read_frame(&mut read).await {
                 Ok(Some(frame)) => {
+                    inner.frames_read.fetch_add(1, Ordering::Relaxed);
                     if let Err(m) = inner.dispatch(frame) {
                         return CloseReason::Protocol(m);
                     }
@@ -630,6 +636,13 @@ async fn drive<R, W>(
     inner.end(reason);
 }
 
+/// How long an expired ping deadline waits for a reader that has not had its
+/// turn (see [`ping_loop`]).
+pub(super) const PONG_GRACE: Duration = Duration::from_millis(250);
+/// Grace periods an expired deadline gives a reader that keeps taking frames
+/// without reaching the pong.
+const PONG_GRACE_ROUNDS: u32 = 4;
+
 /// Ping every `ping_interval`; end the session once `missed_pings_allowed`
 /// pings in a row have each gone `ping_timeout` without a pong.
 async fn ping_loop(inner: &Inner, config: &ClientConfig) -> CloseReason {
@@ -647,15 +660,27 @@ async fn ping_loop(inner: &Inner, config: &ClientConfig) -> CloseReason {
         let dead_at = deadline(&lock(&inner.pings));
         let wake = dead_at.map_or(next_ping, |d| d.min(next_ping));
         tokio::time::sleep_until(wake).await;
-        let expired = |now| deadline(&lock(&inner.pings)).is_some_and(|d| d <= now);
-        if expired(Instant::now()) {
+        let expired = || deadline(&lock(&inner.pings)).is_some_and(|d| d <= Instant::now());
+        if expired() {
             // After a stall the deadline and the pongs that beat it can wake the driver
-            // together, and `select!` may poll this branch first. Yield once so the reader
-            // (polled in this same round) takes what is already readable, then look again.
-            // Unlike a `biased;` select this keeps the branches' polling fair.
+            // together, and `select!` may poll this branch first; on Windows the relay's
+            // stdout can also be mid-read on a blocking thread with the pong already in the
+            // pipe. So the deadline only ends the session once the reader has had its turn:
+            // yield (the reader is polled in this same round), then give it grace periods
+            // while it keeps taking frames, and time out when one passes with none. Unlike
+            // a `biased;` select this keeps the branches' polling fair.
             tokio::task::yield_now().await;
-            if expired(Instant::now()) {
-                return CloseReason::PingTimeout;
+            let mut graces = 0;
+            while expired() {
+                if graces == PONG_GRACE_ROUNDS {
+                    return CloseReason::PingTimeout;
+                }
+                graces += 1;
+                let before = inner.frames_read.load(Ordering::Relaxed);
+                tokio::time::sleep(PONG_GRACE).await;
+                if expired() && inner.frames_read.load(Ordering::Relaxed) == before {
+                    return CloseReason::PingTimeout;
+                }
             }
         }
         let now = Instant::now();

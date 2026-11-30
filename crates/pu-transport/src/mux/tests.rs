@@ -1110,7 +1110,11 @@ async fn given_client_should_ping_every_5s() {
     // then
     assert_eq!(at, vec![5, 10, 15]);
     assert_eq!(client.closed().await, CloseReason::PingTimeout);
-    assert_eq!(start.elapsed(), Duration::from_secs(20));
+    // the second unanswered ping was due at 20 s; the reader then gets one grace period
+    assert_eq!(
+        start.elapsed(),
+        Duration::from_secs(20) + super::client::PONG_GRACE
+    );
 }
 
 /// A relay's output after an executor stall: the hello, then the pong for
@@ -1120,14 +1124,38 @@ struct StalledRelay {
     pending: Vec<u8>,
     hello_len: usize,
     pong_at: Instant,
+    /// Model Windows stdout: the first read after `pong_at` goes to a
+    /// blocking thread and returns `Pending`, completing after this long.
+    blocking: Option<Duration>,
+    read_done_at: Option<Instant>,
 }
 
 impl AsyncRead for StalledRelay {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
+        cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<io::Result<()>> {
+        let now = Instant::now();
+        if self.hello_len == 0
+            && now >= self.pong_at
+            && let Some(delay) = self.blocking
+        {
+            match self.read_done_at {
+                None => {
+                    let done = now + delay;
+                    self.read_done_at = Some(done);
+                    let waker = cx.waker().clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep_until(done).await;
+                        waker.wake();
+                    });
+                    return std::task::Poll::Pending;
+                }
+                Some(done) if now < done => return std::task::Poll::Pending,
+                Some(_) => {}
+            }
+        }
         let available = if self.hello_len > 0 {
             self.hello_len
         } else if Instant::now() >= self.pong_at {
@@ -1166,6 +1194,50 @@ async fn given_pong_readable_when_the_ping_deadline_wakes_should_keep_the_sessio
             pending,
             hello_len: HELLO.len(),
             pong_at: start + Duration::from_secs(14),
+            blocking: None,
+            read_done_at: None,
+        };
+        let config = ClientConfig {
+            ping_interval: Duration::from_secs(5),
+            ping_timeout: Duration::from_secs(10),
+            missed_pings_allowed: 1,
+            ..ClientConfig::default()
+        };
+        let client = MuxClient::handshake(relay, tokio::io::sink(), config)
+            .await
+            .unwrap();
+
+        // when: past ping 0's deadline
+        tokio::time::sleep_until(start + Duration::from_millis(15_500)).await;
+
+        // then
+        assert!(!client.is_closed(), "{:?}", client.closed().await);
+        client.close();
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn given_pong_in_a_blocking_read_when_the_deadline_wakes_should_keep_the_session() {
+    // Windows: the relay's stdout read runs on a blocking thread, so the
+    // reader can return `Pending` with the pong already in the pipe, and a
+    // single yield is not enough for it to arrive. Repeated for every order.
+    for _ in 0..32 {
+        // given: ping 0 is due by 15 s; its pong is in the pipe from 14 s, but
+        // the read that returns it completes 50 ms after the reader first asks
+        let start = Instant::now();
+        let mut pending = HELLO.to_vec();
+        pending.extend_from_slice(
+            &Frame::Pong {
+                data: 0u64.to_be_bytes(),
+            }
+            .to_bytes(),
+        );
+        let relay = StalledRelay {
+            pending,
+            hello_len: HELLO.len(),
+            pong_at: start + Duration::from_secs(14),
+            blocking: Some(Duration::from_millis(50)),
+            read_done_at: None,
         };
         let config = ClientConfig {
             ping_interval: Duration::from_secs(5),
