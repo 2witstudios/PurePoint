@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 /// No single command should take this long; a hung browser must not hang a client.
@@ -20,9 +20,18 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Chromium can emit large bursts (screencast frames, console floods). A
 /// subscriber that falls this far behind loses events rather than stalling the reader.
 const EVENT_CAPACITY: usize = 4096;
-/// Messages beyond this are dropped (a full-page screenshot of a huge page can
-/// still be tens of MB, so the limit is generous).
+/// A message longer than this ends the connection: Chromium is never expected to
+/// send one (a full-page screenshot of a huge page can still be tens of MB), and it
+/// is refused before it is buffered whole.
+#[cfg(not(test))]
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
+#[cfg(test)]
+const MAX_MESSAGE: usize = 64 * 1024;
+/// Commands waiting for the browser to read them. Past this the browser is not
+/// reading: fire-and-forget input is dropped and calls fail at once.
+const MAX_QUEUED: usize = 1024;
+/// Fire-and-forget input older than this when the browser gets to it is stale.
+const SEND_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CdpError {
@@ -44,13 +53,71 @@ pub struct CdpEvent {
 
 type Pending = Arc<Mutex<HashMap<u64, (String, oneshot::Sender<Result<Value, CdpError>>)>>>;
 
-pub struct Cdp {
-    outbox: mpsc::UnboundedSender<Vec<u8>>,
+/// A command waiting to be written. One whose caller has given up (its deadline
+/// passed) is never sent: the caller already reported a timeout.
+struct Outgoing {
+    bytes: Vec<u8>,
+    deadline: tokio::time::Instant,
+}
+
+/// What both pipe tasks share: either one failing ends the connection.
+struct Shared {
     pending: Pending,
+    alive: AtomicBool,
+    closed: tokio::sync::Notify,
+    queued: std::sync::atomic::AtomicUsize,
+}
+
+impl Shared {
+    /// Marks the browser gone, fails every waiting call and wakes `closed()`
+    /// waiters. Idempotent: the reader and the writer may both get here.
+    async fn shut_down(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        for (_, (_, tx)) in self.pending.lock().await.drain() {
+            let _ = tx.send(Err(CdpError::Closed));
+        }
+        self.closed.notify_waiters();
+    }
+}
+
+pub struct Cdp {
+    outbox: mpsc::UnboundedSender<Outgoing>,
+    shared: Arc<Shared>,
     next_id: AtomicU64,
     events: broadcast::Sender<Arc<CdpEvent>>,
-    alive: Arc<AtomicBool>,
-    closed: Arc<tokio::sync::Notify>,
+}
+
+/// How reading one message ended.
+enum Read {
+    Message,
+    Eof,
+    TooLarge,
+}
+
+/// Reads one NUL-terminated message into `buf` (without the NUL), refusing one
+/// longer than `MAX_MESSAGE` before buffering past it.
+async fn read_message<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Read> {
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(Read::Eof);
+        }
+        let (chunk, end) = match available.iter().position(|b| *b == 0) {
+            Some(nul) => (nul, true),
+            None => (available.len(), false),
+        };
+        if buf.len() + chunk > MAX_MESSAGE {
+            return Ok(Read::TooLarge);
+        }
+        buf.extend_from_slice(&available[..chunk]);
+        reader.consume(if end { chunk + 1 } else { chunk });
+        if end {
+            return Ok(Read::Message);
+        }
+    }
 }
 
 impl Cdp {
@@ -61,71 +128,80 @@ impl Cdp {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let (outbox, mut outbox_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let pending: Pending = Arc::default();
+        let (outbox, mut outbox_rx) = mpsc::unbounded_channel::<Outgoing>();
+        let shared = Arc::new(Shared {
+            pending: Arc::default(),
+            alive: AtomicBool::new(true),
+            closed: tokio::sync::Notify::new(),
+            queued: std::sync::atomic::AtomicUsize::new(0),
+        });
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let alive = Arc::new(AtomicBool::new(true));
-        let closed = Arc::new(tokio::sync::Notify::new());
 
         let mut writer = writer;
+        let writer_shared = shared.clone();
         tokio::spawn(async move {
             while let Some(message) = outbox_rx.recv().await {
-                if writer.write_all(&message).await.is_err() || writer.flush().await.is_err() {
+                writer_shared.queued.fetch_sub(1, Ordering::SeqCst);
+                if tokio::time::Instant::now() >= message.deadline {
+                    continue; // its caller already gave up: never act on it late
+                }
+                if writer.write_all(&message.bytes).await.is_err() || writer.flush().await.is_err()
+                {
                     break;
                 }
             }
+            // The browser stopped taking commands: nothing sent from now on will be
+            // answered, whatever its output pipe still does.
+            writer_shared.shut_down().await;
         });
 
-        let reader_pending = pending.clone();
+        let reader_shared = shared.clone();
         let reader_events = events.clone();
-        let reader_alive = alive.clone();
-        let reader_closed = closed.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut buf = Vec::new();
             loop {
                 buf.clear();
-                match reader.read_until(0, &mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                match read_message(&mut reader, &mut buf).await {
+                    Ok(Read::Message) => {}
+                    Ok(Read::Eof) | Err(_) => break,
+                    Ok(Read::TooLarge) => {
+                        tracing::warn!(
+                            limit = MAX_MESSAGE,
+                            "devtools message too large; closing the browser connection"
+                        );
+                        break;
+                    }
                 }
-                if buf.last() == Some(&0) {
-                    buf.pop();
+                if !buf.is_empty() {
+                    match serde_json::from_slice::<Value>(&buf) {
+                        Ok(message) => {
+                            dispatch(message, &reader_shared.pending, &reader_events).await
+                        }
+                        Err(_) => tracing::debug!("unparseable devtools message"),
+                    }
                 }
-                if buf.is_empty() || buf.len() > MAX_MESSAGE {
-                    continue;
-                }
-                let Ok(message) = serde_json::from_slice::<Value>(&buf) else {
-                    tracing::debug!("unparseable devtools message");
-                    continue;
-                };
-                dispatch(message, &reader_pending, &reader_events).await;
+                // A large reply (a screenshot) must not pin its buffer for good.
+                buf.shrink_to(64 * 1024);
             }
-            reader_alive.store(false, Ordering::SeqCst);
-            // Fail every waiting call: nothing will answer them now.
-            for (_, (_, tx)) in reader_pending.lock().await.drain() {
-                let _ = tx.send(Err(CdpError::Closed));
-            }
-            reader_closed.notify_waiters();
+            reader_shared.shut_down().await;
         });
 
         Arc::new(Self {
             outbox,
-            pending,
+            shared,
             next_id: AtomicU64::new(1),
             events,
-            alive,
-            closed,
         })
     }
 
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::SeqCst)
+        self.shared.alive.load(Ordering::SeqCst)
     }
 
-    /// Resolves once the browser's output has closed.
+    /// Resolves once the browser's connection has ended.
     pub async fn closed(&self) {
-        let notified = self.closed.notified();
+        let notified = self.shared.closed.notified();
         if !self.is_alive() {
             return;
         }
@@ -136,6 +212,30 @@ impl Cdp {
         self.events.subscribe()
     }
 
+    fn message(&self, session_id: Option<&str>, method: &str, params: Value) -> (u64, Vec<u8>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut message = json!({ "id": id, "method": method, "params": params });
+        if let Some(session_id) = session_id {
+            message["sessionId"] = Value::String(session_id.to_string());
+        }
+        let mut bytes = serde_json::to_vec(&message).expect("a JSON value always serializes");
+        bytes.push(0);
+        (id, bytes)
+    }
+
+    /// Queues a message unless the browser has stopped reading; false if dropped.
+    fn enqueue(&self, bytes: Vec<u8>, deadline: tokio::time::Instant) -> bool {
+        if self.shared.queued.fetch_add(1, Ordering::SeqCst) >= MAX_QUEUED {
+            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        if self.outbox.send(Outgoing { bytes, deadline }).is_err() {
+            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
+        true
+    }
+
     /// Sends a command and waits for its result.
     pub async fn call(
         &self,
@@ -143,51 +243,60 @@ impl Cdp {
         method: &str,
         params: Value,
     ) -> Result<Value, CdpError> {
+        self.call_within(CALL_TIMEOUT, session_id, method, params)
+            .await
+    }
+
+    /// `call` with its own deadline. A command still queued when the deadline
+    /// passes is never sent, so a timed-out action cannot happen later.
+    pub async fn call_within(
+        &self,
+        timeout: Duration,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, CdpError> {
         if !self.is_alive() {
             return Err(CdpError::Closed);
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut message = json!({ "id": id, "method": method, "params": params });
-        if let Some(session_id) = session_id {
-            message["sessionId"] = Value::String(session_id.to_string());
-        }
-        let mut bytes = serde_json::to_vec(&message).expect("a JSON value always serializes");
-        bytes.push(0);
-
+        let deadline = tokio::time::Instant::now() + timeout;
+        let (id, bytes) = self.message(session_id, method, params);
         let (tx, rx) = oneshot::channel();
         {
-            // Checked under the lock the reader drains with: a call that registers
+            // Checked under the lock shutdown drains with: a call that registers
             // after the browser closed would otherwise wait out the full timeout.
-            let mut pending = self.pending.lock().await;
+            let mut pending = self.shared.pending.lock().await;
             if !self.is_alive() {
                 return Err(CdpError::Closed);
             }
             pending.insert(id, (method.to_string(), tx));
         }
-        if self.outbox.send(bytes).is_err() {
-            self.pending.lock().await.remove(&id);
-            return Err(CdpError::Closed);
+        if !self.enqueue(bytes, deadline) {
+            self.shared.pending.lock().await.remove(&id);
+            return Err(if self.is_alive() {
+                CdpError::Timeout(method.to_string())
+            } else {
+                CdpError::Closed
+            });
         }
-        match tokio::time::timeout(CALL_TIMEOUT, rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(CdpError::Closed),
             Err(_) => {
-                self.pending.lock().await.remove(&id);
+                self.shared.pending.lock().await.remove(&id);
                 Err(CdpError::Timeout(method.to_string()))
             }
         }
     }
 
     /// Sends a command without waiting for its result (acks, input bursts).
+    /// Dropped if the browser has stopped reading, or if it is still queued
+    /// `SEND_TTL` later: stale input must not land on whatever the page shows then.
     pub fn send(&self, session_id: Option<&str>, method: &str, params: Value) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut message = json!({ "id": id, "method": method, "params": params });
-        if let Some(session_id) = session_id {
-            message["sessionId"] = Value::String(session_id.to_string());
+        let (_, bytes) = self.message(session_id, method, params);
+        if !self.enqueue(bytes, tokio::time::Instant::now() + SEND_TTL) {
+            tracing::debug!(method, "browser is not reading; dropped a command");
         }
-        let mut bytes = serde_json::to_vec(&message).expect("a JSON value always serializes");
-        bytes.push(0);
-        let _ = self.outbox.send(bytes);
     }
 }
 
@@ -335,5 +444,83 @@ mod tests {
             cdp.call(None, "Browser.getVersion", json!({})).await,
             Err(CdpError::Closed)
         );
+    }
+
+    #[tokio::test]
+    async fn given_the_browser_stops_taking_commands_should_close_and_fail_calls_at_once() {
+        let (client_out, browser_in) = duplex(4096);
+        let (_browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, client_out);
+        // Its input pipe is gone while its output pipe stays open.
+        drop(browser_in);
+        let call = tokio::time::timeout(
+            Duration::from_secs(5),
+            cdp.call(None, "Browser.getVersion", json!({})),
+        )
+        .await
+        .expect("fails fast, not after the call timeout");
+        assert_eq!(call, Err(CdpError::Closed));
+        tokio::time::timeout(Duration::from_secs(5), cdp.closed())
+            .await
+            .expect("closed() wakes");
+        assert!(!cdp.is_alive());
+    }
+
+    #[tokio::test]
+    async fn given_a_command_that_timed_out_in_the_queue_should_never_send_it() {
+        // A tiny pipe nobody reads yet: the first command fills it and the writer
+        // blocks, so the second waits in the queue past its deadline.
+        let (client_out, mut browser_in) = duplex(64);
+        let (_browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, client_out);
+        let blocker = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(
+                    Duration::from_secs(5),
+                    None,
+                    "Big.first",
+                    json!({"pad": "x".repeat(500)}),
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            cdp.call_within(Duration::from_millis(50), None, "Late.click", json!({}))
+                .await,
+            Err(CdpError::Timeout("Late.click".into()))
+        );
+        // The browser reads again: the first command arrives, the expired one never does.
+        let first = read_message(&mut browser_in).await;
+        assert_eq!(first["method"], "Big.first");
+        cdp.send(None, "Later.ok", json!({}));
+        let next = read_message(&mut browser_in).await;
+        assert_eq!(next["method"], "Later.ok");
+        blocker.abort();
+    }
+
+    #[tokio::test]
+    async fn given_a_message_over_the_limit_should_close_without_buffering_it_whole() {
+        let (client_out, _browser_in) = duplex(4096);
+        let (mut browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, client_out);
+        let call = tokio::spawn({
+            let cdp = cdp.clone();
+            async move { cdp.call(None, "Page.captureScreenshot", json!({})).await }
+        });
+        // More than MAX_MESSAGE bytes and no terminating NUL.
+        let chunk = vec![b'x'; 4096];
+        for _ in 0..(MAX_MESSAGE / chunk.len() + 2) {
+            if browser_out.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("fails fast, not after the call timeout")
+            .unwrap();
+        assert_eq!(result, Err(CdpError::Closed));
+        assert!(!cdp.is_alive());
     }
 }

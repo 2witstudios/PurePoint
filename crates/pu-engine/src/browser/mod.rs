@@ -222,7 +222,16 @@ impl Instance {
                 BrowserError::new("BROWSER_ERROR", "Target.createTarget returned no target")
             })?
             .to_string();
-        let tab = self.adopt(&target_id).await?;
+        // The new target is this call's until it is adopted: if attaching fails, close
+        // it, or it would stay open in the browser with no id anyone was given.
+        let tab = match self.adopt(&target_id).await {
+            Ok(tab) => tab,
+            Err(error) => {
+                self.cdp
+                    .send(None, "Target.closeTarget", json!({ "targetId": target_id }));
+                return Err(error);
+            }
+        };
         // Chromium's own startup tab is not one of ours.
         let initial: Vec<String> = std::mem::take(
             &mut *self
@@ -835,9 +844,11 @@ impl BrowserManager {
                 })
             }
             BrowserOp::Click { element, .. } => {
-                let backend = element_ref(&tab, &element)?;
+                let (backend, page) = element_ref(&tab, &element)?;
                 let (x, y) = element_center(cdp, &tab, backend).await?;
-                click(cdp, &tab, x, y).await?;
+                // The coordinates belong to `page`: a click after a navigation would
+                // land on whatever the new page has there.
+                click(cdp, &tab, &page, x, y).await?;
                 Ok(Response::Ok)
             }
             BrowserOp::Type {
@@ -847,8 +858,9 @@ impl BrowserManager {
                 ..
             } => {
                 if let Some(element) = element {
-                    let backend = element_ref(&tab, &element)?;
+                    let (backend, page) = element_ref(&tab, &element)?;
                     focus_and_select(cdp, &tab, backend).await?;
+                    ensure_on(&tab, &page)?;
                 }
                 cdp.call(session, "Input.insertText", json!({ "text": text }))
                     .await?;
@@ -930,6 +942,9 @@ impl BrowserManager {
                         1.0
                     },
                 };
+                // One resize at a time per tab, across all its viewers: check, apply
+                // and record as one step, so the record matches what Chromium uses.
+                let _resizing = tab.lock_resize().await;
                 if viewport != tab.viewport() {
                     // Recorded only once Chromium accepts it, so a failed resize is retried.
                     apply_viewport(cdp, &tab, viewport).await?;
@@ -1099,6 +1114,9 @@ pub fn resolve_against(current: &str, url: &str) -> String {
 
 async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
     let url = normalize_url(&resolve_against(&tab.info().url, url));
+    // Only the latest navigation publishes its URL: an earlier one that finishes
+    // late must not overwrite what a newer one already reported.
+    let revision = tab.begin_navigation();
     let mut events = cdp.subscribe();
     let result = cdp
         .call(
@@ -1117,7 +1135,7 @@ async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
     if result.get("loaderId").is_some() {
         wait_for_load(&mut events, tab, LOAD_TIMEOUT).await;
     }
-    tab.set_page(Some(&url), None);
+    tab.set_page_for(revision, Some(&url), None);
     refresh_history(cdp, tab).await;
     // `set_page` above may race the browser's own URL report; the browser wins.
     if let Ok(info) = cdp
@@ -1129,7 +1147,8 @@ async fn navigate(cdp: &Cdp, tab: &Tab, url: &str) -> Result<()> {
         .await
         && let Some(info) = info.get("targetInfo")
     {
-        tab.set_page(
+        tab.set_page_for(
+            revision,
             info.get("url").and_then(Value::as_str),
             info.get("title").and_then(Value::as_str),
         );
@@ -1179,8 +1198,20 @@ async fn history(cdp: &Cdp, tab: &Tab, direction: BrowserHistory) -> Result<()> 
     Ok(())
 }
 
-fn element_ref(tab: &Tab, element: &str) -> Result<i64> {
-    tab.resolve_ref(element).ok_or_else(|| {
+/// Refuses to act once the tab has left the page an element was resolved on.
+fn ensure_on(tab: &Tab, page: &tab::DocumentMark) -> Result<()> {
+    if tab.is_on(page) {
+        Ok(())
+    } else {
+        Err(BrowserError::new(
+            "BROWSER_PAGE_CHANGED",
+            "the page navigated before the action ran; take a new snapshot",
+        ))
+    }
+}
+
+fn element_ref(tab: &Tab, element: &str) -> Result<(i64, tab::DocumentMark)> {
+    tab.resolve_ref_on_page(element).ok_or_else(|| {
         BrowserError::new(
             "BROWSER_REF_NOT_FOUND",
             format!("no element {element} in the latest snapshot; take a new snapshot"),
@@ -1223,9 +1254,14 @@ async fn element_center(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<(f64, f64)
     Ok((x, y))
 }
 
-async fn click(cdp: &Cdp, tab: &Tab, x: f64, y: f64) -> Result<()> {
+async fn click(cdp: &Cdp, tab: &Tab, page: &tab::DocumentMark, x: f64, y: f64) -> Result<()> {
     let session = Some(tab.session_id.as_str());
     for (kind, buttons) in [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)] {
+        // Checked before every event: never press on a page the element is not on
+        // (a release after a press still goes, so no button is left held down).
+        if kind != "mouseReleased" {
+            ensure_on(tab, page)?;
+        }
         let button = if kind == "mouseMoved" { "none" } else { "left" };
         cdp.call(
             session,
@@ -1262,7 +1298,10 @@ async fn focus_and_select(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<()> {
         "Runtime.callFunctionOn",
         json!({
             "objectId": object_id,
-            "functionDeclaration": "function() { this.scrollIntoView({block: 'center', inline: 'center'}); this.focus(); if (typeof this.select === 'function') { this.select(); } else if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } }",
+            // Reports whether focus really moved to the element, in its own document or
+            // shadow root: `focus()` on a disabled field neither throws nor moves focus.
+            "functionDeclaration": "function() { this.scrollIntoView({block: 'center', inline: 'center'}); this.focus(); const root = this.getRootNode(); const active = root && root.activeElement; if (active !== this && !(this.isContentEditable && active && active.contains(this))) { return false; } if (typeof this.select === 'function') { this.select(); } else if (this.isContentEditable) { const r = document.createRange(); r.selectNodeContents(this); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } return true; }",
+            "returnByValue": true,
         }),
     )
     .await?;
@@ -1276,6 +1315,17 @@ async fn focus_and_select(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<()> {
             .or_else(|| details.get("text").and_then(Value::as_str))
             .unwrap_or("the element could not take focus");
         return Err(BrowserError::new("BROWSER_NOT_FOCUSABLE", text));
+    }
+    let took_focus = focused
+        .get("result")
+        .and_then(|r| r.get("value"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    if !took_focus {
+        return Err(BrowserError::new(
+            "BROWSER_NOT_FOCUSABLE",
+            "the element did not take focus (disabled, or not focusable); nothing was typed",
+        ));
     }
     Ok(())
 }

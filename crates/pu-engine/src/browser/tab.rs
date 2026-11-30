@@ -62,6 +62,11 @@ pub struct Tab {
     refs: Mutex<HashMap<String, i64>>,
     /// Bumped on every top-level navigation, under the `refs` lock.
     document: AtomicU64,
+    /// Bumped as each `navigate` starts: only the latest one may publish its URL.
+    navigation: AtomicU64,
+    /// Held while a resize is checked, applied and recorded, across every viewer
+    /// stream of the tab, so the recorded viewport is the one Chromium last accepted.
+    resizing: tokio::sync::Mutex<()>,
 }
 
 impl Tab {
@@ -89,6 +94,8 @@ impl Tab {
             console: Mutex::default(),
             refs: Mutex::default(),
             document: AtomicU64::new(0),
+            navigation: AtomicU64::new(0),
+            resizing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -159,6 +166,15 @@ impl Tab {
     /// the refs, so a click can never send the old page's node ids to the new one.
     pub fn set_page(&self, url: Option<&str>, title: Option<&str>) {
         let mut refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        self.set_page_locked(&mut refs, url, title);
+    }
+
+    fn set_page_locked(
+        &self,
+        refs: &mut HashMap<String, i64>,
+        url: Option<&str>,
+        title: Option<&str>,
+    ) {
         if let Some(url) = url
             && without_fragment(url) != without_fragment(&self.info.borrow().url)
         {
@@ -233,16 +249,54 @@ impl Tab {
     }
 
     pub fn resolve_ref(&self, reference: &str) -> Option<i64> {
+        self.resolve_ref_on_page(reference).map(|(node, _)| node)
+    }
+
+    /// A ref's node and the page it belongs to, read together: an action on the
+    /// node must check `is_on(&mark)` before acting, since the tab may navigate
+    /// while the action is underway.
+    pub fn resolve_ref_on_page(&self, reference: &str) -> Option<(i64, DocumentMark)> {
         let reference = reference
             .trim()
             .trim_matches(|c| c == '[' || c == ']')
             .trim_start_matches('@');
         let reference = reference.strip_prefix("ref=").unwrap_or(reference);
-        self.refs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(reference)
-            .copied()
+        let refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        let node = refs.get(reference).copied()?;
+        Some((
+            node,
+            DocumentMark {
+                generation: self.document.load(Ordering::SeqCst),
+                url: self.info.borrow().url.clone(),
+            },
+        ))
+    }
+
+    /// Whether the tab still shows the document and URL in `mark`.
+    pub fn is_on(&self, mark: &DocumentMark) -> bool {
+        let _refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        self.document.load(Ordering::SeqCst) == mark.generation
+            && self.info.borrow().url == mark.url
+    }
+
+    /// Starts a navigation; its URL reports go through `set_page_for`.
+    pub fn begin_navigation(&self) -> u64 {
+        self.navigation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// `set_page` for navigation `revision`, ignored once a later navigation has
+    /// started: an older navigation's late report must not overwrite the current URL.
+    pub fn set_page_for(&self, revision: u64, url: Option<&str>, title: Option<&str>) {
+        let mut refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        if self.navigation.load(Ordering::SeqCst) != revision {
+            return;
+        }
+        self.set_page_locked(&mut refs, url, title);
+    }
+
+    /// Serializes this tab's resizes (see the `resizing` field).
+    pub async fn lock_resize(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.resizing.lock().await
     }
 
     pub fn console(&self, clear: bool) -> Vec<BrowserConsoleEntry> {
@@ -649,6 +703,35 @@ mod tests {
         // `navigate` publishes page B while the pump has not seen `frameNavigated`.
         tab.set_page(Some("http://b/"), None);
         assert_eq!(tab.resolve_ref("e1"), None);
+    }
+
+    #[test]
+    fn given_a_resolved_ref_should_know_when_the_tab_left_its_page() {
+        let tab = tab();
+        tab.set_page(Some("http://a/"), None);
+        let mark = tab.document_mark();
+        tab.store_refs_for(&mark, HashMap::from([("e1".to_string(), 7)]))
+            .expect("same page");
+        let (node, page) = tab.resolve_ref_on_page("e1").expect("stored");
+        assert_eq!(node, 7);
+        assert!(tab.is_on(&page));
+        // A new document (or another page's URL) means coordinates from `page` are stale.
+        tab.new_document(Some("http://b/"));
+        assert!(!tab.is_on(&page));
+    }
+
+    #[test]
+    fn given_an_older_navigation_reporting_late_should_keep_the_newer_url() {
+        let tab = tab();
+        let first = tab.begin_navigation();
+        let second = tab.begin_navigation();
+        tab.set_page_for(second, Some("http://b/"), None);
+        // The first navigation's report arrives after the second one's.
+        tab.set_page_for(first, Some("http://a/"), None);
+        assert_eq!(tab.info().url, "http://b/");
+        // The browser's own reports (events) still apply.
+        tab.set_page(Some("http://c/"), None);
+        assert_eq!(tab.info().url, "http://c/");
     }
 
     #[test]

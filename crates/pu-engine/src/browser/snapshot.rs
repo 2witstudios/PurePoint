@@ -11,6 +11,9 @@ use serde_json::Value;
 
 /// Agents read the outline as text; past this the page is cut off with a note.
 const MAX_LINES: usize = 3000;
+/// Nodes visited, printed or not: ignored and flattened nodes cost work too, and a
+/// page can nest them arbitrarily deep.
+const MAX_NODES: usize = 200_000;
 const MAX_NAME: usize = 200;
 
 const INTERACTIVE: &[&str] = &[
@@ -67,7 +70,7 @@ pub fn format(nodes: &[Value]) -> Snapshot {
         truncated: false,
     };
     if let Some(root) = root {
-        out.visit(root, 0, None);
+        out.walk(root);
     }
     if out.truncated {
         out.snapshot
@@ -85,26 +88,38 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn visit(&mut self, node: &'a Value, depth: usize, parent_name: Option<&str>) {
-        if self.truncated {
-            return;
-        }
-        let role = ax_str(node, "role");
-        let name = ax_str(node, "name");
-        let ignored = node.get("ignored").and_then(Value::as_bool) == Some(true);
+    /// Depth-first, in document order, with an explicit stack: the tree's depth is
+    /// the page's, and must not be the daemon's call depth.
+    fn walk(&mut self, root: &'a Value) {
+        // (node, depth, the nearest printed ancestor's name)
+        let mut stack: Vec<(&'a Value, usize, Option<&'a str>)> = vec![(root, 0, None)];
+        let mut visited = 0usize;
+        while let Some((node, depth, parent_name)) = stack.pop() {
+            if self.truncated {
+                return;
+            }
+            visited += 1;
+            if visited > MAX_NODES {
+                self.truncated = true;
+                return;
+            }
+            let role = ax_str(node, "role");
+            let name = ax_str(node, "name");
+            let ignored = node.get("ignored").and_then(Value::as_bool) == Some(true);
 
-        let printed = !ignored && self.line(node, role, name, depth, parent_name);
-        let child_depth = if printed { depth + 1 } else { depth };
-        let name_for_children = if printed { Some(name) } else { parent_name };
+            let printed = !ignored && self.line(node, role, name, depth, parent_name);
+            let child_depth = if printed { depth + 1 } else { depth };
+            let name_for_children = if printed { Some(name) } else { parent_name };
 
-        let Some(children) = node.get("childIds").and_then(Value::as_array) else {
-            return;
-        };
-        for child in children {
-            let Some(child) = child.as_str().and_then(|id| self.by_id.get(id)).copied() else {
+            let Some(children) = node.get("childIds").and_then(Value::as_array) else {
                 continue;
             };
-            self.visit(child, child_depth, name_for_children);
+            // Pushed last to first, so the first child is visited next.
+            for child in children.iter().rev() {
+                if let Some(child) = child.as_str().and_then(|id| self.by_id.get(id)).copied() {
+                    stack.push((child, child_depth, name_for_children));
+                }
+            }
         }
     }
 
@@ -338,6 +353,34 @@ mod tests {
         assert!(
             tree.contains("- slider \"Volume\" value=\"7\" [ref=e1]"),
             "{tree}"
+        );
+    }
+
+    #[test]
+    fn given_a_very_deep_tree_should_outline_it_without_recursing() {
+        // Far deeper than any call stack allows: generic wrappers around one button.
+        let depth = 200_000;
+        let mut nodes = vec![node("0", None, "RootWebArea", "", &["1"])];
+        for i in 1..depth {
+            let id = i.to_string();
+            let parent = (i - 1).to_string();
+            let child = (i + 1).to_string();
+            nodes.push(node(&id, Some(&parent), "generic", "", &[child.as_str()]));
+        }
+        let last = depth.to_string();
+        let parent = (depth - 1).to_string();
+        nodes.push(node(&last, Some(&parent), "button", "Deep", &[]));
+        let snapshot = format(&nodes);
+        // Past the work limit the outline is cut off with a note, not a crash.
+        assert!(
+            snapshot.tree.starts_with("- document\n"),
+            "{}",
+            snapshot.tree
+        );
+        assert!(
+            snapshot.tree.contains("outline truncated"),
+            "{}",
+            snapshot.tree
         );
     }
 

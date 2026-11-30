@@ -109,7 +109,10 @@ final class BrowserSession {
         streamTask?.cancel()
         streamTask = nil
         // The stream this session attached; a reopen's new stream is never closed by it.
-        let stream = attachedStream
+        // With none attached yet (still connecting) there is nothing to close here: the
+        // cancelled attach closes its own stream, and `writer.close(nil)` would pick
+        // whichever stream is current by then, possibly a replacement's.
+        guard let stream = attachedStream else { return }
         attachedStream = nil
         Task { [writer] in await writer.close(stream) }
     }
@@ -211,6 +214,8 @@ final class BrowserSession {
     private func attachOnce() async throws {
         if tabId == nil {
             let opened = try await client.send(.browser(projectRoot: projectRoot, op: .open(url: lastURL)))
+            // A session stopped (or reopened) while this waited must not adopt the reply.
+            try Task.checkCancellation()
             switch opened {
             case .browserTab(let info):
                 adopt(info)
@@ -221,12 +226,21 @@ final class BrowserSession {
             }
         }
         let (stream, reader) = try await client.connect()
+        // Stopped while connecting: `stop()` found no stream to close, so this one
+        // is closed here, before the writer could take it in place of a replacement's.
+        if Task.isCancelled {
+            stream.close()
+            throw CancellationError()
+        }
         await writer.use(stream)
         attachedStream = stream
         defer { Task { [writer] in await writer.close(stream) } }
+        // Stopped during the hop into the writer: the defer closes this stream.
+        try Task.checkCancellation()
         try await DaemonClient.write(.browserAttach(projectRoot: projectRoot, tabId: tabId), to: stream)
 
         let first = try await reader.readLine()
+        try Task.checkCancellation()
         switch DaemonClient.parse(first) {
         case .browserAttached(let info):
             adopt(info)
@@ -249,6 +263,9 @@ final class BrowserSession {
 
         while !Task.isCancelled {
             let line = try await reader.readLine()
+            // A read that finished after this session stopped (or reopened) belongs to
+            // the old stream: it must not close, clear or update the pane now.
+            try Task.checkCancellation()
             switch DaemonClient.parse(line) {
             case .browserFrame(let payload):
                 let decoded = await Task.detached(priority: .userInitiated) {

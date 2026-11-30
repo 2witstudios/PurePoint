@@ -382,3 +382,105 @@ async fn given_a_daemon_that_never_answers_the_attach_should_retry() {
     );
     drop(silent);
 }
+
+#[tokio::test]
+async fn given_input_sent_before_the_attach_answers_should_drop_it_and_keep_the_resize() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = BrowserSession::start(daemon.client(), options(Some("t1"), None), sink);
+    let mut stream = daemon.accept().await;
+    let _ = stream.request().await; // the attach
+    // The pane clicks and resizes while the attach is still unanswered.
+    session.send(BrowserOp::Input {
+        tab_id: None,
+        event: pu_core::protocol::BrowserInputEvent::Text {
+            text: "stale".into(),
+        },
+    });
+    session.send(BrowserOp::Resize {
+        tab_id: None,
+        width: 640,
+        height: 480,
+        scale: 2.0,
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    stream
+        .send(&Response::BrowserAttached {
+            tab: tab("t1", "http://localhost/"),
+        })
+        .await;
+    assert!(matches!(next(&mut seen).await, BrowserEvent::Tab { .. }));
+    assert_eq!(next(&mut seen).await, BrowserEvent::Live);
+    // Only the resize reaches the live stream; the text belonged to no stream.
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "resize", "tab_id": null, "width": 640, "height": 480, "scale": 2.0}}),
+    );
+    session.send(BrowserOp::History {
+        tab_id: None,
+        direction: BrowserHistory::Reload,
+    });
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "history", "tab_id": null, "direction": "reload"}}),
+    );
+}
+
+/// A connection whose writes never complete: a relay that stopped taking bytes.
+struct StalledConnector;
+
+struct NeverWrites;
+
+impl tokio::io::AsyncWrite for NeverWrites {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Pending
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl crate::daemon::client::Connector for StalledConnector {
+    fn open(&self) -> crate::daemon::client::OpenFuture<'_> {
+        Box::pin(async {
+            let (_ours, theirs) = tokio::io::duplex(64);
+            Ok((
+                Box::new(theirs) as crate::daemon::client::BoxRead,
+                Box::new(NeverWrites) as crate::daemon::client::BoxWrite,
+            ))
+        })
+    }
+    fn describe(&self) -> String {
+        "a stalled relay".into()
+    }
+}
+
+#[tokio::test]
+async fn given_a_relay_that_stops_taking_bytes_should_give_up_the_write_and_retry() {
+    let (sink, mut seen) = sink();
+    let mut options = options(Some("t1"), None);
+    options.write_timeout = Duration::from_millis(100);
+    let _session =
+        BrowserSession::start(DaemonClient::new(Arc::new(StalledConnector)), options, sink);
+    // The attach write never completes: the session drops the connection and retries
+    // instead of waiting forever.
+    match next(&mut seen).await {
+        BrowserEvent::Retrying { message, .. } => {
+            assert!(message.contains("stopped taking data"), "{message}")
+        }
+        other => panic!("expected a retry, got {other:?}"),
+    }
+}

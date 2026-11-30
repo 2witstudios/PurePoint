@@ -744,3 +744,81 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
     }
     engine.kill_all_sessions(Duration::from_millis(10)).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewhere() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let page = "data:text/html,<input aria-label=First id=a autofocus><input aria-label=Locked id=b disabled>";
+    assert!(matches!(
+        manager
+            .handle(
+                "/p",
+                BrowserOp::Open {
+                    url: Some(page.into())
+                },
+                Caller::Agent
+            )
+            .await,
+        Response::BrowserTab { .. }
+    ));
+    let eval = |expression: &str| BrowserOp::Eval {
+        tab_id: None,
+        expression: expression.into(),
+    };
+    manager
+        .handle(
+            "/p",
+            eval("document.getElementById('a').focus()"),
+            Caller::Agent,
+        )
+        .await;
+    let tree = match manager
+        .handle("/p", BrowserOp::Snapshot { tab_id: None }, Caller::Agent)
+        .await
+    {
+        Response::BrowserSnapshot { tree, .. } => tree,
+        other => panic!("snapshot: {other:?}"),
+    };
+    let locked = tree
+        .lines()
+        .find(|l| l.contains("\"Locked\""))
+        .and_then(|l| l.split("[ref=").nth(1))
+        .and_then(|r| r.split(']').next())
+        .unwrap_or_else(|| panic!("no ref for Locked in\n{tree}"))
+        .to_string();
+    let typed = manager
+        .handle(
+            "/p",
+            BrowserOp::Type {
+                tab_id: None,
+                element: Some(locked),
+                text: "secret".into(),
+                submit: false,
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&typed, Response::Error { code, .. } if code == "BROWSER_NOT_FOCUSABLE"),
+        "{typed:?}"
+    );
+    // Nothing landed in the field that kept focus.
+    match manager
+        .handle(
+            "/p",
+            eval("document.getElementById('a').value"),
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserEvalResult { value, .. } => assert_eq!(value, serde_json::json!("")),
+        other => panic!("eval: {other:?}"),
+    }
+    manager.shutdown().await;
+}

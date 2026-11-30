@@ -88,6 +88,9 @@ pub struct BrowserOptions {
     pub slow_delay: Duration,
     /// How long the daemon may take to answer an attach (tests shorten it).
     pub attach_timeout: Duration,
+    /// How long one write to the stream may take before the connection counts as
+    /// stalled and is replaced (tests shorten it).
+    pub write_timeout: Duration,
 }
 
 impl BrowserOptions {
@@ -103,9 +106,13 @@ impl BrowserOptions {
             fast_delay: Duration::from_millis(300),
             slow_delay: Duration::from_secs(2),
             attach_timeout: crate::daemon::client::REQUEST_TIMEOUT,
+            write_timeout: WRITE_TIMEOUT,
         }
     }
 }
+
+/// A write the relay has not taken in this long means the connection is stalled.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Swift's schedule: three quick retries, then every two seconds.
 pub const FAST_RETRIES: u32 = 3;
@@ -160,6 +167,7 @@ impl BrowserSession {
             fast_delay: options.fast_delay,
             slow_delay: options.slow_delay,
             attach_timeout: options.attach_timeout,
+            write_timeout: options.write_timeout,
             viewport: None,
             sink,
             ops: rx,
@@ -198,6 +206,7 @@ struct Worker {
     fast_delay: Duration,
     slow_delay: Duration,
     attach_timeout: Duration,
+    write_timeout: Duration,
     /// The last `resize` the pane sent: (width, height, scale).
     viewport: Option<(u32, u32, f64)>,
     sink: Arc<dyn BrowserSink>,
@@ -267,6 +276,34 @@ impl Worker {
         self.sink.event(BrowserEvent::Tab { tab });
     }
 
+    /// Writes one request within `write_timeout`. A stalled relay (it stopped taking
+    /// bytes) ends the attempt: the connection is dropped and a new one made, since
+    /// the daemon may already hold part of the request.
+    async fn write(
+        &self,
+        writer: &mut crate::daemon::client::BoxWrite,
+        request: &Request,
+    ) -> Result<(), String> {
+        match tokio::time::timeout(self.write_timeout, write_request(writer, request)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("The connection stopped taking data".into()),
+        }
+    }
+
+    /// Ops the pane sent while no stream was live: keep the latest resize (it is
+    /// replayed), drop the rest, since input aimed at the old stream must not reach a
+    /// new one (possibly a replacement tab). False once the session is stopped.
+    fn drop_stale_ops(&mut self) -> bool {
+        loop {
+            match self.ops.try_recv() {
+                Ok(op) => self.remember(&op),
+                Err(mpsc::error::TryRecvError::Empty) => return true,
+                Err(mpsc::error::TryRecvError::Disconnected) => return false,
+            }
+        }
+    }
+
     fn request(&self, op: BrowserOp) -> Request {
         Request::Browser {
             project_root: self.project_root.clone(),
@@ -300,8 +337,8 @@ impl Worker {
             project_root: self.project_root.clone(),
             tab_id: self.tab_id.clone(),
         };
-        if let Err(error) = write_request(&mut writer, &attach).await {
-            return retry(error.to_string());
+        if let Err(error) = self.write(&mut writer, &attach).await {
+            return retry(error);
         }
 
         // A dedicated reader, so a line half read is never lost to `select!`.
@@ -336,6 +373,10 @@ impl Worker {
             Some(Err(error)) => return retry(error.to_string()),
             None => return retry(DaemonError::Eof.to_string()),
         }
+        // Live from here: what the pane sent before belongs to no stream.
+        if !self.drop_stale_ops() {
+            return End::Stopped;
+        }
         self.sink.event(BrowserEvent::Live);
         if let Some((width, height, scale)) = self.viewport {
             let resize = self.request(BrowserOp::Resize {
@@ -344,9 +385,9 @@ impl Worker {
                 height,
                 scale,
             });
-            if let Err(error) = write_request(&mut writer, &resize).await {
+            if let Err(message) = self.write(&mut writer, &resize).await {
                 return End::Retry {
-                    message: error.to_string(),
+                    message,
                     live: true,
                 };
             }
@@ -359,8 +400,8 @@ impl Worker {
                     let Some(op) = op else { return End::Stopped };
                     self.remember(&op);
                     let request = self.request(op);
-                    if let Err(error) = write_request(&mut writer, &request).await {
-                        return End::Retry { message: error.to_string(), live: true };
+                    if let Err(message) = self.write(&mut writer, &request).await {
+                        return End::Retry { message, live: true };
                     }
                 }
                 line = lines.recv() => {

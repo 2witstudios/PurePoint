@@ -192,6 +192,12 @@ pub mod unix {
         let (from_browser_read, from_browser_write) = cloexec_pipe()?;
         let child_in = to_browser_read.as_raw_fd();
         let child_out = from_browser_write.as_raw_fd();
+        // Everything that can fail is done before the browser starts: once it runs,
+        // the caller must get its child back to stop it and wait for its exit.
+        set_nonblocking(&from_browser_read)?;
+        set_nonblocking(&to_browser_write)?;
+        let reader = pipe::Receiver::from_owned_fd(from_browser_read)?;
+        let writer = pipe::Sender::from_owned_fd(to_browser_write)?;
 
         let mut command = tokio::process::Command::new(executable);
         command
@@ -231,11 +237,6 @@ pub mod unix {
         // The browser holds its ends now; closing ours lets EOF reach each side.
         drop(to_browser_read);
         drop(from_browser_write);
-
-        set_nonblocking(&from_browser_read)?;
-        set_nonblocking(&to_browser_write)?;
-        let reader = pipe::Receiver::from_owned_fd(from_browser_read)?;
-        let writer = pipe::Sender::from_owned_fd(to_browser_write)?;
         Ok(Launched {
             child,
             reader,

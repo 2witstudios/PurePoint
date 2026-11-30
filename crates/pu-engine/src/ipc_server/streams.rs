@@ -638,12 +638,30 @@ async fn browser_stream_loop(
     // Resizes wait on Chromium; they run in order beside the stream so frames,
     // input and acks keep flowing, and report only failures.
     let (resizes_tx, mut resizes_rx) = tokio::sync::mpsc::unbounded_channel::<BrowserOp>();
+    // Set when this stream ends, however it returns: the worker then starts no more
+    // resizes for a viewer that has left (one already waiting on Chromium finishes).
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct EndOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for EndOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _end_resizes = EndOnDrop(ended.clone());
     {
         let browsers = browsers.clone();
         let root = project_root.to_string();
         let replies = replies_tx.clone();
+        let ended = ended.clone();
         tokio::spawn(async move {
-            while let Some(op) = resizes_rx.recv().await {
+            while let Some(mut op) = resizes_rx.recv().await {
+                // Only the newest waiting size matters; older ones are already stale.
+                while let Ok(newer) = resizes_rx.try_recv() {
+                    op = newer;
+                }
+                if ended.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
                 let resp = browsers.handle(&root, op, Caller::Viewer).await;
                 if matches!(resp, Response::Error { .. }) && replies.send(resp).is_err() {
                     break;
