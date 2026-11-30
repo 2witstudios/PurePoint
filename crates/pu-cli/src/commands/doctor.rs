@@ -88,6 +88,8 @@ if [ "$os" = Linux ]; then
       *"Status: active"*) echo "ufw=active" ;;
       *) echo "ufw=inactive" ;;
     esac
+    ipv6=$(grep '^IPV6=' /etc/default/ufw 2>/dev/null | tail -n 1 | cut -d= -f2 | tr -d '"')
+    echo "ufw.ipv6=$ipv6"
     printf '%s\n' "$ufw_status" | while read -r line; do
       case " $line " in
         *" LIMIT "*) echo "ufw.limit=$line" ;;
@@ -587,13 +589,25 @@ fn ufw(facts: &RemoteFacts) -> Finding {
                 }
             }
             // `ufw limit 22/tcp` adds an IPv4 and an IPv6 rule, and `ufw allow 22/tcp` both
-            // again: name the pair once, as its IPv4 rule.
-            let paired: Vec<bool> = rules
+            // again: name the pair once, as its IPv4 rule. Without IPv6 in ufw (`IPV6=no`)
+            // an IPv4 rule needs no twin; with it, a lone IPv4 rule must not become an
+            // `allow` that also opens IPv6.
+            let ipv6_off = facts
+                .get("ufw.ipv6")
+                .is_some_and(|v| v.eq_ignore_ascii_case("no"));
+            let twins: Vec<bool> = rules
                 .iter()
-                .map(|rule| rule.v6 && rules.iter().any(|other| rule.is_v6_twin_of(other)))
+                .map(|rule| rules.iter().any(|other| rule.is_v6_twin_of(other)))
                 .collect();
-            let mut paired = paired.into_iter();
-            rules.retain(|_| !paired.next().unwrap_or(false));
+            let has_twin: Vec<bool> = rules
+                .iter()
+                .map(|rule| rules.iter().any(|other| other.is_v6_twin_of(rule)))
+                .collect();
+            for (rule, has_twin) in rules.iter_mut().zip(has_twin) {
+                rule.generic_is_exact = ipv6_off || has_twin;
+            }
+            let mut twins = twins.into_iter();
+            rules.retain(|_| !twins.next().unwrap_or(false));
             if rules.is_empty() {
                 return Finding::ok(CHECK, "active, with no limit rule on ssh");
             }
@@ -643,6 +657,9 @@ struct UfwLimit {
     from: Option<Vec<String>>,
     /// The line is marked `(v6)`.
     v6: bool,
+    /// `ufw allow <to>` would allow exactly what this rule and its IPv6 twin (if any)
+    /// matched: the twin is present, or ufw has IPv6 off. Set once all rules are known.
+    generic_is_exact: bool,
 }
 
 impl UfwLimit {
@@ -663,12 +680,14 @@ impl UfwLimit {
                     to: words[..at].to_vec(),
                     from: Some(from.to_vec()),
                     v6,
+                    generic_is_exact: false,
                 }
             }
             None => UfwLimit {
                 to: words,
                 from: None,
                 v6,
+                generic_is_exact: false,
             },
         }
     }
@@ -723,8 +742,9 @@ impl UfwLimit {
         }
         let from = self.from.as_deref()?;
         if Self::is_anywhere(from) {
-            // `ufw allow <to>` would also allow IPv4, which an IPv6-only rule does not cover.
-            return (!self.v6).then(|| to.clone());
+            // `ufw allow <to>` covers IPv4 and (with IPv6 on) IPv6: exact only for an IPv4
+            // rule whose IPv6 twin is there too, or when ufw has no IPv6.
+            return (!self.v6 && self.generic_is_exact).then(|| to.clone());
         }
         let [source] = from else {
             return None;
@@ -1181,6 +1201,44 @@ mod tests {
     }
 
     #[test]
+    fn given_ipv4_only_limit_rule_should_not_suggest_an_allow_that_opens_ipv6() {
+        // given: `22/tcp LIMIT Anywhere` without its `(v6)` twin, IPv6 on in ufw
+        let lone =
+            "ufw=active\nufw.ipv6=yes\nufw.limit=22/tcp                     LIMIT       Anywhere\n";
+
+        // when
+        let finding = ufw(&RemoteFacts::parse(lone));
+
+        // then: `ufw allow 22/tcp` would also allow IPv6, so the rule is replaced by hand
+        assert_eq!(finding.status, Status::Warn);
+        let fix = finding.fix.as_deref().unwrap();
+        assert!(!fix.contains("sudo ufw allow 22/tcp"), "{fix}");
+        assert!(fix.contains("sudo ufw status numbered"), "{fix}");
+        // and with no IPv6 reported at all, the same holds
+        let unknown = ufw(&RemoteFacts::parse(&lone.replace("ufw.ipv6=yes\n", "")));
+        assert!(unknown.fix.unwrap().contains("sudo ufw status numbered"));
+    }
+
+    #[test]
+    fn given_ipv4_only_limit_rule_with_ufw_ipv6_off_should_keep_the_one_line_fix() {
+        // given: IPV6=no in /etc/default/ufw, so ufw makes no IPv6 rules at all
+        let facts = RemoteFacts::parse(
+            "ufw=active\nufw.ipv6=no\nufw.limit=22/tcp                     LIMIT       Anywhere\n",
+        );
+
+        // when
+        let finding = ufw(&facts);
+
+        // then
+        assert_eq!(
+            finding.fix.as_deref(),
+            Some(
+                "Allow ssh instead of limiting it: `sudo ufw allow 22/tcp` then `sudo ufw delete limit 22/tcp`."
+            )
+        );
+    }
+
+    #[test]
     fn given_ufw_limit_from_one_source_should_keep_the_source_in_the_fix() {
         // given: `ufw limit proto tcp from 192.0.2.7 to any port 22`
         let facts = RemoteFacts::parse(
@@ -1276,6 +1334,8 @@ mod tests {
             facts.all("ufw.limit").collect::<Vec<_>>(),
             ["22/tcp                     LIMIT       192.0.2.7"]
         );
+        // whether ufw makes IPv6 rules (`IPV6=` in /etc/default/ufw, empty when unreadable)
+        assert!(facts.get("ufw.ipv6").is_some());
         assert!(
             ufw(&facts)
                 .fix
