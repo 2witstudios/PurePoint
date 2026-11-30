@@ -18,6 +18,10 @@ import Foundation
             precondition(c.resendNeedsConfirmation == (outcome == .failed))
         }
         try await AgentControlScenarios.editKeysAreRawAndFencedToTheirScreen()
+        var marked = AgentComposer(text: "A"); marked.finish(marked.begin()!, outcome: .failed, reason: nil)
+        marked.text = "B"; marked.finish(marked.begin()!, outcome: .blocked, reason: nil); marked.text = "A"
+        precondition(marked.resendNeedsConfirmation)
+        try await AgentControlScenarios.relaunchKeepsResendConfirmation()
         try await AgentControlScenarios.allPromptOutcomesAndNoResend()
         try await AgentControlScenarios.closeUsesOriginatingTransportAndNeverLeavesPendingDraft()
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()

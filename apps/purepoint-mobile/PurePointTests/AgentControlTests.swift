@@ -76,6 +76,47 @@ final class AgentControlTests: XCTestCase {
         XCTAssertFalse(composer.resendNeedsConfirmation)
     }
 
+    func testGivenFailedTextShouldStayMarkedUntilALaterFailureReplacesIt() {
+        var composer = AgentComposer(text: "Prompt A")
+        composer.finish(composer.begin()!, outcome: .failed, reason: "Delivery uncertain", uncertain: true)
+        // A blocked send of other text says nothing about whether A arrived.
+        composer.text = "Prompt B"
+        composer.finish(composer.begin()!, outcome: .blocked, reason: "agent input is busy")
+        composer.text = "Prompt A"
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        // Neither does a successful send of other text.
+        composer.text = "Prompt C"
+        composer.finish(composer.begin()!, outcome: .confirmed, reason: nil)
+        composer.text = "Prompt A"
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        // Only a later failure replaces the marked text.
+        composer.text = "Prompt D"
+        composer.finish(composer.begin()!, outcome: .failed, reason: "Fixture failure")
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        composer.text = "Prompt A"
+        XCTAssertFalse(composer.resendNeedsConfirmation)
+    }
+
+    func testGivenSavedRecoveriesShouldMarkTheirTextUnlessBlocked() {
+        let composer = AgentComposer(text: "Once")
+        func record(_ status: String, _ text: String = "Once") -> AgentPromptRecovery {
+            AgentPromptRecovery(id: UUID(), text: text, status: status, reason: nil)
+        }
+        XCTAssertFalse(composer.needsConfirmationToSend(given: []), "A fresh draft stays unmarked")
+        XCTAssertTrue(composer.needsConfirmationToSend(given: [record(AgentPromptOutcome.failed.label)]))
+        XCTAssertTrue(composer.needsConfirmationToSend(given: [record("Delivery uncertain")]))
+        XCTAssertFalse(
+            composer.needsConfirmationToSend(given: [record(AgentPromptOutcome.blocked.label)]),
+            "A blocked send never typed anything")
+        XCTAssertFalse(
+            composer.needsConfirmationToSend(given: [record(AgentPromptOutcome.failed.label, "Other text")]),
+            "Only the same text is a resend")
+    }
+
+    @MainActor func testGivenRelaunchShouldStillConfirmResendOfAnUnsettledSend() async throws {
+        try await AgentControlScenarios.relaunchKeepsResendConfirmation()
+    }
+
     @MainActor func testGivenEditKeysShouldReachOnlyTheOpenAgentAsRawInput() async throws {
         try await AgentControlScenarios.editKeysAreRawAndFencedToTheirScreen()
     }

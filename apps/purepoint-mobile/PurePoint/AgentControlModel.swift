@@ -178,6 +178,9 @@ import UserNotifications
     var canSend: Bool {
         sendExplanation == nil && !composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    /// Sending the draft could submit a turn that may already have arrived, including
+    /// one recorded before a relaunch, so the phone asks before sending it.
+    var resendNeedsConfirmation: Bool { composer.needsConfirmationToSend(given: recoveries) }
     var draft: String {
         get { composer.text }
         set { composer.text = newValue; saveComposer() }

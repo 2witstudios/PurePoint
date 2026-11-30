@@ -1014,7 +1014,7 @@ private struct AgentControlBar: View {
             .accessibilityLabel("Agent prompt. Return inserts a new line.")
             Button {
                 // A failed send may still have reached the agent; never repeat it on one tap.
-                if model.composer.resendNeedsConfirmation { confirmResend = true } else { model.sendPrompt(screen: token) }
+                if model.resendNeedsConfirmation { confirmResend = true } else { model.sendPrompt(screen: token) }
             } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold))
                     .foregroundStyle(model.canSend ? Theme.ground : Color(hex: 0x85858D))

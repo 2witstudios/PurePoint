@@ -288,6 +288,45 @@ import Foundation
             bridge.operations.filter { $0.0 == "terminal.raw" }.count == 2, "A closed screen must never forward edits")
     }
 
+    static func relaunchKeepsResendConfirmation() async throws {
+        // "killed" models the app ending while the send is still awaiting its receipt.
+        for outcome in ["failed", "blocked", "killed"] {
+            let (model, bridge, defaults, suite) = try await setup()
+            defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
+            try await open(model, bridge); try finishOpen(bridge)
+            try await wait { model.streamId != nil }
+            model.editDraft("Once", screen: model.screenToken); model.sendPrompt(screen: model.screenToken)
+            try await wait { !bridge.prompts.isEmpty }
+            if outcome != "killed" {
+                bridge.prompts.removeFirst().resume(
+                    returning: try json("{\"outcome\":\"\(outcome)\",\"reason\":\"Fixture result\"}"))
+                try await wait { model.composer.pending == nil }
+                try check(
+                    model.resendNeedsConfirmation == (outcome == "failed"),
+                    "Only a send that may have arrived asks before resending (\(outcome))")
+                model.closeScreen()
+            }
+            let relaunched = AgentControlModel(defaults: defaults)
+            relaunched.transport(host: "host-a", connected: true, request: bridge.request)
+            try await wait { !relaunched.machines.isEmpty }
+            try await open(relaunched, bridge); try finishOpen(bridge, id: "relaunch")
+            try await wait { relaunched.streamId == "relaunch" }
+            try check(relaunched.draft == "Once", "Relaunch must restore the unsent draft (\(outcome))")
+            try check(
+                relaunched.resendNeedsConfirmation == (outcome != "blocked"),
+                "Relaunch must keep resend confirmation for a send that may have arrived (\(outcome))")
+            relaunched.editDraft("Fresh", screen: relaunched.screenToken)
+            try check(!relaunched.resendNeedsConfirmation, "A fresh draft stays unmarked after relaunch")
+            try check(
+                bridge.operations.filter { $0.0 == "agent.prompt" }.count == 1, "Relaunch never resends (\(outcome))")
+            relaunched.transport(host: "", connected: false)
+            if outcome == "killed" {
+                bridge.prompts.removeFirst().resume(returning: try json(#"{"outcome":"failed","reason":null}"#))
+                try await wait { model.composer.pending == nil }
+            }
+        }
+    }
+
     static func downgradeAndLateReceipt() async throws {
         let (model, bridge, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
