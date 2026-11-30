@@ -816,11 +816,14 @@ fn main() {
         signal_helper::run();
         return;
     }
+    // Boxed so the command dispatch future, which holds the state of every
+    // subcommand, lives on the heap. Windows also needs the larger main-thread
+    // stack that build.rs reserves.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async_main());
+        .block_on(Box::pin(async_main()));
 }
 
 async fn async_main() {
