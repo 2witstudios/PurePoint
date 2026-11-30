@@ -805,8 +805,9 @@ fn main() {
         signal_helper::run();
         return;
     }
-    // Boxed so the command dispatch future lives on the heap: it holds the state
-    // of every subcommand, and on Windows the 1 MiB main-thread stack overflows.
+    // Boxed so the command dispatch future, which holds the state of every
+    // subcommand, lives on the heap. Windows also needs the larger main-thread
+    // stack that build.rs reserves.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
