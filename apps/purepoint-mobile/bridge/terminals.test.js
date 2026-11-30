@@ -244,24 +244,14 @@ test("a prompt Enter submitted but the screen never echoed is sent, never failed
       text: "Hello",
     });
   // Reporting failure here leaves the text resendable and duplicates the turn.
-  for (const frame of [
-    {
-      type: "error",
-      code: "DELIVERY_UNCONFIRMED",
-      message: "ag-one: Enter cleared the input box",
-    },
-    {
-      type: "error",
-      code: "DELIVERY_FAILED",
-      message:
-        "text was not delivered to ag-one: input box cleared but the submitted turn was not echoed in full",
-    },
-  ]) {
-    f.fail(frame);
-    const result = await prompt();
-    assert.equal(result.outcome, "sent", frame.code);
-    assert.match(result.reason, /Check the terminal before sending again/);
-  }
+  f.fail({
+    type: "error",
+    code: "DELIVERY_UNCONFIRMED",
+    message: "ag-one: Enter cleared the input box",
+  });
+  const result = await prompt();
+  assert.equal(result.outcome, "sent");
+  assert.match(result.reason, /Check the terminal before sending again/);
   f.fail({
     type: "error",
     code: "DELIVERY_FAILED",
@@ -274,22 +264,34 @@ test("a prompt whose input box was unreadable after Enter is failed and never cl
   const f = await fixture(t),
     c = client(f);
   t.after(c.connection.dispose);
-  f.fail({
-    type: "error",
-    code: "DELIVERY_UNKNOWN",
-    message:
-      "ag-one: the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again",
-  });
-  const result = await c.request({
-    op: "agent.prompt",
-    machine: "local",
-    agentId: "ag-one",
-    text: "Hello",
-  });
-  assert.equal(result.outcome, "failed");
-  assert.match(result.reason, /^Delivery unknown/);
-  assert.match(result.reason, /may still be in its input box/);
-  assert.equal(f.inputs.length, 1, "the bridge never resends on its own");
+  // Older daemons sent the legacy message for an unreadable box as well, so
+  // it cannot prove the turn was taken either.
+  for (const frame of [
+    {
+      type: "error",
+      code: "DELIVERY_UNKNOWN",
+      message:
+        "ag-one: the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again",
+    },
+    {
+      type: "error",
+      code: "DELIVERY_FAILED",
+      message:
+        "text was not delivered to ag-one: input box cleared but the submitted turn was not echoed in full",
+    },
+  ]) {
+    f.fail(frame);
+    const result = await c.request({
+      op: "agent.prompt",
+      machine: "local",
+      agentId: "ag-one",
+      text: "Hello",
+    });
+    assert.equal(result.outcome, "failed", frame.code);
+    assert.match(result.reason, /^Delivery unknown/);
+    assert.match(result.reason, /may still be in its input box/);
+  }
+  assert.equal(f.inputs.length, 2, "the bridge never resends on its own");
 });
 
 test("same-device attachments belong only to opening connection; keys cannot claim size", async (t) => {

@@ -32,9 +32,14 @@ const ops = new Set([
   "agent.prompt",
 ]);
 export const terminalOperation = (op) => ops.has(op);
-// Older daemons report the same case as DELIVERY_FAILED with this message.
+// Enter emptied an input box the daemon actually saw: the turn was taken.
 const submittedUnconfirmed = (error) =>
-  error?.daemonCode === "DELIVERY_UNCONFIRMED" ||
+  error?.daemonCode === "DELIVERY_UNCONFIRMED";
+// The daemon could not tell whether Enter submitted the prompt. Older daemons
+// report that as DELIVERY_FAILED with this message, which they also used when
+// the box was unreadable, so it may still be sitting unsubmitted in the box.
+const deliveryUnknown = (error) =>
+  error?.daemonCode === "DELIVERY_UNKNOWN" ||
   (error?.daemonCode === "DELIVERY_FAILED" &&
     /input box cleared but the submitted turn was not echoed/.test(
       error.message,
@@ -406,14 +411,14 @@ export function terminalConnection({
                     reason:
                       "Submitted, but the agent's screen did not echo it. Check the terminal before sending again.",
                   };
-                // The input box was unreadable after Enter, so the text may be
-                // submitted or still waiting in the box. Never claim delivery;
-                // as a failure the phone keeps the draft and asks before any resend.
-                if (error?.daemonCode === "DELIVERY_UNKNOWN")
+                // The text may be submitted or still waiting in the box. Never
+                // claim delivery; as a failure the phone keeps the draft and
+                // asks before any resend.
+                if (deliveryUnknown(error))
                   return {
                     outcome: "failed",
                     reason:
-                      "Delivery unknown: the agent's screen was redrawing after Enter. Check the terminal: the prompt may have been submitted or may still be in its input box.",
+                      "Delivery unknown: the agent's input box could not be checked after Enter. Check the terminal: the prompt may have been submitted or may still be in its input box.",
                   };
                 throw error;
               }
