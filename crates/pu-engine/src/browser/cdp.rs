@@ -166,14 +166,16 @@ impl Cdp {
                         Ok(n) => n,
                     },
                 };
-                // The rest of a started command is bounded too: a browser that stops
-                // reading mid-command is unusable (the pipe holds half a message), so
-                // the connection ends instead of hanging this writer.
+                // The rest of a started command is bounded by the same deadline: a
+                // browser that stops reading mid-command is unusable (the pipe holds half
+                // a message), and the command must not be completed after its caller was
+                // told it timed out. Either way the connection ends, so the half-written
+                // command never runs.
                 let rest = async {
                     writer.write_all(&message.bytes[first..]).await?;
                     writer.flush().await
                 };
-                match tokio::time::timeout(CALL_TIMEOUT, rest).await {
+                match tokio::time::timeout_at(message.deadline, rest).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) | Err(_) => break,
                 }
@@ -643,6 +645,97 @@ mod tests {
         let written = String::from_utf8(gate.0.lock().unwrap().2.clone()).unwrap();
         assert!(written.contains("Later.ok"), "{written}");
         assert!(!written.contains("Late.click"), "{written}");
+    }
+
+    type TrickleState = (usize, Option<std::task::Waker>, Vec<u8>);
+
+    /// A browser input pipe that takes `budget` bytes, then nothing until given more.
+    #[derive(Clone, Default)]
+    struct Trickle(Arc<std::sync::Mutex<TrickleState>>);
+
+    impl AsyncWrite for Trickle {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            let mut state = self.0.lock().unwrap();
+            if state.0 == 0 {
+                state.1 = Some(cx.waker().clone());
+                return std::task::Poll::Pending;
+            }
+            let n = state.0.min(buf.len());
+            state.0 -= n;
+            state.2.extend_from_slice(&buf[..n]);
+            std::task::Poll::Ready(Ok(n))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_command_that_times_out_halfway_written_should_never_finish_it() {
+        let pipe = Trickle::default();
+        pipe.0.lock().unwrap().0 = 8;
+        let (_browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, pipe.clone());
+        // The browser takes the command's first bytes, then stops reading.
+        let late = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(Duration::from_millis(300), None, "Late.type", json!({}))
+                    .await
+            }
+        });
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            loop {
+                {
+                    let state = pipe.0.lock().unwrap();
+                    if state.2.len() == 8 && state.1.is_some() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the writer is blocked partway through the command");
+        assert_eq!(
+            late.await.unwrap(),
+            Err(CdpError::Timeout("Late.type".into()))
+        );
+        // The browser reads again: the timed-out command must not be completed.
+        let waker = {
+            let mut state = pipe.0.lock().unwrap();
+            state.0 = usize::MAX;
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let written = pipe.0.lock().unwrap().2.clone();
+        assert!(
+            !written.contains(&0),
+            "{:?}",
+            String::from_utf8_lossy(&written)
+        );
+        // The half-written connection was given up.
+        assert_eq!(
+            cdp.call_within(Duration::from_secs(1), None, "After.ok", json!({}))
+                .await,
+            Err(CdpError::Closed)
+        );
     }
 
     #[tokio::test]
