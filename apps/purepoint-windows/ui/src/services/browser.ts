@@ -15,7 +15,7 @@ export type BrowserStreamEvent =
   | { type: 'tab'; tab: BrowserTabInfo }
   /** Attached; frames follow. */
   | { type: 'live' }
-  /** A frame: `data` is a base64 JPEG of the CSS viewport `width` x `height`. Ack `seq` once drawn. */
+  /** A frame: `data` is a base64 JPEG of the CSS viewport `width` x `height`. Ack `seq` once handled (drawn, superseded or undecodable). */
   | { type: 'frame'; seq: number; data: string; width: number; height: number }
   /** The answer to an `eval` sent on the stream. */
   | { type: 'eval_result'; value: unknown }

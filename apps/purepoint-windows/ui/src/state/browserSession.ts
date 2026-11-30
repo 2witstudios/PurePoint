@@ -7,8 +7,9 @@
 // shows and turns the person's actions into ops on that stream.
 //
 // Differences from Swift:
-// - Frames are acked by the view once it has drawn them (`frameDrawn`), not here: the decode
-//   happens in the view's canvas.
+// - Frames are acked by the view once it has handled them (`frameDrawn`), not here: the
+//   decode happens in the view's canvas. Handled means drawn, superseded by a newer drawn
+//   frame, or undecodable; a frame from a closed or reopened tab's stream is never acked.
 // - A resize asked for before the backend session exists is kept and sent once it does (the
 //   backend then replays it on every reattach, as the Swift session does).
 import { createStore, type StoreApi } from 'zustand/vanilla';

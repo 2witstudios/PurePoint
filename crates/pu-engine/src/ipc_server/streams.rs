@@ -705,7 +705,13 @@ async fn browser_stream_loop(
                     Ok(Frame::Line(line)) => line,
                     Ok(Frame::Eof) => return false,
                     Ok(Frame::TooLarge) => {
-                        reject_frame_too_large(writer).await;
+                        // Bounded like every write here, so a viewer that sends an
+                        // oversized line and stops reading cannot hold the stream.
+                        let _ = tokio::time::timeout(
+                            BROWSER_WRITE_TIMEOUT,
+                            reject_frame_too_large(writer),
+                        )
+                        .await;
                         return false;
                     }
                     Err(_) => return false,
@@ -722,6 +728,15 @@ async fn browser_stream_loop(
                 }
                 if matches!(op, BrowserOp::Resize { .. }) {
                     let _ = resizes_tx.send(op);
+                    continue;
+                }
+                // Control only flips the driver; run it here, in stream order, so it
+                // can never land after this viewer's teardown handed the tab back.
+                if matches!(op, BrowserOp::Control { .. }) {
+                    let resp = browsers.handle(project_root, op, Caller::Viewer).await;
+                    if write_bounded(writer, &resp).await.is_err() {
+                        return false;
+                    }
                     continue;
                 }
                 if op.is_quiet_on_stream() {

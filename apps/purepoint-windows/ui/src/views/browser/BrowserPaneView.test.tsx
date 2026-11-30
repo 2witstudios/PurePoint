@@ -183,4 +183,43 @@ describe('BrowserPaneView', () => {
       getContext.mockRestore();
     }
   });
+
+  it('acks an undecodable frame but never a frame from before the tab reopened', async () => {
+    const decodes: { resolve: () => void; reject: (e: Error) => void }[] = [];
+    const original = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: () => new Promise<void>((resolve, reject) => decodes.push({ resolve, reject })),
+    });
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation(() => ({ drawImage: vi.fn(), clearRect: vi.fn() }) as never);
+    try {
+      const { send, sent } = setup();
+      const acks = () => sent.filter((op) => op.action === 'frame_ack').map((op) => op.seq);
+      await send({ type: 'tab', tab: tab() });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 1, data: 'AAAA', width: 1280, height: 800 });
+      await act(async () => {
+        decodes[0]?.reject(new Error('corrupt'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Undecodable, but handled: acked so it cannot pin a flow-control slot.
+      expect(acks()).toEqual([1]);
+      await send({ type: 'frame', seq: 2, data: 'BBBB', width: 1280, height: 800 });
+      // The tab closes while frame 2 decodes; its late decode must not ack.
+      await send({ type: 'closed' });
+      await act(async () => {
+        decodes[1]?.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(acks()).toEqual([1]);
+    } finally {
+      if (original) Object.defineProperty(HTMLImageElement.prototype, 'decode', original);
+      else delete (HTMLImageElement.prototype as { decode?: unknown }).decode;
+      getContext.mockRestore();
+    }
+  });
 });

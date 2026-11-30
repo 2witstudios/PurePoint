@@ -409,7 +409,12 @@ function BrowserCanvas({
       })
       .catch(() => undefined)
       .finally(() => {
-        if (!unmounted.current) handlers.current.onDrawn(seq);
+        // Ack frames this stream sent once they are handled: drawn, superseded by a
+        // newer drawn frame, or undecodable (unacked, it would pin one of only two
+        // flow-control slots and stall the pane). A frame from before the tab closed
+        // or reopened belongs to an old stream and is never acked on the new one.
+        if (unmounted.current || startedIn !== epoch.current) return;
+        handlers.current.onDrawn(seq);
       });
   }, [frame]);
 

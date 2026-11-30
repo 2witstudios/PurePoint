@@ -593,3 +593,40 @@ async fn given_altgr_text_from_a_viewer_should_type_it_on_linux_chromium() {
     }
     manager.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let open = || BrowserOp::Open {
+        url: Some("about:blank".into()),
+    };
+    for round in 0..3 {
+        let tab = match manager.handle("/p", open(), Caller::Agent).await {
+            Response::BrowserTab { tab } => tab,
+            other => panic!("round {round}: open failed: {other:?}"),
+        };
+        // Closing the last tab retires the browser and waits for it to exit,
+        // so the next open (same profile) always starts cleanly.
+        let closed = manager
+            .handle(
+                "/p",
+                BrowserOp::Close {
+                    tab_id: Some(tab.tab_id),
+                },
+                Caller::Agent,
+            )
+            .await;
+        assert!(matches!(closed, Response::Ok), "round {round}: {closed:?}");
+        assert!(matches!(
+            manager.handle("/p", BrowserOp::List, Caller::Agent).await,
+            Response::BrowserTabs { tabs } if tabs.is_empty()
+        ));
+    }
+    manager.shutdown().await;
+}

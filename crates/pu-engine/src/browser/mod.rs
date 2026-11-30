@@ -122,15 +122,25 @@ impl Drop for Instance {
 
 impl Instance {
     /// Ends the browser's process group and waits (briefly) for it to exit.
-    async fn stop_and_wait(&self) {
+    /// Ends the browser's process group and waits (up to 5 s) for it to exit.
+    /// Returns whether the exit is confirmed; if not, this instance keeps owning
+    /// the process (and its profile), so the caller must not start another on it.
+    async fn stop_and_wait(&self) -> bool {
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             launch::unix::stop_group(pid);
         }
         let child = self._child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(mut child) = child {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        let Some(mut child) = child else {
+            return true; // already reaped
+        };
+        let _ = child.start_kill();
+        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+            Ok(Ok(_)) => true,
+            _ => {
+                *self._child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                false
+            }
         }
     }
 
@@ -479,9 +489,15 @@ impl BrowserManager {
                 None => None,
             }
         };
-        if let Some(dead) = dead {
-            // Its profile is reused next: make sure the old process is gone first.
-            dead.stop_and_wait().await;
+        if let Some(dead) = dead
+            && !dead.stop_and_wait().await
+        {
+            // Its profile is reused next: never while the old process may live.
+            self.instances.lock().await.insert(root.to_string(), dead);
+            return Err(BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                "the project's previous browser has not exited yet; try again shortly",
+            ));
         }
         let instance = self.launch(root).await?;
         instance
@@ -495,19 +511,42 @@ impl BrowserManager {
     }
 
     /// Forgets a project's browser once it has no tabs and no open in progress.
+    /// Serialized with startup (same per-project lock), so a new browser never
+    /// starts on the profile while this one is still exiting.
     async fn retire_if_unused(&self, root: &str, instance: &Arc<Instance>) {
-        let mut instances = self.instances.lock().await;
-        let same = instances
-            .get(root)
-            .is_some_and(|current| Arc::ptr_eq(current, instance));
-        if same
-            && instance.is_empty()
-            && instance
-                .pending_opens
-                .load(std::sync::atomic::Ordering::SeqCst)
-                == 0
+        let startup = self
+            .startups
+            .lock()
+            .await
+            .entry(root.to_string())
+            .or_default()
+            .clone();
+        let _starting = startup.lock().await;
+        let retired = {
+            let mut instances = self.instances.lock().await;
+            let same = instances
+                .get(root)
+                .is_some_and(|current| Arc::ptr_eq(current, instance));
+            let unused = instance.is_empty()
+                && instance
+                    .pending_opens
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                    == 0;
+            if same && unused {
+                instances.remove(root)
+            } else {
+                None
+            }
+        };
+        if let Some(retired) = retired
+            && !retired.stop_and_wait().await
         {
-            instances.remove(root);
+            // Not confirmed gone: keep owning it, so the next open waits for it.
+            self.instances
+                .lock()
+                .await
+                .entry(root.to_string())
+                .or_insert(retired);
         }
     }
 
