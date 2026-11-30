@@ -581,7 +581,7 @@ import UserNotifications
                         let reply = try await request(
                             "agent.attach",
                             [
-                                "machine": scope.machine, "agentId": scope.agent, "uploadId": uploadId, "name": file.name,
+                                "machine": scope.machine, "agentId": scope.agent, "uploadId": uploadId, "name": AgentAttachment.fittedName(file.name),
                                 "offset": chunk.offset, "data": chunk.data.base64EncodedString(), "done": chunk.done,
                             ]
                         ).decode(AgentAttachReply.self)

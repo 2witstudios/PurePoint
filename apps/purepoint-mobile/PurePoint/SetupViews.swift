@@ -23,7 +23,7 @@ enum AgentAttachmentImport {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-        let name = String(url.lastPathComponent.prefix(120))
+        let name = AgentAttachment.fittedName(url.lastPathComponent)
         guard values.isRegularFile == true else { throw ComposerError("\(name) is not a file.") }
         guard (values.fileSize ?? Int.max) <= AgentAttachment.maxBytes else { throw ComposerError("\(name) is larger than 20 MB.") }
         return AgentAttachment(name: name, data: try Data(contentsOf: url, options: .mappedIfSafe))

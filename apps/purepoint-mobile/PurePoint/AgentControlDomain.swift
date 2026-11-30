@@ -219,8 +219,27 @@ struct AgentAttachment: Sendable {
     static let chunkBytes = 128 * 1024
     /// Keeps a single attachment reasonable over a phone connection.
     static let maxBytes = 20 * 1024 * 1024
+    /// The bridge refuses a longer name, counted in UTF-8 bytes (`agent.attach`).
+    static let maxNameBytes = 200
+    /// Longest extension kept whole when a name is cut short.
+    private static let maxExtensionBytes = 16
     let name: String
     let data: Data
+
+    /// `name` cut to at most `maxBytes` UTF-8 bytes between whole characters, keeping a short
+    /// extension, so a long name in a multibyte script still reaches the bridge.
+    static func fittedName(_ name: String, maxBytes: Int = maxNameBytes) -> String {
+        guard name.utf8.count > maxBytes else { return name }
+        var stem = Substring(name)
+        var suffix = Substring("")
+        if let dot = name.lastIndex(of: "."), dot != name.startIndex, name[dot...].utf8.count <= maxExtensionBytes {
+            stem = name[..<dot]
+            suffix = name[dot...]
+        }
+        while !stem.isEmpty, stem.utf8.count + suffix.utf8.count > maxBytes { stem.removeLast() }
+        // A single character longer than the limit leaves no stem; a plain name still identifies the file.
+        return (stem.isEmpty ? "Attachment" : String(stem)) + String(suffix)
+    }
 
     /// The `agent.attach` chunks that carry `data`, in order. An empty file is one empty last chunk.
     var chunks: [(offset: Int, data: Data, done: Bool)] {
