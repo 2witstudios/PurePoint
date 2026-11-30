@@ -26,7 +26,9 @@ enum AgentAttachmentImport {
         let name = AgentAttachment.fittedName(url.lastPathComponent)
         guard values.isRegularFile == true else { throw ComposerError("\(name) is not a file.") }
         guard (values.fileSize ?? Int.max) <= AgentAttachment.maxBytes else { throw ComposerError("\(name) is larger than 20 MB.") }
-        return AgentAttachment(name: name, data: try Data(contentsOf: url, options: .mappedIfSafe))
+        // Read the bytes now rather than mapping them: the upload reads them later, after the
+        // security-scoped access ends, and a mapped file truncated meanwhile would crash the app.
+        return AgentAttachment(name: name, data: try Data(contentsOf: url))
     }
     /// "Photo 2026-10-23 at 14.05.09.jpg", numbered when several are picked together.
     static func photoName(at date: Date = Date(), index: Int? = nil) -> String {
