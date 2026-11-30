@@ -121,23 +121,14 @@ impl Drop for Instance {
 }
 
 impl Instance {
-    /// Ends the browser's process group and waits (briefly) for it to exit.
     /// Ends the browser's process group and waits (up to 5 s) for it to exit.
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self) -> bool {
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            launch::unix::stop_group(pid);
-        }
         let child = self._child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let Some(mut child) = child else {
-            return true; // already reaped
-        };
-        let _ = child.start_kill();
-        match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
-            Ok(Ok(_)) => true,
-            _ => {
+        match stop_child(self.pid, child).await {
+            Ok(()) => true,
+            Err(child) => {
                 *self._child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
                 false
             }
@@ -403,11 +394,74 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
     tab.set_history(index > 0, index + 1 < count);
 }
 
+/// Ends a browser's process group and waits (up to 5 s) for it to exit.
+/// Hands the child back if its exit is not confirmed.
+async fn stop_child(
+    pid: Option<u32>,
+    child: Option<tokio::process::Child>,
+) -> std::result::Result<(), tokio::process::Child> {
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        launch::unix::stop_group(pid);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+    let Some(mut child) = child else {
+        return Ok(()); // already reaped
+    };
+    let _ = child.start_kill();
+    match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(child),
+    }
+}
+
+/// The browser's first exchange: target discovery on, and its starting tabs.
+#[cfg(unix)]
+async fn initialize(cdp: &Cdp, executable: &Path, log: &Path) -> Result<Vec<String>> {
+    cdp.call(
+        None,
+        "Target.setDiscoverTargets",
+        json!({ "discover": true }),
+    )
+    .await
+    .map_err(|e| {
+        BrowserError::new(
+            "BROWSER_LAUNCH_FAILED",
+            format!(
+                "{} started but did not answer ({e}); see {}",
+                executable.display(),
+                log.display()
+            ),
+        )
+    })?;
+    let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
+    Ok(targets
+        .get("targetInfos")
+        .and_then(Value::as_array)
+        .map(|infos| {
+            infos
+                .iter()
+                .filter(|i| i.get("type").and_then(Value::as_str) == Some("page"))
+                .filter_map(|i| {
+                    i.get("targetId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The browsers of every project on this daemon.
 pub struct BrowserManager {
     instances: Mutex<HashMap<String, Arc<Instance>>>,
     /// Serializes each project's browser startup.
     startups: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// A browser whose startup failed and whose exit was not confirmed yet: its
+    /// profile is not reused until it has exited.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    lingering: Mutex<HashMap<String, tokio::process::Child>>,
     base_dir: Option<PathBuf>,
     idle_stop: Duration,
 }
@@ -428,6 +482,7 @@ impl BrowserManager {
         Self {
             instances: Mutex::new(HashMap::new()),
             startups: Mutex::new(HashMap::new()),
+            lingering: Mutex::new(HashMap::new()),
             base_dir,
             idle_stop: IDLE_STOP,
         }
@@ -582,6 +637,15 @@ impl BrowserManager {
                 BrowserError::new("BROWSER_ERROR", format!("{}: {e}", dir.display()))
             })?;
         }
+        // A failed earlier startup's browser must be gone before its profile is reused.
+        let lingering = self.lingering.lock().await.remove(root);
+        if let Err(child) = stop_child(None, lingering).await {
+            self.lingering.lock().await.insert(root.to_string(), child);
+            return Err(BrowserError::new(
+                "BROWSER_LAUNCH_FAILED",
+                "the project's previous browser has not exited yet; try again shortly",
+            ));
+        }
         // A daemon that was killed can leave the profile's singleton lock behind;
         // with it Chromium hands off to a browser that no longer exists and exits.
         for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
@@ -597,45 +661,24 @@ impl BrowserManager {
             )
         })?;
         let pid = launched.child.id();
+        let mut child = Some(launched.child);
         let cdp = Cdp::start(launched.reader, launched.writer);
         let events = cdp.subscribe();
-        cdp.call(
-            None,
-            "Target.setDiscoverTargets",
-            json!({ "discover": true }),
-        )
-        .await
-        .map_err(|e| {
-            BrowserError::new(
-                "BROWSER_LAUNCH_FAILED",
-                format!(
-                    "{} started but did not answer ({e}); see {}",
-                    executable.display(),
-                    log.display()
-                ),
-            )
-        })?;
-        let targets = cdp.call(None, "Target.getTargets", json!({})).await?;
-        let initial = targets
-            .get("targetInfos")
-            .and_then(Value::as_array)
-            .map(|infos| {
-                infos
-                    .iter()
-                    .filter(|i| i.get("type").and_then(Value::as_str) == Some("page"))
-                    .filter_map(|i| {
-                        i.get("targetId")
-                            .and_then(Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let initial = match initialize(&cdp, &executable, &log).await {
+            Ok(initial) => initial,
+            Err(error) => {
+                // Own the process until it has exited: a retry reuses its profile.
+                if let Err(child) = stop_child(pid, child.take()).await {
+                    self.lingering.lock().await.insert(root.to_string(), child);
+                }
+                return Err(error);
+            }
+        };
         tracing::info!(project_root = root, pid, browser = %executable.display(), "browser started");
         let instance = Arc::new(Instance {
             cdp: cdp.clone(),
             pid,
-            _child: std::sync::Mutex::new(Some(launched.child)),
+            _child: std::sync::Mutex::new(child),
             tabs: std::sync::Mutex::new(IndexMap::new()),
             initial_targets: std::sync::Mutex::new(initial),
             screenshots,

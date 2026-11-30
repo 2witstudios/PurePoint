@@ -341,8 +341,10 @@ function BrowserCanvas({
   const box = useRef<HTMLDivElement | null>(null);
   const lastHover = useRef(0);
   const drawnSeq = useRef(-1);
-  /** Bumped when the tab closes or reopens, so a decode started before it never draws. */
+  /** Bumped when the tab closes or a new stream starts, so a decode started before it never draws. */
   const epoch = useRef(0);
+  /** The attach stream whose frames the canvas shows. */
+  const frameStream = useRef<number | null>(null);
   const unmounted = useRef(false);
   const handlers = useRef({ onResize, onDrawn });
   useLayoutEffect(() => {
@@ -384,8 +386,9 @@ function BrowserCanvas({
   // Draw each frame, then ack it: the daemon sends at most two ahead of the screen.
   // A newer frame never cancels an older one's decode (when decoding is slower
   // than frames arrive, that would starve the canvas); `seq` keeps an older frame
-  // from painting over a newer one. Only unmounting or a closed/reopened tab
-  // (a new `epoch`) drops a pending draw.
+  // from painting over a newer one. Only unmounting, a closed tab or a new attach
+  // stream (a reconnect, or a lost tab replaced without a close) starts a new
+  // `epoch`, which drops pending draws: a replaced tab numbers its frames from 1.
   useEffect(() => {
     if (frame === null) {
       // The tab closed (or reopens): blank the page; a new tab numbers its frames afresh.
@@ -397,7 +400,13 @@ function BrowserCanvas({
       }
       return;
     }
-    const { seq, data } = frame;
+    const { stream, seq, data } = frame;
+    if (stream !== frameStream.current) {
+      // The old picture stays until the new stream's first frame replaces it.
+      frameStream.current = stream;
+      epoch.current += 1;
+      drawnSeq.current = -1;
+    }
     const startedIn = epoch.current;
     decodeFrame(data)
       .then((image) => {
@@ -412,7 +421,7 @@ function BrowserCanvas({
         // Ack frames this stream sent once they are handled: drawn, superseded by a
         // newer drawn frame, or undecodable (unacked, it would pin one of only two
         // flow-control slots and stall the pane). A frame from before the tab closed
-        // or reopened belongs to an old stream and is never acked on the new one.
+        // or the stream changed belongs to an old stream and is never acked on the new one.
         if (unmounted.current || startedIn !== epoch.current) return;
         handlers.current.onDrawn(seq);
       });

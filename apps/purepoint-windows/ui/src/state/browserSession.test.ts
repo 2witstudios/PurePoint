@@ -134,7 +134,13 @@ describe('BrowserSession', () => {
     session.start();
     await settle();
     stream().emit({ type: 'frame', seq: 3, data: '/9j/', width: 1024, height: 768 });
-    expect(session.state.frame).toEqual({ seq: 3, data: '/9j/', width: 1024, height: 768 });
+    expect(session.state.frame).toEqual({
+      stream: 0,
+      seq: 3,
+      data: '/9j/',
+      width: 1024,
+      height: 768,
+    });
     expect(session.state.frameSize).toEqual({ width: 1024, height: 768 });
     expect(stream().sent).toEqual([]);
     session.frameDrawn(3);

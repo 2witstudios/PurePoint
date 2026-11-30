@@ -33,6 +33,8 @@ import {
 
 /** The frame on screen: a base64 JPEG and the CSS viewport it shows. */
 export interface BrowserFrame {
+  /** Which attach stream sent it: a new stream (a reconnect, or a replaced tab) numbers frames afresh. */
+  readonly stream: number;
   readonly seq: number;
   readonly data: string;
   readonly width: number;
@@ -77,6 +79,8 @@ export class BrowserSession {
   private stream: BrowserStream | null = null;
   /** Bumped per start and stop, so a superseded stream's late events are dropped. */
   private generation = 0;
+  /** Counts attach streams that went live; each frame carries the one it came on. */
+  private attachedStreams = 0;
   private started = false;
   private viewport: Viewport | null = null;
   private pendingCopy = false;
@@ -225,11 +229,18 @@ export class BrowserSession {
         this.adopt(event.tab);
         return;
       case 'live':
+        this.attachedStreams += 1;
         this.store.setState({ phase: { kind: 'live' } });
         return;
       case 'frame':
         this.store.setState({
-          frame: { seq: event.seq, data: event.data, width: event.width, height: event.height },
+          frame: {
+            stream: this.attachedStreams,
+            seq: event.seq,
+            data: event.data,
+            width: event.width,
+            height: event.height,
+          },
           frameSize: { width: event.width, height: event.height },
         });
         return;

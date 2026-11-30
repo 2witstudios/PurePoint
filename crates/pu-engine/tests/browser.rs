@@ -107,6 +107,13 @@ impl Client {
     }
 }
 
+async fn driver_of(agent: &mut Client, root: &str) -> BrowserDriver {
+    match agent.call(&browser(root, BrowserOp::List)).await {
+        Response::BrowserTabs { tabs } => tabs[0].driver,
+        other => panic!("list: {other:?}"),
+    }
+}
+
 fn browser(root: &str, op: BrowserOp) -> Request {
     Request::Browser {
         project_root: root.to_string(),
@@ -629,4 +636,79 @@ async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
         ));
     }
     manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_back_to_agents() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("daemon.sock");
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    let engine = pu_engine::engine::Engine::new().with_browser_dir(tmp.path().join("browser"));
+    let server = pu_engine::ipc_server::IpcServer::bind(&sock, engine).unwrap();
+    let engine = server.engine().clone();
+    tokio::spawn(async move { server.run().await.ok() });
+    let root = pu_core::canon::canonicalize(&project)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut agent = Client::connect(&sock).await;
+    let tab = match agent
+        .call(&browser(
+            &root,
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+            },
+        ))
+        .await
+    {
+        Response::BrowserTab { tab } => tab,
+        other => panic!("open: {other:?}"),
+    };
+    // A pane takes control and its connection drops right after: the Control
+    // must never land after the viewer is gone and lock agents out.
+    for round in 0..10 {
+        let mut viewer = Client::connect(&sock).await;
+        assert!(matches!(
+            viewer
+                .call(&Request::BrowserAttach {
+                    project_root: root.clone(),
+                    tab_id: Some(tab.tab_id.clone()),
+                })
+                .await,
+            Response::BrowserAttached { .. }
+        ));
+        viewer
+            .write(&browser(
+                &root,
+                BrowserOp::Control {
+                    tab_id: None,
+                    driver: BrowserDriver::Human,
+                },
+            ))
+            .await;
+        drop(viewer);
+        let back = tokio::time::timeout(Duration::from_secs(10), async {
+            while driver_of(&mut agent, &root).await != BrowserDriver::Agent {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(
+            back.is_ok(),
+            "round {round}: the tab stayed with the person"
+        );
+        // And it stays with agents: no late Control takes it again.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            driver_of(&mut agent, &root).await,
+            BrowserDriver::Agent,
+            "round {round}"
+        );
+    }
+    engine.kill_all_sessions(Duration::from_millis(10)).await;
 }
