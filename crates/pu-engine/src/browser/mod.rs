@@ -1313,9 +1313,20 @@ pub fn input_command(event: &BrowserInputEvent) -> (&'static str, Value) {
             if text.is_some() {
                 info.text = text.clone().filter(|t| !t.is_empty());
             }
+            // Windows layouts report AltGr as Ctrl+Alt; the key still types its text
+            // (`@`). Typed text must not carry Ctrl: Linux Chromium drops it as a
+            // shortcut. Only a viewer's key with text gets here; an agent's
+            // `press Control+Alt+q` stays a chord.
+            let mut mods = *modifiers;
+            let alt_gr = mods & (modifiers::CTRL | modifiers::ALT)
+                == modifiers::CTRL | modifiers::ALT
+                && mods & modifiers::META == 0;
+            if alt_gr && info.text.is_some() && text.is_some() {
+                mods &= !(modifiers::CTRL | modifiers::ALT);
+            }
             (
                 "Input.dispatchKeyEvent",
-                keys::key_event(*action == BrowserKeyAction::Down, &info, *modifiers),
+                keys::key_event(*action == BrowserKeyAction::Down, &info, mods),
             )
         }
         BrowserInputEvent::Text { text } => ("Input.insertText", json!({ "text": text })),
@@ -1415,6 +1426,30 @@ mod tests {
             modifiers: 0,
         });
         assert_eq!(up["buttons"], 0);
+    }
+
+    #[test]
+    fn given_altgr_text_from_a_viewer_should_type_it_without_ctrl() {
+        let (_, params) = input_command(&BrowserInputEvent::Key {
+            action: BrowserKeyAction::Down,
+            key: "@".into(),
+            code: Some("KeyQ".into()),
+            text: Some("@".into()),
+            modifiers: modifiers::CTRL | modifiers::ALT,
+        });
+        assert_eq!(params["type"], "keyDown");
+        assert_eq!(params["text"], "@");
+        assert_eq!(params["modifiers"], 0);
+        // A chord without text stays a chord.
+        let (_, chord) = input_command(&BrowserInputEvent::Key {
+            action: BrowserKeyAction::Down,
+            key: "q".into(),
+            code: None,
+            text: None,
+            modifiers: modifiers::CTRL | modifiers::ALT,
+        });
+        assert_eq!(chord["type"], "rawKeyDown");
+        assert!(chord.get("text").is_none());
     }
 
     #[test]

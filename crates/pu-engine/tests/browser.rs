@@ -522,3 +522,67 @@ async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
     ));
     manager.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_altgr_text_from_a_viewer_should_type_it_on_linux_chromium() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_core::protocol::{BrowserKeyAction, modifiers};
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let open = BrowserOp::Open {
+        url: Some("data:text/html,<input id=f autofocus>".into()),
+    };
+    assert!(matches!(
+        manager.handle("/p", open, Caller::Agent).await,
+        Response::BrowserTab { .. }
+    ));
+    manager
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: "document.getElementById('f').focus()".into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    // A Windows viewer on a German layout: AltGr+Q types `@`, reported as Ctrl+Alt.
+    for action in [BrowserKeyAction::Down, BrowserKeyAction::Up] {
+        manager
+            .handle(
+                "/p",
+                BrowserOp::Input {
+                    tab_id: None,
+                    event: BrowserInputEvent::Key {
+                        action,
+                        key: "@".into(),
+                        code: Some("KeyQ".into()),
+                        text: Some("@".into()),
+                        modifiers: modifiers::CTRL | modifiers::ALT,
+                    },
+                },
+                Caller::Viewer,
+            )
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    match manager
+        .handle(
+            "/p",
+            BrowserOp::Eval {
+                tab_id: None,
+                expression: "document.getElementById('f').value".into(),
+            },
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserEvalResult { value, .. } => assert_eq!(value, "@"),
+        other => panic!("eval: {other:?}"),
+    }
+    manager.shutdown().await;
+}

@@ -72,11 +72,9 @@ pub fn lookup(name: &str) -> KeyInfo {
 /// The `Input.dispatchKeyEvent` params for one press or release.
 pub fn key_event(down: bool, info: &KeyInfo, modifiers: u32) -> Value {
     // A key that types something is a `keyDown` with text; Chromium inserts it.
-    // Ctrl/Meta chords must not type (they are shortcuts), except AltGr: Windows
-    // layouts report it as Ctrl+Alt, and it types characters such as `@`.
-    use super::modifiers::{ALT, CTRL, META};
-    let alt_gr = modifiers & (CTRL | ALT) == CTRL | ALT && modifiers & META == 0;
-    let types = down && (modifiers & (CTRL | META) == 0 || alt_gr);
+    // Ctrl/Meta chords must not type (they are shortcuts). AltGr is handled
+    // before this, where a viewer's key arrives (`input_command`).
+    let types = down && modifiers & (super::modifiers::CTRL | super::modifiers::META) == 0;
     let kind = match (down, types && info.text.is_some()) {
         (true, true) => "keyDown",
         (true, false) => "rawKeyDown",
@@ -129,16 +127,6 @@ mod tests {
         let params = key_event(true, &lookup("a"), 0);
         assert_eq!(params["type"], "keyDown");
         assert_eq!(params["text"], "a");
-    }
-
-    #[test]
-    fn given_altgr_text_should_type_it() {
-        use super::super::modifiers::{ALT, CTRL};
-        let mut at = lookup("q");
-        at.text = Some("@".into());
-        let params = key_event(true, &at, CTRL | ALT);
-        assert_eq!(params["type"], "keyDown");
-        assert_eq!(params["text"], "@");
     }
 
     #[test]
