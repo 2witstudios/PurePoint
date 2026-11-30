@@ -805,11 +805,13 @@ fn main() {
         signal_helper::run();
         return;
     }
+    // Boxed so the command dispatch future lives on the heap: it holds the state
+    // of every subcommand, and on Windows the 1 MiB main-thread stack overflows.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async_main());
+        .block_on(Box::pin(async_main()));
 }
 
 async fn async_main() {
