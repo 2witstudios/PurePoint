@@ -882,6 +882,15 @@ mod tests {
         // The browser's output closes while the writer is paused there. The caller
         // must not be told `Closed` yet: the writer still holds the pipe.
         drop(browser_out);
+        // The reader's shutdown has begun (it marks the connection dead first), with
+        // the writer still paused: this is the reader-initiated path, not the writer's.
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            while cdp.is_alive() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the reader saw the browser's output close");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
             !call.is_finished(),
