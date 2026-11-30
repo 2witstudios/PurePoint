@@ -750,7 +750,7 @@ impl BrowserManager {
                 Ok(Response::BrowserTab { tab: tab.info() })
             }
             BrowserOp::Snapshot { .. } => {
-                let generation = tab.document_generation();
+                let mark = tab.document_mark();
                 let tree = cdp
                     .call(session, "Accessibility.getFullAXTree", json!({}))
                     .await?;
@@ -762,7 +762,7 @@ impl BrowserManager {
                 let snapshot = snapshot::format(&nodes);
                 // The page may have navigated while the outline was built; its refs
                 // would then point into a document that is gone.
-                let Some(info) = tab.store_refs_for(generation, snapshot.refs) else {
+                let Some(info) = tab.store_refs_for(&mark, snapshot.refs) else {
                     return Err(BrowserError::new(
                         "BROWSER_PAGE_CHANGED",
                         "the page navigated while it was read; take a new snapshot",

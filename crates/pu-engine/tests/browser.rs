@@ -329,27 +329,27 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
         ))
         .await;
     // The viewer's Control lands asynchronously: accept a few Oks while it does,
-    // but never wait forever.
-    let takeover_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let refused = loop {
-        assert!(
-            tokio::time::Instant::now() < takeover_deadline,
-            "Take Control never took effect: agent presses were still accepted"
-        );
-        let resp = agent
-            .call(&browser(
-                &root,
-                BrowserOp::Press {
-                    tab_id: None,
-                    key: "Tab".into(),
-                },
-            ))
-            .await;
-        match resp {
-            Response::Ok => tokio::time::sleep(Duration::from_millis(50)).await,
-            other => break other,
+    // but bound the whole wait, calls and sleeps included.
+    let takeover = async {
+        loop {
+            let resp = agent
+                .call(&browser(
+                    &root,
+                    BrowserOp::Press {
+                        tab_id: None,
+                        key: "Tab".into(),
+                    },
+                ))
+                .await;
+            match resp {
+                Response::Ok => tokio::time::sleep(Duration::from_millis(50)).await,
+                other => break other,
+            }
         }
     };
+    let refused = tokio::time::timeout(Duration::from_secs(10), takeover)
+        .await
+        .expect("Take Control never took effect: agent presses were still accepted");
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_HUMAN_DRIVING"),
         "{refused:?}"

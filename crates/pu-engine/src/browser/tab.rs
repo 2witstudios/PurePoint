@@ -37,6 +37,13 @@ pub struct Viewport {
     pub scale: f64,
 }
 
+/// The document and URL a snapshot started on.
+#[derive(Debug, Clone)]
+pub struct DocumentMark {
+    generation: u64,
+    url: String,
+}
+
 pub struct Tab {
     pub target_id: String,
     pub session_id: String,
@@ -139,7 +146,14 @@ impl Tab {
         });
     }
 
+    /// Publishes the page's URL and title. Held under the refs lock, so a snapshot
+    /// commit never sees the URL change halfway (see `store_refs_for`).
     pub fn set_page(&self, url: Option<&str>, title: Option<&str>) {
+        let _refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        self.publish_page(url, title);
+    }
+
+    fn publish_page(&self, url: Option<&str>, title: Option<&str>) {
         self.info.send_if_modified(|info| {
             let mut changed = false;
             if let Some(url) = url.filter(|u| *u != info.url) {
@@ -166,27 +180,33 @@ impl Tab {
         *self.refs.lock().unwrap_or_else(|e| e.into_inner()) = refs;
     }
 
-    /// Which document the page shows; a snapshot taken under one generation must
-    /// not publish refs after the page moved on.
-    pub fn document_generation(&self) -> u64 {
-        self.document.load(Ordering::SeqCst)
+    /// Which document the page shows, and at what URL, as a snapshot starts.
+    pub fn document_mark(&self) -> DocumentMark {
+        let _refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        DocumentMark {
+            generation: self.document.load(Ordering::SeqCst),
+            url: self.info.borrow().url.clone(),
+        }
     }
 
-    /// Stores a snapshot's refs if the page is still on `generation`, and returns
-    /// the tab as it is at that moment. Both happen under the refs lock, which a
-    /// navigation also holds while it publishes the new page and drops the old
-    /// refs, so the refs and the page info a snapshot returns always match.
+    /// Stores a snapshot's refs if the page is still the document and URL in
+    /// `mark`, and returns the tab as it is at that moment. A new document bumps
+    /// the generation; the URL check also catches a URL published before the
+    /// browser's `frameNavigated` reached the event pump (a navigate's own
+    /// report, `targetInfoChanged`). Every URL change holds the refs lock, so the
+    /// refs and the page info a snapshot returns always match.
     pub fn store_refs_for(
         &self,
-        generation: u64,
+        mark: &DocumentMark,
         refs: HashMap<String, i64>,
     ) -> Option<BrowserTabInfo> {
         let mut current = self.refs.lock().unwrap_or_else(|e| e.into_inner());
-        if self.document.load(Ordering::SeqCst) != generation {
+        let info = self.info();
+        if self.document.load(Ordering::SeqCst) != mark.generation || info.url != mark.url {
             return None;
         }
         *current = refs;
-        Some(self.info())
+        Some(info)
     }
 
     /// A new document at `url`: under the refs lock, earlier snapshots become
@@ -195,7 +215,7 @@ impl Tab {
         let mut refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
         self.document.fetch_add(1, Ordering::SeqCst);
         refs.clear();
-        self.set_page(url, None);
+        self.publish_page(url, None);
     }
 
     pub fn resolve_ref(&self, reference: &str) -> Option<i64> {
@@ -541,7 +561,7 @@ mod tests {
     async fn given_a_navigation_during_a_snapshot_should_refuse_its_refs() {
         let tab = tab();
         let cdp = cdp();
-        let generation = tab.document_generation();
+        let mark = tab.document_mark();
         tab.on_event(
             &event(
                 "Page.frameNavigated",
@@ -550,16 +570,13 @@ mod tests {
             &cdp,
         );
         assert!(
-            tab.store_refs_for(generation, HashMap::from([("e1".to_string(), 1)]))
+            tab.store_refs_for(&mark, HashMap::from([("e1".to_string(), 1)]))
                 .is_none()
         );
         assert_eq!(tab.resolve_ref("e1"), None);
         // A snapshot of the new page returns its refs with the new page's info.
         let info = tab
-            .store_refs_for(
-                tab.document_generation(),
-                HashMap::from([("e1".to_string(), 1)]),
-            )
+            .store_refs_for(&tab.document_mark(), HashMap::from([("e1".to_string(), 1)]))
             .expect("current generation");
         assert_eq!(info.url, "http://b/");
         assert_eq!(tab.resolve_ref("e1"), Some(1));
@@ -579,14 +596,53 @@ mod tests {
             })
         };
         while !navigator.is_finished() {
-            let generation = tab.document_generation();
-            if let Some(info) = tab.store_refs_for(generation, HashMap::new())
-                && generation > 0
+            let mark = tab.document_mark();
+            if let Some(info) = tab.store_refs_for(&mark, HashMap::new())
+                && mark.generation > 0
             {
-                assert_eq!(info.url, format!("http://p{generation}/"));
+                assert_eq!(info.url, format!("http://p{}/", mark.generation));
             }
         }
         navigator.join().unwrap();
+    }
+
+    #[test]
+    fn given_the_url_published_before_frame_navigated_should_refuse_the_snapshot() {
+        // `navigate` (or `targetInfoChanged`) can publish the new URL while the
+        // event pump has not yet handled `frameNavigated`: the generation is still
+        // the old page's, but a snapshot of page A must not come back as page B.
+        let tab = tab();
+        tab.set_page(Some("http://a/"), None);
+        let mark = tab.document_mark();
+        tab.set_page(Some("http://b/"), None);
+        assert!(
+            tab.store_refs_for(&mark, HashMap::from([("e1".to_string(), 1)]))
+                .is_none()
+        );
+        assert_eq!(tab.resolve_ref("e1"), None);
+    }
+
+    #[test]
+    fn given_url_reports_racing_snapshots_should_never_pair_refs_with_another_url() {
+        // Page A's outline is committed only while the tab still reports A.
+        let tab = Arc::new(tab());
+        tab.set_page(Some("http://a/"), None);
+        let reporter = {
+            let tab = tab.clone();
+            std::thread::spawn(move || {
+                for n in 0..5000u64 {
+                    let url = if n % 2 == 0 { "http://b/" } else { "http://a/" };
+                    tab.set_page(Some(url), None);
+                }
+            })
+        };
+        while !reporter.is_finished() {
+            let mark = tab.document_mark();
+            if let Some(info) = tab.store_refs_for(&mark, HashMap::new()) {
+                assert_eq!(info.url, mark.url);
+            }
+        }
+        reporter.join().unwrap();
     }
 
     #[tokio::test]
