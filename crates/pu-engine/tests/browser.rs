@@ -496,3 +496,29 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
     ));
     manager.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    // Nothing listens on port 1, so the load fails.
+    let open = BrowserOp::Open {
+        url: Some("http://127.0.0.1:1/".into()),
+    };
+    for _ in 0..2 {
+        match manager.handle("/p", open.clone(), Caller::Agent).await {
+            Response::Error { code, .. } => assert_eq!(code, "BROWSER_NAVIGATION_FAILED"),
+            other => panic!("expected a failed load, got {other:?}"),
+        }
+    }
+    assert!(matches!(
+        manager.handle("/p", BrowserOp::List, Caller::Agent).await,
+        Response::BrowserTabs { tabs } if tabs.is_empty()
+    ));
+    manager.shutdown().await;
+}

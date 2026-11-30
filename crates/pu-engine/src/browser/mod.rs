@@ -562,8 +562,24 @@ impl BrowserManager {
                 let instance = self.get_or_launch(root).await?;
                 instance.touch();
                 let tab = instance.create_tab().await?;
-                if let Some(url) = url.filter(|u| !u.trim().is_empty()) {
-                    navigate(&instance.cdp, &tab, &url).await?;
+                if let Some(url) = url.filter(|u| !u.trim().is_empty())
+                    && let Err(error) = navigate(&instance.cdp, &tab, &url).await
+                {
+                    // The caller never learns this tab's id, so it must not linger:
+                    // a retry would open another beside it.
+                    let _ = instance
+                        .cdp
+                        .call(
+                            None,
+                            "Target.closeTarget",
+                            json!({ "targetId": tab.target_id }),
+                        )
+                        .await;
+                    instance.remove_tab(&tab.target_id);
+                    if instance.is_empty() {
+                        self.instances.lock().await.remove(root);
+                    }
+                    return Err(error);
                 }
                 return Ok(Response::BrowserTab { tab: tab.info() });
             }
