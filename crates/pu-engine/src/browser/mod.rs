@@ -884,8 +884,10 @@ impl BrowserManager {
                     && let Err(error) = navigate(&instance.cdp, &tab, &url).await
                 {
                     // The caller never learns this tab's id, so it must not linger:
-                    // a retry would open another beside it.
-                    let _ = instance
+                    // a retry would open another beside it. Forgotten only once
+                    // Chromium closed it; a close that did not get through leaves it
+                    // listed (closable, and stopped with its browser when idle).
+                    let closed = instance
                         .cdp
                         .call(
                             None,
@@ -893,7 +895,9 @@ impl BrowserManager {
                             json!({ "targetId": tab.target_id }),
                         )
                         .await;
-                    instance.remove_tab(&tab.target_id);
+                    if closed.is_ok() {
+                        instance.remove_tab(&tab.target_id);
+                    }
                     instance
                         .pending_opens
                         .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);

@@ -73,10 +73,13 @@ impl Shared {
     /// waiters. Idempotent: the reader and the writer may both get here.
     async fn shut_down(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        // The writer is told first: its next poll then stops (its select checks
+        // `closed` before anything else), so a caller that already holds `Closed`
+        // can never see its command written afterwards.
+        self.closed.notify_waiters();
         for (_, (_, tx)) in self.pending.lock().await.drain() {
             let _ = tx.send(Err(CdpError::Closed));
         }
-        self.closed.notify_waiters();
     }
 }
 
@@ -749,6 +752,56 @@ mod tests {
             cdp.call_within(Duration::from_secs(1), None, "After.ok", json!({}))
                 .await,
             Err(CdpError::Closed)
+        );
+    }
+
+    /// Lets every other task run until they are all idle, without letting paused time move.
+    async fn settle() {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn given_the_deadline_and_the_pipe_both_ready_when_the_writer_resumes_should_not_finish()
+    {
+        let pipe = Trickle::default();
+        pipe.0.lock().unwrap().0 = 8;
+        let (_browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, pipe.clone());
+        let late = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(Duration::from_millis(300), None, "Late.type", json!({}))
+                    .await
+            }
+        });
+        // Time is paused and only yields happen here, so the deadline cannot pass yet.
+        settle().await;
+        {
+            let state = pipe.0.lock().unwrap();
+            assert_eq!(
+                state.2.len(),
+                8,
+                "the writer took the command's first bytes"
+            );
+            assert!(state.1.is_some(), "and is blocked on the rest");
+        }
+        // The pipe can take everything again, and the deadline passes, both before the
+        // writer runs again: the deadline must win, and the command stays unfinished.
+        pipe.0.lock().unwrap().0 = usize::MAX;
+        tokio::time::advance(Duration::from_millis(400)).await;
+        settle().await;
+        let outcome = late.await.unwrap();
+        assert!(
+            matches!(&outcome, Err(CdpError::Timeout(_)) | Err(CdpError::Closed)),
+            "{outcome:?}"
+        );
+        let written = pipe.0.lock().unwrap().2.clone();
+        assert!(
+            !written.contains(&0),
+            "{:?}",
+            String::from_utf8_lossy(&written)
         );
     }
 
