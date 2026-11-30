@@ -105,6 +105,11 @@ pub const FAILURE_HOLD: Duration = Duration::from_secs(5);
 /// The outcome of one attempt, shared by every caller that waited for it.
 type Outcome = Result<Session, DaemonError>;
 
+/// What waiters of an attempt get once the slot was invalidated under it.
+fn stale_attempt() -> DaemonError {
+    DaemonError::NotRunning("The machine's SSH host changed while connecting; try again".into())
+}
+
 /// stderr of a shell that found no `pu` to run.
 fn stderr_says_missing(lower: &str) -> bool {
     lower.contains("not recognized")
@@ -211,12 +216,14 @@ impl MuxSlot {
         A: std::future::Future<Output = Outcome> + Send + 'static,
     {
         let mut stale = None;
+        let generation;
         let pending = {
             let mut state = self.lock();
             if state.host.as_deref() != Some(host) {
                 stale = state.invalidate();
                 state.host = Some(host.to_owned());
             }
+            generation = state.generation;
             match Self::known(&mut state, fresh, Instant::now()) {
                 Some(known) => Err(known),
                 None => Ok(match &state.pending {
@@ -225,7 +232,6 @@ impl MuxSlot {
                         let (done, pending) = tokio::sync::watch::channel(None);
                         state.pending = Some(pending.clone());
                         let slot = Arc::clone(self);
-                        let generation = state.generation;
                         tokio::spawn(async move {
                             let outcome = slot.record(generation, attempt.await);
                             let _ = done.send(Some(outcome));
@@ -244,6 +250,12 @@ impl MuxSlot {
         };
         loop {
             if let Some(outcome) = pending.borrow_and_update().clone() {
+                // The slot may have been reset (or its host changed) after the attempt stored
+                // its outcome but before this waiter took it: that outcome is for what the slot
+                // no longer is, and a session in it was closed by the invalidation.
+                if self.lock().generation != generation {
+                    return Err(stale_attempt());
+                }
                 return outcome;
             }
             if pending.changed().await.is_err() {
@@ -265,9 +277,7 @@ impl MuxSlot {
             if let Ok(Session::Ready(client)) = &outcome {
                 client.close();
             }
-            return Err(DaemonError::NotRunning(
-                "The machine's SSH host changed while connecting; try again".into(),
-            ));
+            return Err(stale_attempt());
         }
         state.pending = None;
         match &outcome {
@@ -877,5 +887,38 @@ mod tests {
             MuxSlot::known(&mut slot.lock(), false, Instant::now()),
             Some(Err(DaemonError::Eof))
         ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_reset_after_an_outcome_was_stored_should_not_hand_it_to_a_waiter() {
+        // given: a waiter on an attempt that has stored its outcome, but has not run since
+        let slot = Arc::new(MuxSlot::default());
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let mut waiter = Box::pin(slot.session_with(HOST, false, async move {
+            let _ = finished.await;
+            Ok(Session::Unsupported)
+        }));
+        assert!(
+            std::future::poll_fn(|cx| std::task::Poll::Ready(waiter.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        finish.send(()).unwrap();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            slot.mode(),
+            RelayMode::PerConnection,
+            "the outcome is stored"
+        );
+
+        // when: the machine is reset before the waiter takes the outcome
+        slot.reset();
+        let outcome = waiter.await;
+
+        // then: the waiter does not fall back on the old host's verdict
+        assert!(matches!(outcome, Err(DaemonError::NotRunning(_))));
+        assert_eq!(slot.mode(), RelayMode::Unknown);
     }
 }
