@@ -79,6 +79,22 @@ nonisolated enum AttachmentUpload {
         try await typePaths(paths, into: session)
     }
 
+    /// Reads and sends `items` one at a time: each is read only when its turn comes
+    /// and released once sent, so a batch holds one file's bytes at a time. Returns
+    /// the remote paths in order; stops at the first failure.
+    static func uploadEach<Item>(
+        _ items: [Item],
+        read: (Item) async throws -> (data: Data, name: String),
+        send: (Data, String) async throws -> String
+    ) async throws -> [String] {
+        var paths: [String] = []
+        for item in items {
+            let file = try await read(item)
+            paths.append(try await send(file.data, file.name))
+        }
+        return paths
+    }
+
     /// Types uploaded paths at the agent's prompt without submitting. Throws if
     /// the agent's terminal is not connected.
     static func typePaths(_ paths: [String], into session: DaemonAttachSession?) async throws {

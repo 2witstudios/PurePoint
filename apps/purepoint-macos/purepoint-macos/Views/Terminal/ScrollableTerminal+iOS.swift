@@ -20,7 +20,8 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
     var attachmentClient: DaemonClient? {
         didSet {
             let pasteImage: ((Data) -> Void)? =
-                attachmentClient == nil ? nil : { [weak self] png in self?.attach([(png, AttachmentUpload.pastedImageName())]) }
+                attachmentClient == nil
+                ? nil : { [weak self] png in self?.attach([png]) { (data: $0, name: AttachmentUpload.pastedImageName()) } }
             (terminalView as? PaneTerminalView)?.pasteImage = pasteImage
         }
     }
@@ -314,14 +315,19 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
     // MARK: - Attachments
 
     /// Uploads files to the agent's machine in order, then types their paths there without
-    /// submitting, as the Mac does for a remote drop.
-    func attach(_ files: [(data: Data, name: String)]) {
-        guard let client = attachmentClient, !files.isEmpty else { return }
+    /// submitting, as the Mac does for a remote drop. `read` loads each item only when its
+    /// turn comes, so a batch holds one file's bytes at a time; the paths are typed only
+    /// once every file is uploaded.
+    func attach<Item>(_ items: [Item], read: @escaping (Item) async throws -> (data: Data, name: String)) {
+        guard let client = attachmentClient, !items.isEmpty else { return }
         let session = attachSession
         attachmentsInFlight += 1
         Task { [weak self] in
             do {
-                try await AttachmentUpload.uploadAndType(files, via: client, session: session)
+                let paths = try await AttachmentUpload.uploadEach(items, read: read) { data, name in
+                    try await AttachmentUpload.upload(data, name: name, via: client)
+                }
+                try await AttachmentUpload.typePaths(paths, into: session)
             } catch {
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 self?.onAttachmentError?(error.localizedDescription)
@@ -330,22 +336,19 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
         }
     }
 
-    /// Reads dropped items: images become JPEG (Photos hands over HEIC), other files go as they are.
-    private func readDrop(_ providers: [NSItemProvider]) async throws -> [(data: Data, name: String)] {
-        var files: [(data: Data, name: String)] = []
-        let date = Date()
-        for (index, provider) in providers.enumerated() {
-            let base = provider.suggestedName ?? "Attachment"
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                let data = try await Self.loadData(provider, type: .image)
-                let name = provider.suggestedName.map { ($0 as NSString).deletingPathExtension + ".jpg" }
-                    ?? AttachmentUpload.photoName(at: date, index: providers.count > 1 ? index + 1 : nil)
-                files.append((try await Task.detached { try AttachmentUpload.photoJPEG(data, name: base) }.value, name))
-            } else {
-                files.append(try await Self.loadFile(provider))
-            }
+    /// Reads one dropped item: an image becomes JPEG (Photos hands over HEIC), any other file goes as it is.
+    private static func readDropped(
+        _ provider: NSItemProvider, at date: Date, index: Int?
+    ) async throws -> (data: Data, name: String) {
+        guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+            return try await loadFile(provider)
         }
-        return files
+        let base = provider.suggestedName ?? "Attachment"
+        let data = try await loadData(provider, type: .image)
+        let name = provider.suggestedName.map { ($0 as NSString).deletingPathExtension + ".jpg" }
+            ?? AttachmentUpload.photoName(at: date, index: index)
+        let jpeg = try await Task.detached { try AttachmentUpload.photoJPEG(data, name: base) }.value
+        return (data: jpeg, name: name)
     }
 
     /// A dropped or picked item's data as `type`.
@@ -734,16 +737,9 @@ extension ScrollableTerminal: UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         let providers = session.items.map(\.itemProvider)
-        attachmentsInFlight += 1
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.attachmentsInFlight -= 1 }
-            do {
-                self.attach(try await self.readDrop(providers))
-            } catch {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                self.onAttachmentError?(error.localizedDescription)
-            }
+        let date = Date()
+        attach(Array(providers.indices)) { index in
+            try await Self.readDropped(providers[index], at: date, index: providers.count > 1 ? index + 1 : nil)
         }
     }
 }

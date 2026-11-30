@@ -319,31 +319,21 @@ extension TerminalPaneNSView: PHPickerViewControllerDelegate, UIDocumentPickerDe
         guard !results.isEmpty else { return }
         let providers = results.map(\.itemProvider)
         let date = Date()
-        Task { [weak self] in
-            do {
-                var files: [(data: Data, name: String)] = []
-                for (index, provider) in providers.enumerated() {
-                    let name = AttachmentUpload.photoName(at: date, index: providers.count > 1 ? index + 1 : nil)
-                    let data = try await ScrollableTerminal.loadData(provider, type: .image)
-                    files.append((try await Task.detached { try AttachmentUpload.photoJPEG(data, name: name) }.value, name))
-                }
-                self?.terminal?.attach(files)
-            } catch {
-                self?.showAttachmentError(error.localizedDescription)
-            }
+        // Each photo is loaded and converted only when its turn to upload comes.
+        terminal?.attach(Array(providers.indices)) { index in
+            let name = AttachmentUpload.photoName(at: date, index: providers.count > 1 ? index + 1 : nil)
+            let data = try await ScrollableTerminal.loadData(providers[index], type: .image)
+            let jpeg = try await Task.detached { try AttachmentUpload.photoJPEG(data, name: name) }.value
+            return (data: jpeg, name: name)
         }
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        // Picked as copies, so these files are readable without security-scoped access.
-        Task { [weak self] in
-            let read = await Task.detached {
-                Result { try urls.map { (data: try AttachmentUpload.readFile(at: $0), name: $0.lastPathComponent) } }
-            }.value
-            switch read {
-            case .success(let files): self?.terminal?.attach(files)
-            case .failure(let error): self?.showAttachmentError(error.localizedDescription)
-            }
+        // Picked as copies, so these files are readable without security-scoped access. Each is
+        // read off the main thread only when its turn to upload comes.
+        terminal?.attach(urls) { url in
+            let data = try await Task.detached { try AttachmentUpload.readFile(at: url) }.value
+            return (data: data, name: url.lastPathComponent)
         }
     }
 }
