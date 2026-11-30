@@ -33,7 +33,12 @@ pub enum DaemonAction {
     Uninstall,
     /// Relay stdin/stdout to the daemon socket for SSH clients; never starts
     /// the daemon
-    Proxy,
+    Proxy {
+        /// Carry many daemon connections as channels of one multiplexed
+        /// session (`PUMUX 1` handshake, then frames), for the Windows app
+        #[arg(long)]
+        mux: bool,
+    },
 }
 
 pub async fn run(socket: &Path, custom_socket: bool, action: DaemonAction) -> Result<(), CliError> {
@@ -70,7 +75,8 @@ pub async fn run(socket: &Path, custom_socket: bool, action: DaemonAction) -> Re
             }
             Ok(())
         }
-        DaemonAction::Proxy => daemon_proxy::run(socket).await,
+        DaemonAction::Proxy { mux: false } => daemon_proxy::run(socket).await,
+        DaemonAction::Proxy { mux: true } => daemon_proxy::run_mux(socket).await,
     }
 }
 

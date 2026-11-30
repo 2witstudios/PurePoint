@@ -124,7 +124,7 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(header.accessibilityLabel == "Machines")
         let row = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 1, section: 0)))
         #expect(row.accessibilityLabel?.hasPrefix("studio (me@studio): ") == true)
-        #expect(row.accessibilityCustomActions?.map(\.name) == ["Connect", "Remove Machine"])
+        #expect(row.accessibilityCustomActions?.map(\.name) == ["Connect", "Connection Log", "Remove Machine"])
     }
 
     @Test func givenARowTheUserClosedShouldStayClosedWhenAnUnrelatedRefreshRebuildsTheTree() throws {

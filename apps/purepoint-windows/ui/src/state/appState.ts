@@ -25,6 +25,7 @@
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
+import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
 import { makeSignalAlertAgent, type SignalAlertAgent } from '../model/agentSignalPolicy';
 import {
@@ -100,6 +101,8 @@ export interface MachineState {
   readonly unsavedFileNames?: readonly string[];
   /** Swift `unsavedFileNames(in:)`. */
   unsavedFileNamesIn?(project: ProjectState): string[];
+  /** The last drops and recoveries, oldest first (machines.md MACH-018). */
+  readonly connectionLog?: readonly ConnectionLogEntry[];
 }
 
 /** The machine registry and how machine states are made (Swift `MachineRegistryStore`). */

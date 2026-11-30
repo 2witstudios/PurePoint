@@ -473,7 +473,7 @@ class SidebarOutlineViewController: UIViewController {
         stack.addArrangedSubview(content.spacer())
         stack.addArrangedSubview(status)
         var tooltip = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
-        if case .offline(let reason) = machine.state { tooltip += " — " + reason }
+        if let reason = machine.state.offlineDescription { tooltip += " — " + reason }
         if let error = machine.actionError {
             let warning = content.symbolIcon("exclamationmark.triangle.fill", description: "Error", pointSize: 10)
             warning.tintColor = .systemOrange

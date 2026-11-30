@@ -16,6 +16,10 @@ if [ -n "$FAKE_SSH_FAIL" ]; then
   echo "ssh: Could not resolve hostname fakehost" >&2
   exit 255
 fi
+if [ "$1" = "-G" ]; then
+  printf 'host fakehost\nuser me\nhostname fakehost.example\nport 22\nserveraliveinterval 0\nconnecttimeout none\ntcpkeepalive yes\ncontrolmaster false\ncontrolpersist no\n'
+  exit 0
+fi
 forward=""
 prev=""
 last=""
@@ -32,6 +36,9 @@ fi
 case "$last" in
   *printf*) printf %s "$FAKE_REMOTE_HOME"; exit 0 ;;
   *"pu health"*) echo "remote daemon started"; exit 0 ;;
+  true) exit 0 ;;
+  "/bin/sh -s")
+    HOME="$FAKE_REMOTE_HOME" SSH_CLIENT="192.0.2.7 50000 22" exec /bin/sh -s ;;
 esac
 echo "unexpected ssh invocation: $*" >&2
 exit 255
@@ -100,6 +107,7 @@ impl Env {
             .env_remove("PU_PROJECT_ROOT")
             .env_remove("PU_AGENT_ID")
             .env_remove("FAKE_SSH_FAIL")
+            .env_remove("FAKE_SUDO")
             .env_remove("FAKE_SSH_NO_FORWARD");
         for (key, value) in extra_env {
             command.env(key, value);
@@ -280,12 +288,12 @@ async fn given_running_remote_daemon_should_serve_commands_over_a_private_forwar
     let log = env.ssh_log();
     assert!(
         log.contains(
-            "-o BatchMode=yes -o ControlMaster=no -o ControlPath=none fakehost printf %s \"$HOME\""
+            "-o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none fakehost printf %s \"$HOME\""
         ),
         "{log}"
     );
     assert!(
-        log.contains("-o StreamLocalBindUnlink=yes -o ControlMaster=no -o ControlPath=none -L "),
+        log.contains("-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StreamLocalBindUnlink=yes -o ControlMaster=no -o ControlPath=none -L "),
         "{log}"
     );
     assert!(
@@ -532,4 +540,231 @@ async fn given_sigterm_should_close_the_private_forward() {
         );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+}
+
+/// Stand-ins for the machine's tools, in the remote `~/.pu/bin` (first on the
+/// doctor script's `PATH`). `sudo -n` works only with `FAKE_SUDO`; `sshd -T`
+/// and `ufw status` answer only under it. `pu` is this build's.
+const REMOTE_TOOLS: &[(&str, &str)] = &[
+    ("uname", "#!/bin/sh\necho Linux\n"),
+    (
+        "sudo",
+        "#!/bin/sh\n[ \"$1\" = -n ] && shift\nif [ -z \"$FAKE_SUDO\" ]; then echo 'sudo: a password is required' >&2; exit 1; fi\nFAKE_ROOT=1 exec \"$@\"\n",
+    ),
+    (
+        "sshd",
+        "#!/bin/sh\nif [ -z \"$FAKE_ROOT\" ]; then echo 'sshd: no hostkeys available -- exiting.' >&2; exit 1; fi\nprintf 'port 22\\nmaxstartups 10:30:100\\nmaxsessions 10\\nclientaliveinterval 0\\nclientalivecountmax 3\\ntcpkeepalive yes\\npermitrootlogin no\\n'\n",
+    ),
+    (
+        "systemctl",
+        "#!/bin/sh\ncase \"$1 $2\" in\n  'is-active --quiet') [ \"$3\" = fail2ban ]; exit $? ;;\n  is-enabled*) echo static; exit 0 ;;\nesac\nexit 1\n",
+    ),
+    ("pgrep", "#!/bin/sh\nexit 1\n"),
+    (
+        "ufw",
+        "#!/bin/sh\nif [ -z \"$FAKE_ROOT\" ]; then echo 'ERROR: You need to be root to run this script' >&2; exit 1; fi\nprintf 'Status: active\\n\\nTo                         Action      From\\n--                         ------      ----\\n22/tcp                     LIMIT       Anywhere\\n80/tcp                     ALLOW       Anywhere\\n22/tcp (v6)                LIMIT       Anywhere (v6)\\n'\n",
+    ),
+];
+
+fn install_remote_tools(env: &Env) {
+    let bin = env.root.join("r").join(".pu").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, body) in REMOTE_TOOLS {
+        let path = bin.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_pu"), bin.join("pu")).unwrap();
+}
+
+fn finding<'a>(report: &'a serde_json::Value, check: &str) -> &'a serde_json::Value {
+    report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["check"] == check)
+        .unwrap_or_else(|| panic!("no {check} finding in {report:#}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_machine_without_sudo_doctor_should_report_fixes_and_skip_root_checks() {
+    // given
+    let env = Env::new();
+    let _server = serve_remote_daemon(&env);
+    env.add_studio().await;
+    install_remote_tools(&env);
+
+    // when
+    let report = env
+        .ok_json(&["doctor", "--machine", "studio", "--json"])
+        .await;
+
+    // then
+    assert_eq!(report["reachable"], true, "{report:#}");
+    assert_eq!(finding(&report, "ssh client")["status"], "ok");
+    assert_eq!(finding(&report, "login")["status"], "ok");
+    assert_eq!(finding(&report, "remote OS")["detail"], "Linux");
+    for check in ["sshd settings", "ufw"] {
+        let skipped = finding(&report, check);
+        assert_eq!(skipped["status"], "skipped", "{skipped}");
+        assert!(
+            skipped["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("skipped (needs sudo)"),
+            "{skipped}"
+        );
+    }
+    let fail2ban = finding(&report, "fail2ban");
+    assert_eq!(fail2ban["status"], "warn");
+    assert!(
+        fail2ban["fix"]
+            .as_str()
+            .unwrap()
+            .contains("ignoreip = 127.0.0.1/8 ::1 192.0.2.7"),
+        "{fail2ban}"
+    );
+    assert_eq!(finding(&report, "sshguard")["status"], "ok");
+    assert_eq!(finding(&report, "sleep")["status"], "warn");
+    assert_eq!(finding(&report, "pu")["status"], "ok");
+    assert_ne!(finding(&report, "pu --mux")["status"], "skipped");
+    assert_eq!(finding(&report, "daemon")["status"], "ok", "{report:#}");
+
+    let log = env.ssh_log();
+    assert!(log.contains("-G fakehost\n"), "{log}");
+    assert!(
+        log.contains("-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none fakehost true\n"),
+        "{log}"
+    );
+    assert!(
+        log.contains("-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none fakehost /bin/sh -s\n"),
+        "{log}"
+    );
+    assert!(!env.engine_marker().exists(), "a local daemon was started");
+
+    // The text form says the same.
+    let output = env.pu(&["doctor", "--machine", "studio"], &[]).await;
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    eprintln!("{text}");
+    assert!(
+        text.starts_with("Checking studio (fakehost). Nothing is changed on either machine."),
+        "{text}"
+    );
+    assert!(
+        text.contains("fix: Add this computer's address (192.0.2.7)"),
+        "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_machine_with_sudo_doctor_should_check_sshd_and_ufw() {
+    // given: no daemon on the machine
+    let env = Env::new();
+    env.add_studio().await;
+    install_remote_tools(&env);
+
+    // when
+    let output = env
+        .pu(
+            &["doctor", "--machine", "studio", "--json"],
+            &[("FAKE_SUDO", "1")],
+        )
+        .await;
+
+    // then
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let max_startups = finding(&report, "sshd MaxStartups");
+    assert_eq!(max_startups["status"], "warn");
+    assert!(
+        max_startups["fix"]
+            .as_str()
+            .unwrap()
+            .starts_with("Set `MaxStartups 30:30:100`"),
+        "{max_startups}"
+    );
+    assert_eq!(finding(&report, "sshd ClientAlive")["status"], "warn");
+    assert_eq!(finding(&report, "sshd MaxSessions")["status"], "ok");
+    assert_eq!(finding(&report, "sshd TCPKeepAlive")["status"], "ok");
+    assert_eq!(
+        finding(&report, "ufw")["fix"],
+        "Allow ssh instead of limiting it: `sudo ufw allow 22/tcp` then `sudo ufw delete limit 22/tcp`."
+    );
+    assert_eq!(
+        finding(&report, "daemon")["fix"],
+        "Start it with `pu machine start studio`."
+    );
+    assert!(!env.engine_marker().exists(), "a local daemon was started");
+    assert!(
+        !env.remote_socket.exists(),
+        "doctor started the remote daemon"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_unreachable_machine_doctor_should_exit_nonzero_with_the_cause() {
+    // given
+    let env = Env::new();
+    env.add_studio().await;
+
+    // when
+    let output = env
+        .pu(
+            &["doctor", "--machine", "studio", "--json"],
+            &[("FAKE_SSH_FAIL", "1")],
+        )
+        .await;
+
+    // then
+    assert!(!output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["reachable"], false);
+    let login = finding(&report, "login");
+    assert_eq!(login["status"], "fail");
+    assert!(
+        login["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Could not resolve hostname fakehost — The machine could not be reached over the network"),
+        "{login}"
+    );
+    assert_eq!(finding(&report, "machine checks")["status"], "skipped");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("machine studio (fakehost) could not be reached: The machine could not be reached over the network"),
+        "{stderr}"
+    );
+    // Only `-G` and the login ran: no script after a failed login.
+    assert!(!env.ssh_log().contains("/bin/sh -s"), "{}", env.ssh_log());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_doctor_without_machine_should_explain_usage() {
+    let env = Env::new();
+    let error = env.fails(&["doctor"]).await;
+    assert!(error.contains("pu doctor --machine <name>"), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_unreachable_host_errors_should_name_the_cause() {
+    // given
+    let env = Env::new();
+    env.add_studio().await;
+
+    // when
+    let output = env
+        .pu(
+            &["--machine", "studio", "health"],
+            &[("FAKE_SSH_FAIL", "1")],
+        )
+        .await;
+
+    // then
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ssh: Could not resolve hostname fakehost — The machine could not be reached over the network"),
+        "{stderr}"
+    );
 }

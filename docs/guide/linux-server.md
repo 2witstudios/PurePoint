@@ -65,6 +65,8 @@ pu --machine server --project ~/src/my-repo status
 
 The client forwards its connection over SSH to `~/.pu/daemon.sock` on the server, using your own `~/.ssh/config`, keys and agent. It never starts the remote daemon on its own; if the daemon is stopped, run `pu machine start server`. In the PurePoint app, add the same machine from the sidebar footer; its projects then appear under MACHINES.
 
+Run `pu doctor --machine server` once to check the server for settings that drop connections: sshd's `MaxStartups` and `ClientAliveInterval`, fail2ban, sshguard, `ufw limit` and sleep. It names the fix for each and changes nothing. If you connect from more than one network, give the server a stable address with Tailscale or WireGuard. See [Reliable machine connections](reliable-machine-connections.md).
+
 ## 5. Pair a phone or iPad (optional)
 
 With phone access installed (step 1), the phone talks to this server directly over your tailnet. No Mac is involved. Both devices need [Tailscale](https://tailscale.com) connected.

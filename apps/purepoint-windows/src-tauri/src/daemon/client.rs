@@ -24,6 +24,8 @@ use pu_core::protocol::{Request, Response};
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+use super::gate::MachineGate;
+
 /// One-shot requests time out after 30 s (REQ-WINAPP-059).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -61,6 +63,10 @@ pub trait Connector: Send + Sync {
     fn open(&self) -> OpenFuture<'_>;
     /// Where this connector reaches, for logs and errors.
     fn describe(&self) -> String;
+    /// The machine's connection gate, for a remote daemon (MACH-014); the local one has none.
+    fn gate(&self) -> Option<MachineGate> {
+        None
+    }
 }
 
 /// Why a daemon call failed.
@@ -331,6 +337,11 @@ impl DaemonClient {
         self.connector.describe()
     }
 
+    /// The machine's connection gate: retry loops on a remote daemon wait on it (MACH-014).
+    pub fn gate(&self) -> Option<MachineGate> {
+        self.connector.gate()
+    }
+
     /// Send one request and read its reply, under [`timeout_for`] the request.
     pub async fn request(&self, request: &Request) -> Result<Response, DaemonError> {
         self.request_with_timeout(request, timeout_for(request))
@@ -431,6 +442,50 @@ pub(crate) mod tests {
 
     fn client(socket: &Path) -> DaemonClient {
         DaemonClient::local(socket).unwrap()
+    }
+
+    /// A local daemon behind a machine gate, as `SshRelayConnector` gates a machine's
+    /// (MACH-014): a closed gate refuses without connecting. `connects` counts attempts that
+    /// reached the endpoint.
+    pub(crate) struct GatedLocal {
+        inner: LocalConnector,
+        gate: MachineGate,
+        pub(crate) connects: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl Connector for GatedLocal {
+        fn open(&self) -> OpenFuture<'_> {
+            Box::pin(async move {
+                if !self.gate.is_open() {
+                    return Err(self.gate.closed_error());
+                }
+                self.connects
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.inner.open().await
+            })
+        }
+
+        fn describe(&self) -> String {
+            format!("gated {}", self.inner.describe())
+        }
+
+        fn gate(&self) -> Option<MachineGate> {
+            Some(self.gate.clone())
+        }
+    }
+
+    /// A client for `socket` behind `gate`, and its connect counter.
+    pub(crate) fn gated_client(
+        socket: &Path,
+        gate: &MachineGate,
+    ) -> (DaemonClient, Arc<std::sync::atomic::AtomicUsize>) {
+        let connects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connector = GatedLocal {
+            inner: LocalConnector::new(socket).unwrap(),
+            gate: gate.clone(),
+            connects: connects.clone(),
+        };
+        (DaemonClient::new(Arc::new(connector)), connects)
     }
 
     #[tokio::test]

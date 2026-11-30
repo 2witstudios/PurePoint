@@ -33,6 +33,7 @@ export type SidebarMenuAction =
   | { readonly kind: 'startDaemon'; readonly machineId: string }
   | { readonly kind: 'showHiddenProjects'; readonly machineId: string }
   | { readonly kind: 'dismissMachineError'; readonly machineId: string }
+  | { readonly kind: 'showConnectionLog'; readonly machineId: string }
   | { readonly kind: 'removeMachine'; readonly machineId: string }
   | { readonly kind: 'renameWorkspace'; readonly workspaceId: string }
   | {
@@ -148,6 +149,7 @@ export function machineAccessibilityActions(
   if (machine.actionError !== null) {
     actions.push({ name: 'Dismiss Error', action: { kind: 'dismissMachineError', machineId } });
   }
+  actions.push({ name: 'Connection Log', action: { kind: 'showConnectionLog', machineId } });
   actions.push({ name: 'Remove Machine', action: { kind: 'removeMachine', machineId } });
   return actions;
 }
@@ -175,6 +177,8 @@ function machineMenu(machine: MachineSnapshot): SidebarMenuEntry[] {
   if (machine.actionError !== null) {
     entries.push(item('Dismiss Error', { kind: 'dismissMachineError', machineId }));
   }
+  // MACH-018: the last drops and recoveries, and why each happened.
+  entries.push(item('Connection Log…', { kind: 'showConnectionLog', machineId }));
   entries.push(SEPARATOR);
   entries.push(item('Remove Machine…', { kind: 'removeMachine', machineId }));
   return entries;

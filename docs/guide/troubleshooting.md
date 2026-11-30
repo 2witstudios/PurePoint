@@ -104,6 +104,10 @@ PurePoint uses PTY-based terminal emulation. If output looks wrong:
 - Some TUI applications may not render correctly in all pane sizes
 - Try resizing the pane or detaching/reattaching
 
+## Remote machine keeps disconnecting
+
+Run `pu doctor --machine <name>`. It checks the machine's SSH server, firewall and sleep settings and names the fix for each, without changing anything. An error such as "The server refused the login (rate limit or MaxStartups)" names the cause; [Reliable machine connections](reliable-machine-connections.md#what-the-connection-errors-mean) explains each one.
+
 ## Getting help
 
 - File issues at [github.com/2witstudios/purepoint/issues](https://github.com/2witstudios/purepoint/issues)

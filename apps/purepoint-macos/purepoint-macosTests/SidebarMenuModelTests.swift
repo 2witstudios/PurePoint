@@ -71,12 +71,17 @@ struct SidebarMenuModelTests {
                 == ["Kill All Agents (1)", "-", "Delete Worktree\u{2026}"])
         #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
         #expect(SidebarMenus.contextMenu(for: nodes[1]).isEmpty)
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[2])) == ["Connect", "-", "Remove Machine\u{2026}"])
+        #expect(
+            titles(SidebarMenus.contextMenu(for: nodes[2]))
+                == ["Connect", "Connection Log\u{2026}", "-", "Remove Machine\u{2026}"])
 
         machine.actionError = "ssh failed"
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[2])) == ["Connect", "Dismiss Error", "-", "Remove Machine\u{2026}"])
         #expect(
-            SidebarMenus.machineAccessibilityActions(machine).map(\.name) == ["Connect", "Dismiss Error", "Remove Machine"])
+            titles(SidebarMenus.contextMenu(for: nodes[2]))
+                == ["Connect", "Dismiss Error", "Connection Log\u{2026}", "-", "Remove Machine\u{2026}"])
+        #expect(
+            SidebarMenus.machineAccessibilityActions(machine).map(\.name)
+                == ["Connect", "Dismiss Error", "Connection Log", "Remove Machine"])
     }
 
     @Test func givenDeadAgentsShouldOfferOnlyTheDestructiveRowActions() {

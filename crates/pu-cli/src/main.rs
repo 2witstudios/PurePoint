@@ -302,6 +302,12 @@ enum Commands {
         #[command(subcommand)]
         action: commands::browser::BrowserAction,
     },
+    /// Check a machine (`--machine <name>`) for settings that drop connections; changes nothing
+    Doctor {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage machines reachable over SSH (use with --machine)
     Machine {
         #[command(subcommand)]
@@ -831,6 +837,15 @@ async fn async_main() {
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
+    // `pu doctor --machine` checks the ssh path itself, so it needs no daemon
+    // endpoint: it must run (and explain) even when the forward cannot open.
+    if let Commands::Doctor { json } = cli.command {
+        if let Err(e) = commands::doctor::run(cli.machine.as_deref(), json).await {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let custom_socket = cli.socket.is_some() || cli.machine.is_some();
     // Held until the command finishes: dropping it closes a private ssh forward.
     let mut endpoint = None;
@@ -869,7 +884,7 @@ async fn async_main() {
     let proxy = matches!(
         cli.command,
         Commands::Daemon {
-            action: commands::daemon::DaemonAction::Proxy
+            action: commands::daemon::DaemonAction::Proxy { .. }
         }
     );
 
@@ -1124,6 +1139,7 @@ async fn async_main() {
         Commands::Browser { tab, json, action } => {
             commands::browser::run(&socket, action, tab, json).await
         }
+        Commands::Doctor { .. } => unreachable!("pu doctor returns before connecting"),
         Commands::Clean {
             worktree,
             all,
@@ -1333,6 +1349,16 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn given_doctor_should_take_the_global_machine_flag_and_json() {
+        // given / when
+        let cli = Cli::try_parse_from(["pu", "doctor", "--machine", "studio", "--json"]).unwrap();
+
+        // then
+        assert_eq!(cli.machine.as_deref(), Some("studio"));
+        assert!(matches!(cli.command, Commands::Doctor { json: true }));
     }
 
     #[test]

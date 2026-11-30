@@ -7,6 +7,7 @@ pub mod clean;
 pub mod daemon;
 pub mod daemon_proxy;
 pub mod diff;
+pub mod doctor;
 pub mod gate;
 pub mod grid;
 pub mod health;

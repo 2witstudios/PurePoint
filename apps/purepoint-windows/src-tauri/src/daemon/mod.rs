@@ -5,14 +5,17 @@
 //! - `relay`: a machine's daemon over `ssh.exe … pu daemon proxy`, for remote projects.
 //! - `machine`: the machine registry, each machine's daemon client, its health probe and
 //!   Start daemon (WIN-8.14).
+//! - `gate`: each machine's connection gate, which remote retry loops wait on (MACH-014).
 //!
 //! Tauri surface (front end: `ui/src/services/daemon.ts`): commands `daemon_request`,
 //! `daemon_health` and `daemon_status`, and the `daemon-state` event carrying a
 //! [`lifecycle::ConnectionState`] on every change.
 
 pub mod client;
+pub mod gate;
 pub mod lifecycle;
 pub mod machine;
+pub mod mux;
 pub mod relay;
 
 use std::sync::Arc;

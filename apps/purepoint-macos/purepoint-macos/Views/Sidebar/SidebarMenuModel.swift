@@ -12,6 +12,7 @@ enum SidebarMenuAction: Equatable {
     case startDaemon
     case showHiddenProjects
     case dismissMachineError
+    case showConnectionLog
     case removeMachine
     case renameWorkspace
     case killWorkspace
@@ -69,6 +70,7 @@ enum SidebarMenus {
         if machine.actionError != nil {
             actions.append(("Dismiss Error", .dismissMachineError))
         }
+        actions.append(("Connection Log", .showConnectionLog))
         actions.append(("Remove Machine", .removeMachine))
         return actions
     }
@@ -90,6 +92,7 @@ enum SidebarMenus {
         if machine.actionError != nil {
             entries.append(.action("Dismiss Error", .dismissMachineError))
         }
+        entries.append(.action("Connection Log\u{2026}", .showConnectionLog))
         entries.append(.separator)
         entries.append(.action("Remove Machine\u{2026}", .removeMachine))
         return entries
