@@ -1,7 +1,8 @@
 // A fake `ssh.cmd` for the machines spec (WIN-8.14), the approach of
 // crates/pu-cli/tests/machines_windows.rs: the app's relay runs `PU_SSH`, which answers the
 // `uname -s` probe as a Windows machine would (no `uname`), runs the relay's `pu daemon proxy`
-// with the workspace-built `pu.exe` against the "remote" fixture daemon's socket, and answers
+// (multiplexed with `--mux` when asked, MACH-013) with the workspace-built `pu.exe` against the
+// "remote" fixture daemon's socket, and answers
 // Start daemon's `pu health`. Every call's arguments go to `ssh.log` for the spec to read.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ const FAKE_SSH = `@echo off
 setlocal
 echo %*>>"%FAKE_SSH_LOG%"
 echo %* | findstr /c:"uname -s" >nul && goto uname
+echo %* | findstr /c:"daemon proxy --mux" >nul && goto mux
 echo %* | findstr /c:"daemon proxy" >nul && goto proxy
 echo %* | findstr /c:"pu health" >nul && goto health
 echo unexpected ssh invocation: %* 1>&2
@@ -19,6 +21,9 @@ exit /b 255
 :uname
 echo 'uname' is not recognized as an internal or external command 1>&2
 exit /b 1
+:mux
+"%FAKE_PU%" --socket "%FAKE_REMOTE_SOCKET%" daemon proxy --mux
+exit /b %ERRORLEVEL%
 :proxy
 "%FAKE_PU%" --socket "%FAKE_REMOTE_SOCKET%" daemon proxy
 exit /b %ERRORLEVEL%

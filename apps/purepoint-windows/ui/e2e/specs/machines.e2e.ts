@@ -75,10 +75,11 @@ describe('Machines', () => {
     await expect(row).toHaveAttribute('aria-label', 'local (fakehost): Connected', {
       wait: 60_000,
     });
-    // Through the relay: the uname probe, then `pu daemon proxy` with connection sharing off.
+    // Through the relay: the uname probe, then the machine's one multiplexed `pu daemon proxy`
+    // (MACH-013) with connection sharing off.
     const log = readFileSync(sshLog, 'utf8').replace(/"/g, '');
     expect(log).toContain('uname -s');
-    expect(log).toMatch(/-o ControlMaster=no -o ControlPath=none fakehost pu daemon proxy/);
+    expect(log).toMatch(/-o ControlMaster=no -o ControlPath=none fakehost pu daemon proxy --mux/);
   });
 
   it('given the folder picker, should open a project on the machine', async () => {
