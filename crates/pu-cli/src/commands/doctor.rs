@@ -675,7 +675,11 @@ impl UfwLimit {
 
     /// This is the IPv6 half of `other`, the same rule from anywhere.
     fn is_v6_twin_of(&self, other: &UfwLimit) -> bool {
-        self.v6 && !other.v6 && self.to == other.to && self.is_from_anywhere() && other.is_from_anywhere()
+        self.v6
+            && !other.v6
+            && self.to == other.to
+            && self.is_from_anywhere()
+            && other.is_from_anywhere()
     }
 
     fn is_from_anywhere(&self) -> bool {
@@ -1227,12 +1231,10 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn given_ufw_status_should_report_each_limit_line_whole() {
         // given: a Linux machine whose ufw limits ssh from one address
-        if cfg!(windows) {
-            return;
-        }
         let home = tempfile::TempDir::new().unwrap();
         let bin = home.path().join(".pu/bin");
         std::fs::create_dir_all(&bin).unwrap();
