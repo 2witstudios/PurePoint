@@ -41,6 +41,8 @@ const MAX_WAIT: Duration = Duration::from_secs(120);
 /// A browser nobody has used or watched for this long is stopped; its panes reopen
 /// their last page when shown again, and agents open a new tab.
 const IDLE_STOP: Duration = Duration::from_secs(30 * 60);
+/// How long a stopped browser may take to exit before its profile is reused.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 const IDLE_CHECK: Duration = Duration::from_secs(60);
 
 /// Who sent an op. Ops from a viewer's attach stream are the person at the pane.
@@ -124,9 +126,9 @@ impl Instance {
     /// Ends the browser's process group and waits (up to 5 s) for it to exit.
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
-    async fn stop_and_wait(&self) -> bool {
+    async fn stop_and_wait(&self, wait: Duration) -> bool {
         let child = self._child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match stop_child(self.pid, child).await {
+        match stop_child(self.pid, child, wait).await {
             Ok(()) => true,
             Err(child) => {
                 *self._child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -394,11 +396,13 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
     tab.set_history(index > 0, index + 1 < count);
 }
 
-/// Ends a browser's process group and waits (up to 5 s) for it to exit.
-/// Hands the child back if its exit is not confirmed.
+/// Ends a browser's process group and waits (up to `wait`) for it to exit.
+/// Hands the child back if its exit is not confirmed; a zero `wait` never
+/// confirms one (tests use it to stand in for a browser that will not exit).
 async fn stop_child(
     pid: Option<u32>,
     child: Option<tokio::process::Child>,
+    wait: Duration,
 ) -> std::result::Result<(), tokio::process::Child> {
     #[cfg(unix)]
     if let Some(pid) = pid {
@@ -410,7 +414,10 @@ async fn stop_child(
         return Ok(()); // already reaped
     };
     let _ = child.start_kill();
-    match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+    if wait.is_zero() {
+        return Err(child);
+    }
+    match tokio::time::timeout(wait, child.wait()).await {
         Ok(Ok(_)) => Ok(()),
         _ => Err(child),
     }
@@ -464,6 +471,8 @@ pub struct BrowserManager {
     lingering: Mutex<HashMap<String, tokio::process::Child>>,
     base_dir: Option<PathBuf>,
     idle_stop: Duration,
+    /// How long a stopped browser may take to exit before it counts as still running.
+    exit_wait: Duration,
 }
 
 impl Default for BrowserManager {
@@ -485,12 +494,21 @@ impl BrowserManager {
             lingering: Mutex::new(HashMap::new()),
             base_dir,
             idle_stop: IDLE_STOP,
+            exit_wait: EXIT_WAIT,
         }
     }
 
     /// Stop a project's browser after `idle` unused instead of 30 minutes.
     pub fn with_idle_stop(mut self, idle: Duration) -> Self {
         self.idle_stop = idle;
+        self
+    }
+
+    /// How long a stopped browser may take to exit (5 s). A zero wait never
+    /// confirms an exit: tests use it for a browser that will not go away.
+    #[doc(hidden)]
+    pub fn with_exit_wait(mut self, wait: Duration) -> Self {
+        self.exit_wait = wait;
         self
     }
 
@@ -545,7 +563,7 @@ impl BrowserManager {
             }
         };
         if let Some(dead) = dead
-            && !dead.stop_and_wait().await
+            && !dead.stop_and_wait(self.exit_wait).await
         {
             // Its profile is reused next: never while the old process may live.
             self.instances.lock().await.insert(root.to_string(), dead);
@@ -594,7 +612,7 @@ impl BrowserManager {
             }
         };
         if let Some(retired) = retired
-            && !retired.stop_and_wait().await
+            && !retired.stop_and_wait(self.exit_wait).await
         {
             // Not confirmed gone: keep owning it, so the next open waits for it.
             self.instances
@@ -639,7 +657,7 @@ impl BrowserManager {
         }
         // A failed earlier startup's browser must be gone before its profile is reused.
         let lingering = self.lingering.lock().await.remove(root);
-        if let Err(child) = stop_child(None, lingering).await {
+        if let Err(child) = stop_child(None, lingering, self.exit_wait).await {
             self.lingering.lock().await.insert(root.to_string(), child);
             return Err(BrowserError::new(
                 "BROWSER_LAUNCH_FAILED",
@@ -668,7 +686,7 @@ impl BrowserManager {
             Ok(initial) => initial,
             Err(error) => {
                 // Own the process until it has exited: a retry reuses its profile.
-                if let Err(child) = stop_child(pid, child.take()).await {
+                if let Err(child) = stop_child(pid, child.take(), self.exit_wait).await {
                     self.lingering.lock().await.insert(root.to_string(), child);
                 }
                 return Err(error);

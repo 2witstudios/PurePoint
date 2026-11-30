@@ -49,6 +49,8 @@ export interface BrowserSessionFields {
   readonly frameSize: Size;
   /** A transient problem to show over the page. */
   readonly notice: string | null;
+  /** The attach stream now live (counted from 1): its frames number afresh. */
+  readonly stream: number;
 }
 
 export interface BrowserSessionOptions {
@@ -79,8 +81,6 @@ export class BrowserSession {
   private stream: BrowserStream | null = null;
   /** Bumped per start and stop, so a superseded stream's late events are dropped. */
   private generation = 0;
-  /** Counts attach streams that went live; each frame carries the one it came on. */
-  private attachedStreams = 0;
   private started = false;
   private viewport: Viewport | null = null;
   private pendingCopy = false;
@@ -99,6 +99,7 @@ export class BrowserSession {
       frame: null,
       frameSize: DEFAULT_FRAME_SIZE,
       notice: null,
+      stream: 0,
     }));
   }
 
@@ -229,13 +230,12 @@ export class BrowserSession {
         this.adopt(event.tab);
         return;
       case 'live':
-        this.attachedStreams += 1;
-        this.store.setState({ phase: { kind: 'live' } });
+        this.store.setState({ phase: { kind: 'live' }, stream: this.state.stream + 1 });
         return;
       case 'frame':
         this.store.setState({
           frame: {
-            stream: this.attachedStreams,
+            stream: this.state.stream,
             seq: event.seq,
             data: event.data,
             width: event.width,

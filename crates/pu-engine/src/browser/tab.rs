@@ -37,6 +37,11 @@ pub struct Viewport {
     pub scale: f64,
 }
 
+/// A URL without its `#fragment`: a fragment change stays in the same document.
+fn without_fragment(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(base, _)| base)
+}
+
 /// The document and URL a snapshot started on.
 #[derive(Debug, Clone)]
 pub struct DocumentMark {
@@ -148,8 +153,17 @@ impl Tab {
 
     /// Publishes the page's URL and title. Held under the refs lock, so a snapshot
     /// commit never sees the URL change halfway (see `store_refs_for`).
+    ///
+    /// A URL for another document (a `navigate`'s own report or `targetInfoChanged`,
+    /// which can arrive before `frameNavigated` reaches the event pump) also drops
+    /// the refs, so a click can never send the old page's node ids to the new one.
     pub fn set_page(&self, url: Option<&str>, title: Option<&str>) {
-        let _refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(url) = url
+            && without_fragment(url) != without_fragment(&self.info.borrow().url)
+        {
+            refs.clear();
+        }
         self.publish_page(url, title);
     }
 
@@ -619,6 +633,21 @@ mod tests {
             tab.store_refs_for(&mark, HashMap::from([("e1".to_string(), 1)]))
                 .is_none()
         );
+        assert_eq!(tab.resolve_ref("e1"), None);
+    }
+
+    #[test]
+    fn given_another_documents_url_before_frame_navigated_should_drop_the_old_refs() {
+        let tab = tab();
+        tab.set_page(Some("http://a/"), None);
+        let mark = tab.document_mark();
+        tab.store_refs_for(&mark, HashMap::from([("e1".to_string(), 7)]))
+            .expect("same page");
+        // A fragment or a title stays on the same document: its refs still resolve.
+        tab.set_page(Some("http://a/#section"), Some("A"));
+        assert_eq!(tab.resolve_ref("e1"), Some(7));
+        // `navigate` publishes page B while the pump has not seen `frameNavigated`.
+        tab.set_page(Some("http://b/"), None);
         assert_eq!(tab.resolve_ref("e1"), None);
     }
 

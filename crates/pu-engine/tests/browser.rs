@@ -669,8 +669,17 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
         Response::BrowserTab { tab } => tab,
         other => panic!("open: {other:?}"),
     };
-    // A pane takes control and its connection drops right after: the Control
-    // must never land after the viewer is gone and lock agents out.
+    // The daemon's own handle on the tab: whether a viewer is still attached.
+    let (_, handle) = engine
+        .browsers()
+        .attach(&root, Some(&tab.tab_id))
+        .await
+        .expect("the tab is open");
+
+    // A pane takes control and its connection ends right after. Even rounds close
+    // only the pane's sending side, so the daemon's Control reply can still be read
+    // (it proves the Control ran); odd rounds drop the whole connection at once.
+    // Either way the Control must never land after the viewer is gone.
     for round in 0..10 {
         let mut viewer = Client::connect(&sock).await;
         assert!(matches!(
@@ -691,19 +700,42 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
                 },
             ))
             .await;
-        drop(viewer);
-        let back = tokio::time::timeout(Duration::from_secs(10), async {
-            while driver_of(&mut agent, &root).await != BrowserDriver::Agent {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        if round % 2 == 0 {
+            viewer.writer.shutdown().await.unwrap();
+            // Read until the daemon closes the stream: the Control's reply comes
+            // first, since the stream reads the Control before the end of input.
+            let mut took = false;
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let n = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    viewer.reader.read_line(&mut line),
+                )
+                .await
+                .expect("the daemon ends the stream")
+                .unwrap();
+                if n == 0 {
+                    break;
+                }
+                if let Ok(Response::BrowserTab { tab }) = serde_json::from_str(line.trim()) {
+                    took = tab.driver == BrowserDriver::Human;
+                }
+            }
+            assert!(took, "round {round}: the Control was never processed");
+        } else {
+            drop(viewer);
+        }
+        // The viewer's teardown has run...
+        let detached = tokio::time::timeout(Duration::from_secs(10), async {
+            while handle.has_viewers() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await;
-        assert!(
-            back.is_ok(),
-            "round {round}: the tab stayed with the person"
-        );
-        // And it stays with agents: no late Control takes it again.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(detached.is_ok(), "round {round}: the viewer never detached");
+        // ...and, with the Control already applied before it, left the tab to agents.
+        assert_eq!(handle.driver(), BrowserDriver::Agent, "round {round}");
         assert_eq!(
             driver_of(&mut agent, &root).await,
             BrowserDriver::Agent,

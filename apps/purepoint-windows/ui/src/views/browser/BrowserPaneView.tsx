@@ -99,6 +99,7 @@ export function BrowserPaneView({
   const tab = useStore(session.store, (s) => s.tab);
   const frame = useStore(session.store, (s) => s.frame);
   const frameSize = useStore(session.store, (s) => s.frameSize);
+  const stream = useStore(session.store, (s) => s.stream);
   const notice = useStore(session.store, (s) => s.notice);
 
   useEffect(() => {
@@ -231,6 +232,7 @@ export function BrowserPaneView({
         <BrowserCanvas
           ref={canvasRef}
           frame={frame}
+          stream={stream}
           cssSize={frameSize}
           onInput={(event) => {
             session.input(event);
@@ -307,6 +309,8 @@ function BrowserMessage({
 interface BrowserCanvasProps {
   ref: Ref<HTMLDivElement>;
   frame: BrowserFrame | null;
+  /** The attach stream now live; a new one drops the old stream's pending frames. */
+  stream: number;
   /** The CSS viewport the frame shows. */
   cssSize: Size;
   onInput: (event: BrowserInputEvent) => void;
@@ -329,6 +333,7 @@ async function decodeFrame(data: string): Promise<CanvasImageSource> {
 function BrowserCanvas({
   ref,
   frame,
+  stream,
   cssSize,
   onInput,
   onResize,
@@ -383,6 +388,17 @@ function BrowserCanvas({
     };
   }, []);
 
+  // A new attach stream (a reconnect, or a lost tab replaced without a close) starts
+  // a new epoch as soon as it is live, before its first frame: a frame of the old
+  // stream still decoding then neither draws nor acks on the new one. Declared
+  // before the draw effect, so it runs first when both change together.
+  useEffect(() => {
+    if (stream === frameStream.current) return;
+    frameStream.current = stream;
+    epoch.current += 1;
+    drawnSeq.current = -1;
+  }, [stream]);
+
   // Draw each frame, then ack it: the daemon sends at most two ahead of the screen.
   // A newer frame never cancels an older one's decode (when decoding is slower
   // than frames arrive, that would starve the canvas); `seq` keeps an older frame
@@ -400,10 +416,11 @@ function BrowserCanvas({
       }
       return;
     }
-    const { stream, seq, data } = frame;
-    if (stream !== frameStream.current) {
-      // The old picture stays until the new stream's first frame replaces it.
-      frameStream.current = stream;
+    const { seq, data } = frame;
+    if (frame.stream !== frameStream.current) {
+      // A frame from a stream the canvas has not seen go live yet (the stream effect
+      // normally runs first). The old picture stays until this frame replaces it.
+      frameStream.current = frame.stream;
       epoch.current += 1;
       drawnSeq.current = -1;
     }

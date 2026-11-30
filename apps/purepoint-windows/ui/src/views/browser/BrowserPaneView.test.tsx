@@ -265,4 +265,46 @@ describe('BrowserPaneView', () => {
       getContext.mockRestore();
     }
   });
+
+  it("never draws or acks an old stream's frame once a new stream is live", async () => {
+    const decodes: (() => void)[] = [];
+    const original = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: () => new Promise<void>((resolve) => decodes.push(resolve)),
+    });
+    const drawImage = vi.fn();
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation(() => ({ drawImage, clearRect: vi.fn() }) as never);
+    try {
+      const { send, sent } = setup();
+      const acks = () => sent.filter((op) => op.action === 'frame_ack').map((op) => op.seq);
+      await send({ type: 'tab', tab: tab() });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 5, data: 'AAAA', width: 1280, height: 800 });
+      // The lost tab is replaced and the new stream is live, before its first frame.
+      await send({ type: 'tab', tab: tab({ tab_id: 't2' }) });
+      await send({ type: 'live' });
+      await act(async () => {
+        decodes[0]?.(); // t1's frame 5 finishes in that gap
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(acks()).toEqual([]);
+      await send({ type: 'frame', seq: 1, data: 'BBBB', width: 1280, height: 800 });
+      await act(async () => {
+        decodes[1]?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(acks()).toEqual([1]);
+    } finally {
+      if (original) Object.defineProperty(HTMLImageElement.prototype, 'decode', original);
+      else delete (HTMLImageElement.prototype as { decode?: unknown }).decode;
+      getContext.mockRestore();
+    }
+  });
 });
