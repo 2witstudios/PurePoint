@@ -281,6 +281,12 @@ impl Engine {
                     code: "DELIVERY_UNCONFIRMED".into(),
                     message: format!("{agent_id}: {e}"),
                 },
+                // Neither delivered nor safely undelivered: the box was not seen
+                // after Enter, so the text may still be waiting in it.
+                Err(e @ DeliveryError::Unobserved) => Response::Error {
+                    code: "DELIVERY_UNKNOWN".into(),
+                    message: format!("{agent_id}: {e}"),
+                },
                 Err(e) => Response::Error {
                     code: "DELIVERY_FAILED".into(),
                     message: format!("text was not delivered to {agent_id}: {e}"),

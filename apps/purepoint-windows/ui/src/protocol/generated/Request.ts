@@ -116,8 +116,10 @@ export type Request =
        * For agents with a readable input box (Claude) delivery is confirmed
        * against the screen and failure returns `DELIVERY_FAILED`, or
        * `DELIVERY_UNCONFIRMED` when Enter cleared the box but no echo was
-       * seen (probably delivered; do not resend); other agents get chunked
-       * typing plus a delayed Enter.
+       * seen (probably delivered; do not resend), or `DELIVERY_UNKNOWN`
+       * when the box could not be read after Enter (outcome unknown; check
+       * the agent before resending); other agents get chunked typing plus
+       * a delayed Enter.
        */
       submit?: boolean;
       cancel_on_disconnect?: boolean;

@@ -12,6 +12,9 @@
 //   IGNORE_CTRL_U     ignore Ctrl-U, so clearing must fall back to Backspace
 //   NO_ECHO           submit turns without drawing them above the box (models
 //                     an echo the screen check cannot see)
+//   BLANK_ON_ENTER    number of leading Enter presses that are ignored and
+//                     leave the screen without an input box (models Enter
+//                     landing mid-redraw, so the box cannot be read)
 //   SUBMIT_LOG        file that receives one JSON line per submitted turn
 //   BOX_LOG           file overwritten with the box contents on every redraw
 import { appendFileSync, writeFileSync } from 'node:fs';
@@ -19,6 +22,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 const READY_DELAY = Number(process.env.READY_DELAY_MS ?? '0');
 const PROCESS_DELAY = Number(process.env.PROCESS_DELAY_MS ?? '0');
 let swallow = Number(process.env.SWALLOW_ENTER ?? '0');
+let blank = Number(process.env.BLANK_ON_ENTER ?? '0');
 const dropEvery = Number(process.env.DROP_EVERY ?? '0');
 const ignoreCtrlU = process.env.IGNORE_CTRL_U === '1';
 const noEcho = process.env.NO_ECHO === '1';
@@ -66,6 +70,11 @@ process.stdin.on('data', (data) => {
   if (!ready) return;
   for (const ch of data) {
     if (ch === '\r') {
+      if (blank > 0) {
+        blank -= 1;
+        emit('\x1b[2J\x1b[Hredrawing...\r\n');
+        continue;
+      }
       if (swallow > 0) {
         swallow -= 1;
         continue;

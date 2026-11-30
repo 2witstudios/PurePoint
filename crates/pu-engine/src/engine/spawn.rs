@@ -606,10 +606,10 @@ impl Engine {
                     };
                 }
                 Err(e) => {
-                    let outcome = if matches!(e, crate::delivery::DeliveryError::Unconfirmed) {
-                        "was not confirmed"
-                    } else {
-                        "was not delivered"
+                    let outcome = match e {
+                        crate::delivery::DeliveryError::Unconfirmed => "was not confirmed",
+                        crate::delivery::DeliveryError::Unobserved => "may not have been delivered",
+                        _ => "was not delivered",
                     };
                     return Response::Error {
                         code: "PROMPT_DELIVERY_FAILED".into(),

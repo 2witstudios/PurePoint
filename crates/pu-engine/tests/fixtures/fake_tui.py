@@ -13,6 +13,9 @@ Knobs (env):
   IGNORE_CTRL_U     ignore Ctrl-U, so clearing must fall back to Backspace
   NO_ECHO           submit turns without drawing them above the box (models
                     an echo the screen check cannot see)
+  BLANK_ON_ENTER    number of leading Enter presses that are ignored and
+                    leave the screen without an input box (models Enter
+                    landing mid-redraw, so the box cannot be read)
   SUBMIT_LOG        file that receives one JSON line per submitted turn
   BOX_LOG           file overwritten with the box contents on every redraw
 """
@@ -21,6 +24,7 @@ import json, os, select, sys, termios, threading, time, tty
 READY_DELAY = int(os.environ.get("READY_DELAY_MS", "0")) / 1000
 PROCESS_DELAY = int(os.environ.get("PROCESS_DELAY_MS", "0")) / 1000
 swallow = int(os.environ.get("SWALLOW_ENTER", "0"))
+blank = int(os.environ.get("BLANK_ON_ENTER", "0"))
 drop_every = int(os.environ.get("DROP_EVERY", "0"))
 no_echo = os.environ.get("NO_ECHO") == "1"
 ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
@@ -105,6 +109,10 @@ while True:
     for ch in data.decode("utf-8", "replace"):
         with lock:
             if ch == "\r":
+                if blank > 0:
+                    blank -= 1
+                    emit("\x1b[2J\x1b[Hredrawing...\r\n")
+                    continue
                 if swallow > 0:
                     swallow -= 1
                     continue

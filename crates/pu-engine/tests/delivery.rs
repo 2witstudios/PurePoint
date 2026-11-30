@@ -248,3 +248,32 @@ async fn given_submitted_turn_that_is_not_echoed_should_report_unconfirmed_after
     );
     assert_eq!(f.submits(), vec![LONG_PROMPT.to_string()]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_unreadable_after_enter_should_report_unobserved_and_not_retry() {
+    // given: Enter lands mid-redraw and the box never comes back into view,
+    // so the prompt is still sitting unsubmitted in the agent's input box.
+    let f = spawn_fake(&[("BLANK_ON_ENTER", "1")]).await;
+    // when
+    let r = deliver_prompt(
+        &f.host,
+        &f.handle.pty(),
+        &f.handle.output_buffer,
+        LONG_PROMPT,
+        &DeliveryOptions {
+            ready_timeout: Duration::from_secs(10),
+            submit_retry_after: Duration::from_millis(800),
+            submit_timeout: Duration::from_secs(2),
+            ..DeliveryOptions::default()
+        },
+    )
+    .await;
+    settle().await;
+    // then: neither reported as delivered nor pressed again blind.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Unobserved)),
+        "{r:?}"
+    );
+    assert!(f.submits().is_empty(), "{:?}", f.submits());
+    assert_eq!(f.input_box(), LONG_PROMPT);
+}

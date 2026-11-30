@@ -270,6 +270,28 @@ test("a prompt Enter submitted but the screen never echoed is sent, never failed
   assert.equal((await prompt()).outcome, "failed");
 });
 
+test("a prompt whose input box was unreadable after Enter is failed and never claimed sent", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  f.fail({
+    type: "error",
+    code: "DELIVERY_UNKNOWN",
+    message:
+      "ag-one: the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again",
+  });
+  const result = await c.request({
+    op: "agent.prompt",
+    machine: "local",
+    agentId: "ag-one",
+    text: "Hello",
+  });
+  assert.equal(result.outcome, "failed");
+  assert.match(result.reason, /^Delivery unknown/);
+  assert.match(result.reason, /may still be in its input box/);
+  assert.equal(f.inputs.length, 1, "the bridge never resends on its own");
+});
+
 test("same-device attachments belong only to opening connection; keys cannot claim size", async (t) => {
   const f = await fixture(t),
     a = client(f),

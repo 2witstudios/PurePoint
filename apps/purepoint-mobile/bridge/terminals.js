@@ -406,6 +406,15 @@ export function terminalConnection({
                     reason:
                       "Submitted, but the agent's screen did not echo it. Check the terminal before sending again.",
                   };
+                // The input box was unreadable after Enter, so the text may be
+                // submitted or still waiting in the box. Never claim delivery;
+                // as a failure the phone keeps the draft and asks before any resend.
+                if (error?.daemonCode === "DELIVERY_UNKNOWN")
+                  return {
+                    outcome: "failed",
+                    reason:
+                      "Delivery unknown: the agent's screen was redrawing after Enter. Check the terminal: the prompt may have been submitted or may still be in its input box.",
+                  };
                 throw error;
               }
               check();

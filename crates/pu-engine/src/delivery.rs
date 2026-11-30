@@ -66,6 +66,13 @@ pub enum DeliveryError {
         "Enter cleared the input box, so the prompt was probably submitted, but the turn was not seen echoed on screen; check the agent before sending again"
     )]
     Unconfirmed,
+    /// After Enter the input box could not be found on screen (the agent was
+    /// mid-redraw), so it is unknown whether the prompt was submitted or is
+    /// still sitting in the box. Neither claim delivery nor retry on this.
+    #[error(
+        "the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again"
+    )]
+    Unobserved,
     #[error("pty write failed: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -73,6 +80,8 @@ pub enum DeliveryError {
 const POLL: Duration = Duration::from_millis(25);
 const CTRL_U: &[u8] = b"\x15";
 const BACKSPACE: u8 = 0x7f;
+/// How long a final verdict waits for a mid-redraw input box to reappear.
+const UNOBSERVED_GRACE: Duration = Duration::from_secs(1);
 
 /// Window size of the PTY as `(rows, cols)`, so the emulated screen wraps
 /// like the real one.
@@ -242,9 +251,13 @@ pub async fn deliver_prompt(
     if wait_until(&mut tracker, output, last, submitted).await {
         return Ok(());
     }
-    if box_text(&tracker).is_some_and(|s| !s.is_empty()) {
-        Err(DeliveryError::NotSubmitted)
-    } else {
-        Err(DeliveryError::Unconfirmed)
+    // The verdict rests on the box, so give a redraw in progress a moment to
+    // finish before judging; an unseen box is not evidence either way.
+    let redraw = Instant::now() + UNOBSERVED_GRACE;
+    wait_until(&mut tracker, output, redraw, |t| t.input_box().is_some()).await;
+    match box_text(&tracker) {
+        Some(s) if !s.is_empty() => Err(DeliveryError::NotSubmitted),
+        Some(_) => Err(DeliveryError::Unconfirmed),
+        None => Err(DeliveryError::Unobserved),
     }
 }
