@@ -17,12 +17,23 @@ use super::*;
 struct Script {
     lines: Vec<String>,
     close: bool,
+    /// Close the connection once this is notified (instead of holding it).
+    release: Option<Arc<tokio::sync::Notify>>,
 }
 
 fn hold(lines: &[&str]) -> Script {
     Script {
         lines: lines.iter().map(|l| (*l).to_owned()).collect(),
         close: false,
+        release: None,
+    }
+}
+
+/// Write `lines`, then close when `release` is notified.
+fn close_on(lines: &[&str], release: &Arc<tokio::sync::Notify>) -> Script {
+    Script {
+        release: Some(Arc::clone(release)),
+        ..hold(lines)
     }
 }
 
@@ -69,6 +80,10 @@ fn fake_daemon(
                 }
                 let _ = write.flush().await;
                 if script.close {
+                    return;
+                }
+                if let Some(release) = &script.release {
+                    release.notified().await;
                     return;
                 }
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -909,6 +924,48 @@ mod gated {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(connects.load(Ordering::SeqCst), 2);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn given_grid_subscribed_then_dropped_while_down_should_start_its_retries_again() {
+        // given: a grid stream one failure from giving up (max 1 retry), already failed once
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("d.sock");
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (server, _requests) = fake_daemon(
+            &socket,
+            vec![close(&[BUSY]), close_on(&[GRID_SUBSCRIBED], &release)],
+        );
+        let gate = MachineGate::new("m1");
+        gate.set_open(true);
+        let (client, _connects) = gated_client(&socket, &gate);
+        let (emit, mut events) = collector();
+        let policy = RetryPolicy {
+            max_retries: Some(1),
+            ..fast(RetryPolicy::GRID)
+        };
+        let task = tokio::spawn(grid::run(
+            client,
+            "/srv/app".into(),
+            policy,
+            emit,
+            grid::GridWriter::default(),
+        ));
+        assert_eq!(retrying(&next_state(&mut events).await), Some(1));
+        gate.confirm();
+        assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
+
+        // when: the machine goes down and the subscribed stream drops, then the machine is
+        // back and the next attempt fails
+        gate.set_open(false);
+        release.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        gate.set_open(true);
+
+        // then: that failure is the first of a new count, not the one that gives up
+        assert_eq!(retrying(&next_state(&mut events).await), Some(1));
+        task.abort();
+        server.abort();
     }
 
     #[test]

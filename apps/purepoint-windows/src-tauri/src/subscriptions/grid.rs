@@ -56,11 +56,13 @@ pub async fn run(
         let mut subscribed = false;
         let error = stream(&client, &project_root, &emit, &writer, &mut subscribed).await;
         *writer.0.lock().await = None;
-        if !gated.failure_counts() {
-            continue;
-        }
+        // A remote stream that subscribed starts its count again, also when it then failed
+        // because the machine went down (that failure is not counted below either).
         if subscribed && gated.is_remote() {
             retries = Retries::new(policy);
+        }
+        if !gated.failure_counts() {
+            continue;
         }
         if !retries.fail() {
             return report(SubscriptionState::Failed {
