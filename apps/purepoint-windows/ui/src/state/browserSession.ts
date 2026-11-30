@@ -223,10 +223,14 @@ export class BrowserSession {
     this.send({ action: 'resize', ...viewport });
   }
 
-  /** Sends `op` bound to the live stream, if one is live (see `BrowserStream.send`). */
+  /**
+   * Sends `op` bound to the backend session's latest stream (see `BrowserStream.send`),
+   * live or not: an op made while reconnecting (an ack of an old frame, say) then names
+   * the stream that ended, and the backend drops it once a newer one is live. Before
+   * any stream it names 0, which no stream has.
+   */
   private send(op: BrowserOp): void {
-    const live = this.state.phase.kind === 'live' ? this.sessionLive : undefined;
-    void this.stream?.send(op, live).catch(() => undefined);
+    void this.stream?.send(op, this.sessionLive).catch(() => undefined);
   }
 
   // MARK: - Stream events

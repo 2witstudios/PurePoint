@@ -40,10 +40,10 @@ export interface BrowserOpenOptions {
 export interface BrowserStream {
   readonly id: BrowserSessionId;
   /**
-   * An op on the stream's tab (leave `tab_id` out). With `live`, the live stream it was
-   * made for (counted from 1, one per `live` event): the backend drops it if another
-   * stream is live by the time it is written, so a late ack or keystroke never reaches a
-   * replacement stream. Resizes still apply.
+   * An op on the stream's tab (leave `tab_id` out). With `live`, the stream it was made
+   * for (counted from 1, one per `live` event; 0 before any): the backend drops it unless
+   * that stream is the live one when it is written, so a late ack or keystroke never
+   * reaches a replacement stream. Resizes still apply.
    */
   send(op: BrowserOp, live?: number): Promise<void>;
   close(): Promise<void>;

@@ -14,7 +14,7 @@ interface FakeStream {
   readonly options: BrowserOpenOptions;
   readonly emit: (event: BrowserStreamEvent) => void;
   readonly sent: BrowserOp[];
-  /** The live stream each sent op was bound to (`undefined` when none was live). */
+  /** The stream each sent op was bound to. */
   readonly bound: (number | undefined)[];
   closed: boolean;
 }
@@ -187,15 +187,19 @@ describe('BrowserSession', () => {
     const { session, stream, backend } = makeSession();
     session.start();
     await settle();
-    // Before any stream is live, nothing is bound (the backend keeps only the resize).
+    // Before any stream is live, ops name stream 0, which none has (the backend keeps
+    // only the resize).
     session.resize(640, 400, 1);
     stream().emit({ type: 'live' });
     session.frameDrawn(1);
-    // A reconnect: the backend's second live stream.
+    // An ack made while reconnecting still names the stream that ended, so the backend
+    // drops it if it arrives after the next stream is live.
     stream().emit({ type: 'retrying', attempt: 1, delayMs: 300, message: 'down' });
+    session.frameDrawn(2);
+    // The backend's second live stream.
     stream().emit({ type: 'live' });
     session.frameDrawn(1);
-    expect(stream().bound).toEqual([undefined, 1, 2]);
+    expect(stream().bound).toEqual([0, 1, 1, 2]);
     // A reopen starts a new backend session, which numbers its streams from 1 again,
     // while the store's own count (for the canvas) carries on.
     session.reopen();
