@@ -1158,3 +1158,63 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
         let _ = closing.await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_the_profile_locked() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().join("browser");
+    // A zero exit wait never confirms an exit: a browser that might still be running.
+    let first =
+        std::sync::Arc::new(BrowserManager::new(Some(base.clone())).with_exit_wait(Duration::ZERO));
+    let opening = tokio::spawn({
+        let first = first.clone();
+        async move {
+            first
+                .handle(
+                    "/p",
+                    BrowserOp::Open {
+                        url: Some("about:blank".into()),
+                    },
+                    Caller::Agent,
+                )
+                .await
+        }
+    });
+    // The launch has begun once the daemon owns the profile (just before Chromium starts).
+    let owned = base
+        .join("profiles")
+        .join(pu_engine::browser::launch::profile_key("/p"))
+        .join(".pu-daemon.lock");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !owned.exists() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the launch took the profile");
+    first.shutdown().await;
+    // However the open ended (refused as shutting down, or finished just before),
+    // its browser's exit was never confirmed, so the profile stays locked.
+    let _ = opening.await.unwrap();
+    let second = BrowserManager::new(Some(base.clone()));
+    let refused = second
+        .handle(
+            "/p",
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_PROFILE_IN_USE"),
+        "{refused:?}"
+    );
+    drop(first);
+    second.shutdown().await;
+}

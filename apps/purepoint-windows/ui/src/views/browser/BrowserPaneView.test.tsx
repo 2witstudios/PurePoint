@@ -41,7 +41,7 @@ function setup(props: { tabId?: string | null; url?: string | null } = {}) {
     readText: vi.fn(() => Promise.resolve('pasted')),
     writeText: vi.fn(() => Promise.resolve()),
   };
-  render(
+  const { unmount } = render(
     <BrowserPaneView
       projectRoot="/p"
       machineId={null}
@@ -60,7 +60,7 @@ function setup(props: { tabId?: string | null; url?: string | null } = {}) {
       emit(event);
     });
   };
-  return { sent, opens, send, onTabChange, clipboard };
+  return { sent, opens, send, onTabChange, clipboard, unmount };
 }
 
 describe('BrowserPaneView', () => {
@@ -136,6 +136,29 @@ describe('BrowserPaneView', () => {
     fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
     // The pane reconnects (or moves to a replacement tab) before the clipboard answers.
     await send({ type: 'live' });
+    await act(async () => {
+      release('secret');
+      await Promise.resolve();
+    });
+    expect(sent.filter((op) => op.action === 'input')).toEqual([]);
+  });
+
+  it('drops a paste whose clipboard read finishes after the pane closed', async () => {
+    const { send, sent, clipboard, unmount } = setup();
+    await send({ type: 'live' });
+    let release: (text: string) => void = () => undefined;
+    clipboard.readText.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    fireEvent.keyDown(screen.getByTestId('browser-canvas'), {
+      key: 'v',
+      code: 'KeyV',
+      ctrlKey: true,
+    });
+    unmount();
     await act(async () => {
       release('secret');
       await Promise.resolve();

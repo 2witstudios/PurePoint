@@ -320,7 +320,9 @@ impl IpcServer {
         };
         // A tab this request opened belongs to whoever reads the reply. A client that
         // stops reading must not hold it open: its write is bounded, and on failure
-        // or timeout the tab is closed again.
+        // or timeout the tab is closed again. This is best effort: a reply written in
+        // full but never read is not detected, and that tab stays open (listed, and
+        // closed by the idle stop like any other) until someone closes it.
         let written = if matches!(stream_mode, StreamMode::Attach(..)) {
             Ok(())
         } else if opened_browser_in.is_some() {

@@ -641,7 +641,14 @@ impl BrowserManager {
         let instance = self.launch(root).await?;
         // Shutdown began while this browser started: it never becomes reachable.
         if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
-            instance.stop_and_wait(self.exit_wait).await;
+            // Not confirmed gone: kept, so shutdown (waiting on this startup lock)
+            // finds it, keeps owning it and keeps its profile locked.
+            if !instance.stop_and_wait(self.exit_wait).await {
+                self.instances
+                    .lock()
+                    .await
+                    .insert(root.to_string(), instance);
+            }
             return Err(Self::closing_error());
         }
         instance
@@ -901,14 +908,16 @@ impl BrowserManager {
             BrowserOp::Close { tab_id } => {
                 let instance = self.running(root).await?;
                 let tab = instance.resolve(tab_id.as_deref())?;
-                let _ = instance
+                // The tab is forgotten only once Chromium has closed it: a close that
+                // did not get through leaves it listed, so it can be closed again.
+                instance
                     .cdp
                     .call(
                         None,
                         "Target.closeTarget",
                         json!({ "targetId": tab.target_id }),
                     )
-                    .await;
+                    .await?;
                 instance.remove_tab(&tab.target_id);
                 self.retire_if_unused(root, &instance).await;
                 return Ok(Response::Ok);
@@ -1046,13 +1055,19 @@ impl BrowserManager {
             BrowserOp::Control { driver, .. } => {
                 // Control belongs to a person at a pane: with no pane watching the tab,
                 // nobody could hand it back, so a human driver needs a viewer.
-                if driver == BrowserDriver::Human && !tab.has_viewers() {
-                    return Err(BrowserError::new(
-                        "BROWSER_NO_VIEWER",
-                        "take control from a browser pane showing this tab",
-                    ));
+                // Checked and set as one step with the viewer count (`take_control`),
+                // so the last pane leaving cannot slip in between. Handing back
+                // needs no pane.
+                if driver == BrowserDriver::Human {
+                    if !tab.take_control() {
+                        return Err(BrowserError::new(
+                            "BROWSER_NO_VIEWER",
+                            "take control from a browser pane showing this tab",
+                        ));
+                    }
+                } else {
+                    tab.set_driver(driver);
                 }
-                tab.set_driver(driver);
                 Ok(Response::BrowserTab { tab: tab.info() })
             }
             BrowserOp::Input { event, .. } => {

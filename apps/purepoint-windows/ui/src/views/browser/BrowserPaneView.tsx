@@ -127,8 +127,10 @@ export function BrowserPaneView({
 
   // Paste goes to the stream that took the shortcut: text read after the pane closed, or
   // after it moved to another (or reopened) tab, is dropped rather than typed there.
+  // A layout effect, so the flag clears as the pane leaves the page, before passive
+  // cleanup: a clipboard read finishing in between types nothing.
   const mounted = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -220,7 +222,7 @@ export function BrowserPaneView({
             type="button"
             className="browser-toolbar-button browser-driver"
             data-driver="human"
-            title="You are driving: agents' page actions are refused until you hand the tab back or close this pane."
+            title="You are driving: agents' page actions are refused until you hand the tab back or the last pane watching this tab closes."
             onClick={() => {
               session.setHumanDriving(false);
             }}
@@ -233,7 +235,7 @@ export function BrowserPaneView({
             type="button"
             className="browser-toolbar-button browser-driver"
             data-driver="agent"
-            title="Take the tab from agents: their page actions are refused until you hand it back or close this pane."
+            title="Take the tab from agents: their page actions are refused until you hand it back or the last pane watching this tab closes."
             onClick={() => {
               session.setHumanDriving(true);
             }}

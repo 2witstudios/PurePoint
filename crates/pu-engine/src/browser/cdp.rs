@@ -171,13 +171,24 @@ impl Cdp {
                 // a message), and the command must not be completed after its caller was
                 // told it timed out. Either way the connection ends, so the half-written
                 // command never runs.
+                // `biased`, deadline first, like the first write: once the deadline
+                // has passed, no more of the command is written, even if the pipe
+                // became writable in the meantime.
                 let rest = async {
                     writer.write_all(&message.bytes[first..]).await?;
                     writer.flush().await
                 };
-                match tokio::time::timeout_at(message.deadline, rest).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(_)) | Err(_) => break,
+                tokio::pin!(rest);
+                // A connection the reader closed meanwhile is given up too: its
+                // callers were told `Closed`, so the command must not complete.
+                let finished = tokio::select! {
+                    biased;
+                    () = &mut closed => false,
+                    () = tokio::time::sleep_until(message.deadline) => false,
+                    written = &mut rest => written.is_ok(),
+                };
+                if !finished {
+                    break;
                 }
             }
             // The browser stopped taking commands: nothing sent from now on will be
@@ -710,9 +721,12 @@ mod tests {
         })
         .await
         .expect("the writer is blocked partway through the command");
-        assert_eq!(
-            late.await.unwrap(),
-            Err(CdpError::Timeout("Late.type".into()))
+        // Timed out, or (if the writer gave up first) failed as closed: either way
+        // the caller was told the command did not complete.
+        let outcome = late.await.unwrap();
+        assert!(
+            matches!(&outcome, Err(CdpError::Timeout(_)) | Err(CdpError::Closed)),
+            "{outcome:?}"
         );
         // The browser reads again: the timed-out command must not be completed.
         let waker = {
@@ -735,6 +749,54 @@ mod tests {
             cdp.call_within(Duration::from_secs(1), None, "After.ok", json!({}))
                 .await,
             Err(CdpError::Closed)
+        );
+    }
+
+    #[tokio::test]
+    async fn given_the_browser_closes_halfway_through_a_command_should_never_finish_it() {
+        let pipe = Trickle::default();
+        pipe.0.lock().unwrap().0 = 8;
+        let (browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, pipe.clone());
+        // A long deadline: only the browser closing can stop this command.
+        let call = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(Duration::from_secs(30), None, "Half.type", json!({}))
+                    .await
+            }
+        });
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            loop {
+                {
+                    let state = pipe.0.lock().unwrap();
+                    if state.2.len() == 8 && state.1.is_some() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the writer is blocked partway through the command");
+        // The browser's output closes: callers are told `Closed`.
+        drop(browser_out);
+        assert_eq!(call.await.unwrap(), Err(CdpError::Closed));
+        // The pipe then takes bytes again: the command must not be completed.
+        let waker = {
+            let mut state = pipe.0.lock().unwrap();
+            state.0 = usize::MAX;
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let written = pipe.0.lock().unwrap().2.clone();
+        assert!(
+            !written.contains(&0),
+            "{:?}",
+            String::from_utf8_lossy(&written)
         );
     }
 

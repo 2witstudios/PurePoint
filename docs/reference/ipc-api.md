@@ -471,7 +471,7 @@ Each project has a headless Chromium on the daemon's machine (`docs/product/brow
 
 | `action` | Fields | Response |
 |---|---|---|
-| `open` | `url`? | `browser_tab` (starts the browser; waits up to 15 s for the page) |
+| `open` | `url`? | `browser_tab` (starts the browser; waits up to 15 s for the page). If the reply cannot be written (the client left, or stopped reading for 20 s), the new tab is closed again. This is best effort: a reply written but never read leaves the tab open |
 | `list` | | `browser_tabs` (never starts the browser) |
 | `close` | | `ok` (the last tab stops the browser) |
 | `navigate` | `url` | `browser_tab` after the page loads (bare hosts get `http://` if local, else `https://`) |

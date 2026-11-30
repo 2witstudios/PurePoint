@@ -73,7 +73,7 @@ pub struct Tab {
     /// The number the next snapshot's first ref gets.
     next_ref: AtomicU64,
     /// Bumped as each history refresh starts: only the latest may publish.
-    history: AtomicU64,
+    history: Mutex<u64>,
     /// Whether the recorded viewport is known to be the one Chromium uses (false
     /// after a resize failed partway, so the next one is applied, not skipped).
     viewport_confirmed: std::sync::atomic::AtomicBool,
@@ -108,7 +108,7 @@ impl Tab {
             resizing: tokio::sync::Mutex::new(()),
             snapshotting: tokio::sync::Mutex::new(()),
             next_ref: AtomicU64::new(1),
-            history: AtomicU64::new(0),
+            history: Mutex::new(0),
             viewport_confirmed: std::sync::atomic::AtomicBool::new(true),
         }
     }
@@ -165,12 +165,17 @@ impl Tab {
     }
 
     pub fn begin_history_refresh(&self) -> u64 {
-        self.history.fetch_add(1, Ordering::SeqCst) + 1
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        *history += 1;
+        *history
     }
 
     /// `set_history` for refresh `revision`, ignored once a later refresh started.
+    /// Checked and published under the lock a refresh starts under, so a newer
+    /// refresh can never start between an older one's check and its publication.
     pub fn set_history_for(&self, revision: u64, can_go_back: bool, can_go_forward: bool) {
-        if self.history.load(Ordering::SeqCst) == revision {
+        let history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        if *history == revision {
             self.set_history(can_go_back, can_go_forward);
         }
     }
@@ -393,6 +398,18 @@ impl Tab {
             // Control belongs to a person at a pane: with no pane left, agents resume.
             self.set_driver(BrowserDriver::Agent);
         }
+    }
+
+    /// Hands the tab to the person at a pane, if a pane is watching it. Checked and
+    /// set under the viewer count's lock, so the last viewer leaving (which hands the
+    /// tab back to agents) cannot slip between the check and the change.
+    pub fn take_control(&self) -> bool {
+        let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        if *viewers == 0 {
+            return false;
+        }
+        self.set_driver(BrowserDriver::Human);
+        true
     }
 
     pub fn has_viewers(&self) -> bool {
@@ -830,6 +847,30 @@ mod tests {
         assert_eq!(tab.driver(), BrowserDriver::Human);
         tab.remove_viewer(&cdp);
         assert_eq!(tab.driver(), BrowserDriver::Agent);
+    }
+
+    #[tokio::test]
+    async fn given_no_viewer_should_refuse_control_and_never_outlive_the_last_viewer() {
+        let tab = tab();
+        let cdp = cdp();
+        assert!(!tab.take_control());
+        assert_eq!(tab.driver(), BrowserDriver::Agent);
+        tab.add_viewer(&cdp);
+        assert!(tab.take_control());
+        assert_eq!(tab.driver(), BrowserDriver::Human);
+        tab.remove_viewer(&cdp);
+        assert_eq!(tab.driver(), BrowserDriver::Agent);
+        // A take-over racing the last viewer's departure: whichever lands first, a
+        // tab with no viewer always ends with agents.
+        for round in 0..500 {
+            tab.add_viewer(&cdp);
+            std::thread::scope(|scope| {
+                scope.spawn(|| tab.take_control());
+                scope.spawn(|| tab.remove_viewer(&cdp));
+            });
+            assert!(!tab.has_viewers());
+            assert_eq!(tab.driver(), BrowserDriver::Agent, "round {round}");
+        }
     }
 
     #[tokio::test]
