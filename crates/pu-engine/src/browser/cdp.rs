@@ -149,18 +149,33 @@ impl Cdp {
                 // `biased`: the deadline is checked before every poll of the write, so a
                 // command whose caller timed out is never started, however late the
                 // writer gets to it.
+                // A connection the reader already closed takes nothing more: its callers
+                // were told `Closed`, so nothing may be sent for them afterwards.
+                let closed = writer_shared.closed.notified();
+                tokio::pin!(closed);
+                closed.as_mut().enable();
+                if !writer_shared.alive.load(Ordering::SeqCst) {
+                    break;
+                }
                 let first = tokio::select! {
                     biased;
+                    () = &mut closed => break,
                     () = tokio::time::sleep_until(message.deadline) => continue,
                     written = writer.write(&message.bytes) => match written {
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     },
                 };
-                if writer.write_all(&message.bytes[first..]).await.is_err()
-                    || writer.flush().await.is_err()
-                {
-                    break;
+                // The rest of a started command is bounded too: a browser that stops
+                // reading mid-command is unusable (the pipe holds half a message), so
+                // the connection ends instead of hanging this writer.
+                let rest = async {
+                    writer.write_all(&message.bytes[first..]).await?;
+                    writer.flush().await
+                };
+                match tokio::time::timeout(CALL_TIMEOUT, rest).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) | Err(_) => break,
                 }
             }
             // The browser stopped taking commands: nothing sent from now on will be
@@ -588,10 +603,24 @@ mod tests {
         let gate = Gate::default();
         let (_browser_out, client_in) = duplex(4096);
         let cdp = Cdp::start(client_in, gate.clone());
-        // The writer takes this command at once and waits on the full pipe.
+        // The writer takes this command at once and waits on the full pipe; the
+        // deadline passes while that write is blocked, not while it is queued.
+        let late = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(Duration::from_millis(300), None, "Late.click", json!({}))
+                    .await
+            }
+        });
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            while gate.0.lock().unwrap().1.is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the writer is blocked on the command's first write");
         assert_eq!(
-            cdp.call_within(Duration::from_millis(50), None, "Late.click", json!({}))
-                .await,
+            late.await.unwrap(),
             Err(CdpError::Timeout("Late.click".into()))
         );
         cdp.send(None, "Later.ok", json!({}));
@@ -614,5 +643,37 @@ mod tests {
         let written = String::from_utf8(gate.0.lock().unwrap().2.clone()).unwrap();
         assert!(written.contains("Later.ok"), "{written}");
         assert!(!written.contains("Late.click"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn given_the_browser_closes_while_a_write_waits_should_never_send_it() {
+        let gate = Gate::default();
+        let (browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, gate.clone());
+        let call = tokio::spawn({
+            let cdp = cdp.clone();
+            async move { cdp.call(None, "Orphan.click", json!({})).await }
+        });
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            while gate.0.lock().unwrap().1.is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the writer is blocked on the command");
+        // The browser's output closes: the caller is told `Closed` at once...
+        drop(browser_out);
+        assert_eq!(call.await.unwrap(), Err(CdpError::Closed));
+        // ...and its command is not sent when the pipe takes bytes again.
+        let waker = {
+            let mut state = gate.0.lock().unwrap();
+            state.0 = true;
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(gate.0.lock().unwrap().2.is_empty());
     }
 }

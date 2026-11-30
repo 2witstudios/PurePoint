@@ -34,8 +34,18 @@ enum BrowserLinks {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
             let host = url.host?.lowercased()
         else { return false }
-        return host == "localhost" || host.hasSuffix(".localhost") || host == "127.0.0.1" || host == "0.0.0.0"
+        return host == "localhost" || host.hasSuffix(".localhost") || isLoopbackIPv4(host) || host == "0.0.0.0"
             || host == "::1" || host == "[::1]"
+    }
+
+    /// Any of 127.0.0.0/8, written as a dotted quad.
+    nonisolated private static func isLoopbackIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.first == "127" else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty && part.count <= 3 && part.allSatisfy(\.isASCII) && part.allSatisfy(\.isNumber)
+                && (Int(part) ?? 256) <= 255
+        }
     }
 
     /// The terminal link handler: loopback links of a remote agent go to a browser pane.
@@ -116,6 +126,8 @@ final class BrowserSession {
     func stop() {
         streamTask?.cancel()
         streamTask = nil
+        // Nothing more goes out on the stopped attach, even before its task unwinds.
+        liveAttach = nil
         // The stream this session attached; a reopen's new stream is never closed by it.
         // With none attached yet (still connecting) there is nothing to close here: the
         // cancelled attach closes its own stream, and `writer.close(nil)` would pick
@@ -264,16 +276,18 @@ final class BrowserSession {
         let registered = await writer.use(stream, for: attach)
         guard registered, attach == latestAttach, !Task.isCancelled else { throw CancellationError() }
         attachedStream = stream
-        try await DaemonClient.write(.browserAttach(projectRoot: projectRoot, tabId: tabId), to: stream)
 
-        // Bounded: a daemon that accepts the attach but never answers leads to a retry.
+        // Bounded from the request on: a daemon that stops reading (so the write never
+        // finishes) or never answers the attach leads to a retry. A deadline cancelled
+        // before it fires ends without expiring the attach.
         let answered = BrowserAttachDeadline()
         let deadline = Task { [answered] in
-            try? await Task.sleep(for: BrowserSession.attachTimeout)
+            do { try await Task.sleep(for: BrowserSession.attachTimeout) } catch { return }
             if await answered.expire() { stream.close() }
         }
         let first: Data
         do {
+            try await DaemonClient.write(.browserAttach(projectRoot: projectRoot, tabId: tabId), to: stream)
             first = try await reader.readLine()
             deadline.cancel()
             guard await answered.answer() else { throw BrowserSessionError.attachTimedOut }

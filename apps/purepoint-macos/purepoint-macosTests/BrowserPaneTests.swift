@@ -97,10 +97,16 @@ struct BrowserPaneTests {
     }
 
     @Test func onlyLoopbackWebLinksCountAsTheMachines() throws {
-        for link in ["http://localhost:3000", "https://app.localhost/x", "http://127.0.0.1:8080", "http://0.0.0.0:4000"] {
+        for link in [
+            "http://localhost:3000", "https://app.localhost/x", "http://127.0.0.1:8080", "http://127.0.1.1:5173",
+            "http://0.0.0.0:4000",
+        ] {
             #expect(BrowserLinks.isLoopback(try #require(URL(string: link))), "\(link)")
         }
-        for link in ["https://example.com", "file:///tmp/a", "ssh://localhost", "http://192.168.1.4"] {
+        for link in [
+            "https://example.com", "file:///tmp/a", "ssh://localhost", "http://192.168.1.4",
+            "http://127.0.0.256", "http://127.example.com",
+        ] {
             #expect(!BrowserLinks.isLoopback(try #require(URL(string: link))), "\(link)")
         }
     }
@@ -108,11 +114,13 @@ struct BrowserPaneTests {
     @Test @MainActor func aRemoteTerminalsLoopbackLinkOpensInABrowserPane() throws {
         var opened: [String] = []
         var fellBack: [URL] = []
+        // Restores whatever opener the app installed, so other tests see it unchanged.
+        let installed = BrowserLinks.open
+        defer { BrowserLinks.open = installed }
         BrowserLinks.open = { agentId, url in
             opened.append("\(agentId) \(url.absoluteString)")
             return true
         }
-        defer { BrowserLinks.open = nil }
         let remote = BrowserLinks.handler(agentId: "ag-1", isRemote: { true }, fallback: { fellBack.append($0) })
         remote(try #require(URL(string: "http://localhost:3000")))
         remote(try #require(URL(string: "https://example.com")))

@@ -42,6 +42,7 @@ describe('browser addresses', () => {
       'https://LOCALHOST/x',
       'http://app.localhost:8080/',
       'http://127.0.0.1:5173/',
+      'http://127.0.1.1:5173/',
       'http://0.0.0.0:8000',
       'http://[::1]:3000/',
     ]) {
@@ -53,7 +54,8 @@ describe('browser addresses', () => {
       'ftp://localhost/',
       'file:///C:/x',
       'nonsense',
-      'http://127.0.0.2/',
+      'http://127.example.com/',
+      'http://128.0.0.1/',
     ]) {
       expect(isLoopbackUrl(url), url).toBe(false);
     }

@@ -384,6 +384,9 @@ async fn apply_viewport(cdp: &Cdp, tab: &Tab, viewport: Viewport) -> Result<()> 
 }
 
 async fn refresh_history(cdp: &Cdp, tab: &Tab) {
+    // Refreshes run concurrently (after navigations and after load events): only the
+    // latest one started may publish, so an older reply never overwrites a newer one.
+    let revision = tab.begin_history_refresh();
     let Ok(history) = cdp
         .call(
             Some(&tab.session_id),
@@ -402,7 +405,7 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
         .get("entries")
         .and_then(Value::as_array)
         .map_or(0, |e| e.len() as i64);
-    tab.set_history(index > 0, index + 1 < count);
+    tab.set_history_for(revision, index > 0, index + 1 < count);
 }
 
 /// Ends a browser's process group and waits (up to `wait`) for it to exit.
@@ -478,6 +481,13 @@ pub struct BrowserManager {
     /// profile is not reused until it has exited.
     #[cfg_attr(not(unix), allow(dead_code))]
     lingering: Mutex<HashMap<String, tokio::process::Child>>,
+    /// Profiles this daemon owns: an exclusive `flock` on each, taken before its
+    /// first launch and held until shutdown, so a second daemon (another socket,
+    /// same `~/.pu/browser`) can never start a browser on a profile in use here.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    profile_locks: std::sync::Mutex<HashMap<String, std::fs::File>>,
+    /// Set once shutdown starts: no startup may publish a browser after it.
+    closing: std::sync::atomic::AtomicBool,
     base_dir: Option<PathBuf>,
     idle_stop: Duration,
     /// How long a stopped browser may take to exit before it counts as still running.
@@ -501,6 +511,8 @@ impl BrowserManager {
             instances: Mutex::new(HashMap::new()),
             startups: Mutex::new(HashMap::new()),
             lingering: Mutex::new(HashMap::new()),
+            profile_locks: std::sync::Mutex::new(HashMap::new()),
+            closing: std::sync::atomic::AtomicBool::new(false),
             base_dir,
             idle_stop: IDLE_STOP,
             exit_wait: EXIT_WAIT,
@@ -522,8 +534,45 @@ impl BrowserManager {
     }
 
     /// Stops every project's browser.
+    ///
+    /// Startups in flight are waited for (each holds its project's startup lock) and
+    /// may not publish once this has begun; every browser, including one an op still
+    /// holds, is stopped and waited for rather than just forgotten.
     pub async fn shutdown(&self) {
-        self.instances.lock().await.clear();
+        self.closing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let startups: Vec<_> = self.startups.lock().await.values().cloned().collect();
+        for startup in startups {
+            drop(startup.lock().await);
+        }
+        let instances: Vec<_> = self
+            .instances
+            .lock()
+            .await
+            .drain()
+            .map(|(_, i)| i)
+            .collect();
+        for instance in instances {
+            instance.stop_and_wait(self.exit_wait).await;
+        }
+        let lingering: Vec<_> = self
+            .lingering
+            .lock()
+            .await
+            .drain()
+            .map(|(_, c)| c)
+            .collect();
+        for child in lingering {
+            let _ = stop_child(None, Some(child), self.exit_wait).await;
+        }
+        self.profile_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    fn closing_error() -> BrowserError {
+        BrowserError::new("BROWSER_SHUTTING_DOWN", "the daemon is shutting down")
     }
 
     /// The project's running browser. A dead one stays in the map: only
@@ -557,6 +606,9 @@ impl BrowserManager {
             .or_default()
             .clone();
         let _starting = startup.lock().await;
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Self::closing_error());
+        }
         let dead = {
             let mut instances = self.instances.lock().await;
             match instances.get(root) {
@@ -582,6 +634,11 @@ impl BrowserManager {
             ));
         }
         let instance = self.launch(root).await?;
+        // Shutdown began while this browser started: it never becomes reachable.
+        if self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+            instance.stop_and_wait(self.exit_wait).await;
+            return Err(Self::closing_error());
+        }
         instance
             .pending_opens
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -673,6 +730,9 @@ impl BrowserManager {
                 "the project's previous browser has not exited yet; try again shortly",
             ));
         }
+        // Another daemon's browser may be using this profile: only its owner may clear
+        // the singleton files (a live browser's lock must never be removed).
+        self.own_profile(root, &profile)?;
         // A daemon that was killed can leave the profile's singleton lock behind;
         // with it Chromium hands off to a browser that no longer exists and exits.
         for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
@@ -717,6 +777,37 @@ impl BrowserManager {
         Ok(instance)
     }
 
+    /// Takes (once per daemon) an exclusive lock on the project's profile, held until
+    /// shutdown. Refused while another process holds it; a lock left by a process that
+    /// died is released by the kernel, so a stale profile is still reclaimed.
+    #[cfg(unix)]
+    fn own_profile(&self, root: &str, profile: &Path) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut locks = self.profile_locks.lock().unwrap_or_else(|e| e.into_inner());
+        if locks.contains_key(root) {
+            return Ok(());
+        }
+        let path = profile.join(".pu-daemon.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| BrowserError::new("BROWSER_ERROR", format!("{}: {e}", path.display())))?;
+        // SAFETY: flock on a file descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(BrowserError::new(
+                "BROWSER_PROFILE_IN_USE",
+                format!(
+                    "another PurePoint daemon is using this project's browser profile ({}); stop it or use its socket",
+                    profile.display()
+                ),
+            ));
+        }
+        locks.insert(root.to_string(), file);
+        Ok(())
+    }
+
     /// The tab a new attach stream will show. Never starts the browser.
     pub async fn attach(&self, root: &str, tab_id: Option<&str>) -> Result<(Arc<Cdp>, Arc<Tab>)> {
         let instance = self.running(root).await?;
@@ -726,13 +817,35 @@ impl BrowserManager {
     }
 
     pub async fn handle(&self, root: &str, op: BrowserOp, caller: Caller) -> Response {
-        match self.run(root, op, caller).await {
+        match self.run(root, op, caller, None).await {
             Ok(response) => response,
             Err(error) => error.into_response(),
         }
     }
 
-    async fn run(&self, root: &str, op: BrowserOp, caller: Caller) -> Result<Response> {
+    /// A viewer stream's `resize`, applied only while the stream lives: `ended` is
+    /// checked once the tab's resize turn comes, so a pane that left while waiting
+    /// behind another pane's resize never sets the size for the panes that remain.
+    pub async fn resize_for_viewer(
+        &self,
+        root: &str,
+        op: BrowserOp,
+        ended: &std::sync::atomic::AtomicBool,
+    ) -> Response {
+        debug_assert!(matches!(op, BrowserOp::Resize { .. }));
+        match self.run(root, op, Caller::Viewer, Some(ended)).await {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    }
+
+    async fn run(
+        &self,
+        root: &str,
+        op: BrowserOp,
+        caller: Caller,
+        ended: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Response> {
         match op {
             BrowserOp::List => {
                 let tabs = match self.existing(root).await {
@@ -820,6 +933,10 @@ impl BrowserManager {
                 Ok(Response::BrowserTab { tab: tab.info() })
             }
             BrowserOp::Snapshot { .. } => {
+                // Refs continue one sequence per tab (e3 never comes back), so an agent's
+                // ref from an earlier snapshot of the same page cannot name a new element.
+                let _snapshotting = tab.lock_snapshot().await;
+                let first = tab.next_ref();
                 let mark = tab.document_mark();
                 let tree = cdp
                     .call(session, "Accessibility.getFullAXTree", json!({}))
@@ -829,15 +946,17 @@ impl BrowserManager {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                let snapshot = snapshot::format(&nodes);
+                let snapshot = snapshot::format_from(&nodes, first);
                 // The page may have navigated while the outline was built; its refs
                 // would then point into a document that is gone.
+                let used = snapshot.refs.len();
                 let Some(info) = tab.store_refs_for(&mark, snapshot.refs) else {
                     return Err(BrowserError::new(
                         "BROWSER_PAGE_CHANGED",
                         "the page navigated while it was read; take a new snapshot",
                     ));
                 };
+                tab.advance_refs(used);
                 Ok(Response::BrowserSnapshot {
                     tab: info,
                     tree: snapshot.tree,
@@ -920,6 +1039,14 @@ impl BrowserManager {
                 Ok(Response::BrowserTab { tab: tab.info() })
             }
             BrowserOp::Control { driver, .. } => {
+                // Control belongs to a person at a pane: with no pane watching the tab,
+                // nobody could hand it back, so a human driver needs a viewer.
+                if driver == BrowserDriver::Human && !tab.has_viewers() {
+                    return Err(BrowserError::new(
+                        "BROWSER_NO_VIEWER",
+                        "take control from a browser pane showing this tab",
+                    ));
+                }
                 tab.set_driver(driver);
                 Ok(Response::BrowserTab { tab: tab.info() })
             }
@@ -945,9 +1072,18 @@ impl BrowserManager {
                 // One resize at a time per tab, across all its viewers: check, apply
                 // and record as one step, so the record matches what Chromium uses.
                 let _resizing = tab.lock_resize().await;
-                if viewport != tab.viewport() {
+                if ended.is_some_and(|ended| ended.load(std::sync::atomic::Ordering::SeqCst)) {
+                    return Ok(Response::Ok);
+                }
+                if !tab.viewport_is(viewport) {
                     // Recorded only once Chromium accepts it, so a failed resize is retried.
-                    apply_viewport(cdp, &tab, viewport).await?;
+                    // A failure may still have applied part of it (a timeout after Chromium
+                    // got the command): the record is then marked unknown, so the next
+                    // request for any size, the recorded one included, is applied.
+                    if let Err(error) = apply_viewport(cdp, &tab, viewport).await {
+                        tab.viewport_unknown();
+                        return Err(error);
+                    }
                     tab.set_viewport(viewport);
                     if tab.has_viewers() {
                         // New frame bounds take effect on a fresh screencast.
@@ -1052,7 +1188,11 @@ pub fn normalize_url(url: &str) -> String {
         return url.to_string();
     }
     let host = url.split(['/', '?', '#']).next().unwrap_or("");
-    let bare_host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    let bare_host = host
+        .rsplit_once(':')
+        .map_or(host, |(h, _)| h)
+        .to_ascii_lowercase();
+    let bare_host = bare_host.as_str();
     let local = bare_host == "localhost"
         || bare_host.ends_with(".localhost")
         || bare_host.ends_with(".local")
@@ -1256,20 +1396,34 @@ async fn element_center(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<(f64, f64)
 
 async fn click(cdp: &Cdp, tab: &Tab, page: &tab::DocumentMark, x: f64, y: f64) -> Result<()> {
     let session = Some(tab.session_id.as_str());
-    for (kind, buttons) in [("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 0)] {
-        // Checked before every event: never press on a page the element is not on
-        // (a release after a press still goes, so no button is left held down).
-        if kind != "mouseReleased" {
-            ensure_on(tab, page)?;
-        }
+    let mouse = |kind: &str, buttons: u32| {
         let button = if kind == "mouseMoved" { "none" } else { "left" };
-        cdp.call(
+        json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": 1 })
+    };
+    // Checked before the move and the press: never press on a page the element is
+    // not on.
+    ensure_on(tab, page)?;
+    cdp.call(session, "Input.dispatchMouseEvent", mouse("mouseMoved", 0))
+        .await?;
+    ensure_on(tab, page)?;
+    let pressed = cdp
+        .call(
             session,
             "Input.dispatchMouseEvent",
-            json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "clickCount": 1 }),
+            mouse("mousePressed", 1),
         )
-        .await?;
-    }
+        .await;
+    // The release is sent even after a failed press (it may have reached the page,
+    // say a timeout), so no button is left held down; the press's error is reported.
+    let released = cdp
+        .call(
+            session,
+            "Input.dispatchMouseEvent",
+            mouse("mouseReleased", 0),
+        )
+        .await;
+    pressed?;
+    released?;
     Ok(())
 }
 

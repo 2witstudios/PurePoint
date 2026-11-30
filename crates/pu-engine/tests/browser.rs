@@ -114,6 +114,20 @@ async fn driver_of(agent: &mut Client, root: &str) -> BrowserDriver {
     }
 }
 
+async fn snapshot_tree(manager: &pu_engine::browser::BrowserManager) -> String {
+    match manager
+        .handle(
+            "/p",
+            BrowserOp::Snapshot { tab_id: None },
+            pu_engine::browser::Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserSnapshot { tree, .. } => tree,
+        other => panic!("snapshot: {other:?}"),
+    }
+}
+
 fn browser(root: &str, op: BrowserOp) -> Request {
     Request::Browser {
         project_root: root.to_string(),
@@ -787,6 +801,18 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
             Caller::Agent,
         )
         .await;
+    // The setup holds: the enabled field has focus before typing is tried elsewhere.
+    match manager
+        .handle(
+            "/p",
+            eval("document.activeElement && document.activeElement.id"),
+            Caller::Agent,
+        )
+        .await
+    {
+        Response::BrowserEvalResult { value, .. } => assert_eq!(value, serde_json::json!("a")),
+        other => panic!("eval: {other:?}"),
+    }
     let tree = match manager
         .handle("/p", BrowserOp::Snapshot { tab_id: None }, Caller::Agent)
         .await
@@ -829,5 +855,239 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
         Response::BrowserEvalResult { value, .. } => assert_eq!(value, serde_json::json!("")),
         other => panic!("eval: {other:?}"),
     }
+    manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let page = "data:text/html,<button>One</button><button>Two</button>";
+    assert!(matches!(
+        manager
+            .handle(
+                "/p",
+                BrowserOp::Open {
+                    url: Some(page.into())
+                },
+                Caller::Agent
+            )
+            .await,
+        Response::BrowserTab { .. }
+    ));
+    let first = snapshot_tree(&manager).await;
+    assert!(first.contains("[ref=e1]"), "{first}");
+    let second = snapshot_tree(&manager).await;
+    // The same page again: new numbers, so the old e1 names nothing now.
+    assert!(!second.contains("[ref=e1]"), "{second}");
+    let clicked = manager
+        .handle(
+            "/p",
+            BrowserOp::Click {
+                tab_id: None,
+                element: "e1".into(),
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&clicked, Response::Error { code, .. } if code == "BROWSER_REF_NOT_FOUND"),
+        "{clicked:?}"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    assert!(matches!(
+        manager
+            .handle(
+                "/p",
+                BrowserOp::Open {
+                    url: Some("about:blank".into())
+                },
+                Caller::Agent
+            )
+            .await,
+        Response::BrowserTab { .. }
+    ));
+    // Nobody could hand it back: agents would be locked out.
+    let refused = manager
+        .handle(
+            "/p",
+            BrowserOp::Control {
+                tab_id: None,
+                driver: BrowserDriver::Human,
+            },
+            Caller::Agent,
+        )
+        .await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_NO_VIEWER"),
+        "{refused:?}"
+    );
+    manager.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let sock = tmp.path().join("daemon.sock");
+    let project = tmp.path().join("app");
+    std::fs::create_dir_all(&project).unwrap();
+    let engine = pu_engine::engine::Engine::new().with_browser_dir(tmp.path().join("browser"));
+    let server = pu_engine::ipc_server::IpcServer::bind(&sock, engine).unwrap();
+    let engine = server.engine().clone();
+    tokio::spawn(async move { server.run().await.ok() });
+    let root = pu_core::canon::canonicalize(&project)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut agent = Client::connect(&sock).await;
+    let mut open = async || match agent
+        .call(&browser(
+            &root,
+            BrowserOp::Open {
+                url: Some("about:blank".into()),
+            },
+        ))
+        .await
+    {
+        Response::BrowserTab { tab } => tab,
+        other => panic!("open: {other:?}"),
+    };
+    let shown = open().await;
+    let other = open().await;
+
+    let mut viewer = Client::connect(&sock).await;
+    assert!(matches!(
+        viewer
+            .call(&Request::BrowserAttach {
+                project_root: root.clone(),
+                tab_id: Some(shown.tab_id.clone()),
+            })
+            .await,
+        Response::BrowserAttached { .. }
+    ));
+    // The pane's replies, past the frames and state the stream also carries.
+    async fn reply(viewer: &mut Client) -> Response {
+        loop {
+            match viewer.read().await {
+                Response::BrowserFrame { .. } | Response::BrowserTabState { .. } => continue,
+                other => return other,
+            }
+        }
+    }
+
+    // Driving another tab is refused, and the other tab is untouched.
+    viewer
+        .write(&browser(
+            &root,
+            BrowserOp::Close {
+                tab_id: Some(other.tab_id.clone()),
+            },
+        ))
+        .await;
+    let refused = reply(&mut viewer).await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_OTHER_TAB"),
+        "{refused:?}"
+    );
+    // So is opening a tab from the pane's stream.
+    viewer
+        .write(&browser(&root, BrowserOp::Open { url: None }))
+        .await;
+    let refused = reply(&mut viewer).await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_NOT_ON_STREAM"),
+        "{refused:?}"
+    );
+    match agent.call(&browser(&root, BrowserOp::List)).await {
+        Response::BrowserTabs { tabs } => assert_eq!(tabs.len(), 2, "{tabs:?}"),
+        other => panic!("list: {other:?}"),
+    }
+
+    // Its own tab, named or not, still answers.
+    viewer
+        .write(&browser(
+            &root,
+            BrowserOp::Snapshot {
+                tab_id: Some(shown.tab_id.clone()),
+            },
+        ))
+        .await;
+    let answered = reply(&mut viewer).await;
+    assert!(
+        matches!(&answered, Response::BrowserSnapshot { .. }),
+        "{answered:?}"
+    );
+    engine.kill_all_sessions(Duration::from_millis(10)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alone() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    use std::sync::atomic::AtomicBool;
+    let tmp = TempDir::new().unwrap();
+    let manager = BrowserManager::new(Some(tmp.path().join("browser")));
+    let size = async |manager: &BrowserManager| match manager
+        .handle("/p", BrowserOp::List, Caller::Agent)
+        .await
+    {
+        Response::BrowserTabs { tabs } => (tabs[0].width, tabs[0].height),
+        other => panic!("list: {other:?}"),
+    };
+    assert!(matches!(
+        manager
+            .handle(
+                "/p",
+                BrowserOp::Open {
+                    url: Some("about:blank".into())
+                },
+                Caller::Agent
+            )
+            .await,
+        Response::BrowserTab { .. }
+    ));
+    let resize = |width| BrowserOp::Resize {
+        tab_id: None,
+        width,
+        height: 500,
+        scale: 1.0,
+    };
+    // A live pane's resize applies...
+    let live = AtomicBool::new(false);
+    assert!(matches!(
+        manager.resize_for_viewer("/p", resize(700), &live).await,
+        Response::Ok
+    ));
+    assert_eq!(size(&manager).await, (700, 500));
+    // ...one whose stream ended before its turn does not.
+    let ended = AtomicBool::new(true);
+    assert!(matches!(
+        manager.resize_for_viewer("/p", resize(900), &ended).await,
+        Response::Ok
+    ));
+    assert_eq!(size(&manager).await, (700, 500));
     manager.shutdown().await;
 }

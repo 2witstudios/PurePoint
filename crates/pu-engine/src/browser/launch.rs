@@ -88,28 +88,31 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// The command-line flags for a headless, pipe-driven browser on `profile`.
-pub fn args(profile: &Path, as_root: bool) -> Vec<String> {
-    let mut args = vec![
-        "--headless=new".to_string(),
-        "--remote-debugging-pipe".to_string(),
-        format!("--user-data-dir={}", profile.display()),
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        "--disable-background-networking".to_string(),
-        "--disable-features=Translate,MediaRouter,OptimizationHints".to_string(),
-        "--mute-audio".to_string(),
-        format!("--window-size={DEFAULT_WIDTH},{DEFAULT_HEIGHT}"),
+/// The command-line flags for a headless, pipe-driven browser on `profile`. As
+/// `OsString`s, so a profile path that is not UTF-8 reaches Chromium unchanged.
+pub fn args(profile: &Path, as_root: bool) -> Vec<std::ffi::OsString> {
+    let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
+    user_data_dir.push(profile.as_os_str());
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--headless=new".into(),
+        "--remote-debugging-pipe".into(),
+        user_data_dir,
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-background-networking".into(),
+        "--disable-features=Translate,MediaRouter,OptimizationHints".into(),
+        "--mute-audio".into(),
+        format!("--window-size={DEFAULT_WIDTH},{DEFAULT_HEIGHT}").into(),
         // Screencast frames are captured at the browser's own scale, not the emulated one, so
         // without this a Retina pane gets 1x frames. Each viewer's frames are still capped at
         // its own width x scale, so a 1x pane gets 1x frames.
-        format!("--force-device-scale-factor={CAPTURE_SCALE}"),
+        format!("--force-device-scale-factor={CAPTURE_SCALE}").into(),
     ];
     if as_root {
         // Chromium refuses to run its sandbox as root (containers, some servers).
-        args.push("--no-sandbox".to_string());
+        args.push("--no-sandbox".into());
     }
-    args.push("about:blank".to_string());
+    args.push("about:blank".into());
     args
 }
 
@@ -184,7 +187,7 @@ pub mod unix {
 
     pub fn spawn(
         executable: &Path,
-        args: &[String],
+        args: &[std::ffi::OsString],
         log: Option<&Path>,
     ) -> std::io::Result<Launched> {
         // Browser reads `to_browser_read` (fd 3), writes `from_browser_write` (fd 4).
@@ -277,17 +280,18 @@ mod tests {
     #[test]
     fn given_root_should_disable_the_sandbox_and_always_use_the_pipe() {
         let profile = Path::new("/p");
+        let has = |args: &[std::ffi::OsString], flag: &str| args.iter().any(|a| a == flag);
         let as_user = args(profile, false);
-        assert!(as_user.contains(&"--remote-debugging-pipe".to_string()));
-        assert!(as_user.contains(&"--user-data-dir=/p".to_string()));
-        assert!(as_user.contains(&"--force-device-scale-factor=2".to_string()));
+        assert!(has(&as_user, "--remote-debugging-pipe"));
+        assert!(has(&as_user, "--user-data-dir=/p"));
+        assert!(has(&as_user, "--force-device-scale-factor=2"));
         assert!(
             !as_user
                 .iter()
-                .any(|a| a.starts_with("--remote-debugging-port"))
+                .any(|a| a.to_string_lossy().starts_with("--remote-debugging-port"))
         );
-        assert!(!as_user.contains(&"--no-sandbox".to_string()));
-        assert!(args(profile, true).contains(&"--no-sandbox".to_string()));
+        assert!(!has(&as_user, "--no-sandbox"));
+        assert!(has(&args(profile, true), "--no-sandbox"));
     }
 
     #[test]

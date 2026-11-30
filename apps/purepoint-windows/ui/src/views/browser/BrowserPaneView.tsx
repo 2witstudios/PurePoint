@@ -125,9 +125,22 @@ export function BrowserPaneView({
     }
   }, [isFocused, isBlank]);
 
+  // Paste goes to the stream that took the shortcut: text read after the pane closed, or
+  // after it moved to another (or reopened) tab, is dropped rather than typed there.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const paste = useCallback(() => {
+    const started = session.store.getState();
+    if (started.phase.kind !== 'live') return;
     clip?.readText().then(
       (text) => {
+        const now = session.store.getState();
+        if (!mounted.current || now.phase.kind !== 'live' || now.stream !== started.stream) return;
         if (text !== '') session.input({ kind: 'text', text });
       },
       () => undefined,
@@ -207,7 +220,7 @@ export function BrowserPaneView({
             type="button"
             className="browser-toolbar-button browser-driver"
             data-driver="human"
-            title="You are driving; agents' browser actions wait. Hand the tab back to them."
+            title="You are driving: agents' page actions are refused until you hand the tab back or close this pane."
             onClick={() => {
               session.setHumanDriving(false);
             }}
@@ -220,7 +233,7 @@ export function BrowserPaneView({
             type="button"
             className="browser-toolbar-button browser-driver"
             data-driver="agent"
-            title="Stop agents from acting in this tab until you hand it back."
+            title="Take the tab from agents: their page actions are refused until you hand it back or close this pane."
             onClick={() => {
               session.setHumanDriving(true);
             }}
@@ -319,7 +332,7 @@ interface BrowserCanvasProps {
    * so a decode finishing in between still sees that its frame's stream has ended.
    */
   liveStream: () => number;
-  /** The CSS viewport the frame shows. */
+  /** The CSS viewport of the newest frame; input maps with it until a frame is drawn. */
   cssSize: Size;
   onInput: (event: BrowserInputEvent) => void;
   onResize: (width: number, height: number, scale: number) => void;
@@ -355,6 +368,11 @@ function BrowserCanvas({
   const box = useRef<HTMLDivElement | null>(null);
   const lastHover = useRef(0);
   const drawnSeq = useRef(-1);
+  /**
+   * The CSS viewport of the frame on screen. A newer frame's size arrives before its
+   * picture decodes; until it draws, clicks land on the old picture, so they map with this.
+   */
+  const drawnSize = useRef<Size | null>(null);
   /** Bumped when the tab closes or a new stream starts, so a decode started before it never draws. */
   const epoch = useRef(0);
   /** The attach stream whose frames the canvas shows. */
@@ -423,6 +441,7 @@ function BrowserCanvas({
         target?.getContext('2d')?.clearRect(0, 0, target.width, target.height);
         drawnSeq.current = -1;
       }
+      drawnSize.current = null;
       return;
     }
     const { seq, data } = frame;
@@ -443,25 +462,32 @@ function BrowserCanvas({
         if (seq < drawnSeq.current) return; // a newer frame is already on screen
         drawnSeq.current = seq;
         target.getContext('2d')?.drawImage(image, 0, 0, target.width, target.height);
+        drawnSize.current = { width: frame.width, height: frame.height };
       })
       .catch(() => undefined)
       .finally(() => {
         // Ack frames this stream sent once they are handled: drawn, superseded by a
         // newer drawn frame, or undecodable (unacked, it would pin one of only two
         // flow-control slots and stall the pane). A frame from before the tab closed
-        // or the stream changed belongs to an old stream and is never acked on the new one.
-        if (unmounted.current || startedIn !== epoch.current) return;
+        // or the stream changed belongs to an old stream and is never acked on the new one,
+        // and nothing is acked once the canvas is gone.
+        if (unmounted.current || canvas.current === null || startedIn !== epoch.current) return;
         if (frame.stream !== handlers.current.liveStream()) return;
         handlers.current.onDrawn(seq);
       });
   }, [frame]);
 
-  useEffect(() => {
+  // A layout effect, so the flag flips as the canvas leaves the page, before passive
+  // cleanup: a decode settling in between neither draws nor acks.
+  useLayoutEffect(() => {
     unmounted.current = false;
     return () => {
       unmounted.current = true;
     };
   }, []);
+
+  /** The page size input maps to: the picture on screen, else the newest frame's. */
+  const pageSize = (): Size => drawnSize.current ?? cssSize;
 
   const geometry = (clientX: number, clientY: number) => {
     const rect = box.current?.getBoundingClientRect();
@@ -501,22 +527,22 @@ function BrowserCanvas({
         event.currentTarget.focus({ preventScroll: true });
         onFocus();
         const { view, input } = mouse(event);
-        onInput(mouseInput('down', input, view, cssSize));
+        onInput(mouseInput('down', input, view, pageSize()));
       }}
       onMouseUp={(event) => {
         const { view, input } = mouse(event);
-        onInput(mouseInput('up', input, view, cssSize));
+        onInput(mouseInput('up', input, view, pageSize()));
       }}
       onMouseMove={(event) => {
         const { view, input } = mouse(event);
         if ((event.buttons & 1) !== 0) {
-          onInput(mouseInput('move', { ...input, button: 0, detail: 0 }, view, cssSize));
+          onInput(mouseInput('move', { ...input, button: 0, detail: 0 }, view, pageSize()));
           return;
         }
         const now = performance.now();
         if (now - lastHover.current < HOVER_INTERVAL_MS) return;
         lastHover.current = now;
-        onInput(hoverInput(input, view, cssSize));
+        onInput(hoverInput(input, view, pageSize()));
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -537,7 +563,7 @@ function BrowserCanvas({
               shiftKey: event.shiftKey,
             },
             view,
-            cssSize,
+            pageSize(),
           ),
         );
       }}

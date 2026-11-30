@@ -23,7 +23,7 @@ browser pane (Mac / iPad / Windows) ──────────┘        ▲
 
 ## Research Notes
 
-**Researched: 2026-11-29.** Chromium's DevTools protocol is available over `--remote-debugging-pipe`: the browser reads NUL-terminated JSON commands on fd 3 and writes replies and events on fd 4. Unlike `--remote-debugging-port`, this opens no TCP port, so no other local user or process can drive the browser; only the daemon holds the pipe ends, which keeps the daemon socket's same-user boundary (IPC-004, MACH-002). When the pipe closes (the daemon exits or is killed) Chromium exits. Flat session mode (`Target.attachToTarget {flatten: true}`) multiplexes every tab over the one pipe. `Page.startScreencast` emits JPEG frames only when the page changes, and waits for each `Page.screencastFrameAck` before the next. `Accessibility.getFullAXTree` gives a compact page outline whose nodes carry backend DOM ids, which `DOM.getContentQuads` / `DOM.resolveNode` turn back into click points and elements. Verified end to end against Chromium 1243 (`crates/pu-engine/tests/browser.rs`).
+**Researched: 2026-11-29.** Chromium's DevTools protocol is available over `--remote-debugging-pipe`: the browser reads NUL-terminated JSON commands on fd 3 and writes replies and events on fd 4. Unlike `--remote-debugging-port`, this opens no TCP port, so no other local user or process can reach DevTools directly: only the daemon holds the pipe ends. That is a boundary on DevTools, not on the browser: any client the daemon accepts (the same user's `pu`, agents and panes, per IPC-004 and MACH-002) can drive the browser through the daemon's browser ops, by design. When the pipe closes (the daemon exits or is killed) Chromium exits. Flat session mode (`Target.attachToTarget {flatten: true}`) multiplexes every tab over the one pipe. `Page.startScreencast` emits JPEG frames only when the page changes, and waits for each `Page.screencastFrameAck` before the next. `Accessibility.getFullAXTree` gives a compact page outline whose nodes carry backend DOM ids, which `DOM.getContentQuads` / `DOM.resolveNode` turn back into click points and elements. Verified end to end against Chromium 1243 (`crates/pu-engine/tests/browser.rs`).
 
 Alternatives considered:
 - *Browser in the app, driven remotely by agents* (a WKWebView or WebView2 per pane, with agent commands relayed to the app): needs the app open for agents to browse, gives each viewer a different browser, and WKWebView has no DevTools protocol. Rejected.
@@ -37,14 +37,15 @@ Alternatives considered:
 ! [BROWSER-003] The browser is found as `PU_BROWSER`, else Chrome, Chromium, Edge or Brave in their usual install locations and on `PATH`, else `~/.pu/browser/chrome/chrome`. PurePoint does not ship a browser.
 ! [BROWSER-004] Frames are JPEG (quality 70) at the viewer's pixel density (Chromium is started at `--force-device-scale-factor=2`, because its screencast captures at the browser's own scale, not the emulated one; each viewer's frames are capped at its width × scale), sent with ack-based flow control: at most two frames un-acknowledged per viewer, newer frames replacing undrawn ones, so a slow link drops frames instead of queueing them.
 ! [BROWSER-005] The viewport follows the pane: a viewer's `resize` sets the page's CSS viewport and device scale, so pages lay out for the pane and clicks map 1:1. With several viewers the last resize wins.
-! [BROWSER-006] A person can take control of a tab (`driver: human`); agent ops that act on the page are refused with `BROWSER_HUMAN_DRIVING` until they hand it back, or until the last pane watching the tab closes or disconnects: control belongs to a person at a pane, so a closed pane never locks agents out. Viewer input is always accepted.
-! [BROWSER-007] Agents address elements by `[ref=eN]` from the latest `snapshot`, an indented accessibility outline. Refs are invalidated by the next snapshot and by top-level navigation.
+! [BROWSER-006] A person can take control of a tab (`driver: human`); agent ops that act on the page are refused with `BROWSER_HUMAN_DRIVING` until they hand it back, or until the last pane watching the tab closes or disconnects: control belongs to a person at a pane, so a closed pane never locks agents out. A `control` to `human` for a tab no pane is watching is refused with `BROWSER_NO_VIEWER`, whoever sends it. Viewer input is always accepted.
+! [BROWSER-007] Agents address elements by `[ref=eN]` from the latest `snapshot`, an indented accessibility outline. Refs are invalidated by the next snapshot and by top-level navigation. Ref numbers continue across a tab's snapshots (a new snapshot never reuses an earlier `eN`), so a stale ref can never name a different element.
 ! [BROWSER-008] JavaScript dialogs are accepted automatically and recorded in the console, so neither agents nor viewers can be stuck behind one.
 ! [BROWSER-009] Pages opened by another page (`window.open`, `target=_blank`) become tabs of the project browser.
 ! [BROWSER-010] Closing the last pane tab that shows a browser tab closes that tab; closing a project's last tab stops its browser.
-! [BROWSER-011] A remote agent's terminal links to loopback addresses (`localhost`, `*.localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`) open in a browser pane of that agent's project, because they name the agent's machine. A local agent's links open in the system browser as before.
+! [BROWSER-011] A remote agent's terminal links to loopback addresses (`localhost`, `*.localhost`, `127.0.0.0/8`, `0.0.0.0`, `[::1]`) open in a browser pane of that agent's project, because they name the agent's machine. A local agent's links open in the system browser as before.
 ! [BROWSER-013] A project's browser that no op has used and no pane has watched for 30 minutes is stopped. Its panes reopen their last page when shown again, and agents open a new tab (`BROWSER_NO_TAB` tells them to).
 ! [BROWSER-012] The browser needs a Unix daemon (macOS or Linux). A Windows daemon answers `BROWSER_UNSUPPORTED`; the Windows app can still show browser panes for projects on Mac and Linux machines.
+! [BROWSER-014] A pane's attach stream acts only on the tab it attached to: an op naming another tab is refused with `BROWSER_OTHER_TAB`, and `open` with `BROWSER_NOT_ON_STREAM` (a pane opens tabs with a plain `browser` request). At most 8 of a stream's replying ops (navigate, snapshot, click, …) may be running or waiting to be written; past that they are refused with `BROWSER_BUSY`. Acks, input and resizes are never refused, and only a stream's newest resize is applied.
 
 ## Requirements
 
@@ -54,7 +55,7 @@ Alternatives considered:
 - REQ-BROWSER-003: Given `pu browser snapshot`, should print the page as an indented outline with `[ref=eN]` on links, buttons, fields and other interactive elements.
 - REQ-BROWSER-004: Given `pu browser click e3` after a snapshot, should scroll the element into view and click its center.
 - REQ-BROWSER-005: Given `pu browser type e5 "text"`, should focus the element, replace its contents with the text, and with `--submit` press Enter.
-- REQ-BROWSER-006: Given a ref from before the latest snapshot or navigation, should fail with `BROWSER_REF_NOT_FOUND` and ask for a new snapshot.
+- REQ-BROWSER-006: Given a ref from before the latest snapshot or navigation, should fail with `BROWSER_REF_NOT_FOUND` and ask for a new snapshot, even when the page is unchanged.
 - REQ-BROWSER-007: Given `pu browser wait --text "Saved"`, should succeed once the text is on the page, or fail with `BROWSER_TIMEOUT` after the timeout (default 10 s, max 120 s).
 - REQ-BROWSER-008: Given `pu browser screenshot [path]`, should save a PNG on the daemon's machine (a relative path resolves against the CLI's directory; with `--machine` it must be absolute) and print its path.
 - REQ-BROWSER-009: Given `pu browser console`, should print console messages, uncaught exceptions and dialogs since the tab opened, oldest first.
@@ -76,6 +77,7 @@ Alternatives considered:
 - REQ-BROWSER-023: Given a project on a remote machine, should behave the same, running the browser on that machine.
 - REQ-BROWSER-024: Given `pu browser open --show` while the tab is already in a pane, should select that pane tab instead of opening another.
 - REQ-BROWSER-025: Given the pane is not on screen (another tab selected), should stop the screencast for it.
+- REQ-BROWSER-026: Given an op on a pane's attach stream that names another tab, or an `open`, should refuse it and leave the other tab untouched.
 
 ## Sum Sheet
 

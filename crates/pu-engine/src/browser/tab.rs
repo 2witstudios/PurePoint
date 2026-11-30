@@ -67,6 +67,16 @@ pub struct Tab {
     /// Held while a resize is checked, applied and recorded, across every viewer
     /// stream of the tab, so the recorded viewport is the one Chromium last accepted.
     resizing: tokio::sync::Mutex<()>,
+    /// Held while a snapshot is taken and its refs stored, so ref numbers are
+    /// handed out in order.
+    snapshotting: tokio::sync::Mutex<()>,
+    /// The number the next snapshot's first ref gets.
+    next_ref: AtomicU64,
+    /// Bumped as each history refresh starts: only the latest may publish.
+    history: AtomicU64,
+    /// Whether the recorded viewport is known to be the one Chromium uses (false
+    /// after a resize failed partway, so the next one is applied, not skipped).
+    viewport_confirmed: std::sync::atomic::AtomicBool,
 }
 
 impl Tab {
@@ -96,6 +106,10 @@ impl Tab {
             document: AtomicU64::new(0),
             navigation: AtomicU64::new(0),
             resizing: tokio::sync::Mutex::new(()),
+            snapshotting: tokio::sync::Mutex::new(()),
+            next_ref: AtomicU64::new(1),
+            history: AtomicU64::new(0),
+            viewport_confirmed: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -140,6 +154,7 @@ impl Tab {
     }
 
     pub fn set_viewport(&self, viewport: Viewport) {
+        self.viewport_confirmed.store(true, Ordering::SeqCst);
         *self.viewport.lock().unwrap_or_else(|e| e.into_inner()) = viewport;
         self.info.send_if_modified(|info| {
             let changed = info.width != viewport.width || info.height != viewport.height;
@@ -147,6 +162,27 @@ impl Tab {
             info.height = viewport.height;
             changed
         });
+    }
+
+    pub fn begin_history_refresh(&self) -> u64 {
+        self.history.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// `set_history` for refresh `revision`, ignored once a later refresh started.
+    pub fn set_history_for(&self, revision: u64, can_go_back: bool, can_go_forward: bool) {
+        if self.history.load(Ordering::SeqCst) == revision {
+            self.set_history(can_go_back, can_go_forward);
+        }
+    }
+
+    /// Whether `viewport` is what Chromium is known to use now.
+    pub fn viewport_is(&self, viewport: Viewport) -> bool {
+        self.viewport_confirmed.load(Ordering::SeqCst) && self.viewport() == viewport
+    }
+
+    /// A resize failed partway: Chromium's viewport is unknown until the next one.
+    pub fn viewport_unknown(&self) {
+        self.viewport_confirmed.store(false, Ordering::SeqCst);
     }
 
     pub fn set_history(&self, can_go_back: bool, can_go_forward: bool) {
@@ -294,6 +330,20 @@ impl Tab {
         self.set_page_locked(&mut refs, url, title);
     }
 
+    /// Serializes this tab's snapshots; with the guard held, `next_ref` is this
+    /// snapshot's first number and `advance_refs` reserves the ones it used.
+    pub async fn lock_snapshot(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.snapshotting.lock().await
+    }
+
+    pub fn next_ref(&self) -> usize {
+        self.next_ref.load(Ordering::SeqCst) as usize
+    }
+
+    pub fn advance_refs(&self, used: usize) {
+        self.next_ref.fetch_add(used as u64, Ordering::SeqCst);
+    }
+
     /// Serializes this tab's resizes (see the `resizing` field).
     pub async fn lock_resize(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.resizing.lock().await
@@ -387,8 +437,11 @@ impl Tab {
                     return false;
                 };
                 // A frame of a cast that ended (its last viewer left) arriving late must
-                // not become the cached frame a later viewer is shown first.
-                if !self.has_viewers() {
+                // not become the cached frame a later viewer is shown first. Checked and
+                // published under the viewers lock, which `remove_viewer` holds while it
+                // clears the cache, so the two can never interleave.
+                let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+                if *viewers == 0 {
                     return false;
                 }
                 let metadata = params.get("metadata");
@@ -797,6 +850,33 @@ mod tests {
         // A frame of the ended cast arriving late is not cached for the next viewer.
         tab.on_event(&frame("LATE"), &cdp);
         assert!(tab.subscribe_frames().borrow().is_none());
+    }
+
+    #[test]
+    fn given_an_older_history_refresh_replying_late_should_keep_the_newer_state() {
+        let tab = tab();
+        let older = tab.begin_history_refresh();
+        let newer = tab.begin_history_refresh();
+        tab.set_history_for(newer, true, false);
+        tab.set_history_for(older, false, true);
+        let info = tab.info();
+        assert!(info.can_go_back && !info.can_go_forward);
+    }
+
+    #[test]
+    fn given_a_resize_that_failed_partway_should_not_skip_the_recorded_size() {
+        let tab = tab();
+        let size = Viewport {
+            width: 800,
+            height: 600,
+            scale: 2.0,
+        };
+        tab.set_viewport(size);
+        assert!(tab.viewport_is(size));
+        tab.viewport_unknown();
+        assert!(!tab.viewport_is(size));
+        tab.set_viewport(size);
+        assert!(tab.viewport_is(size));
     }
 
     #[test]

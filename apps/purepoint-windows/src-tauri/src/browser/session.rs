@@ -91,6 +91,9 @@ pub struct BrowserOptions {
     /// How long one write to the stream may take before the connection counts as
     /// stalled and is replaced (tests shorten it).
     pub write_timeout: Duration,
+    /// How long a stream must stay live before a later drop counts as a fresh
+    /// start of the retry schedule; one that drops sooner keeps counting failures.
+    pub stable_after: Duration,
 }
 
 impl BrowserOptions {
@@ -107,9 +110,13 @@ impl BrowserOptions {
             slow_delay: Duration::from_secs(2),
             attach_timeout: crate::daemon::client::REQUEST_TIMEOUT,
             write_timeout: WRITE_TIMEOUT,
+            stable_after: STABLE_AFTER,
         }
     }
 }
+
+/// A stream live this long was a working connection: its loss restarts the retry schedule.
+pub const STABLE_AFTER: Duration = Duration::from_secs(10);
 
 /// A write the relay has not taken in this long means the connection is stalled.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -168,6 +175,8 @@ impl BrowserSession {
             slow_delay: options.slow_delay,
             attach_timeout: options.attach_timeout,
             write_timeout: options.write_timeout,
+            stable_after: options.stable_after,
+            live_since: None,
             viewport: None,
             sink,
             ops: rx,
@@ -207,6 +216,9 @@ struct Worker {
     slow_delay: Duration,
     attach_timeout: Duration,
     write_timeout: Duration,
+    stable_after: Duration,
+    /// When the current attempt's stream went live, if it did.
+    live_since: Option<tokio::time::Instant>,
     /// The last `resize` the pane sent: (width, height, scale).
     viewport: Option<(u32, u32, f64)>,
     sink: Arc<dyn BrowserSink>,
@@ -225,7 +237,13 @@ impl Worker {
                     return self.sink.event(BrowserEvent::Failed { code, message });
                 }
                 End::Retry { message, live } => {
-                    failures = if live { 1 } else { failures + 1 };
+                    // Only a stream that stayed up resets the schedule: one that attaches
+                    // and drops at once keeps backing off like any other failure.
+                    let stable = live
+                        && self
+                            .live_since
+                            .is_some_and(|since| since.elapsed() >= self.stable_after);
+                    failures = if stable { 1 } else { failures + 1 };
                     let delay = retry_delay(failures, self.fast_delay, self.slow_delay);
                     self.sink.event(BrowserEvent::Retrying {
                         attempt: failures,
@@ -312,6 +330,7 @@ impl Worker {
     }
 
     async fn attach_once(&mut self) -> End {
+        self.live_since = None;
         let retry = |message: String| End::Retry {
             message,
             live: false,
@@ -377,6 +396,7 @@ impl Worker {
         if !self.drop_stale_ops() {
             return End::Stopped;
         }
+        self.live_since = Some(tokio::time::Instant::now());
         self.sink.event(BrowserEvent::Live);
         if let Some((width, height, scale)) = self.viewport {
             let resize = self.request(BrowserOp::Resize {
@@ -393,9 +413,10 @@ impl Worker {
             }
         }
 
+        // Unbiased: a backlog of pane input must not hold back a buffered reply
+        // (a closed tab, say); each side still keeps its own order.
         loop {
             tokio::select! {
-                biased;
                 op = self.ops.recv() => {
                     let Some(op) = op else { return End::Stopped };
                     self.remember(&op);

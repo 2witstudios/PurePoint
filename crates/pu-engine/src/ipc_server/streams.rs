@@ -582,6 +582,17 @@ async fn write_bounded(writer: &mut IpcWriter, response: &Response) -> std::io::
 /// replace undrawn ones, so a slow link drops frames instead of queueing them.
 const BROWSER_FRAMES_IN_FLIGHT: usize = 2;
 
+/// Ops (navigate, snapshot, click, …) one viewer stream may have running or
+/// waiting to be written at once. Beyond it they are refused with `BROWSER_BUSY`.
+const BROWSER_OPS_OUTSTANDING: usize = 8;
+
+fn stream_refusal(code: &str, message: impl Into<String>) -> Response {
+    Response::Error {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+
 /// Browser pane stream: frames and tab state out, viewer ops in. Ops on the
 /// stream act as the person at the pane (`Caller::Viewer`) and default to the
 /// attached tab. Input, resize and frame acks are answered only on error;
@@ -634,10 +645,17 @@ async fn browser_stream_loop(
     // pane taking control, say) must not wait for the next one to show.
     info.mark_changed();
     let mut in_flight: VecDeque<u64> = VecDeque::new();
-    let (replies_tx, mut replies_rx) = tokio::sync::mpsc::unbounded_channel::<Response>();
-    // Resizes wait on Chromium; they run in order beside the stream so frames,
-    // input and acks keep flowing, and report only failures.
-    let (resizes_tx, mut resizes_rx) = tokio::sync::mpsc::unbounded_channel::<BrowserOp>();
+    // Replies carry the permit of the op that made them, so an op counts against
+    // BROWSER_OPS_OUTSTANDING until its reply is written, not just until it ran.
+    let (replies_tx, mut replies_rx) = tokio::sync::mpsc::unbounded_channel::<(
+        Response,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    )>();
+    let ops = std::sync::Arc::new(tokio::sync::Semaphore::new(BROWSER_OPS_OUTSTANDING));
+    // Resizes wait on Chromium; they run beside the stream so frames, input and
+    // acks keep flowing, and report only failures. The slot holds only the newest
+    // size: older ones are stale, and a viewer cannot queue them without bound.
+    let (resize_tx, mut resize_rx) = tokio::sync::watch::channel::<Option<BrowserOp>>(None);
     // Set when this stream ends, however it returns: the worker then starts no more
     // resizes for a viewer that has left (one already waiting on Chromium finishes).
     let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -654,16 +672,16 @@ async fn browser_stream_loop(
         let replies = replies_tx.clone();
         let ended = ended.clone();
         tokio::spawn(async move {
-            while let Some(mut op) = resizes_rx.recv().await {
-                // Only the newest waiting size matters; older ones are already stale.
-                while let Ok(newer) = resizes_rx.try_recv() {
-                    op = newer;
-                }
+            while resize_rx.changed().await.is_ok() {
+                let Some(op) = resize_rx.borrow_and_update().clone() else {
+                    continue;
+                };
                 if ended.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
-                let resp = browsers.handle(&root, op, Caller::Viewer).await;
-                if matches!(resp, Response::Error { .. }) && replies.send(resp).is_err() {
+                // Rechecked once the tab's resize turn comes (another pane's may run first).
+                let resp = browsers.resize_for_viewer(&root, op, &ended).await;
+                if matches!(resp, Response::Error { .. }) && replies.send((resp, None)).is_err() {
                     break;
                 }
             }
@@ -713,8 +731,10 @@ async fn browser_stream_loop(
                     return write_bounded(writer, &closed_response()).await.is_ok();
                 }
             }
-            Some(reply) = replies_rx.recv() => {
-                if write_bounded(writer, &reply).await.is_err() {
+            Some((reply, permit)) = replies_rx.recv() => {
+                let written = write_bounded(writer, &reply).await;
+                drop(permit);
+                if written.is_err() {
                     return false;
                 }
             }
@@ -737,15 +757,24 @@ async fn browser_stream_loop(
                 let Some(Request::Browser { mut op, .. }) = parse_stream_request(&line) else {
                     break;
                 };
-                op.default_tab(&tab_id);
-                // The pane's own ops act on the tab it is attached to, whatever tab id
-                // they name: a pane can never take control of (or type into) another tab.
-                if let BrowserOp::Control { tab_id: target, .. }
-                | BrowserOp::Input { tab_id: target, .. }
-                | BrowserOp::Resize { tab_id: target, .. } = &mut op
-                {
-                    *target = Some(tab_id.clone());
+                // A pane's stream is scoped to the tab it attached to: it cannot open
+                // tabs, and an op naming another tab is refused, so a pane can never
+                // drive, type into or take control of a tab it is not showing.
+                if matches!(op, BrowserOp::Open { .. }) {
+                    let refused = stream_refusal("BROWSER_NOT_ON_STREAM", "open a tab with a plain browser request, then attach to it");
+                    if write_bounded(writer, &refused).await.is_err() {
+                        return false;
+                    }
+                    continue;
                 }
+                if op.tab_id().is_some_and(|named| named != tab_id) {
+                    let refused = stream_refusal("BROWSER_OTHER_TAB", format!("this stream is attached to tab {tab_id}"));
+                    if write_bounded(writer, &refused).await.is_err() {
+                        return false;
+                    }
+                    continue;
+                }
+                op.default_tab(&tab_id);
                 if let BrowserOp::FrameAck { seq, .. } = op {
                     while in_flight.front().is_some_and(|sent| *sent <= seq) {
                         in_flight.pop_front();
@@ -753,7 +782,7 @@ async fn browser_stream_loop(
                     continue;
                 }
                 if matches!(op, BrowserOp::Resize { .. }) {
-                    let _ = resizes_tx.send(op);
+                    resize_tx.send_replace(Some(op));
                     continue;
                 }
                 // Control only flips the driver; run it here, in stream order, so it
@@ -774,11 +803,21 @@ async fn browser_stream_loop(
                     }
                     continue;
                 }
+                // Acks, input and teardown never wait on this cap; only ops that
+                // answer with a reply do, and past it the viewer is told to wait.
+                let Ok(permit) = ops.clone().try_acquire_owned() else {
+                    let refused = stream_refusal("BROWSER_BUSY", "too many browser requests are waiting on this stream; retry when one finishes");
+                    if write_bounded(writer, &refused).await.is_err() {
+                        return false;
+                    }
+                    continue;
+                };
                 let browsers = browsers.clone();
                 let root = project_root.to_string();
                 let replies = replies_tx.clone();
                 tokio::spawn(async move {
-                    let _ = replies.send(browsers.handle(&root, op, Caller::Viewer).await);
+                    let resp = browsers.handle(&root, op, Caller::Viewer).await;
+                    let _ = replies.send((resp, Some(permit)));
                 });
             }
         }

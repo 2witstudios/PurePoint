@@ -55,6 +55,12 @@ pub struct Snapshot {
 }
 
 pub fn format(nodes: &[Value]) -> Snapshot {
+    format_from(nodes, 1)
+}
+
+/// `format`, numbering refs from `e{first}`: a tab's snapshots continue one sequence,
+/// so a ref from an earlier snapshot never names an element of a later one.
+pub fn format_from(nodes: &[Value], first: usize) -> Snapshot {
     let by_id: HashMap<&str, &Value> = nodes
         .iter()
         .filter_map(|n| Some((n.get("nodeId")?.as_str()?, n)))
@@ -65,6 +71,7 @@ pub fn format(nodes: &[Value]) -> Snapshot {
         .or_else(|| nodes.first());
     let mut out = Writer {
         by_id,
+        first_ref: first,
         snapshot: Snapshot::default(),
         lines: 0,
         truncated: false,
@@ -82,6 +89,7 @@ pub fn format(nodes: &[Value]) -> Snapshot {
 
 struct Writer<'a> {
     by_id: HashMap<&'a str, &'a Value>,
+    first_ref: usize,
     snapshot: Snapshot,
     lines: usize,
     truncated: bool,
@@ -171,7 +179,7 @@ impl<'a> Writer<'a> {
         if INTERACTIVE.contains(&role)
             && let Some(backend) = node.get("backendDOMNodeId").and_then(Value::as_i64)
         {
-            let reference = format!("e{}", self.snapshot.refs.len() + 1);
+            let reference = format!("e{}", self.first_ref + self.snapshot.refs.len());
             line.push_str(&format!(" [ref={reference}]"));
             self.snapshot.refs.insert(reference, backend);
         }
@@ -182,11 +190,11 @@ impl<'a> Writer<'a> {
 }
 
 /// A node's value as text: strings as they are, numbers (sliders, spinbuttons) printed.
-fn ax_value(node: &Value) -> String {
+fn ax_value(node: &Value) -> std::borrow::Cow<'_, str> {
     match node.get("value").and_then(|v| v.get("value")) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
+        Some(Value::String(s)) => std::borrow::Cow::Borrowed(s),
+        Some(Value::Number(n)) => std::borrow::Cow::Owned(n.to_string()),
+        _ => std::borrow::Cow::Borrowed(""),
     }
 }
 
@@ -225,22 +233,22 @@ fn states(node: &Value) -> Vec<String> {
 }
 
 fn clip(text: &str) -> String {
-    let single: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    // Cut first, then escape, so an escape is never split.
-    let (cut, clipped) = if single.chars().count() <= MAX_NAME {
-        (single, false)
-    } else {
-        (single.chars().take(MAX_NAME).collect(), true)
-    };
-    let escaped = cut.replace('\\', "\\\\").replace('"', "\\\"");
-    if clipped {
-        format!("{escaped}…")
-    } else {
-        escaped
+    // One pass over at most MAX_NAME + 1 characters: the rest of a long name is never
+    // read. Cut first, then escape, so an escape is never split.
+    let mut chars = text.chars();
+    let mut out = String::with_capacity(text.len().min(MAX_NAME * 2));
+    for c in chars.by_ref().take(MAX_NAME) {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
     }
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -382,6 +390,19 @@ mod tests {
             "{}",
             snapshot.tree
         );
+    }
+
+    #[test]
+    fn given_a_first_ref_number_should_continue_the_sequence() {
+        let nodes = vec![
+            node("1", None, "RootWebArea", "", &["2", "3"]),
+            node("2", Some("1"), "link", "A", &[]),
+            node("3", Some("1"), "button", "B", &[]),
+        ];
+        let snapshot = format_from(&nodes, 7);
+        assert!(snapshot.tree.contains("[ref=e7]") && snapshot.tree.contains("[ref=e8]"));
+        assert_eq!(snapshot.refs.get("e7"), Some(&102));
+        assert!(!snapshot.refs.contains_key("e1"));
     }
 
     #[test]

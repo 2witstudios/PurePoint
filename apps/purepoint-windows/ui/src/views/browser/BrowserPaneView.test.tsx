@@ -122,6 +122,27 @@ describe('BrowserPaneView', () => {
     expect(clipboard.writeText).toHaveBeenCalledWith('chosen');
   });
 
+  it('drops a paste whose clipboard read finishes on a newer stream', async () => {
+    const { send, sent, clipboard } = setup();
+    await send({ type: 'live' });
+    let release: (text: string) => void = () => undefined;
+    clipboard.readText.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const canvas = screen.getByTestId('browser-canvas');
+    fireEvent.keyDown(canvas, { key: 'v', code: 'KeyV', ctrlKey: true });
+    // The pane reconnects (or moves to a replacement tab) before the clipboard answers.
+    await send({ type: 'live' });
+    await act(async () => {
+      release('secret');
+      await Promise.resolve();
+    });
+    expect(sent.filter((op) => op.action === 'input')).toEqual([]);
+  });
+
   it('offers to reopen a closed tab, on its last page', async () => {
     const { send, opens } = setup({ tabId: 't1', url: 'http://localhost:8080/' });
     await send({ type: 'tab', tab: tab({ url: 'http://localhost:8080/x' }) });

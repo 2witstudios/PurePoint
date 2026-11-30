@@ -15,6 +15,9 @@ const ATTACH_OUTPUT_CHUNK_SIZE: usize = 64 * 1024;
 /// How long a new connection may take to send its first complete request.
 /// Streams and request loops have no idle limit once a request has arrived.
 const FIRST_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a client gets to take the reply to a browser `open` before the tab
+/// it opened is closed again rather than left behind.
+const OPEN_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 use crate::engine::Engine;
 use pu_core::protocol::{Request, Response};
@@ -315,9 +318,21 @@ impl IpcServer {
         } else {
             engine.handle_prepared_request(request).await
         };
-        if !matches!(stream_mode, StreamMode::Attach(..))
-            && write_response(writer, &response).await.is_err()
-        {
+        // A tab this request opened belongs to whoever reads the reply. A client that
+        // stops reading must not hold it open: its write is bounded, and on failure
+        // or timeout the tab is closed again.
+        let written = if matches!(stream_mode, StreamMode::Attach(..)) {
+            Ok(())
+        } else if opened_browser_in.is_some() {
+            match tokio::time::timeout(OPEN_REPLY_TIMEOUT, write_response(writer, &response)).await
+            {
+                Ok(written) => written.map_err(|_| ()),
+                Err(_) => Err(()),
+            }
+        } else {
+            write_response(writer, &response).await.map_err(|_| ())
+        };
+        if written.is_err() {
             if let (Some(root), Response::BrowserTab { tab }) = (&opened_browser_in, &response) {
                 let close = pu_core::protocol::BrowserOp::Close {
                     tab_id: Some(tab.tab_id.clone()),

@@ -126,3 +126,39 @@ async fn given_a_failed_browser_whose_exit_is_not_confirmed_should_not_relaunch_
         "the retry started another browser on the profile"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_another_daemon_owns_the_profile_should_refuse_to_touch_it() {
+    let _env = BROWSER_ENV.lock().await;
+    let tmp = TempDir::new().unwrap();
+    hung_browser(tmp.path());
+    let base = tmp.path().join("browser");
+    // Two daemons (different sockets) sharing one `~/.pu/browser`.
+    let first = BrowserManager::new(Some(base.clone()));
+    let second = BrowserManager::new(Some(base.clone()));
+    // The first takes the profile (its stand-in browser then fails to answer).
+    let opened = open(&first).await;
+    assert!(
+        matches!(&opened, Response::Error { code, .. } if code == "BROWSER_LAUNCH_FAILED"),
+        "{opened:?}"
+    );
+    let lock = base
+        .join("profiles")
+        .join(pu_engine::browser::launch::profile_key("/p"))
+        .join("SingletonLock");
+    std::fs::write(&lock, "first daemon's browser").unwrap();
+    // The second is refused before it removes the first's singleton files.
+    let refused = open(&second).await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_PROFILE_IN_USE"),
+        "{refused:?}"
+    );
+    assert!(lock.exists());
+    // Once the first daemon is gone the profile is free again.
+    first.shutdown().await;
+    let retried = open(&second).await;
+    assert!(
+        matches!(&retried, Response::Error { code, .. } if code == "BROWSER_LAUNCH_FAILED"),
+        "{retried:?}"
+    );
+}

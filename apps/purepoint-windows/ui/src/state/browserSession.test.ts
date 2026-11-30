@@ -134,9 +134,10 @@ describe('BrowserSession', () => {
     const { session, stream } = makeSession();
     session.start();
     await settle();
+    stream().emit({ type: 'live' });
     stream().emit({ type: 'frame', seq: 3, data: '/9j/', width: 1024, height: 768 });
     expect(session.state.frame).toEqual({
-      stream: 0,
+      stream: 1,
       seq: 3,
       data: '/9j/',
       width: 1024,
@@ -152,6 +153,7 @@ describe('BrowserSession', () => {
     const { session, stream } = makeSession();
     session.start();
     await settle();
+    stream().emit({ type: 'live' });
     session.navigate('  localhost:5173 ');
     session.navigate('   ');
     session.goBack();
@@ -175,6 +177,7 @@ describe('BrowserSession', () => {
     const { session, stream, copy } = makeSession();
     session.start();
     await settle();
+    stream().emit({ type: 'live' });
     session.copySelection();
     expect(stream().sent[0]).toMatchObject({ action: 'eval' });
     stream().emit({ type: 'eval_result', value: 'selected' });

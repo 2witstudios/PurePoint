@@ -480,9 +480,72 @@ async fn given_a_relay_that_stops_taking_bytes_should_give_up_the_write_and_retr
     // The attach write never completes: the session drops the connection and retries
     // instead of waiting forever.
     match next(&mut seen).await {
-        BrowserEvent::Retrying { message, .. } => {
+        BrowserEvent::Retrying {
+            attempt: 1,
+            message,
+            ..
+        } => {
             assert!(message.contains("stopped taking data"), "{message}")
         }
+        other => panic!("expected a first retry, got {other:?}"),
+    }
+    // ...and then really tries again, on a new connection.
+    match next(&mut seen).await {
+        BrowserEvent::Retrying {
+            attempt: 2,
+            message,
+            ..
+        } => {
+            assert!(message.contains("stopped taking data"), "{message}")
+        }
+        other => panic!("expected a second attempt, got {other:?}"),
+    }
+}
+
+/// Attaches on a fresh connection, goes live, then drops it; returns the retry's attempt.
+async fn attach_then_drop(
+    daemon: &mut FakeDaemon,
+    seen: &mut mpsc::UnboundedReceiver<BrowserEvent>,
+) -> u32 {
+    let mut stream = daemon.accept().await;
+    let _ = stream.request().await;
+    stream
+        .send(&Response::BrowserAttached {
+            tab: tab("t1", "http://localhost/"),
+        })
+        .await;
+    assert!(matches!(next(seen).await, BrowserEvent::Tab { .. }));
+    assert_eq!(next(seen).await, BrowserEvent::Live);
+    drop(stream);
+    match next(seen).await {
+        BrowserEvent::Retrying { attempt, .. } => attempt,
         other => panic!("expected a retry, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn given_a_stream_that_drops_right_after_attaching_should_keep_backing_off() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = BrowserSession::start(daemon.client(), options(Some("t1"), None), sink);
+    let attempts = [
+        attach_then_drop(&mut daemon, &mut seen).await,
+        attach_then_drop(&mut daemon, &mut seen).await,
+        attach_then_drop(&mut daemon, &mut seen).await,
+    ];
+    assert_eq!(attempts, [1, 2, 3]);
+}
+
+#[tokio::test]
+async fn given_a_stream_that_stayed_up_should_start_the_retry_schedule_over() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let mut options = options(Some("t1"), None);
+    options.stable_after = Duration::ZERO;
+    let _session = BrowserSession::start(daemon.client(), options, sink);
+    let attempts = [
+        attach_then_drop(&mut daemon, &mut seen).await,
+        attach_then_drop(&mut daemon, &mut seen).await,
+    ];
+    assert_eq!(attempts, [1, 1]);
 }
