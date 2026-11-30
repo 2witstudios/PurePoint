@@ -541,34 +541,39 @@ impl BrowserManager {
     pub async fn shutdown(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Every project's startup lock is held until the end: a launch or a retirement
+        // already running finishes first, and none starts during the drain (so a
+        // retirement cannot take an instance out of the map and leave it exiting
+        // unseen while this returns).
         let startups: Vec<_> = self.startups.lock().await.values().cloned().collect();
+        let mut held = Vec::with_capacity(startups.len());
         for startup in startups {
-            drop(startup.lock().await);
+            held.push(startup.lock_owned().await);
         }
-        let instances: Vec<_> = self
-            .instances
-            .lock()
-            .await
-            .drain()
-            .map(|(_, i)| i)
-            .collect();
-        for instance in instances {
-            instance.stop_and_wait(self.exit_wait).await;
+        let instances: Vec<_> = self.instances.lock().await.drain().collect();
+        // Projects whose browser may still be running: their profile stays locked.
+        let mut unconfirmed = std::collections::HashSet::new();
+        for (root, instance) in instances {
+            if !instance.stop_and_wait(self.exit_wait).await {
+                // Kept, so the process stays owned (and is killed when dropped).
+                self.instances.lock().await.insert(root.clone(), instance);
+                unconfirmed.insert(root);
+            }
         }
-        let lingering: Vec<_> = self
-            .lingering
-            .lock()
-            .await
-            .drain()
-            .map(|(_, c)| c)
-            .collect();
-        for child in lingering {
-            let _ = stop_child(None, Some(child), self.exit_wait).await;
+        let lingering: Vec<_> = self.lingering.lock().await.drain().collect();
+        for (root, child) in lingering {
+            if let Err(child) = stop_child(None, Some(child), self.exit_wait).await {
+                self.lingering.lock().await.insert(root.clone(), child);
+                unconfirmed.insert(root);
+            }
         }
+        // Only a profile whose browser is confirmed gone is released: another daemon
+        // could otherwise take it and clear the singleton files of a live browser.
         self.profile_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .retain(|root, _| unconfirmed.contains(root));
+        drop(held);
     }
 
     fn closing_error() -> BrowserError {

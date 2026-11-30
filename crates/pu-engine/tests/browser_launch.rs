@@ -162,3 +162,49 @@ async fn given_another_daemon_owns_the_profile_should_refuse_to_touch_it() {
         "{retried:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_shutdown_cannot_confirm_a_browser_exit_should_keep_its_profile_locked() {
+    let _env = BROWSER_ENV.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let pid_file = hung_browser(tmp.path());
+    let base = tmp.path().join("browser");
+    // A zero exit wait never confirms an exit: a browser that will not go away.
+    let first = BrowserManager::new(Some(base.clone())).with_exit_wait(Duration::ZERO);
+    let second = BrowserManager::new(Some(base.clone()));
+    let opened = open(&first).await;
+    assert!(
+        matches!(&opened, Response::Error { code, .. } if code == "BROWSER_LAUNCH_FAILED"),
+        "{opened:?}"
+    );
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    std::fs::remove_file(&pid_file).unwrap();
+
+    // Shutdown cannot confirm that browser is gone, so the profile stays locked:
+    // another daemon must not clear the singleton files of a browser that may live.
+    first.shutdown().await;
+    assert!(alive(pid), "the unconfirmed browser {pid} was let go");
+    let refused = open(&second).await;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == "BROWSER_PROFILE_IN_USE"),
+        "{refused:?}"
+    );
+    assert!(
+        !pid_file.exists(),
+        "a second browser started on the profile"
+    );
+
+    // Once the first daemon is really gone (its child killed, its lock released by
+    // the kernel), the profile is free again.
+    drop(first);
+    let retried = open(&second).await;
+    assert!(
+        matches!(&retried, Response::Error { code, .. } if code == "BROWSER_LAUNCH_FAILED"),
+        "{retried:?}"
+    );
+    second.shutdown().await;
+}

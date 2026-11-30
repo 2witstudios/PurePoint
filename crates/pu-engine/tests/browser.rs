@@ -1091,3 +1091,70 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
     assert_eq!(size(&manager).await, (700, 500));
     manager.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to_exit() {
+    if !have_browser() {
+        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        return;
+    }
+    use pu_engine::browser::{BrowserManager, Caller};
+    for round in 0..5 {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().join("browser");
+        let manager = std::sync::Arc::new(BrowserManager::new(Some(base.clone())));
+        let tab = match manager
+            .handle(
+                "/p",
+                BrowserOp::Open {
+                    url: Some("about:blank".into()),
+                },
+                Caller::Agent,
+            )
+            .await
+        {
+            Response::BrowserTab { tab } => tab,
+            other => panic!("open: {other:?}"),
+        };
+        // Chromium records its pid in the profile's SingletonLock link: "host-pid".
+        let lock = base
+            .join("profiles")
+            .join(pu_engine::browser::launch::profile_key("/p"))
+            .join("SingletonLock");
+        let target = std::fs::read_link(&lock).expect("Chromium's SingletonLock");
+        let pid: i32 = target
+            .to_string_lossy()
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        // Closing the last tab retires the browser (and waits for it) while shutdown
+        // runs: shutdown must not return before that browser is gone.
+        let closing = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                manager
+                    .handle(
+                        "/p",
+                        BrowserOp::Close {
+                            tab_id: Some(tab.tab_id),
+                        },
+                        Caller::Agent,
+                    )
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(round * 10)).await;
+        manager.shutdown().await;
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        // A zombie still "exists" to kill(0); it is gone once reaped, which the
+        // manager does before reporting an exit.
+        assert!(
+            !alive,
+            "round {round}: shutdown returned with browser {pid} still running"
+        );
+        let _ = closing.await;
+    }
+}
