@@ -153,8 +153,15 @@ pub mod unix {
         pub writer: pipe::Sender,
     }
 
+    /// A pipe whose ends close on exec. macOS has no `pipe2`, so the flag is set after;
+    /// only the daemon itself spawns processes here, under the engine's own control.
     fn cloexec_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
-        nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(std::io::Error::from)
+        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+        let (read, write) = nix::unistd::pipe().map_err(std::io::Error::from)?;
+        for fd in [&read, &write] {
+            fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(std::io::Error::from)?;
+        }
+        Ok((read, write))
     }
 
     fn set_nonblocking(fd: &OwnedFd) -> std::io::Result<()> {

@@ -5,6 +5,10 @@
 //! restarts. Agents drive it with `Request::Browser`; browser panes watch and
 //! drive it over `Request::BrowserAttach`. Both go through the machine's
 //! daemon connection, so a pane works the same for a local or a remote project.
+//!
+//! Launching needs a Unix daemon (BROWSER-012): on Windows every op answers
+//! `BROWSER_UNSUPPORTED`, which leaves the launch and event helpers unused there.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 pub mod cdp;
 pub mod keys;
