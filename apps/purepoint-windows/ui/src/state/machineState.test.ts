@@ -43,9 +43,19 @@ class FakeDaemon {
   roots: string[] = [];
   requests: Request[] = [];
   initReply: Response = { type: 'init_result', created: true };
+  /** While set, file requests (layout saves) wait until released. */
+  holdFiles = false;
+  heldFiles: (() => void)[] = [];
 
   send = (request: Request): Promise<Response> => {
     this.requests.push(request);
+    if (this.holdFiles && request.type.startsWith('fs_')) {
+      return new Promise((resolve) => {
+        this.heldFiles.push(() => {
+          resolve({ type: 'error', code: 'UNSUPPORTED', message: request.type });
+        });
+      });
+    }
     switch (request.type) {
       case 'inventory':
         return Promise.resolve(inventory([...this.roots]));
@@ -67,13 +77,15 @@ class FakeDaemon {
 class FakeConnection implements MachineConnectionLike {
   connects = 0;
   disconnects = 0;
+  closeGateAfter: Promise<unknown> | undefined;
   startError: string | null = null;
   onState: (state: MachineConnectionState) => void = () => {};
   connect() {
     this.connects += 1;
   }
-  disconnect() {
+  disconnect(options: { readonly closeGateAfter?: Promise<unknown> } = {}) {
     this.disconnects += 1;
+    this.closeGateAfter = options.closeGateAfter;
   }
   refreshNow() {}
   startDaemon() {
@@ -323,6 +335,39 @@ describe('LiveMachineState', () => {
     t.machine.connect();
     expect(isUserDisconnected('m1', t.storage)).toBe(false);
   });
+
+  it('given a layout save in flight, should keep the gate open until it is flushed', async () => {
+    // given: a project whose layout write is still on its way to the machine
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/home/me/app'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    const saver = t.machine.projects[0]?.remoteLayoutSaver;
+    expect(saver).toBeTruthy();
+    t.daemon.holdFiles = true;
+    saver?.enqueue('{}');
+    await settle();
+    expect(t.daemon.heldFiles.length).toBeGreaterThan(0);
+
+    // when
+    t.machine.disconnect();
+
+    // then: the machine reads as disconnected at once, but its gate closes only after the flush
+    expect(t.machine.state).toEqual({ kind: 'disconnected' });
+    expect(t.connection.disconnects).toBe(1);
+    let gateClosed = false;
+    void t.connection.closeGateAfter?.then(() => {
+      gateClosed = true;
+    });
+    await settle();
+    expect(gateClosed).toBe(false);
+    t.daemon.holdFiles = false;
+    for (const release of t.daemon.heldFiles.splice(0)) release();
+    await settle();
+    expect(gateClosed).toBe(true);
+  });
 });
 
 class FakeNetwork implements NetworkMonitor {
@@ -461,6 +506,48 @@ describe('MachineConnection', () => {
     expect(c.gate).toEqual([false, true, false, true]);
     c.subject.disconnect();
     expect(c.gate.at(-1)).toBe(false);
+  });
+
+  it('given a deferred gate close, should report disconnected at once and close the gate after', async () => {
+    const c = connection([{ kind: 'running' }]);
+    c.subject.connect();
+    await settle();
+    expect(c.gate).toEqual([false, true]);
+    let flushed = () => {};
+    const flush = new Promise<void>((resolve) => {
+      flushed = resolve;
+    });
+
+    c.subject.disconnect({ closeGateAfter: flush });
+
+    expect(c.states.at(-1)).toEqual({ kind: 'disconnected' });
+    expect(c.subject.isSupervising).toBe(false);
+    await settle();
+    expect(c.gate).toEqual([false, true]);
+    flushed();
+    await settle();
+    expect(c.gate).toEqual([false, true, false]);
+  });
+
+  it('given a reconnect before a deferred gate close, should not close the reopened gate', async () => {
+    const c = connection([{ kind: 'running' }, { kind: 'running' }]);
+    c.subject.connect();
+    await settle();
+    let flushed = () => {};
+    const flush = new Promise<void>((resolve) => {
+      flushed = resolve;
+    });
+    c.subject.disconnect({ closeGateAfter: flush });
+
+    c.subject.connect();
+    await settle();
+    expect(c.gate).toEqual([false, true, true]);
+    flushed();
+    await settle();
+
+    expect(c.gate).toEqual([false, true, true]);
+    expect(c.states.at(-1)).toEqual(RUNNING);
+    c.subject.disconnect();
   });
 
   it('given a network change, should reset the backoff and probe at once', async () => {

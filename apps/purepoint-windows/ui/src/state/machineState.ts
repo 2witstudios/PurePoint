@@ -73,7 +73,8 @@ export interface MachineStateOwner extends ProjectStateOwner {
 /** What `MachineState` needs of its connection (`MachineConnection`; tests stand in). */
 export interface MachineConnectionLike {
   connect(): void;
-  disconnect(): void;
+  /** Stop supervising; the backend gate closes once `closeGateAfter` settles. */
+  disconnect(options?: { readonly closeGateAfter?: Promise<unknown> }): void;
   refreshNow(): void;
   startDaemon(): Promise<string | null>;
 }
@@ -358,10 +359,11 @@ export class LiveMachineState implements MachineState {
     this.stopRefreshing();
     const savers = this.removeAllProjects(options.keepUnsaved ?? false);
     this.set({ state: { kind: 'disconnected' } });
-    const connection = this.connection;
-    connection.disconnect();
     const previous = this.pendingDisconnect;
     this.pendingDisconnect = previous.then(() => LiveMachineState.flush(savers));
+    // Supervision stops now, but the machine's gate stays open until the flush is done: a
+    // closed gate refuses the very writes being flushed (MACH-014).
+    this.connection.disconnect({ closeGateAfter: this.pendingDisconnect });
   }
 
   private static async flush(savers: readonly RemoteLayoutSaver[]): Promise<void> {

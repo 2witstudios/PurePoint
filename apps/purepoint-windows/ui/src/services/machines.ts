@@ -224,6 +224,8 @@ export class MachineConnection {
   private gateUpdate: Promise<void> = Promise.resolve();
   /** Bumped by every report, so a connected state held for the gate update can be superseded. */
   private reportToken = 0;
+  /** Bumped by every gate change, so a deferred close can be superseded by a later open. */
+  private gateToken = 0;
   private stopListening: (() => void) | null = null;
 
   constructor(
@@ -252,13 +254,18 @@ export class MachineConnection {
     void this.supervise(this.generation);
   }
 
-  disconnect(): void {
+  /**
+   * Stop supervising the machine and report it disconnected. With `closeGateAfter`, the backend's
+   * gate (MACH-014) stays open until that settles, so writes still being flushed (layout saves)
+   * reach the machine; a later report that opens the gate again supersedes the deferred close.
+   */
+  disconnect(options: { readonly closeGateAfter?: Promise<unknown> } = {}): void {
     this.running = false;
     this.generation += 1;
     this.stopListening?.();
     this.stopListening = null;
     this.wake?.abort();
-    this.report({ kind: 'disconnected' });
+    this.report({ kind: 'disconnected' }, options.closeGateAfter);
   }
 
   private listen(): void {
@@ -389,7 +396,7 @@ export class MachineConnection {
     if (this.wake === wake) this.wake = null;
   }
 
-  private report(state: MachineConnectionState): void {
+  private report(state: MachineConnectionState, gateAfter?: Promise<unknown>): void {
     if (connectionStatesEqual(state, this.lastReported)) return;
     this.lastReported = state;
     this.reportToken += 1;
@@ -397,7 +404,15 @@ export class MachineConnection {
     const reachable = isReachable(state);
     if (reachable !== this.reportedReachable) {
       this.reportedReachable = reachable;
-      this.gateUpdate = this.updateGate(reachable);
+      this.gateToken += 1;
+      const gateToken = this.gateToken;
+      this.gateUpdate =
+        gateAfter === undefined
+          ? this.updateGate(reachable)
+          : gateAfter.then(
+              () => this.updateGateIfCurrent(gateToken, reachable),
+              () => this.updateGateIfCurrent(gateToken, reachable),
+            );
     }
     if (!reachable) {
       this.onState(state);
@@ -407,6 +422,11 @@ export class MachineConnection {
     void this.gateUpdate.then(() => {
       if (token === this.reportToken) this.onState(state);
     });
+  }
+
+  /** A deferred gate update, unless a later report changed the gate meanwhile. */
+  private updateGateIfCurrent(gateToken: number, reachable: boolean): Promise<void> {
+    return gateToken === this.gateToken ? this.updateGate(reachable) : Promise.resolve();
   }
 
   private async updateGate(reachable: boolean): Promise<void> {
