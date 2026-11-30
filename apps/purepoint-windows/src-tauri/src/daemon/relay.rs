@@ -245,8 +245,9 @@ pub async fn probe_shell(ssh: &PathBuf, host: &str) -> Result<RemoteShell, Daemo
 /// Opens daemon connections to one machine through `ssh.exe`.
 pub struct SshRelayConnector {
     machine: String,
-    /// The probed shell, shared with session attempts that outlive the call that began them.
-    shell: Arc<Mutex<Option<RemoteShell>>>,
+    /// The probed shell and the host it was probed on, shared with session attempts that
+    /// outlive the call that began them.
+    shell: Arc<ShellCache>,
     gate: MachineGate,
     /// The machine's multiplexed session, shared by every connector for the machine.
     mux: Arc<MuxSlot>,
@@ -280,12 +281,13 @@ impl SshRelayConnector {
         &self.machine
     }
 
-    /// The machine's shell, probed once ssh reached the host and cached from then on.
+    /// The machine's shell, probed once ssh reached the host and cached for that host.
     pub async fn shell(&self, ssh: &PathBuf, host: &str) -> Result<RemoteShell, DaemonError> {
         cached_shell(&self.shell, ssh, host).await
     }
 
-    /// Forget the probed shell and end the multiplexed session (the machine's host changed).
+    /// Forget the probed shell and end the multiplexed session (the machine was removed; a
+    /// changed host is noticed on the next use).
     pub fn reset(&self) {
         *self.shell.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.mux.reset();
@@ -299,13 +301,17 @@ impl SshRelayConnector {
     /// The machine's multiplexed session, established if there is none. Not gated: the
     /// supervisor's probe uses it (`fresh`, so it always makes a real attempt) to find out
     /// whether the machine is back; connections go through [`Connector::open`], which is.
+    ///
+    /// The machine's host is resolved first, so a session to a host the registry no longer
+    /// names is ended rather than used (MACH-013).
     pub async fn mux_session(&self, fresh: bool) -> Result<Session, DaemonError> {
-        let machine = self.machine.clone();
+        let target = machine_target(&self.machine)?;
+        let host = target.ssh_host.clone();
         let shell = Arc::clone(&self.shell);
         self.mux
-            .session(fresh, move || async move {
-                let (child, _) = spawn_relay(
-                    &machine,
+            .session(&host, fresh, move || async move {
+                let (child, _) = spawn_relay_to(
+                    target,
                     &shell,
                     RemoteShell::mux_relay_command,
                     Stdio::piped(),
@@ -334,17 +340,23 @@ impl SshRelayConnector {
     }
 }
 
-/// The machine's shell from `cache`, probed (one `uname -s` login) the first time.
+/// A machine's probed shell, with the host it was probed on.
+type ShellCache = Mutex<Option<(String, RemoteShell)>>;
+
+/// `host`'s shell from `cache`, probed (one `uname -s` login) the first time, and again when
+/// the machine's host changed.
 async fn cached_shell(
-    cache: &Mutex<Option<RemoteShell>>,
+    cache: &ShellCache,
     ssh: &PathBuf,
     host: &str,
 ) -> Result<RemoteShell, DaemonError> {
-    if let Some(shell) = *cache.lock().unwrap_or_else(|p| p.into_inner()) {
-        return Ok(shell);
+    if let Some((probed, shell)) = &*cache.lock().unwrap_or_else(|p| p.into_inner())
+        && probed == host
+    {
+        return Ok(*shell);
     }
     let shell = probe_shell(ssh, host).await?;
-    *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(shell);
+    *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some((host.to_owned(), shell));
     Ok(shell)
 }
 
@@ -352,11 +364,26 @@ async fn cached_shell(
 /// shell, with stdin and stdout piped and stderr as given.
 async fn spawn_relay(
     machine: &str,
-    shell_cache: &Mutex<Option<RemoteShell>>,
+    shell_cache: &ShellCache,
     remote_command: fn(RemoteShell) -> &'static str,
     stderr: Stdio,
 ) -> Result<(Child, MachineTarget), DaemonError> {
-    let target = machine_target(machine)?;
+    spawn_relay_to(
+        machine_target(machine)?,
+        shell_cache,
+        remote_command,
+        stderr,
+    )
+    .await
+}
+
+/// [`spawn_relay`] to an already resolved `target`.
+async fn spawn_relay_to(
+    target: MachineTarget,
+    shell_cache: &ShellCache,
+    remote_command: fn(RemoteShell) -> &'static str,
+    stderr: Stdio,
+) -> Result<(Child, MachineTarget), DaemonError> {
     let ssh = find_ssh().ok_or_else(|| {
         DaemonError::NotRunning("Could not find ssh.exe; install the OpenSSH client".into())
     })?;

@@ -11,6 +11,9 @@
 //! - A session that ends (the relay's ping went unanswered, ssh exited, the link dropped) is
 //!   dropped; the next use establishes a new one. The machine's probe is such a use, so the
 //!   supervisor is what reconnects, and streams wait at the machine's gate meanwhile (MACH-014).
+//! - A slot is for one SSH target: asked for a session to another host (the machine's
+//!   `ssh_host` was edited), it ends the session it has and forgets what it learned, and an
+//!   attempt still logging in to the old host is discarded when it finishes (MACH-013).
 //! - A machine whose `pu` predates `--mux` (it exits 2 on the unknown flag before writing the
 //!   hello) is remembered as [`RelayMode::PerConnection`] for [`UNSUPPORTED_RETRY`], and its
 //!   connections fall back to one `ssh.exe` each (REQ-WINAPP-053).
@@ -117,6 +120,22 @@ struct SlotState {
     failure: Option<(Instant, Outcome)>,
     /// The attempt in progress, if any: every caller waits on it.
     pending: Option<tokio::sync::watch::Receiver<Option<Outcome>>>,
+    /// The SSH target everything above was learned from.
+    host: Option<String>,
+    /// Bumped whenever what the slot knows is thrown away: an attempt that began under an
+    /// older generation is stale, and its outcome is neither stored nor handed out.
+    generation: u64,
+}
+
+impl SlotState {
+    /// Forget the session, the verdicts and the attempt in progress; the session to close.
+    fn invalidate(&mut self) -> Option<MuxClient> {
+        self.generation += 1;
+        self.pending = None;
+        self.unsupported_at = None;
+        self.failure = None;
+        self.client.take()
+    }
 }
 
 /// One machine's multiplexed session.
@@ -148,54 +167,80 @@ impl MuxSlot {
         }
     }
 
-    /// End the session and forget what was learned (the machine's host changed).
+    /// End the session and forget what was learned (the machine was removed). An attempt in
+    /// progress is discarded when it finishes.
     pub fn reset(&self) {
         let client = {
             let mut state = self.lock();
-            state.unsupported_at = None;
-            state.failure = None;
-            state.client.take()
+            state.host = None;
+            state.invalidate()
         };
         if let Some(client) = client {
             client.close();
         }
     }
 
-    /// The live session, or the outcome of establishing one with `spawn` (which starts
-    /// `ssh.exe` running the mux relay with stdin, stdout and stderr piped).
+    /// The live session to `host`, or the outcome of establishing one with `spawn` (which
+    /// starts `ssh.exe` to `host` running the mux relay with stdin, stdout and stderr piped).
+    ///
+    /// A slot whose session (or attempt, or verdict) is for another host forgets it first: the
+    /// machine's `ssh_host` changed, and nothing learned from the old host applies.
     ///
     /// The attempt runs on its own task, so a caller that stops waiting (a connect timeout)
     /// does not kill an ssh login halfway: the login finishes and the next caller finds its
     /// session. Callers that arrive while an attempt runs wait for that attempt and share its
     /// outcome. Unless `fresh`, a failed attempt also answers callers for [`FAILURE_HOLD`]
     /// after it ended, so a burst of opens behind a refused login makes no logins of its own.
-    pub async fn session<F, Fut>(self: &Arc<Self>, fresh: bool, spawn: F) -> Outcome
+    pub async fn session<F, Fut>(self: &Arc<Self>, host: &str, fresh: bool, spawn: F) -> Outcome
     where
         F: FnOnce() -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<Child, DaemonError>> + Send + 'static,
     {
-        let mut pending = {
+        self.session_with(host, fresh, async move {
+            match spawn().await {
+                Ok(child) => establish(child).await,
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+
+    /// [`session`](Self::session) with the attempt as a future (tests supply their own).
+    async fn session_with<A>(self: &Arc<Self>, host: &str, fresh: bool, attempt: A) -> Outcome
+    where
+        A: std::future::Future<Output = Outcome> + Send + 'static,
+    {
+        let mut stale = None;
+        let pending = {
             let mut state = self.lock();
-            if let Some(known) = Self::known(&mut state, fresh, Instant::now()) {
-                return known;
+            if state.host.as_deref() != Some(host) {
+                stale = state.invalidate();
+                state.host = Some(host.to_owned());
             }
-            match &state.pending {
-                Some(pending) => pending.clone(),
-                None => {
-                    let (done, pending) = tokio::sync::watch::channel(None);
-                    state.pending = Some(pending.clone());
-                    let slot = Arc::clone(self);
-                    tokio::spawn(async move {
-                        let outcome = match spawn().await {
-                            Ok(child) => establish(child).await,
-                            Err(error) => Err(error),
-                        };
-                        slot.record(&outcome);
-                        let _ = done.send(Some(outcome));
-                    });
-                    pending
-                }
+            match Self::known(&mut state, fresh, Instant::now()) {
+                Some(known) => Err(known),
+                None => Ok(match &state.pending {
+                    Some(pending) => pending.clone(),
+                    None => {
+                        let (done, pending) = tokio::sync::watch::channel(None);
+                        state.pending = Some(pending.clone());
+                        let slot = Arc::clone(self);
+                        let generation = state.generation;
+                        tokio::spawn(async move {
+                            let outcome = slot.record(generation, attempt.await);
+                            let _ = done.send(Some(outcome));
+                        });
+                        pending
+                    }
+                }),
             }
+        };
+        if let Some(client) = stale {
+            client.close();
+        }
+        let mut pending = match pending {
+            Ok(pending) => pending,
+            Err(known) => return known,
         };
         loop {
             if let Some(outcome) = pending.borrow_and_update().clone() {
@@ -210,11 +255,22 @@ impl MuxSlot {
         }
     }
 
-    /// Store an attempt's outcome and end the attempt.
-    fn record(&self, outcome: &Outcome) {
+    /// Store the outcome of the attempt begun under `generation` and end the attempt; returns
+    /// what its waiters get. A stale attempt (the slot was reset or its host changed meanwhile)
+    /// stores nothing, and its session is closed rather than handed out: it is to the old host.
+    fn record(&self, generation: u64, outcome: Outcome) -> Outcome {
         let mut state = self.lock();
+        if state.generation != generation {
+            drop(state);
+            if let Ok(Session::Ready(client)) = &outcome {
+                client.close();
+            }
+            return Err(DaemonError::NotRunning(
+                "The machine's SSH host changed while connecting; try again".into(),
+            ));
+        }
         state.pending = None;
-        match outcome {
+        match &outcome {
             Ok(Session::Ready(client)) => {
                 state.client = Some(client.clone());
                 state.unsupported_at = None;
@@ -230,6 +286,7 @@ impl MuxSlot {
                 state.failure = Some((Instant::now(), outcome.clone()));
             }
         }
+        outcome
     }
 
     /// A live session, a recent "unsupported" verdict or (unless `fresh`) a recent failure;
@@ -369,6 +426,8 @@ pub fn registry() -> &'static MuxSlots {
 mod tests {
     use super::*;
 
+    const HOST: &str = "studio-mac";
+
     #[test]
     fn given_old_pu_usage_error_should_fall_back() {
         // given: clap's reply to an unknown flag
@@ -475,7 +534,7 @@ mod tests {
 
         // when
         let session = slot
-            .session(false, || async {
+            .session(HOST, false, || async {
                 cmd("echo error: unexpected argument '--mux' found 1>&2 & exit 2")
             })
             .await
@@ -486,7 +545,7 @@ mod tests {
         assert_eq!(slot.mode(), RelayMode::PerConnection);
         // the next use falls back without starting anything
         let again = slot
-            .session(false, || async {
+            .session(HOST, false, || async {
                 panic!("must not spawn while the fallback holds")
             })
             .await
@@ -501,7 +560,7 @@ mod tests {
 
         // when
         let session = slot
-            .session(false, || async {
+            .session(HOST, false, || async {
                 cmd("echo kex_exchange_identification: Connection closed by remote host 1>&2 & exit 255")
             })
             .await
@@ -541,7 +600,7 @@ mod tests {
 
         // when
         let result = slot
-            .session(false, || async {
+            .session(HOST, false, || async {
                 Err(DaemonError::NotRunning("Unknown machine m1".into()))
             })
             .await;
@@ -580,7 +639,7 @@ mod tests {
             .map(|_| {
                 let slot = Arc::clone(&slot);
                 let spawn = failing_spawn(&calls, Duration::from_millis(100));
-                tokio::spawn(async move { slot.session(false, spawn).await })
+                tokio::spawn(async move { slot.session(HOST, false, spawn).await })
             })
             .collect();
         let mut outcomes = Vec::new();
@@ -603,16 +662,16 @@ mod tests {
         let slot = Arc::new(MuxSlot::default());
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let _ = slot
-            .session(false, failing_spawn(&calls, Duration::ZERO))
+            .session(HOST, false, failing_spawn(&calls, Duration::ZERO))
             .await;
 
         // when: an open right after, then the supervisor's probe
         let open = slot
-            .session(false, failing_spawn(&calls, Duration::ZERO))
+            .session(HOST, false, failing_spawn(&calls, Duration::ZERO))
             .await;
         let after_open = calls.load(std::sync::atomic::Ordering::SeqCst);
         let probe = slot
-            .session(true, failing_spawn(&calls, Duration::ZERO))
+            .session(HOST, true, failing_spawn(&calls, Duration::ZERO))
             .await;
 
         // then: the open shared the failure, the probe tried again
@@ -631,12 +690,16 @@ mod tests {
         // when
         let gave_up = tokio::time::timeout(
             Duration::from_millis(20),
-            slot.session(false, failing_spawn(&calls, Duration::from_millis(150))),
+            slot.session(
+                HOST,
+                false,
+                failing_spawn(&calls, Duration::from_millis(150)),
+            ),
         )
         .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
         let later = slot
-            .session(false, failing_spawn(&calls, Duration::ZERO))
+            .session(HOST, false, failing_spawn(&calls, Duration::ZERO))
             .await;
 
         // then: the attempt ran to its end on its own, and its outcome is what came next
@@ -666,5 +729,153 @@ mod tests {
         // then
         assert!(Arc::ptr_eq(&a, &b));
         assert!(!Arc::ptr_eq(&a, &slots.slot("other")));
+    }
+
+    /// A live session over an in-memory relay that only says hello.
+    async fn live_client() -> MuxClient {
+        let (client_io, relay_io) = tokio::io::duplex(64 * 1024);
+        let (relay_read, mut relay_write) = tokio::io::split(relay_io);
+        tokio::io::AsyncWriteExt::write_all(&mut relay_write, pu_transport::mux::HELLO)
+            .await
+            .unwrap();
+        // The relay end stays open (and unread) for the session's life.
+        std::mem::forget((relay_read, relay_write));
+        let (read, write) = tokio::io::split(client_io);
+        MuxClient::handshake(read, write, ClientConfig::default())
+            .await
+            .unwrap()
+    }
+
+    /// An attempt that counts itself and gives `outcome` after `delay`.
+    fn attempt(
+        calls: &Arc<std::sync::atomic::AtomicUsize>,
+        delay: Duration,
+        outcome: Outcome,
+    ) -> impl std::future::Future<Output = Outcome> + Send + 'static {
+        let calls = Arc::clone(calls);
+        async move {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            outcome
+        }
+    }
+
+    #[tokio::test]
+    async fn given_host_change_should_end_the_session_and_forget_the_fallback() {
+        // given: a live session to the old host
+        let slot = Arc::new(MuxSlot::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let old = live_client().await;
+        let first = slot
+            .session_with(
+                "old-host",
+                false,
+                attempt(&calls, Duration::ZERO, Ok(Session::Ready(old.clone()))),
+            )
+            .await;
+        assert!(matches!(first, Ok(Session::Ready(_))));
+
+        // when: the machine's ssh_host changed
+        let new = slot
+            .session_with(
+                "new-host",
+                false,
+                attempt(&calls, Duration::ZERO, Ok(Session::Unsupported)),
+            )
+            .await;
+
+        // then: the old session is closed and a new attempt reached the new host
+        assert!(old.is_closed());
+        assert!(matches!(new, Ok(Session::Unsupported)));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // and back on the old host, the new host's verdict does not apply
+        let back = slot
+            .session_with(
+                "old-host",
+                false,
+                attempt(&calls, Duration::ZERO, Err(DaemonError::Eof)),
+            )
+            .await;
+        assert!(matches!(back, Err(DaemonError::Eof)));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn given_reset_during_an_attempt_should_close_and_discard_its_session() {
+        // given: a login to the old host still running
+        let slot = Arc::new(MuxSlot::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stale = live_client().await;
+        let waiter = {
+            let slot = Arc::clone(&slot);
+            let attempt = attempt(
+                &calls,
+                Duration::from_millis(150),
+                Ok(Session::Ready(stale.clone())),
+            );
+            tokio::spawn(async move { slot.session_with(HOST, false, attempt).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // when
+        slot.reset();
+        let outcome = waiter.await.unwrap();
+
+        // then: its waiter is not handed the session, the session is closed, nothing is kept
+        assert!(matches!(outcome, Err(DaemonError::NotRunning(_))));
+        assert!(stale.is_closed());
+        assert_eq!(slot.mode(), RelayMode::Unknown);
+        assert!(MuxSlot::known(&mut slot.lock(), false, Instant::now()).is_none());
+        // the next use makes an attempt of its own
+        let fresh = live_client().await;
+        let next = slot
+            .session_with(
+                HOST,
+                false,
+                attempt(&calls, Duration::ZERO, Ok(Session::Ready(fresh.clone()))),
+            )
+            .await;
+        assert!(matches!(next, Ok(Session::Ready(ref c)) if !c.is_closed()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(slot.mode(), RelayMode::Mux);
+    }
+
+    #[tokio::test]
+    async fn given_host_change_during_an_attempt_should_not_wait_for_the_old_login() {
+        // given: a login to the old host still running
+        let slot = Arc::new(MuxSlot::default());
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stale = live_client().await;
+        let old_waiter = {
+            let slot = Arc::clone(&slot);
+            let attempt = attempt(
+                &calls,
+                Duration::from_millis(150),
+                Ok(Session::Ready(stale.clone())),
+            );
+            tokio::spawn(async move { slot.session_with("old-host", false, attempt).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // when: a caller asks for the new host
+        let new = slot
+            .session_with(
+                "new-host",
+                false,
+                attempt(&calls, Duration::ZERO, Err(DaemonError::Eof)),
+            )
+            .await;
+        let old = old_waiter.await.unwrap();
+
+        // then: it got its own attempt, and the old login's session went nowhere
+        assert!(matches!(new, Err(DaemonError::Eof)));
+        assert!(matches!(old, Err(DaemonError::NotRunning(_))));
+        assert!(stale.is_closed());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // the new host's failure is what the slot holds
+        assert!(matches!(
+            MuxSlot::known(&mut slot.lock(), false, Instant::now()),
+            Some(Err(DaemonError::Eof))
+        ));
     }
 }
