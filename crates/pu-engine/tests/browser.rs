@@ -328,7 +328,14 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
             },
         ))
         .await;
+    // The viewer's Control lands asynchronously: accept a few Oks while it does,
+    // but never wait forever.
+    let takeover_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let refused = loop {
+        assert!(
+            tokio::time::Instant::now() < takeover_deadline,
+            "Take Control never took effect: agent presses were still accepted"
+        );
         let resp = agent
             .call(&browser(
                 &root,
