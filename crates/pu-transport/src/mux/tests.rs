@@ -1112,3 +1112,76 @@ async fn given_client_should_ping_every_5s() {
     assert_eq!(client.closed().await, CloseReason::PingTimeout);
     assert_eq!(start.elapsed(), Duration::from_secs(20));
 }
+
+/// A relay's output after an executor stall: the hello, then the pong for
+/// ping 0, readable from `pong_at` on but announced to no one (the wake that
+/// would have read it in time never ran). Pending forever after.
+struct StalledRelay {
+    pending: Vec<u8>,
+    hello_len: usize,
+    pong_at: Instant,
+}
+
+impl AsyncRead for StalledRelay {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let available = if self.hello_len > 0 {
+            self.hello_len
+        } else if Instant::now() >= self.pong_at {
+            self.pending.len()
+        } else {
+            0
+        };
+        if available == 0 {
+            return std::task::Poll::Pending;
+        }
+        let n = available.min(buf.remaining());
+        buf.put_slice(&self.pending[..n]);
+        self.pending.drain(..n);
+        self.hello_len = self.hello_len.saturating_sub(n);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn given_pong_readable_when_the_ping_deadline_wakes_should_keep_the_session() {
+    // The reader and the ping deadline become ready in the same poll; the
+    // pong arrived in time, so whatever order `select!` polls them in, the
+    // session must survive. Repeated so every order is tried.
+    for _ in 0..32 {
+        // given: ping 0 goes out at 5 s and is due by 15 s; its pong is
+        // readable from 14 s, but only noticed when the deadline wakes the driver
+        let start = Instant::now();
+        let mut pending = HELLO.to_vec();
+        pending.extend_from_slice(
+            &Frame::Pong {
+                data: 0u64.to_be_bytes(),
+            }
+            .to_bytes(),
+        );
+        let relay = StalledRelay {
+            pending,
+            hello_len: HELLO.len(),
+            pong_at: start + Duration::from_secs(14),
+        };
+        let config = ClientConfig {
+            ping_interval: Duration::from_secs(5),
+            ping_timeout: Duration::from_secs(10),
+            missed_pings_allowed: 1,
+            ..ClientConfig::default()
+        };
+        let client = MuxClient::handshake(relay, tokio::io::sink(), config)
+            .await
+            .unwrap();
+
+        // when: past ping 0's deadline
+        tokio::time::sleep_until(start + Duration::from_millis(15_500)).await;
+
+        // then
+        assert!(!client.is_closed(), "{:?}", client.closed().await);
+        client.close();
+    }
+}

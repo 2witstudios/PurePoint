@@ -647,11 +647,19 @@ async fn ping_loop(inner: &Inner, config: &ClientConfig) -> CloseReason {
         let dead_at = deadline(&lock(&inner.pings));
         let wake = dead_at.map_or(next_ping, |d| d.min(next_ping));
         tokio::time::sleep_until(wake).await;
+        let expired = |now| deadline(&lock(&inner.pings)).is_some_and(|d| d <= now);
+        if expired(Instant::now()) {
+            // After a stall the deadline and the pongs that beat it can wake the driver
+            // together, and `select!` may poll this branch first. Yield once so the reader
+            // (polled in this same round) takes what is already readable, then look again.
+            // Unlike a `biased;` select this keeps the branches' polling fair.
+            tokio::task::yield_now().await;
+            if expired(Instant::now()) {
+                return CloseReason::PingTimeout;
+            }
+        }
         let now = Instant::now();
         let mut pings = lock(&inner.pings);
-        if deadline(&pings).is_some_and(|d| d <= now) {
-            return CloseReason::PingTimeout;
-        }
         if next_ping <= now {
             pings.push_back((seq, now));
             inner.out.send(Frame::Ping {
