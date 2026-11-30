@@ -6,6 +6,7 @@
 //! cleared and the turn was echoed. Anything else is a loud error.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -73,6 +74,13 @@ pub enum DeliveryError {
         "the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again"
     )]
     Unobserved,
+    /// The box ended up empty without an echo, but other input reached the
+    /// agent during delivery (someone typing, the phone's clear key), so the
+    /// empty box may be that edit rather than the submission.
+    #[error(
+        "other input reached the agent during delivery, so the empty input box does not show whether the prompt was submitted; check the agent before sending again"
+    )]
+    Interfered,
     #[error("pty write failed: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -223,9 +231,24 @@ pub async fn deliver_prompt(
     text: &str,
     opts: &DeliveryOptions,
 ) -> Result<(), DeliveryError> {
+    deliver_prompt_watching(host, fd, output, text, opts, &AtomicU64::new(0)).await
+}
+
+/// [`deliver_prompt`], where `other_input` counts writes to the same agent
+/// that did not come from this delivery. Its writers bump it before writing,
+/// so any edit that could have emptied the box is seen here.
+pub async fn deliver_prompt_watching(
+    host: &NativePtyHost,
+    fd: &Pty,
+    output: &Arc<OutputBuffer>,
+    text: &str,
+    opts: &DeliveryOptions,
+    other_input: &AtomicU64,
+) -> Result<(), DeliveryError> {
     if text.trim().is_empty() {
         return Ok(());
     }
+    let inputs_before = other_input.load(Ordering::SeqCst);
     let (rows, cols) = winsize(fd);
     let mut tracker = ScreenTracker::new(output, rows, cols);
     let want = squash(text);
@@ -257,6 +280,10 @@ pub async fn deliver_prompt(
     wait_until(&mut tracker, output, redraw, |t| t.input_box().is_some()).await;
     match box_text(&tracker) {
         Some(s) if !s.is_empty() => Err(DeliveryError::NotSubmitted),
+        // Only an Enter that alone emptied the box counts as probably submitted.
+        Some(_) if other_input.load(Ordering::SeqCst) != inputs_before => {
+            Err(DeliveryError::Interfered)
+        }
         Some(_) => Err(DeliveryError::Unconfirmed),
         None => Err(DeliveryError::Unobserved),
     }

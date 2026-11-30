@@ -13,6 +13,8 @@ Knobs (env):
   IGNORE_CTRL_U     ignore Ctrl-U, so clearing must fall back to Backspace
   NO_ECHO           submit turns without drawing them above the box (models
                     an echo the screen check cannot see)
+  SWALLOW_CLEARS    a swallowed Enter also empties the box without submitting
+                    (models another writer clearing it, e.g. a phone's Ctrl-U)
   BLANK_ON_ENTER    number of leading Enter presses that are ignored and
                     leave the screen without an input box (models Enter
                     landing mid-redraw, so the box cannot be read)
@@ -25,6 +27,7 @@ READY_DELAY = int(os.environ.get("READY_DELAY_MS", "0")) / 1000
 PROCESS_DELAY = int(os.environ.get("PROCESS_DELAY_MS", "0")) / 1000
 swallow = int(os.environ.get("SWALLOW_ENTER", "0"))
 blank = int(os.environ.get("BLANK_ON_ENTER", "0"))
+swallow_clears = os.environ.get("SWALLOW_CLEARS") == "1"
 drop_every = int(os.environ.get("DROP_EVERY", "0"))
 no_echo = os.environ.get("NO_ECHO") == "1"
 ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
@@ -115,6 +118,10 @@ while True:
                     continue
                 if swallow > 0:
                     swallow -= 1
+                    if swallow_clears:
+                        pending.clear()
+                        buf.clear()
+                        draw()
                     continue
                 submit("".join(buf))
             elif ch == "\x15":

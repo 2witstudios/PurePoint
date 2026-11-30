@@ -608,7 +608,10 @@ impl Engine {
                 Err(e) => {
                     let outcome = match e {
                         crate::delivery::DeliveryError::Unconfirmed => "was not confirmed",
-                        crate::delivery::DeliveryError::Unobserved => "may not have been delivered",
+                        crate::delivery::DeliveryError::Unobserved
+                        | crate::delivery::DeliveryError::Interfered => {
+                            "may not have been delivered"
+                        }
                         _ => "was not delivered",
                     };
                     return Response::Error {

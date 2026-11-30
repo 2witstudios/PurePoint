@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use pu_engine::delivery::{DeliveryOptions, deliver_prompt};
+use pu_engine::delivery::{DeliveryOptions, deliver_prompt, deliver_prompt_watching};
 use pu_engine::pty_manager::{AgentHandle, NativePtyHost, SpawnConfig};
 
 const LONG_PROMPT: &str = "Run: pagespace pages read abc123 and follow it exactly. Then report back with a summary of every file you touched.";
@@ -276,4 +276,67 @@ async fn given_box_unreadable_after_enter_should_report_unobserved_and_not_retry
     );
     assert!(f.submits().is_empty(), "{:?}", f.submits());
     assert_eq!(f.input_box(), LONG_PROMPT);
+}
+
+/// Delivers like the engine does for a screen-aware agent, with `other_input`
+/// bumped once the prompt is fully typed when `edit` is set: that is what the
+/// engine records when a person or the phone writes to the agent mid-delivery.
+async fn deliver_watching(f: &Fake, edit: bool) -> Result<(), pu_engine::delivery::DeliveryError> {
+    let other_input = std::sync::atomic::AtomicU64::new(0);
+    let opts = DeliveryOptions {
+        ready_timeout: Duration::from_secs(10),
+        submit_timeout: Duration::from_secs(2),
+        ..DeliveryOptions::default()
+    };
+    let pty = f.handle.pty();
+    let delivery = deliver_prompt_watching(
+        &f.host,
+        &pty,
+        &f.handle.output_buffer,
+        LONG_PROMPT,
+        &opts,
+        &other_input,
+    );
+    let editor = async {
+        if !edit {
+            return;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while f.input_box() != LONG_PROMPT && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        other_input.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    };
+    let (r, ()) = tokio::join!(delivery, editor);
+    r
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirmed() {
+    // given: Enter is swallowed and the box is emptied without a submit,
+    // while other input reached the agent during delivery.
+    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    // when
+    let r = deliver_watching(&f, true).await;
+    settle().await;
+    // then: the empty box is not taken as proof the prompt was submitted.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Interfered)),
+        "{r:?}"
+    );
+    assert!(f.submits().is_empty(), "{:?}", f.submits());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
+    // given: the same screen, but nothing else wrote to the agent.
+    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    // when
+    let r = deliver_watching(&f, false).await;
+    settle().await;
+    // then: an empty box after Enter alone keeps its "probably submitted" meaning.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Unconfirmed)),
+        "{r:?}"
+    );
 }

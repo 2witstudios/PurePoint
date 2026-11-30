@@ -202,10 +202,11 @@ pub enum Request {
         /// For agents with a readable input box (Claude) delivery is confirmed
         /// against the screen and failure returns `DELIVERY_FAILED`, or
         /// `DELIVERY_UNCONFIRMED` when Enter cleared the box but no echo was
-        /// seen (probably delivered; do not resend), or `DELIVERY_UNKNOWN`
-        /// when the box could not be read after Enter (outcome unknown; check
-        /// the agent before resending); other agents get chunked typing plus
-        /// a delayed Enter.
+        /// seen and nothing else wrote to the agent meanwhile (probably
+        /// delivered; do not resend), or `DELIVERY_UNKNOWN` when the box could
+        /// not be read after Enter or other input reached the agent during
+        /// delivery (outcome unknown; check the agent before resending); other
+        /// agents get chunked typing plus a delayed Enter.
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         submit: bool,
