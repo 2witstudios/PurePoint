@@ -37,7 +37,7 @@ Alternatives considered:
 ! [BROWSER-003] The browser is found as `PU_BROWSER`, else Chrome, Chromium, Edge or Brave in their usual install locations and on `PATH`, else `~/.pu/browser/chrome/chrome`. PurePoint does not ship a browser.
 ! [BROWSER-004] Frames are JPEG (quality 70) at the viewer's pixel density (Chromium is started at `--force-device-scale-factor=2`, because its screencast captures at the browser's own scale, not the emulated one; each viewer's frames are capped at its width × scale), sent with ack-based flow control: at most two frames un-acknowledged per viewer, newer frames replacing undrawn ones, so a slow link drops frames instead of queueing them.
 ! [BROWSER-005] The viewport follows the pane: a viewer's `resize` sets the page's CSS viewport and device scale, so pages lay out for the pane and clicks map 1:1. With several viewers the last resize wins.
-! [BROWSER-006] A person can take control of a tab (`driver: human`); agent ops that act on the page are refused with `BROWSER_HUMAN_DRIVING` until they hand it back. Viewer input is always accepted.
+! [BROWSER-006] A person can take control of a tab (`driver: human`); agent ops that act on the page are refused with `BROWSER_HUMAN_DRIVING` until they hand it back, or until the last pane watching the tab closes or disconnects: control belongs to a person at a pane, so a closed pane never locks agents out. Viewer input is always accepted.
 ! [BROWSER-007] Agents address elements by `[ref=eN]` from the latest `snapshot`, an indented accessibility outline. Refs are invalidated by the next snapshot and by top-level navigation.
 ! [BROWSER-008] JavaScript dialogs are accepted automatically and recorded in the console, so neither agents nor viewers can be stuck behind one.
 ! [BROWSER-009] Pages opened by another page (`window.open`, `target=_blank`) become tabs of the project browser.
@@ -70,7 +70,7 @@ Alternatives considered:
 - Given a browser pane on screen, should show the tab live, with back, forward, reload, the address and who is driving.
 - Given a pane resize, should resize the page's viewport to match, at the display's pixel density.
 - Given clicks, drags, scrolling, typing, paste (Cmd/Ctrl+V) and copy (Cmd/Ctrl+C) in the pane, should apply them to the page.
-- Given "Take Control", should refuse agents' page actions until "Hand Back".
+- Given "Take Control", should refuse agents' page actions until "Hand Back", or until the last pane showing the tab closes or disconnects.
 - Given a pane whose tab was closed elsewhere, should say so and offer to reopen it on its last page.
 - Given an app relaunch, should reattach each browser pane to its tab, or reopen its last page if the tab is gone.
 - Given a project on a remote machine, should behave the same, running the browser on that machine.

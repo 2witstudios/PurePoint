@@ -434,16 +434,16 @@ impl BrowserManager {
         self.instances.lock().await.clear();
     }
 
+    /// The project's running browser. A dead one stays in the map: only
+    /// `get_or_launch` removes it, after stopping it and waiting for it to exit,
+    /// so its profile is never reused while the old process lives.
     async fn existing(&self, root: &str) -> Option<Arc<Instance>> {
-        let mut instances = self.instances.lock().await;
-        match instances.get(root) {
-            Some(instance) if instance.cdp.is_alive() => Some(instance.clone()),
-            Some(_) => {
-                instances.remove(root);
-                None
-            }
-            None => None,
-        }
+        self.instances
+            .lock()
+            .await
+            .get(root)
+            .filter(|instance| instance.cdp.is_alive())
+            .cloned()
     }
 
     async fn running(&self, root: &str) -> Result<Arc<Instance>> {
@@ -468,7 +468,13 @@ impl BrowserManager {
         let dead = {
             let mut instances = self.instances.lock().await;
             match instances.get(root) {
-                Some(instance) if instance.cdp.is_alive() => return Ok(instance.clone()),
+                Some(instance) if instance.cdp.is_alive() => {
+                    // Counted while the map is held, so a Close cannot retire it in between.
+                    instance
+                        .pending_opens
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Ok(instance.clone());
+                }
                 Some(_) => instances.remove(root),
                 None => None,
             }
@@ -478,6 +484,9 @@ impl BrowserManager {
             dead.stop_and_wait().await;
         }
         let instance = self.launch(root).await?;
+        instance
+            .pending_opens
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.instances
             .lock()
             .await
@@ -624,11 +633,9 @@ impl BrowserManager {
                 return Ok(Response::BrowserTabs { tabs });
             }
             BrowserOp::Open { url } => {
+                // Counted as a pending open from inside `get_or_launch`.
                 let instance = self.get_or_launch(root).await?;
                 instance.touch();
-                instance
-                    .pending_opens
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let tab = match instance.create_tab().await {
                     Ok(tab) => tab,
                     Err(error) => {
