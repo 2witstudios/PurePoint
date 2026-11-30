@@ -53,12 +53,13 @@ describe('terminalKeyAction', () => {
     expect(terminalKeyAction(key('KeyC', { ctrlKey: true }), false, defaults)).toBe('terminal');
   });
 
-  it('pastes on Ctrl+Shift+V', () => {
+  it('pastes on Ctrl+V and Ctrl+Shift+V', () => {
     expect(terminalKeyAction(key('KeyV', ctrlShift), false, defaults)).toBe('paste');
+    expect(terminalKeyAction(key('KeyV', { ctrlKey: true }), false, defaults)).toBe('paste');
   });
 
   it('leaves plain Ctrl+letter to the terminal', () => {
-    for (const code of ['KeyD', 'KeyR', 'KeyL', 'KeyZ', 'KeyV', 'KeyW', 'KeyN']) {
+    for (const code of ['KeyD', 'KeyR', 'KeyL', 'KeyZ', 'KeyW', 'KeyN']) {
       expect(terminalKeyAction(key(code, { ctrlKey: true }), false, defaults)).toBe('terminal');
     }
     expect(terminalKeyAction(key('KeyA'), false, defaults)).toBe('terminal');

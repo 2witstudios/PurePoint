@@ -82,9 +82,9 @@ function only(event: KeyChordEvent, ctrl: boolean, shift: boolean): boolean {
 }
 
 /**
- * REQ-WINAPP-068: Ctrl+Shift+C copies, Ctrl+C copies only while text is selected, Ctrl+Shift+V
- * pastes, app chords go to the app, and everything else (plain Ctrl+letter included) is the
- * terminal's.
+ * REQ-WINAPP-068: Ctrl+Shift+C copies, Ctrl+C copies only while text is selected, Ctrl+V and
+ * Ctrl+Shift+V paste (as in Windows Terminal), app chords go to the app, and everything else
+ * (other plain Ctrl+letters included) is the terminal's.
  */
 export function terminalKeyAction(
   event: KeyChordEvent,
@@ -93,7 +93,9 @@ export function terminalKeyAction(
 ): TerminalKeyAction {
   if (event.code === 'KeyC' && only(event, true, true)) return 'copy';
   if (event.code === 'KeyC' && only(event, true, false) && hasSelection) return 'copy';
-  if (event.code === 'KeyV' && only(event, true, true)) return 'paste';
+  if (event.code === 'KeyV' && (only(event, true, true) || only(event, true, false))) {
+    return 'paste';
+  }
   if (isAppChord(event)) return 'app';
   return 'terminal';
 }
@@ -142,6 +144,7 @@ export class ScrollableTerminal {
   private readonly openLink: (url: string) => void;
   private readonly onTextareaFocus: () => void;
   private readonly onTextareaBlur: () => void;
+  private readonly onContextMenu: (event: MouseEvent) => void;
 
   constructor(options: ScrollableTerminalOptions) {
     this.options = options;
@@ -181,6 +184,9 @@ export class ScrollableTerminal {
     this.onTextareaBlur = () => {
       options.onBlur();
     };
+    this.onContextMenu = (event) => {
+      this.handleContextMenu(event);
+    };
   }
 
   get renderer(): TerminalRenderer {
@@ -199,6 +205,7 @@ export class ScrollableTerminal {
     const textarea = this.term.textarea;
     textarea?.addEventListener('focus', this.onTextareaFocus);
     textarea?.addEventListener('blur', this.onTextareaBlur);
+    this.element.addEventListener('contextmenu', this.onContextMenu);
     this.loadWebgl();
   }
 
@@ -249,9 +256,25 @@ export class ScrollableTerminal {
       case 'paste':
         // Also stops WebView2's own paste, which would paste a second time.
         event.preventDefault();
-        if (event.type === 'keydown') this.pasteClipboard();
+        if (event.type === 'keydown') {
+          // Plain Ctrl+V sent ^V before it pasted; keep that for clipboards with no text, so a
+          // TUI that reads an image from the clipboard itself still sees the key.
+          this.pasteClipboard({ fallbackToControlV: !event.shiftKey });
+        }
         return false;
     }
+  }
+
+  /**
+   * Right-click, like Windows Terminal: copy the selection if there is one, otherwise paste. A
+   * mouse-mode TUI gets the click unless Shift is held (Shift forces local handling).
+   */
+  private handleContextMenu(event: MouseEvent): void {
+    if (this.disposed) return;
+    if (this.term.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
+    event.preventDefault();
+    if (this.term.hasSelection()) this.copySelection();
+    else this.pasteClipboard();
   }
 
   copySelection(): void {
@@ -263,14 +286,20 @@ export class ScrollableTerminal {
     this.term.clearSelection();
   }
 
-  pasteClipboard(): void {
+  /**
+   * Paste the clipboard's text. With `fallbackToControlV`, a clipboard with no text (an image
+   * only, say) sends ^V instead, so the program can read the clipboard itself.
+   */
+  pasteClipboard(options: { fallbackToControlV?: boolean } = {}): void {
     const clipboard = this.clipboard;
     if (clipboard === null) return;
     clipboard
       .readText()
       .then((text) => {
+        if (this.disposed) return;
         // `paste` normalizes line endings and adds the bracketed-paste markers when enabled.
-        if (text !== '' && !this.disposed) this.term.paste(text);
+        if (text !== '') this.term.paste(text);
+        else if (options.fallbackToControlV === true) this.options.onData('\x16');
       })
       .catch((error: unknown) => {
         console.warn('PurePoint: paste failed', error);
@@ -389,6 +418,7 @@ export class ScrollableTerminal {
     const textarea = this.term.textarea;
     textarea?.removeEventListener('focus', this.onTextareaFocus);
     textarea?.removeEventListener('blur', this.onTextareaBlur);
+    this.element.removeEventListener('contextmenu', this.onContextMenu);
     this.term.dispose();
     this.element.remove();
   }

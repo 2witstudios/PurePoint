@@ -170,6 +170,22 @@ async function doubleClickAt(point: { x: number; y: number }): Promise<void> {
   await browser.releaseActions();
 }
 
+async function rightClickAt(point: { x: number; y: number }): Promise<void> {
+  await browser.performActions([
+    {
+      type: 'pointer',
+      id: 'mouse',
+      parameters: { pointerType: 'mouse' },
+      actions: [
+        { type: 'pointerMove', duration: 0, origin: 'viewport', x: point.x, y: point.y },
+        { type: 'pointerDown', button: 2 },
+        { type: 'pointerUp', button: 2 },
+      ],
+    },
+  ]);
+  await browser.releaseActions();
+}
+
 async function clipboardText(): Promise<string> {
   return browser.execute(() => navigator.clipboard.readText());
 }
@@ -242,6 +258,20 @@ describe('Terminal pane', () => {
     await browser.execute(() => navigator.clipboard.writeText('pasted text'));
     await browser.keys(['Control', 'Shift', 'v']);
     await waitForReceived(from, hex('\x1b[200~pasted text\x1b[201~'));
+  });
+
+  it('wraps a Ctrl+V paste in bracketed-paste markers, like Windows Terminal', async () => {
+    const from = received().length;
+    await browser.execute(() => navigator.clipboard.writeText('ctrl v text'));
+    await browser.keys(['Control', 'v']);
+    await waitForReceived(from, hex('\x1b[200~ctrl v text\x1b[201~'));
+  });
+
+  it('pastes on right-click when nothing is selected', async () => {
+    const from = received().length;
+    await browser.execute(() => navigator.clipboard.writeText('right click text'));
+    await rightClickAt(await locate(agentId, 'READY'));
+    await waitForReceived(from, hex('\x1b[200~right click text\x1b[201~'));
   });
 
   it('copies the selection with Ctrl+Shift+C, and with Ctrl+C only while selected', async () => {
