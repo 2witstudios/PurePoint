@@ -235,8 +235,9 @@ pub async fn deliver_prompt(
 }
 
 /// [`deliver_prompt`], where `other_input` counts writes to the same agent
-/// that did not come from this delivery. Its writers bump it before writing,
-/// so any edit that could have emptied the box is seen here.
+/// that did not come from this delivery. Its writers bump it when a write
+/// starts and again when it lands, so any edit that could have emptied the
+/// box, including one already in flight when delivery began, moves it.
 pub async fn deliver_prompt_watching(
     host: &NativePtyHost,
     fd: &Pty,

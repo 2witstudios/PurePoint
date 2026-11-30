@@ -414,14 +414,27 @@ impl Engine {
     /// Writes input from a person or client (attach streams, raw `input`) to
     /// an agent. Deliberately not serialized with delivery, so keys such as
     /// Esc or Ctrl-C always get through; delivery notices them instead.
+    ///
+    /// The count moves when the write starts and again once its bytes are in,
+    /// so a delivery that begins while a write is still in flight sees it land.
+    /// The second bump runs inside the blocking task, so it happens even if the
+    /// caller stops waiting.
     pub async fn write_user_input(
         &self,
         agent_id: &str,
         pty: &Pty,
         data: &[u8],
     ) -> Result<(), std::io::Error> {
-        self.other_input(agent_id).fetch_add(1, Ordering::SeqCst);
-        self.pty_host.write_to_pty(pty, data).await
+        let count = self.other_input(agent_id);
+        count.fetch_add(1, Ordering::SeqCst);
+        let (pty, data) = (pty.clone(), data.to_vec());
+        tokio::task::spawn_blocking(move || {
+            let written = pty.write(&data);
+            count.fetch_add(1, Ordering::SeqCst);
+            written
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// Resize a PTY via the pty host.
@@ -555,9 +568,10 @@ mod tests {
         // when: a raw `input` request and an attach stream's input
         let raw = engine.handle_input(&id, b"x", false).await;
         engine.write_user_input(&id, &pty, b"y").await.unwrap();
-        // then: delivery to this agent can see both edits; others are unaffected.
+        // then: delivery to this agent can see both edits, each counted when it
+        // started and again when it landed; others are unaffected.
         assert!(matches!(raw, pu_core::protocol::Response::Ok), "{raw:?}");
-        assert_eq!(count(&id), 2);
+        assert_eq!(count(&id), 4);
         assert_eq!(count("another-agent"), 0);
     }
 

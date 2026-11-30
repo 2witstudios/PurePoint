@@ -278,11 +278,17 @@ async fn given_box_unreadable_after_enter_should_report_unobserved_and_not_retry
     assert_eq!(f.input_box(), LONG_PROMPT);
 }
 
-/// Delivers like the engine does for a screen-aware agent, with `other_input`
-/// bumped once the prompt is fully typed when `edit` is set: that is what the
-/// engine records when a person or the phone writes to the agent mid-delivery.
-async fn deliver_watching(f: &Fake, edit: bool) -> Result<(), pu_engine::delivery::DeliveryError> {
-    let other_input = std::sync::atomic::AtomicU64::new(0);
+/// Delivers like the engine does for a screen-aware agent. The engine bumps
+/// `other_input` when a person or the phone starts a write to the agent and
+/// again once it lands. `start` is the count when delivery begins (odd: a
+/// write is still in flight), and `edit` bumps it once the prompt is fully
+/// typed, i.e. a write starts or lands mid-delivery.
+async fn deliver_watching(
+    f: &Fake,
+    start: u64,
+    edit: bool,
+) -> Result<(), pu_engine::delivery::DeliveryError> {
+    let other_input = std::sync::atomic::AtomicU64::new(start);
     let opts = DeliveryOptions {
         ready_timeout: Duration::from_secs(10),
         submit_timeout: Duration::from_secs(2),
@@ -317,7 +323,7 @@ async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirm
     // while other input reached the agent during delivery.
     let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
     // when
-    let r = deliver_watching(&f, true).await;
+    let r = deliver_watching(&f, 0, true).await;
     settle().await;
     // then: the empty box is not taken as proof the prompt was submitted.
     assert!(
@@ -328,11 +334,27 @@ async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirm
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
-    // given: the same screen, but nothing else wrote to the agent.
+async fn given_write_in_flight_when_delivery_starts_should_report_interfered() {
+    // given: a raw write had started (counted once) before delivery began,
+    // and only lands (counted again) after the swallowed Enter, clearing the box.
     let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
     // when
-    let r = deliver_watching(&f, false).await;
+    let r = deliver_watching(&f, 1, true).await;
+    settle().await;
+    // then
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Interfered)),
+        "{r:?}"
+    );
+    assert!(f.submits().is_empty(), "{:?}", f.submits());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
+    // given: the same screen, and the only other write landed before delivery.
+    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    // when
+    let r = deliver_watching(&f, 2, false).await;
     settle().await;
     // then: an empty box after Enter alone keeps its "probably submitted" meaning.
     assert!(
