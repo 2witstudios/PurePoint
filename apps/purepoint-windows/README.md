@@ -5,7 +5,7 @@ The Windows desktop app: a Tauri 2 shell (`src-tauri/`, Rust) around a React + T
 ## Prerequisites
 
 - Windows 11 (DEC-12) with the WebView2 runtime (preinstalled on Windows 11).
-- Node 22.13 or newer (CI uses 22.23.3).
+- Node 22.13 or newer (CI uses 26.13.0).
 - Rust from the repository's `rust-toolchain.toml` (1.89) with the MSVC toolchain and the Visual Studio C++ build tools.
 
 ## Commands
