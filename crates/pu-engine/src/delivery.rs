@@ -60,8 +60,26 @@ pub enum DeliveryError {
     },
     #[error("Enter did not submit the prompt: text is still in the input box")]
     NotSubmitted,
-    #[error("input box cleared but the submitted turn was not echoed in full")]
+    /// Enter emptied the input box, so the agent almost certainly took the
+    /// turn; only the on-screen echo was not seen. Never retry on this.
+    #[error(
+        "Enter cleared the input box, so the prompt was probably submitted, but the turn was not seen echoed on screen; check the agent before sending again"
+    )]
     Unconfirmed,
+    /// After Enter the input box could not be found on screen (the agent was
+    /// mid-redraw), so it is unknown whether the prompt was submitted or is
+    /// still sitting in the box. Neither claim delivery nor retry on this.
+    #[error(
+        "the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again"
+    )]
+    Unobserved,
+    /// The box ended up empty without an echo, but other input reached the
+    /// agent during delivery (someone typing, the phone's clear key), so the
+    /// empty box may be that edit rather than the submission.
+    #[error(
+        "other input reached the agent during delivery, so the empty input box does not show whether the prompt was submitted; check the agent before sending again"
+    )]
+    Interfered,
     #[error("pty write failed: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -69,6 +87,8 @@ pub enum DeliveryError {
 const POLL: Duration = Duration::from_millis(25);
 const CTRL_U: &[u8] = b"\x15";
 const BACKSPACE: u8 = 0x7f;
+/// How long a final verdict waits for a mid-redraw input box to reappear.
+const UNOBSERVED_GRACE: Duration = Duration::from_secs(1);
 
 /// Window size of the PTY as `(rows, cols)`, so the emulated screen wraps
 /// like the real one.
@@ -125,12 +145,14 @@ async fn wait_ready(
     }
 }
 
-/// Empties the input box after a bad attempt.
+/// Empties the input box after a bad attempt. `typed` bounds how many
+/// characters the box can hold: delivery only types into an empty box.
 async fn clear_box(
     host: &NativePtyHost,
     fd: &Pty,
     tracker: &mut ScreenTracker,
     output: &OutputBuffer,
+    typed: &str,
 ) -> Result<(), DeliveryError> {
     host.write_to_pty(fd, CTRL_U).await?;
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -141,7 +163,11 @@ async fn clear_box(
     {
         return Ok(());
     }
-    let n = box_text(tracker).map_or(0, |s| s.chars().count());
+    // The box text is whitespace-squashed, so its length undercounts typed
+    // spaces and newlines; leftovers would stack under the next attempt.
+    let n = box_text(tracker)
+        .map_or(0, |s| s.chars().count())
+        .max(typed.chars().count());
     host.write_to_pty(fd, &vec![BACKSPACE; n]).await?;
     let deadline = Instant::now() + Duration::from_secs(1);
     wait_until(tracker, output, deadline, |t| {
@@ -162,7 +188,7 @@ async fn type_text(
 ) -> Result<(), DeliveryError> {
     let want = squash(text);
     let mut seen = 0;
-    for attempt in 1..=opts.max_type_attempts {
+    for _ in 0..opts.max_type_attempts {
         host.write_chunked(fd, text.as_bytes()).await?;
         let hard = Instant::now() + opts.type_timeout;
         let mut last = box_text(tracker);
@@ -185,10 +211,9 @@ async fn type_text(
             break; // stalled or timed out
         }
         seen = box_text(tracker).map_or(0, |s| s.chars().count());
-        if attempt == opts.max_type_attempts {
-            break;
-        }
-        clear_box(host, fd, tracker, output).await?;
+        // Clear after the last attempt too: a partial prompt left in the box
+        // blocks the next delivery and invites a duplicate on resend.
+        clear_box(host, fd, tracker, output, text).await?;
     }
     Err(DeliveryError::TypeMismatch {
         attempts: opts.max_type_attempts,
@@ -205,9 +230,60 @@ pub async fn deliver_prompt(
     text: &str,
     opts: &DeliveryOptions,
 ) -> Result<(), DeliveryError> {
+    deliver_prompt_watching(host, fd, output, text, opts, &OtherInput::default()).await
+}
+
+/// Writes to one agent from anything but prompt delivery (a person typing,
+/// the phone's keys). Lets a delivery tell an Enter that emptied the input
+/// box from an edit that did, without ever holding those keys back.
+#[derive(Debug, Default)]
+pub struct OtherInput {
+    /// `(writes started, writes still landing)`, read and changed together.
+    state: std::sync::Mutex<(u64, u32)>,
+}
+
+impl OtherInput {
+    fn state(&self) -> std::sync::MutexGuard<'_, (u64, u32)> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Call before writing; pair with [`OtherInput::landed`] once the write
+    /// returns, whatever its result.
+    pub fn started(&self) {
+        let mut state = self.state();
+        state.0 += 1;
+        state.1 += 1;
+    }
+
+    pub fn landed(&self) {
+        let mut state = self.state();
+        state.1 = state.1.saturating_sub(1);
+    }
+
+    /// `(writes started, writes still landing)`.
+    pub fn snapshot(&self) -> (u64, u32) {
+        *self.state()
+    }
+}
+
+/// [`deliver_prompt`], where `other_input` tracks writes to the same agent
+/// that did not come from this delivery. An empty box is only taken as a
+/// probable submit when no such write started during delivery and none was
+/// still landing when it began.
+pub async fn deliver_prompt_watching(
+    host: &NativePtyHost,
+    fd: &Pty,
+    output: &Arc<OutputBuffer>,
+    text: &str,
+    opts: &DeliveryOptions,
+    other_input: &OtherInput,
+) -> Result<(), DeliveryError> {
     if text.trim().is_empty() {
         return Ok(());
     }
+    let (started_before, landing_before) = other_input.snapshot();
     let (rows, cols) = winsize(fd);
     let mut tracker = ScreenTracker::new(output, rows, cols);
     let want = squash(text);
@@ -233,9 +309,17 @@ pub async fn deliver_prompt(
     if wait_until(&mut tracker, output, last, submitted).await {
         return Ok(());
     }
-    if box_text(&tracker).is_some_and(|s| !s.is_empty()) {
-        Err(DeliveryError::NotSubmitted)
-    } else {
-        Err(DeliveryError::Unconfirmed)
+    // The verdict rests on the box, so give a redraw in progress a moment to
+    // finish before judging; an unseen box is not evidence either way.
+    let redraw = Instant::now() + UNOBSERVED_GRACE;
+    wait_until(&mut tracker, output, redraw, |t| t.input_box().is_some()).await;
+    match box_text(&tracker) {
+        Some(s) if !s.is_empty() => Err(DeliveryError::NotSubmitted),
+        // Only an Enter that alone emptied the box counts as probably submitted.
+        Some(_) if landing_before > 0 || other_input.snapshot().0 != started_before => {
+            Err(DeliveryError::Interfered)
+        }
+        Some(_) => Err(DeliveryError::Unconfirmed),
+        None => Err(DeliveryError::Unobserved),
     }
 }

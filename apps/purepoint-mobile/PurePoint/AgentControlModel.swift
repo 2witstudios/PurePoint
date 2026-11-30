@@ -181,6 +181,9 @@ import UserNotifications
     var canSend: Bool {
         sendExplanation == nil && !composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    /// Sending the draft could submit a turn that may already have arrived, including
+    /// one recorded before a relaunch, so the phone asks before sending it.
+    var resendNeedsConfirmation: Bool { composer.needsConfirmationToSend(given: recoveries) }
     var draft: String {
         get { composer.text }
         set { composer.text = newValue; saveComposer() }
@@ -614,6 +617,10 @@ import UserNotifications
 
     func sendKey(_ key: AgentQuickKey, screen token: Int) {
         guard token == screen else { return }; input("terminal.keys", fields: ["key": key.rawValue])
+    }
+    /// Edits the agent's own input box, so drafts typed earlier (on any device) can be fixed.
+    func sendEditKey(_ key: AgentEditKey, screen token: Int) {
+        guard token == screen else { return }; input("terminal.raw", fields: ["data": key.text])
     }
     // Called only while the terminal synthesizes a deliberate mouse-wheel event.
     func sendScroll(_ data: ArraySlice<UInt8>, screen token: Int) {

@@ -606,10 +606,18 @@ impl Engine {
                     };
                 }
                 Err(e) => {
+                    let outcome = match e {
+                        crate::delivery::DeliveryError::Unconfirmed => "was not confirmed",
+                        crate::delivery::DeliveryError::Unobserved
+                        | crate::delivery::DeliveryError::Interfered => {
+                            "may not have been delivered"
+                        }
+                        _ => "was not delivered",
+                    };
                     return Response::Error {
                         code: "PROMPT_DELIVERY_FAILED".into(),
                         message: format!(
-                            "agent {agent_id} was spawned but its prompt was not delivered: {e}"
+                            "agent {agent_id} was spawned but its prompt {outcome}: {e}"
                         ),
                     };
                 }

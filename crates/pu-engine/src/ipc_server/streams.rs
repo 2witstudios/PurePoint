@@ -134,7 +134,7 @@ async fn run_attachment(
                 };
                 match parse_stream_request(&line) {
                     Some(Request::Input { data, .. }) => {
-                        engine.write_to_pty(&pty, &data).await.ok();
+                        engine.write_user_input(agent_id, &pty, &data).await.ok();
                     }
                     Some(Request::Resize { cols, rows, .. }) => {
                         engine.attachment_resize(agent_id, attachment, cols, rows, false).await;

@@ -35,6 +35,18 @@ const ops = new Set([
 /** Raw bytes per `agent.attach` chunk. Base64 stays under the daemon connection's 256 KiB write backlog. */
 export const attachChunkBytes = 128 * 1024;
 export const terminalOperation = (op) => ops.has(op);
+// Enter emptied an input box the daemon actually saw: the turn was taken.
+const submittedUnconfirmed = (error) =>
+  error?.daemonCode === "DELIVERY_UNCONFIRMED";
+// The daemon could not tell whether Enter submitted the prompt. Older daemons
+// report that as DELIVERY_FAILED with this message, which they also used when
+// the box was unreadable, so it may still be sitting unsubmitted in the box.
+const deliveryUnknown = (error) =>
+  error?.daemonCode === "DELIVERY_UNKNOWN" ||
+  (error?.daemonCode === "DELIVERY_FAILED" &&
+    /input box cleared but the submitted turn was not echoed/.test(
+      error.message,
+    ));
 
 /** Each instance is private to one authenticated WebSocket, including same-device sockets. */
 export function terminalConnection({
@@ -433,17 +445,41 @@ export function terminalConnection({
                       : `agent input is ${agent.phase ?? "not ready"}; use the keys or wait`,
                 };
               check();
-              const reply = await daemonRequest(
-                machine.socket,
-                {
-                  type: "input",
-                  agent_id: r.agentId,
-                  data: Buffer.from(r.text).toString("hex"),
-                  submit: true,
-                  ...(version >= 10 ? { cancel_on_disconnect: true } : {}),
-                },
-                { signal, timeout: 360000 },
-              );
+              let reply;
+              try {
+                reply = await daemonRequest(
+                  machine.socket,
+                  {
+                    type: "input",
+                    agent_id: r.agentId,
+                    data: Buffer.from(r.text).toString("hex"),
+                    submit: true,
+                    ...(version >= 10 ? { cancel_on_disconnect: true } : {}),
+                  },
+                  { signal, timeout: 360000 },
+                );
+              } catch (error) {
+                check();
+                // Enter emptied the input box: the agent took the turn and only
+                // the echo check missed it. Reporting this as failed invites a
+                // duplicate resend, so it is a delivered-but-unconfirmed send.
+                if (submittedUnconfirmed(error))
+                  return {
+                    outcome: "sent",
+                    reason:
+                      "Submitted, but the agent's screen did not echo it. Check the terminal before sending again.",
+                  };
+                // The text may be submitted or still waiting in the box. Never
+                // claim delivery; as a failure the phone keeps the draft and
+                // asks before any resend.
+                if (deliveryUnknown(error))
+                  return {
+                    outcome: "failed",
+                    reason:
+                      "Delivery unknown: the agent's input box could not be checked after Enter. Check the terminal: the prompt may have been submitted or may still be in its input box.",
+                  };
+                throw error;
+              }
               check();
               if (reply.type !== "ok")
                 throw new Error("Unexpected daemon delivery response");
