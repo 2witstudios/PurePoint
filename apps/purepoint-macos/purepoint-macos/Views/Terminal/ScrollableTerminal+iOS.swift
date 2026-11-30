@@ -2,6 +2,7 @@
 import GameController
 import SwiftTerm
 import UIKit
+import UniformTypeIdentifiers
 
 /// iOS twin of the Mac terminal host: SwiftTerm's iOS `TerminalView`, fed by
 /// `DaemonAttachSession`, with the Mac's input behaviour moved onto UIKit gestures.
@@ -14,9 +15,23 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
     /// Remote TUIs must not handle browser/clipboard gestures on their host.
     var usesRemoteHost = false
     var openLink: (URL) -> Void = { UIApplication.shared.open($0) }
-    /// Dropping a file types its path on the Mac. A remote agent's machine cannot see this
-    /// device's files, and every iPad agent is remote, so the iPad terminal takes no drops.
-    var acceptsFileDrops = true
+    /// The agent's daemon, which takes pasted, dropped and picked files. The agent's machine
+    /// cannot see this device's files, so each is uploaded there and its path typed.
+    var attachmentClient: DaemonClient? {
+        didSet {
+            let pasteImage: ((Data) -> Void)? =
+                attachmentClient == nil
+                ? nil : { [weak self] png in self?.attach([png]) { (data: $0, name: AttachmentUpload.pastedImageName()) } }
+            (terminalView as? PaneTerminalView)?.pasteImage = pasteImage
+        }
+    }
+    /// Uploads in progress; the host shows activity while any run.
+    private(set) var attachmentsInFlight = 0 {
+        didSet { onAttachingChanged?(attachmentsInFlight > 0) }
+    }
+    var onAttachingChanged: ((Bool) -> Void)?
+    /// Explains a failed attachment; set by the host.
+    var onAttachmentError: ((String) -> Void)?
     private(set) var localGridSize = (cols: 120, rows: 40)
     private var reportedGridSize: (cols: Int, rows: Int)?
     private var lastPhysicalFont: UIFont?
@@ -297,6 +312,69 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
         if terminalView.isFirstResponder { terminalView.reloadInputViews() }
     }
 
+    // MARK: - Attachments
+
+    /// Uploads files to the agent's machine in order, then types their paths there without
+    /// submitting, as the Mac does for a remote drop. `read` loads each item only when its
+    /// turn comes, so a batch holds one file's bytes at a time; the paths are typed only
+    /// once every file is uploaded.
+    func attach<Item>(_ items: [Item], read: @escaping (Item) async throws -> (data: Data, name: String)) {
+        guard let client = attachmentClient, !items.isEmpty else { return }
+        let session = attachSession
+        attachmentsInFlight += 1
+        Task { [weak self] in
+            do {
+                let paths = try await AttachmentUpload.uploadEach(items, read: read) { data, name in
+                    try await AttachmentUpload.upload(data, name: name, via: client)
+                }
+                try await AttachmentUpload.typePaths(paths, into: session)
+            } catch {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                self?.onAttachmentError?(error.localizedDescription)
+            }
+            self?.attachmentsInFlight -= 1
+        }
+    }
+
+    /// Reads one dropped item: an image becomes JPEG (Photos hands over HEIC), any other file goes as it is.
+    private static func readDropped(
+        _ provider: NSItemProvider, at date: Date, index: Int?
+    ) async throws -> (data: Data, name: String) {
+        guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else {
+            return try await loadFile(provider)
+        }
+        let base = provider.suggestedName ?? "Attachment"
+        let data = try await loadData(provider, type: .image)
+        let name = provider.suggestedName.map { ($0 as NSString).deletingPathExtension + ".jpg" }
+            ?? AttachmentUpload.photoName(at: date, index: index)
+        let jpeg = try await Task.detached { try AttachmentUpload.photoJPEG(data, name: base) }.value
+        return (data: jpeg, name: name)
+    }
+
+    /// A dropped or picked item's data as `type`.
+    static func loadData(_ provider: NSItemProvider, type: UTType) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadDataRepresentation(for: type) { data, error in
+                if let data { continuation.resume(returning: data) } else {
+                    continuation.resume(throwing: error ?? AttachmentUpload.UploadError.unexpectedResponse)
+                }
+            }
+        }
+    }
+
+    /// A dropped file's bytes, read while the provider's temporary copy still exists.
+    private static func loadFile(_ provider: NSItemProvider) async throws -> (data: Data, name: String) {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadFileRepresentation(for: .item, openInPlace: false) { url, _, error in
+                guard let url else {
+                    continuation.resume(throwing: error ?? AttachmentUpload.UploadError.unexpectedResponse)
+                    return
+                }
+                continuation.resume(with: Result { (try AttachmentUpload.readFile(at: url), url.lastPathComponent) })
+            }
+        }
+    }
+
     // MARK: - Copy
 
     /// SwiftTerm copies its own (touch) selection while it is first responder; a pointer
@@ -320,6 +398,8 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
     // MARK: - Gestures
 
     private func installGestures() {
+        addInteraction(UIDropInteraction(delegate: self))
+
         let touchDown = TouchDownRecognizer { [weak self] touch, event in
             self?.handleTouchDown(touch, event: event)
         }
@@ -644,5 +724,23 @@ class ScrollableTerminal: UIView, TerminalViewDelegate, UIGestureRecognizerDeleg
 
     private static var didRunScriptedInput = false
     #endif
+}
+
+extension ScrollableTerminal: UIDropInteractionDelegate {
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        attachmentClient != nil && session.hasItemsConforming(toTypeIdentifiers: [UTType.item.identifier])
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        UIDropProposal(operation: .copy)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+        let providers = session.items.map(\.itemProvider)
+        let date = Date()
+        attach(Array(providers.indices)) { index in
+            try await Self.readDropped(providers[index], at: date, index: providers.count > 1 ? index + 1 : nil)
+        }
+    }
 }
 #endif

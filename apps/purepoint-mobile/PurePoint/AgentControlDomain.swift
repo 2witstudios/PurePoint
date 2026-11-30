@@ -119,6 +119,11 @@ struct AgentPromptResult: Decodable, Sendable {
     let reason: String?
 }
 
+struct AgentAttachReply: Decodable, Sendable {
+    let received: Int
+    let path: String?
+}
+
 struct AgentSubmission: Equatable, Sendable {
     let id: UUID
     let text: String
@@ -233,6 +238,64 @@ struct AgentPendingOpen: Sendable {
         }
         events.append(event); bytes += event.byteCount
     }
+}
+
+/// A photo or file sent to the agent's machine (bridge `agent.attach`), which the agent
+/// then reads by the path the phone puts in its draft, as Claude Code and Codex take images.
+struct AgentAttachment: Sendable {
+    /// Raw bytes per `agent.attach` request; matches the bridge's chunk limit.
+    static let chunkBytes = 128 * 1024
+    /// Keeps a single attachment reasonable over a phone connection.
+    static let maxBytes = 20 * 1024 * 1024
+    /// The bridge refuses a longer name, counted in UTF-8 bytes (`agent.attach`).
+    static let maxNameBytes = 200
+    /// Longest extension kept whole when a name is cut short.
+    private static let maxExtensionBytes = 16
+    let name: String
+    let data: Data
+
+    /// `name` cut to at most `maxBytes` UTF-8 bytes between whole characters, keeping a short
+    /// extension, so a long name in a multibyte script still reaches the bridge.
+    static func fittedName(_ name: String, maxBytes: Int = maxNameBytes) -> String {
+        guard name.utf8.count > maxBytes else { return name }
+        var stem = Substring(name)
+        var suffix = Substring("")
+        if let dot = name.lastIndex(of: "."), dot != name.startIndex, name[dot...].utf8.count <= maxExtensionBytes {
+            stem = name[..<dot]
+            suffix = name[dot...]
+        }
+        while !stem.isEmpty, stem.utf8.count + suffix.utf8.count > maxBytes { stem.removeLast() }
+        // A single character longer than the limit leaves no stem; a plain name still identifies the file.
+        return (stem.isEmpty ? "Attachment" : String(stem)) + String(suffix)
+    }
+
+    /// The `agent.attach` chunks that carry `data`, in order. An empty file is one empty last chunk.
+    var chunks: [(offset: Int, data: Data, done: Bool)] {
+        guard !data.isEmpty else { return [(0, Data(), true)] }
+        return stride(from: 0, to: data.count, by: Self.chunkBytes).map { offset in
+            let end = min(offset + Self.chunkBytes, data.count)
+            return (offset, data.subdata(in: data.startIndex + offset..<data.startIndex + end), end == data.count)
+        }
+    }
+
+    /// Single-quoted for the shell, as the Mac types dropped paths.
+    static func escaped(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// `draft` with the uploaded paths added at the end, separated by a space.
+    static func draft(_ draft: String, adding paths: [String]) -> String {
+        let line = paths.map(escaped).joined(separator: " ")
+        guard !line.isEmpty else { return draft }
+        if draft.isEmpty || draft.last?.isWhitespace == true { return draft + line + " " }
+        return draft + " " + line + " "
+    }
+}
+
+enum AgentAttachState: Equatable, Sendable {
+    case idle
+    case uploading(String)
+    case failed(String)
 }
 
 struct AgentControlFailure: LocalizedError, Sendable {
