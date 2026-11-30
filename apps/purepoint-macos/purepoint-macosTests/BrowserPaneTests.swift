@@ -132,4 +132,32 @@ struct BrowserPaneTests {
         #expect(BrowserAddress.tabTitle(for: "https://docs.rs/tokio") == "docs.rs")
         #expect(BrowserAddress.fieldText(for: "about:blank") == "")
     }
+
+    @Test func aStoppedAttachNeverDisplacesItsReplacementsStream() async throws {
+        let writer = BrowserStreamWriter()
+        let replacement = RecordingByteStream()
+        let stale = RecordingByteStream()
+        // The replacement attach registers first; the stopped one resumes late.
+        #expect(await writer.use(replacement, for: 2))
+        #expect(!(await writer.use(stale, for: 1)))
+        let op = DaemonRequest.browser(projectRoot: "/p", op: .frameAck(tabId: nil, seq: 1))
+        // An op bound to the old attach never reaches the replacement's stream.
+        await writer.send(op, on: 1)
+        #expect(replacement.written.isEmpty)
+        await writer.send(op, on: 2)
+        #expect(replacement.written.count == 1)
+        #expect(stale.written.isEmpty)
+    }
+}
+
+/// A stream that records what is written to it and never receives anything.
+private final class RecordingByteStream: DaemonByteStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var chunks: [Data] = []
+
+    var written: [Data] { lock.withLock { chunks } }
+
+    func send(_ data: Data) async throws { lock.withLock { chunks.append(data) } }
+    func receive() async throws -> Data { throw CancellationError() }
+    func close() {}
 }

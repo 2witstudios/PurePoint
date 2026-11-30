@@ -738,6 +738,14 @@ async fn browser_stream_loop(
                     break;
                 };
                 op.default_tab(&tab_id);
+                // The pane's own ops act on the tab it is attached to, whatever tab id
+                // they name: a pane can never take control of (or type into) another tab.
+                if let BrowserOp::Control { tab_id: target, .. }
+                | BrowserOp::Input { tab_id: target, .. }
+                | BrowserOp::Resize { tab_id: target, .. } = &mut op
+                {
+                    *target = Some(tab_id.clone());
+                }
                 if let BrowserOp::FrameAck { seq, .. } = op {
                     while in_flight.front().is_some_and(|sent| *sent <= seq) {
                         in_flight.pop_front();

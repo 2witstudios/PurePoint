@@ -145,7 +145,6 @@ fn options(tab_id: Option<&str>, url: Option<&str>) -> BrowserOptions {
     let mut options = BrowserOptions::new("/p", tab_id.map(Into::into), url.map(Into::into));
     options.fast_delay = Duration::from_millis(10);
     options.slow_delay = Duration::from_millis(40);
-    options.attach_timeout = Duration::from_millis(200);
     options
 }
 
@@ -367,7 +366,10 @@ async fn given_a_dropped_stream_should_reattach_and_replay_the_last_resize() {
 async fn given_a_daemon_that_never_answers_the_attach_should_retry() {
     let mut daemon = FakeDaemon::start();
     let (sink, mut seen) = sink();
-    let _session = BrowserSession::start(daemon.client(), options(Some("t1"), None), sink);
+    // Only this test withholds the reply, so only it shortens the attach deadline.
+    let mut options = options(Some("t1"), None);
+    options.attach_timeout = Duration::from_millis(200);
+    let _session = BrowserSession::start(daemon.client(), options, sink);
     let mut silent = daemon.accept().await;
     let _ = silent.request().await;
     // No reply: the session gives up on this connection and reconnects.

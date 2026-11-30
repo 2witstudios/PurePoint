@@ -49,33 +49,33 @@ Alternatives considered:
 ## Requirements
 
 ### Daemon and agents
-- Given `pu browser open localhost:3000` in a project with no browser running, should start the project's browser, open a tab on `http://localhost:3000`, wait up to 15 s for it to load, and print the tab id, URL and title.
-- Given `pu browser tabs` with no browser running, should print no tabs and not start one.
-- Given `pu browser snapshot`, should print the page as an indented outline with `[ref=eN]` on links, buttons, fields and other interactive elements.
-- Given `pu browser click e3` after a snapshot, should scroll the element into view and click its center.
-- Given `pu browser type e5 "text"`, should focus the element, replace its contents with the text, and with `--submit` press Enter.
-- Given a ref from before the latest snapshot or navigation, should fail with `BROWSER_REF_NOT_FOUND` and ask for a new snapshot.
-- Given `pu browser wait --text "Saved"`, should succeed once the text is on the page, or fail with `BROWSER_TIMEOUT` after the timeout (default 10 s, max 120 s).
-- Given `pu browser screenshot [path]`, should save a PNG on the daemon's machine (a relative path resolves against the CLI's directory; with `--machine` it must be absolute) and print its path.
-- Given `pu browser console`, should print console messages, uncaught exceptions and dialogs since the tab opened, oldest first.
-- Given `pu browser open URL --show`, should also ask the app to show the tab in a browser pane (`GridCommand::OpenBrowser`).
-- Given an agent in a worktree, should use the project's browser (the CLI resolves the project from `PU_PROJECT_ROOT`).
-- Given no Chrome, Chromium or Edge on the machine, should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
-- Given the daemon is killed, should leave no browser processes behind.
-- Given a daemon restart, should start a new browser on the same profile, so logins persist.
-- Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
+- REQ-BROWSER-001: Given `pu browser open localhost:3000` in a project with no browser running, should start the project's browser, open a tab on `http://localhost:3000`, wait up to 15 s for it to load, and print the tab id, URL and title.
+- REQ-BROWSER-002: Given `pu browser tabs` with no browser running, should print no tabs and not start one.
+- REQ-BROWSER-003: Given `pu browser snapshot`, should print the page as an indented outline with `[ref=eN]` on links, buttons, fields and other interactive elements.
+- REQ-BROWSER-004: Given `pu browser click e3` after a snapshot, should scroll the element into view and click its center.
+- REQ-BROWSER-005: Given `pu browser type e5 "text"`, should focus the element, replace its contents with the text, and with `--submit` press Enter.
+- REQ-BROWSER-006: Given a ref from before the latest snapshot or navigation, should fail with `BROWSER_REF_NOT_FOUND` and ask for a new snapshot.
+- REQ-BROWSER-007: Given `pu browser wait --text "Saved"`, should succeed once the text is on the page, or fail with `BROWSER_TIMEOUT` after the timeout (default 10 s, max 120 s).
+- REQ-BROWSER-008: Given `pu browser screenshot [path]`, should save a PNG on the daemon's machine (a relative path resolves against the CLI's directory; with `--machine` it must be absolute) and print its path.
+- REQ-BROWSER-009: Given `pu browser console`, should print console messages, uncaught exceptions and dialogs since the tab opened, oldest first.
+- REQ-BROWSER-010: Given `pu browser open URL --show`, should also ask the app to show the tab in a browser pane (`GridCommand::OpenBrowser`).
+- REQ-BROWSER-011: Given an agent in a worktree, should use the project's browser (the CLI resolves the project from `PU_PROJECT_ROOT`).
+- REQ-BROWSER-012: Given no browser found by any of the ways in [BROWSER-003] (no `PU_BROWSER`, no Chrome, Chromium, Edge or Brave in its usual install location or on `PATH`, and no `~/.pu/browser/chrome/chrome`), should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
+- REQ-BROWSER-013: Given the daemon is killed, should leave no browser processes behind.
+- REQ-BROWSER-014: Given a daemon restart, should start a new browser on the same profile, so logins persist.
+- REQ-BROWSER-015: Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
 
 ### Panes
-- Given "Open Browser" in an empty tab, should open a new tab of the project's browser and focus the address field.
-- Given a browser pane on screen, should show the tab live, with back, forward, reload, the address and who is driving.
-- Given a pane resize, should resize the page's viewport to match, at the display's pixel density.
-- Given clicks, drags, scrolling, typing, paste (Cmd/Ctrl+V) and copy (Cmd/Ctrl+C) in the pane, should apply them to the page.
-- Given "Take Control", should refuse agents' page actions until "Hand Back", or until the last pane showing the tab closes or disconnects.
-- Given a pane whose tab was closed elsewhere, should say so and offer to reopen it on its last page.
-- Given an app relaunch, should reattach each browser pane to its tab, or reopen its last page if the tab is gone.
-- Given a project on a remote machine, should behave the same, running the browser on that machine.
-- Given `pu browser open --show` while the tab is already in a pane, should select that pane tab instead of opening another.
-- Given the pane is not on screen (another tab selected), should stop the screencast for it.
+- REQ-BROWSER-016: Given "Open Browser" in an empty tab, should open a new tab of the project's browser and focus the address field.
+- REQ-BROWSER-017: Given a browser pane on screen, should show the tab live, with back, forward, reload, the address and who is driving.
+- REQ-BROWSER-018: Given a pane resize, should resize the page's viewport to match, at the display's pixel density.
+- REQ-BROWSER-019: Given clicks, drags, scrolling, typing, paste (Cmd/Ctrl+V) and copy (Cmd/Ctrl+C) in the pane, should apply them to the page.
+- REQ-BROWSER-020: Given "Take Control", should refuse agents' page actions until "Hand Back", or until the last pane showing the tab closes or disconnects.
+- REQ-BROWSER-021: Given a pane whose tab was closed elsewhere, should say so and offer to reopen it on its last page.
+- REQ-BROWSER-022: Given an app relaunch, should reattach each browser pane to its tab, or reopen its last page if the tab is gone.
+- REQ-BROWSER-023: Given a project on a remote machine, should behave the same, running the browser on that machine.
+- REQ-BROWSER-024: Given `pu browser open --show` while the tab is already in a pane, should select that pane tab instead of opening another.
+- REQ-BROWSER-025: Given the pane is not on screen (another tab selected), should stop the screencast for it.
 
 ## Sum Sheet
 
@@ -108,11 +108,12 @@ remote terminal link ∧ loopback(link) → open in browser pane of project
 - **IME composition is not supported yet.** No pane is a text-input client (macOS has no `NSTextInputClient`, the iPad canvas is `UIKeyInput` without `UITextInput`, the Windows canvas is a non-editable element), so CJK and other composed input does not reach the page. Paste works as a workaround.
 - **No audio or video capture**, file pickers and downloads are not surfaced in v1.
 
-## Open Questions
+## Future Work
 
-- IME composition in all three panes: a composition-capable input target that sends committed text as a `text` event and holds key forwarding while composing.
+Deferred from v1 by decision, not open questions: the spec is complete without them.
 
+- IME composition in all three panes: a composition-capable input target that sends committed text as a `text` event and holds key forwarding while composing (see Edge Cases).
 - Per-project site allowlist for agent navigation, with approval in the pane.
 - Gating `eval` behind approval for agents.
-- A "open in my browser" port relay for pages a person wants in their own browser.
+- An "open in my browser" port relay for pages a person wants in their own browser.
 - Surfacing downloads and file choosers.

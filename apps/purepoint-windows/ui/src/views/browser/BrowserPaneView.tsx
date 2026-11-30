@@ -116,12 +116,14 @@ export function BrowserPaneView({
   // The field follows the tab's URL unless the person is typing an address.
   const address = draft ?? addressFieldText(tab?.url ?? url);
 
-  // A pane that takes the grid's focus gives the page the keyboard.
+  // A pane with no page yet keeps the address field's focus; once a page shows, a pane
+  // that takes the grid's focus gives the page the keyboard.
+  const isBlank = addressFieldText(tab?.url ?? url) === '';
   useEffect(() => {
-    if (isFocused && !startsBlank && document.activeElement !== addressRef.current) {
+    if (isFocused && !isBlank && document.activeElement !== addressRef.current) {
       canvasRef.current?.focus({ preventScroll: true });
     }
-  }, [isFocused, startsBlank]);
+  }, [isFocused, isBlank]);
 
   const paste = useCallback(() => {
     clip?.readText().then(
@@ -233,6 +235,7 @@ export function BrowserPaneView({
           ref={canvasRef}
           frame={frame}
           stream={stream}
+          liveStream={() => session.store.getState().stream}
           cssSize={frameSize}
           onInput={(event) => {
             session.input(event);
@@ -311,6 +314,11 @@ interface BrowserCanvasProps {
   frame: BrowserFrame | null;
   /** The attach stream now live; a new one drops the old stream's pending frames. */
   stream: number;
+  /**
+   * The live stream right now, read from the session: it moves on before React re-renders,
+   * so a decode finishing in between still sees that its frame's stream has ended.
+   */
+  liveStream: () => number;
   /** The CSS viewport the frame shows. */
   cssSize: Size;
   onInput: (event: BrowserInputEvent) => void;
@@ -334,6 +342,7 @@ function BrowserCanvas({
   ref,
   frame,
   stream,
+  liveStream,
   cssSize,
   onInput,
   onResize,
@@ -351,9 +360,9 @@ function BrowserCanvas({
   /** The attach stream whose frames the canvas shows. */
   const frameStream = useRef<number | null>(null);
   const unmounted = useRef(false);
-  const handlers = useRef({ onResize, onDrawn });
+  const handlers = useRef({ onResize, onDrawn, liveStream });
   useLayoutEffect(() => {
-    handlers.current = { onResize, onDrawn };
+    handlers.current = { onResize, onDrawn, liveStream };
   });
 
   const setBox = useCallback(
@@ -428,7 +437,9 @@ function BrowserCanvas({
     decodeFrame(data)
       .then((image) => {
         const target = canvas.current;
-        if (unmounted.current || startedIn !== epoch.current || target === null) return;
+        const current =
+          startedIn === epoch.current && frame.stream === handlers.current.liveStream();
+        if (unmounted.current || !current || target === null) return;
         if (seq < drawnSeq.current) return; // a newer frame is already on screen
         drawnSeq.current = seq;
         target.getContext('2d')?.drawImage(image, 0, 0, target.width, target.height);
@@ -440,6 +451,7 @@ function BrowserCanvas({
         // flow-control slots and stall the pane). A frame from before the tab closed
         // or the stream changed belongs to an old stream and is never acked on the new one.
         if (unmounted.current || startedIn !== epoch.current) return;
+        if (frame.stream !== handlers.current.liveStream()) return;
         handlers.current.onDrawn(seq);
       });
   }, [frame]);

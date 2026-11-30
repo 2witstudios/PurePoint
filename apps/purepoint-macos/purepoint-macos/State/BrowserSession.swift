@@ -81,7 +81,15 @@ final class BrowserSession {
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     @ObservationIgnored private let writer = BrowserStreamWriter()
     @ObservationIgnored private var viewport: (width: Int, height: Int, scale: Double)?
-    @ObservationIgnored private var pendingCopy = false
+    /// Copy requests sent on the live stream and not yet answered. Every eval this pane
+    /// sends is a copy, so each eval result answers one of them, in whatever order.
+    @ObservationIgnored private var pendingCopies = 0
+    /// Counts attach attempts. A stream is registered only by the latest one, so an
+    /// attempt that was stopped can never displace a replacement's stream.
+    @ObservationIgnored private var latestAttach = 0
+    /// The attach whose stream is live (its reply read), or nil while (re)attaching:
+    /// ops are sent only on a live stream, never queued for the next one.
+    @ObservationIgnored private var liveAttach: Int?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var attachedStream: (any DaemonByteStream)?
     @ObservationIgnored private var lastSend: Task<Void, Never>?
@@ -145,7 +153,8 @@ final class BrowserSession {
 
     /// Copy the page's selected text to the clipboard (`copy` is called with it).
     func copySelection() {
-        pendingCopy = true
+        guard liveAttach != nil else { return }
+        pendingCopies += 1
         send(.eval(tabId: nil, expression: "String(getSelection ? getSelection() : '')"))
     }
 
@@ -160,12 +169,16 @@ final class BrowserSession {
     }
 
     /// Writes in call order: each send waits for the one before it, so a click's
-    /// mouse-up can never reach the daemon ahead of its mouse-down.
+    /// mouse-up can never reach the daemon ahead of its mouse-down. An op is bound to the
+    /// stream live when it was made: one made while (re)attaching is dropped (the next
+    /// attach replays the size), and one still queued when its stream ends never reaches
+    /// the replacement.
     private func send(_ op: BrowserOp) {
+        guard let attach = liveAttach else { return }
         let previous = lastSend
         lastSend = Task { [writer, projectRoot] in
             await previous?.value
-            await writer.send(.browser(projectRoot: projectRoot, op: op))
+            await writer.send(.browser(projectRoot: projectRoot, op: op), on: attach)
         }
     }
 
@@ -211,7 +224,15 @@ final class BrowserSession {
         }
     }
 
+    /// How long the daemon may take to answer an attach; the live stream after it may
+    /// rightly stay quiet, so only this first reply is bounded.
+    nonisolated static let attachTimeout: Duration = .seconds(30)
+
     private func attachOnce() async throws {
+        latestAttach += 1
+        let attach = latestAttach
+        liveAttach = nil
+        pendingCopies = 0
         if tabId == nil {
             let opened = try await client.send(.browser(projectRoot: projectRoot, op: .open(url: lastURL)))
             // A session stopped (or reopened) while this waited must not adopt the reply.
@@ -232,14 +253,35 @@ final class BrowserSession {
             stream.close()
             throw CancellationError()
         }
-        await writer.use(stream)
+        defer {
+            Task { [writer] in await writer.close(stream) }
+            if attachedStream === stream { attachedStream = nil }
+            if liveAttach == attach { liveAttach = nil }
+        }
+        // The writer takes a stream only from a newer attach than its current one, and only
+        // the latest attach records it: a stopped attempt resuming late never displaces a
+        // replacement's stream, here or in `stop()`.
+        let registered = await writer.use(stream, for: attach)
+        guard registered, attach == latestAttach, !Task.isCancelled else { throw CancellationError() }
         attachedStream = stream
-        defer { Task { [writer] in await writer.close(stream) } }
-        // Stopped during the hop into the writer: the defer closes this stream.
-        try Task.checkCancellation()
         try await DaemonClient.write(.browserAttach(projectRoot: projectRoot, tabId: tabId), to: stream)
 
-        let first = try await reader.readLine()
+        // Bounded: a daemon that accepts the attach but never answers leads to a retry.
+        let answered = BrowserAttachDeadline()
+        let deadline = Task { [answered] in
+            try? await Task.sleep(for: BrowserSession.attachTimeout)
+            if await answered.expire() { stream.close() }
+        }
+        let first: Data
+        do {
+            first = try await reader.readLine()
+            deadline.cancel()
+            guard await answered.answer() else { throw BrowserSessionError.attachTimedOut }
+        } catch {
+            deadline.cancel()
+            if await answered.expired { throw BrowserSessionError.attachTimedOut }
+            throw error
+        }
         try Task.checkCancellation()
         switch DaemonClient.parse(first) {
         case .browserAttached(let info):
@@ -254,11 +296,13 @@ final class BrowserSession {
             throw BrowserSessionError.unexpected
         }
         phase = .live
+        liveAttach = attach
         if let viewport {
             await writer.send(
                 .browser(
                     projectRoot: projectRoot,
-                    op: .resize(tabId: nil, width: viewport.width, height: viewport.height, scale: viewport.scale)))
+                    op: .resize(tabId: nil, width: viewport.width, height: viewport.height, scale: viewport.scale)),
+                on: attach)
         }
 
         while !Task.isCancelled {
@@ -278,7 +322,8 @@ final class BrowserSession {
                     frameSize = CGSize(width: payload.width, height: payload.height)
                 }
                 // Acked once drawn: the daemon sends at most two frames ahead of the screen.
-                await writer.send(.browser(projectRoot: projectRoot, op: .frameAck(tabId: nil, seq: payload.seq)))
+                await writer.send(
+                    .browser(projectRoot: projectRoot, op: .frameAck(tabId: nil, seq: payload.seq)), on: attach)
             case .browserTabState(let info):
                 adopt(info)
             case .browserTabClosed:
@@ -288,8 +333,11 @@ final class BrowserSession {
             case .browserTab(let info):
                 adopt(info)
             case .browserEvalResult(let value):
-                if pendingCopy, let value, !value.isEmpty { copy?(value) }
-                pendingCopy = false
+                // Each result answers one copy request (they may arrive out of order).
+                if pendingCopies > 0 {
+                    pendingCopies -= 1
+                    if let value, !value.isEmpty { copy?(value) }
+                }
             case .error(_, let message):
                 show(notice: message)
             default:
@@ -335,26 +383,57 @@ nonisolated enum BrowserSessionError: Error, LocalizedError {
     case unexpected
     /// The tab was gone; try again with a new one.
     case retry
+    /// The daemon accepted the attach but did not answer it in time; try again.
+    case attachTimedOut
 
     var errorDescription: String? {
         switch self {
         case .daemon(_, let message): message
         case .unexpected: "Unexpected reply from the daemon"
         case .retry: "Reopening the tab"
+        case .attachTimedOut: "The daemon did not answer in time"
         }
+    }
+}
+
+/// Whether an attach was answered before its deadline closed the stream.
+actor BrowserAttachDeadline {
+    private var settled = false
+    private(set) var expired = false
+
+    /// The reply arrived; false if the deadline had already expired.
+    func answer() -> Bool {
+        if settled { return !expired }
+        settled = true
+        return true
+    }
+
+    /// The deadline passed; true if no reply had arrived (the caller closes the stream).
+    func expire() -> Bool {
+        if settled { return false }
+        settled = true
+        expired = true
+        return true
     }
 }
 
 /// Serializes writes to a pane's attach stream so JSON lines never interleave.
 actor BrowserStreamWriter {
     private var stream: (any DaemonByteStream)?
+    /// The attach `stream` belongs to; a stream from an older attach is refused.
+    private var attach = 0
 
-    func use(_ stream: any DaemonByteStream) {
+    /// Makes `stream` current if `attach` is newer than the current one's.
+    func use(_ stream: any DaemonByteStream, for attach: Int) -> Bool {
+        guard attach > self.attach else { return false }
+        self.attach = attach
         self.stream = stream
+        return true
     }
 
-    func send(_ request: DaemonRequest) async {
-        guard let stream else { return }
+    /// Writes `request` if `attach`'s stream is still the current one.
+    func send(_ request: DaemonRequest, on attach: Int) async {
+        guard let stream, attach == self.attach else { return }
         try? await DaemonClient.write(request, to: stream)
     }
 

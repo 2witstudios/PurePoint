@@ -142,10 +142,23 @@ impl Cdp {
         tokio::spawn(async move {
             while let Some(message) = outbox_rx.recv().await {
                 writer_shared.queued.fetch_sub(1, Ordering::SeqCst);
-                if tokio::time::Instant::now() >= message.deadline {
-                    continue; // its caller already gave up: never act on it late
-                }
-                if writer.write_all(&message.bytes).await.is_err() || writer.flush().await.is_err()
+                // Its caller may give up while the pipe is full: the deadline holds until
+                // the first byte is written (a pending write writes nothing, so dropping
+                // it leaves the stream intact). Once a command has started it is
+                // finished, or the stream would be corrupt.
+                // `biased`: the deadline is checked before every poll of the write, so a
+                // command whose caller timed out is never started, however late the
+                // writer gets to it.
+                let first = tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(message.deadline) => continue,
+                    written = writer.write(&message.bytes) => match written {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    },
+                };
+                if writer.write_all(&message.bytes[first..]).await.is_err()
+                    || writer.flush().await.is_err()
                 {
                     break;
                 }
@@ -161,7 +174,10 @@ impl Cdp {
             let mut reader = BufReader::new(reader);
             let mut buf = Vec::new();
             loop {
+                // Cleared first, so a large reply (a screenshot) does not keep its
+                // allocation: a Vec cannot shrink below its length.
                 buf.clear();
+                buf.shrink_to(64 * 1024);
                 match read_message(&mut reader, &mut buf).await {
                     Ok(Read::Message) => {}
                     Ok(Read::Eof) | Err(_) => break,
@@ -181,8 +197,6 @@ impl Cdp {
                         Err(_) => tracing::debug!("unparseable devtools message"),
                     }
                 }
-                // A large reply (a screenshot) must not pin its buffer for good.
-                buf.shrink_to(64 * 1024);
             }
             reader_shared.shut_down().await;
         });
@@ -338,17 +352,24 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, duplex};
 
+    /// How long a fixture waits before failing the test instead of hanging it.
+    const FIXTURE_WAIT: Duration = Duration::from_secs(5);
+
     /// Reads one NUL-terminated message the client wrote.
     async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> Value {
-        let mut bytes = Vec::new();
-        loop {
-            let byte = stream.read_u8().await.unwrap();
-            if byte == 0 {
-                break;
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            let mut bytes = Vec::new();
+            loop {
+                let byte = stream.read_u8().await.unwrap();
+                if byte == 0 {
+                    break;
+                }
+                bytes.push(byte);
             }
-            bytes.push(byte);
-        }
-        serde_json::from_slice(&bytes).unwrap()
+            serde_json::from_slice(&bytes).unwrap()
+        })
+        .await
+        .expect("the client wrote a whole message in time")
     }
 
     async fn write_message(stream: &mut (impl AsyncWrite + Unpin), value: Value) {
@@ -419,7 +440,10 @@ mod tests {
             json!({"method": "Page.loadEventFired", "params": {"timestamp": 1}, "sessionId": "S2"}),
         )
         .await;
-        let event = events.recv().await.unwrap();
+        let event = tokio::time::timeout(FIXTURE_WAIT, events.recv())
+            .await
+            .expect("the event was delivered in time")
+            .unwrap();
         assert_eq!(event.method, "Page.loadEventFired");
         assert_eq!(event.session_id.as_deref(), Some("S2"));
         assert_eq!(event.params["timestamp"], 1);
@@ -522,5 +546,73 @@ mod tests {
             .unwrap();
         assert_eq!(result, Err(CdpError::Closed));
         assert!(!cdp.is_alive());
+    }
+
+    /// (open, a write waiting for it to open, what was written)
+    type GateState = (bool, Option<std::task::Waker>, Vec<u8>);
+
+    /// A browser input pipe that takes nothing until it is opened.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<std::sync::Mutex<GateState>>);
+
+    impl AsyncWrite for Gate {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            let mut state = self.0.lock().unwrap();
+            if !state.0 {
+                state.1 = Some(cx.waker().clone());
+                return std::task::Poll::Pending;
+            }
+            state.2.extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_command_that_times_out_while_its_write_waits_should_never_send_it() {
+        let gate = Gate::default();
+        let (_browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, gate.clone());
+        // The writer takes this command at once and waits on the full pipe.
+        assert_eq!(
+            cdp.call_within(Duration::from_millis(50), None, "Late.click", json!({}))
+                .await,
+            Err(CdpError::Timeout("Late.click".into()))
+        );
+        cdp.send(None, "Later.ok", json!({}));
+        // The browser reads again.
+        let waker = {
+            let mut state = gate.0.lock().unwrap();
+            state.0 = true;
+            state.1.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        tokio::time::timeout(FIXTURE_WAIT, async {
+            while !gate.0.lock().unwrap().2.contains(&0) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the live command was written");
+        let written = String::from_utf8(gate.0.lock().unwrap().2.clone()).unwrap();
+        assert!(written.contains("Later.ok"), "{written}");
+        assert!(!written.contains("Late.click"), "{written}");
     }
 }

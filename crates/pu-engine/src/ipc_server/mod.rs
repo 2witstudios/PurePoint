@@ -286,6 +286,15 @@ impl IpcServer {
         }
         let is_shutdown = matches!(request, Request::Shutdown);
         let stream_mode = StreamMode::from_request(&request);
+        // A browser `open` whose reply cannot be delivered made a tab nobody knows the
+        // id of: it is closed again below.
+        let opened_browser_in = match &request {
+            Request::Browser {
+                project_root,
+                op: pu_core::protocol::BrowserOp::Open { .. },
+            } => Some(project_root.clone()),
+            _ => None,
+        };
 
         let cancel_on_disconnect = matches!(
             &request,
@@ -309,6 +318,15 @@ impl IpcServer {
         if !matches!(stream_mode, StreamMode::Attach(..))
             && write_response(writer, &response).await.is_err()
         {
+            if let (Some(root), Response::BrowserTab { tab }) = (&opened_browser_in, &response) {
+                let close = pu_core::protocol::BrowserOp::Close {
+                    tab_id: Some(tab.tab_id.clone()),
+                };
+                engine
+                    .browsers()
+                    .handle(root, close, crate::browser::Caller::Agent)
+                    .await;
+            }
             if is_shutdown {
                 shutdown.notify_one();
             }

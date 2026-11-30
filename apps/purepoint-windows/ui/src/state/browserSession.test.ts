@@ -83,10 +83,11 @@ function makeSession(overrides: Partial<BrowserSessionOptions> = {}) {
 
 describe('BrowserSession', () => {
   it('givenStartShouldOpenAStreamOnTheProjectsMachineWithItsTabAndPage', async () => {
-    const { session, stream } = makeSession({ tabId: 't0' });
+    const { session, stream, backend } = makeSession({ tabId: 't0' });
     session.start();
     session.start(); // once only
     await settle();
+    expect(backend.streams).toHaveLength(1);
     expect(stream().projectRoot).toBe('/p');
     expect(stream().options).toEqual({
       tabId: 't0',

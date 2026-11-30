@@ -337,6 +337,9 @@ impl Tab {
         *viewers = viewers.saturating_sub(1);
         if *viewers == 0 {
             cdp.send(Some(&self.session_id), "Page.stopScreencast", json!({}));
+            // The last frame of the ended cast is stale by the time anyone attaches
+            // again: the next viewer waits for the new cast's first frame instead.
+            self.frame.send_replace(None);
             // Control belongs to a person at a pane: with no pane left, agents resume.
             self.set_driver(BrowserDriver::Agent);
         }
@@ -383,6 +386,11 @@ impl Tab {
                 let Some(data) = params.get("data").and_then(Value::as_str) else {
                     return false;
                 };
+                // A frame of a cast that ended (its last viewer left) arriving late must
+                // not become the cached frame a later viewer is shown first.
+                if !self.has_viewers() {
+                    return false;
+                }
                 let metadata = params.get("metadata");
                 let viewport = self.viewport();
                 let dim = |key: &str, fallback: u32| {
@@ -523,6 +531,7 @@ mod tests {
     async fn given_screencast_frames_should_keep_only_the_newest_numbered_in_order() {
         let tab = tab();
         let cdp = cdp();
+        tab.add_viewer(&cdp);
         let frames = tab.subscribe_frames();
         for data in ["AAA", "BBB"] {
             tab.on_event(
@@ -768,6 +777,26 @@ mod tests {
         assert_eq!(tab.driver(), BrowserDriver::Human);
         tab.remove_viewer(&cdp);
         assert_eq!(tab.driver(), BrowserDriver::Agent);
+    }
+
+    #[tokio::test]
+    async fn given_the_last_viewer_leaves_should_drop_the_cached_frame_and_late_frames() {
+        let tab = tab();
+        let cdp = cdp();
+        let frame = |data: &str| {
+            event(
+                "Page.screencastFrame",
+                json!({"data": data, "sessionId": 1, "metadata": {"deviceWidth": 800, "deviceHeight": 600}}),
+            )
+        };
+        tab.add_viewer(&cdp);
+        tab.on_event(&frame("AAA"), &cdp);
+        assert!(tab.subscribe_frames().borrow().is_some());
+        tab.remove_viewer(&cdp);
+        assert!(tab.subscribe_frames().borrow().is_none());
+        // A frame of the ended cast arriving late is not cached for the next viewer.
+        tab.on_event(&frame("LATE"), &cdp);
+        assert!(tab.subscribe_frames().borrow().is_none());
     }
 
     #[test]

@@ -691,6 +691,15 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
                 .await,
             Response::BrowserAttached { .. }
         ));
+        // The daemon replies to the attach before it registers the viewer: wait for
+        // the registration, so "no viewers" below can only mean the teardown ran.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !handle.has_viewers() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the viewer registered");
         viewer
             .write(&browser(
                 &root,
