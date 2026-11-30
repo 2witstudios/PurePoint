@@ -1,8 +1,8 @@
 import Foundation
 
 // What the sidebar's menu actions do, shared by the Mac controller and its iPad twin. Each
-// platform supplies `showConfirmation(_:action:)` and `beginRename(_:)`; everything else here
-// is the same on both.
+// platform supplies `showConfirmation(_:action:)`, `showConnectionLog(_:)` and
+// `beginRename(_:)`; everything else here is the same on both.
 
 @MainActor
 extension SidebarOutlineViewController {
@@ -19,6 +19,8 @@ extension SidebarOutlineViewController {
             machine.showHiddenProjects()
         case (.dismissMachineError, .machine(let machine)):
             machine.actionError = nil
+        case (.showConnectionLog, .machine(let machine)):
+            showConnectionLog(machine)
         case (.removeMachine, .machine(let machine)):
             confirmRemove(machine)
         case (.renameWorkspace, .workspace):

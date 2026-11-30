@@ -49,10 +49,23 @@ nonisolated struct HealthProbeTracker: Sendable {
 nonisolated enum MachineConnectionState: Equatable, Sendable {
     case disconnected
     case connecting
+    /// No usable network path: no SSH attempt is made until one returns (MACH-016).
+    case waitingForNetwork
     case connected(DaemonAvailability)
-    case offline(String)
+    /// The last attempt failed, or the connection dropped: ssh's own words and their cause
+    /// (MACH-018).
+    case offline(String, cause: SSHFailureCause = .other)
 
     var isDaemonRunning: Bool { self == .connected(.running) }
+
+    /// Why the machine is offline, for its row: the cause's summary, then what ssh said. An
+    /// unclassified failure shows ssh's words alone.
+    var offlineDescription: String? {
+        guard case .offline(let detail, let cause) = self else { return nil }
+        if detail.isEmpty { return cause.summary }
+        if cause == .other { return detail }
+        return cause.summary + " " + detail
+    }
 }
 
 /// Resumes a continuation exactly once, whichever of exit, deadline or launch failure is first.
@@ -93,19 +106,26 @@ nonisolated enum MachineSSH {
     /// otherwise park the call on a shared master that outlives it.
     static let noMultiplexing = ["-o", "ControlMaster=no", "-o", "ControlPath=none"]
 
-    /// `ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none <ssh_host> 'printf %s "$HOME"'`
+    /// Every ssh call gives up dialing an unreachable host after 10 s and keeps TCP keepalive
+    /// on, so a dead path is noticed even when ssh's own keepalive is blocked (MACH-017).
+    static let connectOptions = ["-o", "ConnectTimeout=10", "-o", "TCPKeepAlive=yes"]
+
+    /// `ssh -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no
+    ///  -o ControlPath=none <ssh_host> 'printf %s "$HOME"'`
     static func resolveHomeArguments(sshHost: String) -> [String] {
-        ["-o", "BatchMode=yes"] + noMultiplexing + [destination(sshHost), "printf %s \"$HOME\""]
+        ["-o", "BatchMode=yes"] + connectOptions + noMultiplexing + [destination(sshHost), "printf %s \"$HOME\""]
     }
 
-    /// `ssh -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15
-    ///  -o ServerAliveCountMax=3 -o StreamLocalBindUnlink=yes -o ControlMaster=no
-    ///  -o ControlPath=none -L <local>:<home>/.pu/daemon.sock <ssh_host>`
+    /// `ssh -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10
+    ///  -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3
+    ///  -o StreamLocalBindUnlink=yes -o ControlMaster=no -o ControlPath=none
+    ///  -L <local>:<home>/.pu/daemon.sock <ssh_host>`
     static func forwardArguments(localSocket: String, remoteHome: String, sshHost: String) -> [String] {
         [
             "-N", "-T",
             "-o", "BatchMode=yes",
             "-o", "ExitOnForwardFailure=yes",
+        ] + connectOptions + [
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=3",
             "-o", "StreamLocalBindUnlink=yes",
@@ -121,9 +141,10 @@ nonisolated enum MachineSSH {
     static let startDaemonCommand =
         "/bin/sh -c 'PATH=\"$HOME/.pu/bin:$HOME/.cargo/bin:$PATH\"; export PATH; exec pu health'"
 
-    /// `ssh -o ControlMaster=no -o ControlPath=none <ssh_host> '<startDaemonCommand>'`
+    /// `ssh -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none
+    ///  <ssh_host> '<startDaemonCommand>'`
     static func startDaemonArguments(sshHost: String) -> [String] {
-        noMultiplexing + [destination(sshHost), startDaemonCommand]
+        connectOptions + noMultiplexing + [destination(sshHost), startDaemonCommand]
     }
 
     struct Output: Sendable {
@@ -200,12 +221,12 @@ nonisolated enum MachineSSH {
         }
     }
 
-    /// The remote user's home, resolved once per connection.
+    /// The remote user's home. A connection resolves it on its first connect and reuses it.
     static func resolveHome(sshHost: String, processes: OneShotProcesses? = nil) async throws -> String {
         let output = await run(resolveHomeArguments(sshHost: sshHost), timeout: 20, processes: processes)
         let home = output.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard output.status == 0, home.hasPrefix("/") else {
-            throw MachineConnectionError.ssh(sshErrorMessage(output))
+            throw MachineConnectionError.ssh(sshErrorMessage(output), cause: failureCause(output))
         }
         return home
     }
@@ -215,14 +236,26 @@ nonisolated enum MachineSSH {
         if !message.isEmpty { return message.components(separatedBy: .newlines).last ?? message }
         return output.status == 0 ? "ssh returned no home directory" : "ssh exited with status \(output.status)"
     }
+
+    /// Why a one-shot ssh call failed (MACH-018). A negative status is a launch failure or a
+    /// kill after the deadline, which leave no exit status.
+    static func failureCause(_ output: Output) -> SSHFailureCause {
+        SSHFailureCause.classify(exit: output.status >= 0 ? Int(output.status) : nil, stderr: output.stderr)
+    }
 }
 
 nonisolated enum MachineConnectionError: LocalizedError {
-    case ssh(String)
+    case ssh(String, cause: SSHFailureCause)
 
     var errorDescription: String? {
         switch self {
-        case .ssh(let message): message
+        case .ssh(let message, _): message
+        }
+    }
+
+    var cause: SSHFailureCause {
+        switch self {
+        case .ssh(_, let cause): cause
         }
     }
 }
@@ -421,9 +454,13 @@ nonisolated final class ForwardProcessHandle: @unchecked Sendable {
 
 /// One machine's SSH forward: `~/.pu/machines/<id>/daemon.sock` → remote `~/.pu/daemon.sock`.
 ///
-/// Keeps the forward up with backoff while connected, probes the daemon with `health` (and
-/// never starts it — MACH-003), and closes the forward on disconnect, removal or quit. The
-/// remote daemon and its agents keep running regardless (MACH-004).
+/// Keeps the forward up with backoff while connected (`SSHReconnectBackoff`, MACH-016), probes
+/// the daemon with `health` (and never starts it — MACH-003), and closes the forward on
+/// disconnect, removal or quit. The remote daemon and its agents keep running regardless
+/// (MACH-004). A wake, a network path change or the app becoming active (`nudge`) cuts every
+/// wait short: the backoff starts over, a forward that is up is probed at once and replaced if
+/// it does not answer. With no usable network path it reports waiting for the network and
+/// starts no ssh.
 actor MachineConnection {
     let machine: Machine
     let endpoint: DaemonEndpoint
@@ -436,6 +473,16 @@ actor MachineConnection {
     private var lastReported: MachineConnectionState = .disconnected
     private var generation = 0
     private var tracker = HealthProbeTracker()
+    private var backoff = SSHReconnectBackoff()
+    /// The remote home resolved on the first successful connect; reconnects reuse it rather
+    /// than spending an ssh login on it each time. Cleared when the forward fails to come up,
+    /// so a wrong value heals on the next attempt.
+    private var remoteHome: String?
+    /// Bumped by `nudge`; a supervisor waiting in `pause` returns when it changes.
+    private var nudges = 0
+
+    /// How finely the supervisor's waits notice a nudge.
+    private static let pauseStep: Duration = .milliseconds(250)
 
     init(machine: Machine, onState: @escaping @Sendable (MachineConnectionState) -> Void) {
         self.machine = machine
@@ -447,6 +494,8 @@ actor MachineConnection {
 
     func connect() {
         guard supervisor == nil else { return }
+        // The user's Connect: start at once.
+        backoff.recordSuccess()
         generation += 1
         let current = generation
         supervisor = Task { await self.supervise(generation: current) }
@@ -477,6 +526,15 @@ actor MachineConnection {
         forwardLock.release()
     }
 
+    /// A wake from sleep, a network path change or the app becoming active (MACH-016): forget
+    /// the backoff and end whatever wait the supervisor is in, so it reconnects now, or, with
+    /// the forward up, probes it now and replaces it if that probe fails.
+    func nudge() {
+        guard supervisor != nil else { return }
+        backoff.recordSuccess()
+        nudges += 1
+    }
+
     /// Probe now rather than at the next interval — after Start daemon, for instance.
     func refreshNow() async {
         guard supervisor != nil, FileManager.default.fileExists(atPath: endpoint.socketPath) else { return }
@@ -499,10 +557,19 @@ actor MachineConnection {
         !Task.isCancelled && generation == self.generation
     }
 
+    /// How long a wait with nothing to time out (no network path) lasts before it looks again;
+    /// a nudge or the awaited change ends it sooner.
+    private static let idleWait: TimeInterval = 3600
+
     private func supervise(generation: Int) async {
-        var backoff: UInt64 = 2
         while isCurrent(generation) {
             _ = try? MachinePaths.ensureDirectory(machineId: machine.id)
+            guard NetworkPathStatus.shared.isSatisfied else {
+                // No usable path: start no ssh until one returns (MACH-016).
+                report(.waitingForNetwork)
+                await pause(seconds: Self.idleWait, generation: generation) { !NetworkPathStatus.shared.isSatisfied }
+                continue
+            }
             if !forwardLock.tryAcquire() {
                 // Another PurePoint instance owns this machine's forward: use it, never end it.
                 await followSharedForward(generation: generation)
@@ -510,41 +577,82 @@ actor MachineConnection {
             }
             report(.connecting)
             do {
-                let home = try await MachineSSH.resolveHome(sshHost: machine.sshHost, processes: oneShots)
+                let home: String
+                if let remoteHome {
+                    home = remoteHome
+                } else {
+                    home = try await MachineSSH.resolveHome(sshHost: machine.sshHost, processes: oneShots)
+                }
                 guard isCurrent(generation) else { return }
                 let stderr = try launchForward(remoteHome: home)
                 guard await waitForSocket() else {
                     guard isCurrent(generation) else { return }
+                    // The home may be what is wrong (or it changed): resolve it again next time.
+                    remoteHome = nil
+                    let status = exitStatus()
                     stopForward()
                     try? await Task.sleep(for: .milliseconds(200))
-                    let message = stderr.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let message = Self.lastLine(stderr.text)
                     throw MachineConnectionError.ssh(
-                        message.isEmpty ? "SSH forward did not start" : message.components(separatedBy: .newlines).last ?? message)
+                        message.isEmpty ? "SSH forward did not start" : message,
+                        cause: SSHFailureCause.classify(exit: status, stderr: stderr.text))
                 }
-                backoff = 2
+                remoteHome = home
+                backoff.recordSuccess()
                 tracker = HealthProbeTracker()
-                while isCurrent(generation), process?.isRunning == true {
-                    let availability = tracker.record(await probe())
-                    guard isCurrent(generation) else { return }
-                    if let availability { report(.connected(availability)) }
-                    // An inconclusive probe (BUSY, or a failure short of the limit) retries soon.
-                    let seconds = availability == nil ? 2 : 10
-                    for _ in 0..<seconds where isCurrent(generation) && process?.isRunning == true {
-                        try? await Task.sleep(for: .seconds(1))
-                    }
-                }
+                // Ended here after a nudge because it stopped answering: reconnect at once.
+                if await superviseForward(generation: generation) { continue }
                 guard isCurrent(generation) else { return }
+                let status = exitStatus()
                 stopForward()
-                report(.offline("SSH connection closed"))
+                // Let ssh's last words reach the collector.
+                try? await Task.sleep(for: .milliseconds(200))
+                guard isCurrent(generation) else { return }
+                let message = Self.lastLine(stderr.text)
+                report(
+                    .offline(
+                        message.isEmpty ? "SSH connection closed" : message,
+                        cause: Self.dropCause(exit: status, stderr: stderr.text)))
             } catch {
                 guard isCurrent(generation) else { return }
                 stopForward()
-                report(.offline(error.localizedDescription))
+                report(.offline(error.localizedDescription, cause: (error as? MachineConnectionError)?.cause ?? .other))
             }
             guard isCurrent(generation) else { return }
-            try? await Task.sleep(for: .seconds(Double(backoff)))
-            backoff = min(backoff * 2, 60)
+            let delay = backoff.recordFailure(at: Date())
+            await pause(seconds: delay, generation: generation)
         }
+    }
+
+    /// Probe the running forward until it ends. Returns true when it was ended here because it
+    /// did not answer the probe right after a nudge, so the caller reconnects at once.
+    private func superviseForward(generation: Int) async -> Bool {
+        var afterNudge = false
+        while isCurrent(generation), process?.isRunning == true {
+            if !NetworkPathStatus.shared.isSatisfied {
+                // Probes cannot pass without a path and would read as a stopped daemon.
+                report(.waitingForNetwork)
+                await pause(seconds: Self.idleWait, generation: generation) {
+                    !NetworkPathStatus.shared.isSatisfied && self.process?.isRunning == true
+                }
+                afterNudge = true
+                continue
+            }
+            let result = await probe()
+            guard isCurrent(generation) else { return false }
+            if afterNudge, result == .failed, lastReported != .connected(.stopped) {
+                // Up but silent after a wake or a network change: TCP cannot follow an address
+                // change, so replace it now rather than after ssh's keepalive (MACH-016).
+                stopForward()
+                return true
+            }
+            let availability = tracker.record(result)
+            if let availability { report(.connected(availability)) }
+            // An inconclusive probe (BUSY, or a failure short of the limit) retries soon.
+            let seconds: TimeInterval = availability == nil ? 2 : 10
+            afterNudge = await pause(seconds: seconds, generation: generation) { self.process?.isRunning == true }
+        }
+        return false
     }
 
     /// Probe the forward another instance owns until this one can take the lock (that
@@ -553,17 +661,48 @@ actor MachineConnection {
         tracker = HealthProbeTracker()
         while isCurrent(generation) {
             if forwardLock.tryAcquire() { return }
-            if FileManager.default.fileExists(atPath: endpoint.socketPath) {
+            if !NetworkPathStatus.shared.isSatisfied {
+                report(.waitingForNetwork)
+            } else if FileManager.default.fileExists(atPath: endpoint.socketPath) {
                 let availability = tracker.record(await probe())
                 guard isCurrent(generation) else { return }
                 if let availability { report(.connected(availability)) }
             } else {
                 report(.connecting)
             }
-            for _ in 0..<5 where isCurrent(generation) {
-                try? await Task.sleep(for: .seconds(1))
-            }
+            await pause(seconds: 5, generation: generation)
         }
+    }
+
+    /// Wait up to `seconds` in short steps, ending early when a nudge arrives, `condition`
+    /// turns false or the supervisor is superseded. Returns true when a nudge ended it.
+    @discardableResult
+    private func pause(seconds: TimeInterval, generation: Int, while condition: () -> Bool = { true }) async -> Bool {
+        let start = nudges
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while isCurrent(generation), nudges == start, condition(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: Self.pauseStep)
+        }
+        return nudges != start
+    }
+
+    /// The forward's exit status once it has exited on its own, nil while it runs or after a
+    /// signal.
+    private func exitStatus() -> Int? {
+        guard let process, !process.isRunning, process.terminationReason == .exit else { return nil }
+        return Int(process.terminationStatus)
+    }
+
+    /// Why an established forward ended (MACH-018). ssh's words decide when they name a cause;
+    /// otherwise a link that dropped is the network.
+    nonisolated static func dropCause(exit: Int?, stderr: String) -> SSHFailureCause {
+        let cause = SSHFailureCause.classify(exit: exit, stderr: stderr)
+        return cause == .other ? .network : cause
+    }
+
+    nonisolated static func lastLine(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.components(separatedBy: .newlines).last ?? trimmed
     }
 
     private func launchForward(remoteHome: String) throws -> OutputCollector {

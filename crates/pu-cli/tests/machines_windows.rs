@@ -17,6 +17,9 @@ if defined FAKE_SSH_FAIL (
   echo ssh: Could not resolve hostname fakehost 1>&2
   exit /b 255
 )
+echo %* | findstr /b /c:"-G " >nul && goto sshg
+echo %* | findstr /c:"fakehost true" >nul && exit /b 0
+echo %* | findstr /c:"/bin/sh -s" >nul && goto nosh
 echo %* | findstr /c:"uname -s" >nul && goto uname
 echo %* | findstr /c:"daemon proxy" >nul && goto proxy
 echo %* | findstr /c:"pu health" >nul && goto health
@@ -36,6 +39,14 @@ exit /b %ERRORLEVEL%
 :health
 echo remote daemon started
 exit /b 0
+:sshg
+echo user me
+echo hostname fakehost
+echo serveraliveinterval 0
+exit /b 0
+:nosh
+echo '/bin/sh' is not recognized as an internal or external command, 1>&2
+exit /b 1
 "#;
 
 struct Env {
@@ -232,13 +243,13 @@ async fn given_windows_machine_should_relay_commands_through_pu_daemon_proxy() {
     let log = env.ssh_log();
     assert!(
         log.contains(
-            "-T -o BatchMode=yes -o ControlMaster=no -o ControlPath=none fakehost uname -s"
+            "-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none fakehost uname -s"
         ),
         "{log}"
     );
     assert!(
         log.contains(
-            "-T -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none fakehost pu daemon proxy"
+            "-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none fakehost pu daemon proxy"
         ),
         "{log}"
     );
@@ -433,4 +444,37 @@ async fn given_localhost_sshd_should_add_probe_and_target_the_machine() {
     } else {
         assert!(stderr.contains("daemon not running on local"), "{stderr}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_windows_machine_doctor_should_log_in_and_skip_unix_checks() {
+    // given
+    let env = Env::new();
+    env.add_studio().await;
+
+    // when
+    let report = env
+        .ok_json(&["doctor", "--machine", "studio", "--json"], &[])
+        .await;
+
+    // then
+    assert_eq!(report["reachable"], true, "{report}");
+    let findings = report["findings"].as_array().unwrap();
+    let status = |check: &str| {
+        findings
+            .iter()
+            .find(|f| f["check"] == check)
+            .map(|f| f["status"].clone())
+            .unwrap_or_else(|| panic!("no {check} in {report}"))
+    };
+    assert_eq!(status("ssh client"), "ok");
+    assert_eq!(status("login"), "ok");
+    assert_eq!(status("machine checks"), "skipped");
+    let log = env.ssh_log();
+    assert!(
+        log.contains(
+            "-T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none fakehost true"
+        ),
+        "{log}"
+    );
 }

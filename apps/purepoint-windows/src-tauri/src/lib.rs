@@ -138,6 +138,7 @@ pub fn run() {
             daemon::machine::machines_ssh_config,
             daemon::machine::machine_request,
             daemon::machine::machine_probe,
+            daemon::machine::machine_set_reachable,
             daemon::machine::machine_start_daemon,
             daemon::machine::machine_test_connection,
             installer::installer_status,
@@ -205,6 +206,12 @@ pub fn run() {
             use tauri::Manager;
             create_main_window(app)?;
             {
+                // A remote stream that failed asks the machine's supervisor to probe now.
+                let handle = app.handle().clone();
+                daemon::gate::registry().set_suspect_hook(move |machine_id| {
+                    use tauri::Emitter;
+                    let _ = handle.emit(daemon::machine::MACHINE_SUSPECT_EVENT, machine_id);
+                });
                 let daemon = daemon::DaemonState::for_app(app.handle());
                 daemon.start();
                 app.manage(daemon);

@@ -222,3 +222,151 @@ async fn given_real_daemon_should_relay_its_health_report() {
     assert!(output.status.success());
     assert_eq!(output.stderr, b"");
 }
+
+// --- `pu daemon proxy --mux` -------------------------------------------------
+
+use pu_transport::mux::{ClientConfig, MuxClient, OpenError};
+
+fn spawn_engine(env: &Env) {
+    let registry = pu_core::paths::project_registry_path(&env.socket);
+    let engine = pu_engine::engine::Engine::with_project_registry(registry).unwrap();
+    let server = pu_engine::ipc_server::IpcServer::bind(&env.socket, engine).unwrap();
+    tokio::spawn(async move {
+        server.run().await.unwrap();
+    });
+}
+
+fn spawn_mux(env: &Env) -> tokio::process::Child {
+    let mut command = env.proxy(&["--socket", env.socket.to_str().unwrap()]);
+    command.arg("--mux").kill_on_drop(true);
+    command.spawn().unwrap()
+}
+
+async fn mux_session(child: &mut tokio::process::Child) -> MuxClient {
+    let stdout = child.stdout.take().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        MuxClient::handshake(stdout, stdin, ClientConfig::default()),
+    )
+    .await
+    .expect("no mux hello")
+    .unwrap()
+}
+
+#[tokio::test]
+async fn given_real_daemon_mux_should_carry_health_on_several_channels() {
+    // given
+    let env = Env::new();
+    spawn_engine(&env);
+    let mut child = spawn_mux(&env);
+    let client = mux_session(&mut child).await;
+
+    // when: several channels open at once, each sending health
+    let mut channels = Vec::new();
+    for _ in 0..4 {
+        channels.push(client.open().await.unwrap());
+    }
+    for (_, writer) in &mut channels {
+        writer.write_all(b"{\"type\":\"health\"}\n").await.unwrap();
+    }
+    let mut replies = Vec::new();
+    for (reader, _) in &mut channels {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            BufReader::new(reader).read_line(&mut line),
+        )
+        .await
+        .expect("no health report")
+        .unwrap();
+        replies.push(line);
+    }
+
+    // then
+    assert_eq!(replies.len(), 4);
+    for line in &replies {
+        let reply: Response = serde_json::from_str(line.trim_end()).unwrap();
+        assert!(
+            matches!(reply, Response::HealthReport { protocol_version, .. } if protocol_version == PROTOCOL_VERSION),
+            "{line}"
+        );
+    }
+    drop(channels);
+    client.close();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .expect("relay did not exit after stdin closed")
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stderr, b"");
+}
+
+#[tokio::test]
+async fn given_no_daemon_mux_should_refuse_channels_and_not_start_one() {
+    // given
+    let env = Env::new();
+    let mut child = spawn_mux(&env);
+    let client = mux_session(&mut child).await;
+
+    // when
+    let first = client.open().await;
+    let second = client.open().await;
+
+    // then
+    assert!(
+        matches!(&first, Err(OpenError::NoDaemon(_))),
+        "{:?}",
+        first.err()
+    );
+    assert!(matches!(second, Err(OpenError::NoDaemon(_))));
+    assert!(!client.is_closed(), "the relay ended the session");
+    client.close();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .expect("relay did not exit")
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(!env.engine_marker().exists(), "relay started a daemon");
+    assert!(!env.socket.exists());
+}
+
+#[tokio::test]
+async fn given_wrong_client_version_mux_should_exit_1_with_only_hello_on_stdout() {
+    // given
+    let env = Env::new();
+    let mut child = spawn_mux(&env);
+
+    // when
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"PUMUX 2\n").await.unwrap();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .expect("relay did not exit")
+        .unwrap();
+
+    // then
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"PUMUX 1\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("version 2"), "{stderr}");
+}
+
+#[tokio::test]
+async fn given_stdin_closed_after_hello_mux_should_exit_0() {
+    // given
+    let env = Env::new();
+    let mut child = spawn_mux(&env);
+
+    // when
+    drop(child.stdin.take());
+    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+        .await
+        .expect("relay did not exit")
+        .unwrap();
+
+    // then
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"PUMUX 1\n");
+    assert_eq!(output.stderr, b"");
+}

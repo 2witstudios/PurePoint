@@ -90,6 +90,8 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# Paused-clock tests of the machine gates and retry loops (MACH-014).
+tokio = { version = "1", features = ["test-util"] }
 # Mock runtime for the updater tests (WIN-10.3): the plugin is built only from an app handle.
 tauri = { version = "~2.11", features = ["test"] }
 
