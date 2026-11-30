@@ -104,10 +104,13 @@ remote terminal link ∧ loopback(link) → open in browser pane of project
 - **Slow pages.** Navigation waits up to 15 s for the load event and then reports the page as it is; `wait` is there for anything slower.
 - **Same-document navigation** (`#fragment`): has no load event; navigation returns immediately.
 - **Several viewers** of one tab share one screencast; the last resize sets the viewport for all.
-- **Keyboard shortcuts.** Cmd/Ctrl+C and +V are handled by the pane (clipboard on the viewing device); other chords are sent to the page with their modifiers, so editing shortcuts follow the browser's platform (Ctrl on a Linux machine). IME composition is sent as committed text.
+- **Keyboard shortcuts.** Cmd/Ctrl+C and +V are handled by the pane (clipboard on the viewing device); other chords are sent to the page with their modifiers, so editing shortcuts follow the browser's platform (Ctrl on a Linux machine). AltGr (Ctrl+Alt on Windows layouts) types its character.
+- **IME composition is not supported yet.** No pane is a text-input client (macOS has no `NSTextInputClient`, the iPad canvas is `UIKeyInput` without `UITextInput`, the Windows canvas is a non-editable element), so CJK and other composed input does not reach the page. Paste works as a workaround.
 - **No audio or video capture**, file pickers and downloads are not surfaced in v1.
 
 ## Open Questions
+
+- IME composition in all three panes: a composition-capable input target that sends committed text as a `text` event and holds key forwarding while composing.
 
 - Per-project site allowlist for agent navigation, with approval in the pane.
 - Gating `eval` behind approval for agents.
