@@ -155,10 +155,15 @@ impl Cdp {
         bytes.push(0);
 
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .await
-            .insert(id, (method.to_string(), tx));
+        {
+            // Checked under the lock the reader drains with: a call that registers
+            // after the browser closed would otherwise wait out the full timeout.
+            let mut pending = self.pending.lock().await;
+            if !self.is_alive() {
+                return Err(CdpError::Closed);
+            }
+            pending.insert(id, (method.to_string(), tx));
+        }
         if self.outbox.send(bytes).is_err() {
             self.pending.lock().await.remove(&id);
             return Err(CdpError::Closed);

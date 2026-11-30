@@ -341,6 +341,9 @@ function BrowserCanvas({
   const box = useRef<HTMLDivElement | null>(null);
   const lastHover = useRef(0);
   const drawnSeq = useRef(-1);
+  /** Bumped when the tab closes or reopens, so a decode started before it never draws. */
+  const epoch = useRef(0);
+  const unmounted = useRef(false);
   const handlers = useRef({ onResize, onDrawn });
   useLayoutEffect(() => {
     handlers.current = { onResize, onDrawn };
@@ -379,9 +382,14 @@ function BrowserCanvas({
   }, []);
 
   // Draw each frame, then ack it: the daemon sends at most two ahead of the screen.
+  // A newer frame never cancels an older one's decode (when decoding is slower
+  // than frames arrive, that would starve the canvas); `seq` keeps an older frame
+  // from painting over a newer one. Only unmounting or a closed/reopened tab
+  // (a new `epoch`) drops a pending draw.
   useEffect(() => {
     if (frame === null) {
       // The tab closed (or reopens): blank the page; a new tab numbers its frames afresh.
+      epoch.current += 1;
       if (drawnSeq.current >= 0) {
         const target = canvas.current;
         target?.getContext('2d')?.clearRect(0, 0, target.width, target.height);
@@ -389,24 +397,28 @@ function BrowserCanvas({
       }
       return;
     }
-    let cancelled = false;
     const { seq, data } = frame;
+    const startedIn = epoch.current;
     decodeFrame(data)
       .then((image) => {
         const target = canvas.current;
-        // A newer frame may have been drawn while this one decoded.
-        if (cancelled || target === null || seq < drawnSeq.current) return;
+        if (unmounted.current || startedIn !== epoch.current || target === null) return;
+        if (seq < drawnSeq.current) return; // a newer frame is already on screen
         drawnSeq.current = seq;
         target.getContext('2d')?.drawImage(image, 0, 0, target.width, target.height);
       })
       .catch(() => undefined)
       .finally(() => {
-        handlers.current.onDrawn(seq);
+        if (!unmounted.current) handlers.current.onDrawn(seq);
       });
-    return () => {
-      cancelled = true;
-    };
   }, [frame]);
+
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+    };
+  }, []);
 
   const geometry = (clientX: number, clientY: number) => {
     const rect = box.current?.getBoundingClientRect();

@@ -145,7 +145,8 @@ impl<'a> Writer<'a> {
         if !name.is_empty() {
             line.push_str(&format!(" \"{}\"", clip(name)));
         }
-        let value = ax_str(node, "value").trim();
+        let value = ax_value(node);
+        let value = value.trim();
         if !value.is_empty() {
             line.push_str(&format!(" value=\"{}\"", clip(value)));
         }
@@ -162,6 +163,15 @@ impl<'a> Writer<'a> {
         line.push('\n');
         self.snapshot.tree.push_str(&line);
         true
+    }
+}
+
+/// A node's value as text: strings as they are, numbers (sliders, spinbuttons) printed.
+fn ax_value(node: &Value) -> String {
+    match node.get("value").and_then(|v| v.get("value")) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
     }
 }
 
@@ -204,12 +214,17 @@ fn clip(text: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let escaped = single.replace('"', "\\\"");
-    if escaped.chars().count() <= MAX_NAME {
-        escaped
+    // Cut first, then escape, so an escape is never split.
+    let (cut, clipped) = if single.chars().count() <= MAX_NAME {
+        (single, false)
     } else {
-        let cut: String = escaped.chars().take(MAX_NAME).collect();
-        format!("{cut}…")
+        (single.chars().take(MAX_NAME).collect(), true)
+    };
+    let escaped = cut.replace('\\', "\\\\").replace('"', "\\\"");
+    if clipped {
+        format!("{escaped}…")
+    } else {
+        escaped
     }
 }
 
@@ -305,6 +320,23 @@ mod tests {
         assert!(tree.contains("- text \"say \\\"hi\\\" now\"\n"), "{tree}");
         assert!(
             tree.contains(&format!("\"{}…\"", "x".repeat(MAX_NAME))),
+            "{tree}"
+        );
+    }
+
+    #[test]
+    fn given_backslashes_and_numeric_values_should_escape_and_keep_them() {
+        let mut slider = node("3", Some("1"), "slider", "Volume", &[]);
+        slider["value"] = json!({"type": "number", "value": 7});
+        let nodes = vec![
+            node("1", None, "RootWebArea", "", &["2", "3"]),
+            node("2", Some("1"), "StaticText", "C:\\dir", &[]),
+            slider,
+        ];
+        let tree = format(&nodes).tree;
+        assert!(tree.contains("- text \"C:\\\\dir\"\n"), "{tree}");
+        assert!(
+            tree.contains("- slider \"Volume\" value=\"7\" [ref=e1]"),
             "{tree}"
         );
     }

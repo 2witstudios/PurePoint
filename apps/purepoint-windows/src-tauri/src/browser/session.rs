@@ -86,6 +86,8 @@ pub struct BrowserOptions {
     /// Waits between attempts (tests shorten them).
     pub fast_delay: Duration,
     pub slow_delay: Duration,
+    /// How long the daemon may take to answer an attach (tests shorten it).
+    pub attach_timeout: Duration,
 }
 
 impl BrowserOptions {
@@ -100,6 +102,7 @@ impl BrowserOptions {
             url,
             fast_delay: Duration::from_millis(300),
             slow_delay: Duration::from_secs(2),
+            attach_timeout: crate::daemon::client::REQUEST_TIMEOUT,
         }
     }
 }
@@ -156,6 +159,7 @@ impl BrowserSession {
             last_url: options.url,
             fast_delay: options.fast_delay,
             slow_delay: options.slow_delay,
+            attach_timeout: options.attach_timeout,
             viewport: None,
             sink,
             ops: rx,
@@ -193,6 +197,7 @@ struct Worker {
     last_url: Option<String>,
     fast_delay: Duration,
     slow_delay: Duration,
+    attach_timeout: Duration,
     /// The last `resize` the pane sent: (width, height, scale).
     viewport: Option<(u32, u32, f64)>,
     sink: Arc<dyn BrowserSink>,
@@ -312,7 +317,13 @@ impl Worker {
         }));
 
         // The first line: the attach's answer. Ops wait in the channel meanwhile.
-        match lines.recv().await {
+        // Bounded, so a daemon that accepts but never answers leads to a retry;
+        // the live stream after it may rightly stay quiet, so it is not.
+        let first = match tokio::time::timeout(self.attach_timeout, lines.recv()).await {
+            Ok(first) => first,
+            Err(_) => return retry("The daemon did not answer the attach in time".into()),
+        };
+        match first {
             Some(Ok(Response::BrowserAttached { tab })) => self.adopt(tab),
             Some(Ok(Response::BrowserTabClosed { .. })) => return End::TabClosed,
             Some(Ok(Response::Error { code, .. })) if is_lost_tab(&code) => {

@@ -84,6 +84,7 @@ final class BrowserSession {
     @ObservationIgnored private var pendingCopy = false
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     @ObservationIgnored private var attachedStream: (any DaemonByteStream)?
+    @ObservationIgnored private var lastSend: Task<Void, Never>?
 
     init(
         client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
@@ -155,8 +156,14 @@ final class BrowserSession {
         send(.resize(tabId: nil, width: width, height: height, scale: scale))
     }
 
+    /// Writes in call order: each send waits for the one before it, so a click's
+    /// mouse-up can never reach the daemon ahead of its mouse-down.
     private func send(_ op: BrowserOp) {
-        Task { [writer, projectRoot] in await writer.send(.browser(projectRoot: projectRoot, op: op)) }
+        let previous = lastSend
+        lastSend = Task { [writer, projectRoot] in
+            await previous?.value
+            await writer.send(.browser(projectRoot: projectRoot, op: op))
+        }
     }
 
     private func show(notice text: String) {
@@ -247,6 +254,8 @@ final class BrowserSession {
                 let decoded = await Task.detached(priority: .userInitiated) {
                     DecodedFrame(image: BrowserSession.decode(payload.data))
                 }.value
+                // A session stopped while the frame decoded must not touch the pane.
+                guard !Task.isCancelled else { return }
                 if let image = decoded.image {
                     frame = image
                     frameSize = CGSize(width: payload.width, height: payload.height)

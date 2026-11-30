@@ -562,6 +562,22 @@ pub(super) async fn handle_fs_stream(
     tracing::debug!(root = root_str, "fs stream ended");
 }
 
+/// A viewer that stops reading must not hold its stream (and its tab's
+/// screencast) forever: a write stuck this long ends the connection.
+const BROWSER_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// `write_response` with [`BROWSER_WRITE_TIMEOUT`]. A timed-out write may have
+/// sent part of a line, so the caller must close the connection on any error.
+async fn write_bounded(writer: &mut IpcWriter, response: &Response) -> std::io::Result<()> {
+    match tokio::time::timeout(BROWSER_WRITE_TIMEOUT, write_response(writer, response)).await {
+        Ok(result) => result,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "viewer stopped reading",
+        )),
+    }
+}
+
 /// Viewers may have this many frames sent but not yet drawn; newer frames
 /// replace undrawn ones, so a slow link drops frames instead of queueing them.
 const BROWSER_FRAMES_IN_FLIGHT: usize = 2;
@@ -586,7 +602,7 @@ pub(super) async fn handle_browser_stream(
             let closed = Response::BrowserTabClosed {
                 tab_id: tab_id.to_string(),
             };
-            return write_response(writer, &closed).await.is_ok();
+            return write_bounded(writer, &closed).await.is_ok();
         }
     };
     tab.add_viewer(&cdp);
@@ -614,15 +630,34 @@ async fn browser_stream_loop(
     let mut closed = tab.subscribe_closed();
     // A frame drawn before this viewer arrived is still worth showing now.
     frames.mark_changed();
+    // So is the tab's state: a change between `BrowserAttached` and here (another
+    // pane taking control, say) must not wait for the next one to show.
+    info.mark_changed();
     let mut in_flight: VecDeque<u64> = VecDeque::new();
     let (replies_tx, mut replies_rx) = tokio::sync::mpsc::unbounded_channel::<Response>();
+    // Resizes wait on Chromium; they run in order beside the stream so frames,
+    // input and acks keep flowing, and report only failures.
+    let (resizes_tx, mut resizes_rx) = tokio::sync::mpsc::unbounded_channel::<BrowserOp>();
+    {
+        let browsers = browsers.clone();
+        let root = project_root.to_string();
+        let replies = replies_tx.clone();
+        tokio::spawn(async move {
+            while let Some(op) = resizes_rx.recv().await {
+                let resp = browsers.handle(&root, op, Caller::Viewer).await;
+                if matches!(resp, Response::Error { .. }) && replies.send(resp).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let tab_id = tab.target_id.clone();
     let closed_response = || Response::BrowserTabClosed {
         tab_id: tab_id.clone(),
     };
 
     if *closed.borrow() {
-        return write_response(writer, &closed_response()).await.is_ok();
+        return write_bounded(writer, &closed_response()).await.is_ok();
     }
 
     loop {
@@ -640,7 +675,7 @@ async fn browser_stream_loop(
                         width: frame.width,
                         height: frame.height,
                     };
-                    if write_response(writer, &resp).await.is_err() {
+                    if write_bounded(writer, &resp).await.is_err() {
                         return false;
                     }
                     in_flight.push_back(frame.seq);
@@ -651,17 +686,17 @@ async fn browser_stream_loop(
                     break;
                 }
                 let state = info.borrow_and_update().clone();
-                if write_response(writer, &Response::BrowserTabState { tab: state }).await.is_err() {
+                if write_bounded(writer, &Response::BrowserTabState { tab: state }).await.is_err() {
                     return false;
                 }
             }
             changed = closed.changed() => {
                 if changed.is_err() || *closed.borrow() {
-                    return write_response(writer, &closed_response()).await.is_ok();
+                    return write_bounded(writer, &closed_response()).await.is_ok();
                 }
             }
             Some(reply) = replies_rx.recv() => {
-                if write_response(writer, &reply).await.is_err() {
+                if write_bounded(writer, &reply).await.is_err() {
                     return false;
                 }
             }
@@ -685,10 +720,14 @@ async fn browser_stream_loop(
                     }
                     continue;
                 }
+                if matches!(op, BrowserOp::Resize { .. }) {
+                    let _ = resizes_tx.send(op);
+                    continue;
+                }
                 if op.is_quiet_on_stream() {
                     let resp = browsers.handle(project_root, op, Caller::Viewer).await;
                     if matches!(resp, Response::Error { .. })
-                        && write_response(writer, &resp).await.is_err()
+                        && write_bounded(writer, &resp).await.is_err()
                     {
                         return false;
                     }

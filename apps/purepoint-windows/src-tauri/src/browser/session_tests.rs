@@ -145,6 +145,7 @@ fn options(tab_id: Option<&str>, url: Option<&str>) -> BrowserOptions {
     let mut options = BrowserOptions::new("/p", tab_id.map(Into::into), url.map(Into::into));
     options.fast_delay = Duration::from_millis(10);
     options.slow_delay = Duration::from_millis(40);
+    options.attach_timeout = Duration::from_millis(200);
     options
 }
 
@@ -360,4 +361,24 @@ async fn given_a_dropped_stream_should_reattach_and_replay_the_last_resize() {
         stream.request().await,
         serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "resize", "tab_id": null, "width": 640, "height": 480, "scale": 2.0}}),
     );
+}
+
+#[tokio::test]
+async fn given_a_daemon_that_never_answers_the_attach_should_retry() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let _session = BrowserSession::start(daemon.client(), options(Some("t1"), None), sink);
+    let mut silent = daemon.accept().await;
+    let _ = silent.request().await;
+    // No reply: the session gives up on this connection and reconnects.
+    match next(&mut seen).await {
+        BrowserEvent::Retrying { message, .. } => assert!(message.contains("attach"), "{message}"),
+        other => panic!("expected a retry, got {other:?}"),
+    }
+    let mut again = daemon.accept().await;
+    assert_request(
+        again.request().await,
+        serde_json::json!({"type": "browser_attach", "project_root": "/p", "tab_id": "t1"}),
+    );
+    drop(silent);
 }

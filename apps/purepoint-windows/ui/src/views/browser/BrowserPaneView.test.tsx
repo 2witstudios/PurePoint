@@ -142,4 +142,45 @@ describe('BrowserPaneView', () => {
     expect(screen.getByText('Install Chrome there')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument();
   });
+
+  it('draws a frame whose decode outlasts the next frame, and acks both', async () => {
+    const decodes: (() => void)[] = [];
+    // jsdom has no `decode`: stand one in whose completion the test controls.
+    const original = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: () => new Promise<void>((resolve) => decodes.push(resolve)),
+    });
+    const drawImage = vi.fn();
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockImplementation(() => ({ drawImage, clearRect: vi.fn() }) as never);
+    try {
+      const { send, sent } = setup();
+      await send({ type: 'tab', tab: tab() });
+      await send({ type: 'live' });
+      await send({ type: 'frame', seq: 1, data: 'AAAA', width: 1280, height: 800 });
+      // Frame 2 arrives while frame 1 is still decoding.
+      await send({ type: 'frame', seq: 2, data: 'BBBB', width: 1280, height: 800 });
+      expect(decodes).toHaveLength(2);
+      await act(async () => {
+        decodes[0]?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(drawImage).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        decodes[1]?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      const acks = sent.filter((op) => op.action === 'frame_ack').map((op) => op.seq);
+      expect(acks).toEqual([1, 2]);
+    } finally {
+      if (original) Object.defineProperty(HTMLImageElement.prototype, 'decode', original);
+      else delete (HTMLImageElement.prototype as { decode?: unknown }).decode;
+      getContext.mockRestore();
+    }
+  });
 });

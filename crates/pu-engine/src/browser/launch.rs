@@ -153,15 +153,25 @@ pub mod unix {
         pub writer: pipe::Sender,
     }
 
-    /// A pipe whose ends close on exec. macOS has no `pipe2`, so the flag is set after;
-    /// only the daemon itself spawns processes here, under the engine's own control.
+    /// A pipe whose ends close on exec, so no process the engine forks (agents,
+    /// shells) inherits a DevTools end; one that did could keep the browser alive
+    /// after the daemon dies. Linux sets the flag atomically. macOS has no `pipe2`,
+    /// so a fork in the instant between `pipe` and `fcntl` could still inherit an
+    /// end there; that window is a few instructions wide.
     fn cloexec_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
-        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-        let (read, write) = nix::unistd::pipe().map_err(std::io::Error::from)?;
-        for fd in [&read, &write] {
-            fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(std::io::Error::from)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(std::io::Error::from)
         }
-        Ok((read, write))
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+            let (read, write) = nix::unistd::pipe().map_err(std::io::Error::from)?;
+            for fd in [&read, &write] {
+                fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(std::io::Error::from)?;
+            }
+            Ok((read, write))
+        }
     }
 
     fn set_nonblocking(fd: &OwnedFd) -> std::io::Result<()> {

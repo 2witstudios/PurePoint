@@ -48,6 +48,8 @@ pub struct Tab {
     viewport: Mutex<Viewport>,
     console: Mutex<VecDeque<BrowserConsoleEntry>>,
     refs: Mutex<HashMap<String, i64>>,
+    /// Bumped on every top-level navigation, under the `refs` lock.
+    document: AtomicU64,
 }
 
 impl Tab {
@@ -74,6 +76,7 @@ impl Tab {
             viewport: Mutex::new(viewport),
             console: Mutex::default(),
             refs: Mutex::default(),
+            document: AtomicU64::new(0),
         }
     }
 
@@ -163,6 +166,29 @@ impl Tab {
         *self.refs.lock().unwrap_or_else(|e| e.into_inner()) = refs;
     }
 
+    /// Which document the page shows; a snapshot taken under one generation must
+    /// not publish refs after the page moved on.
+    pub fn document_generation(&self) -> u64 {
+        self.document.load(Ordering::SeqCst)
+    }
+
+    /// Stores a snapshot's refs if the page is still on `generation`.
+    pub fn store_refs_for(&self, generation: u64, refs: HashMap<String, i64>) -> bool {
+        let mut current = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        if self.document.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        *current = refs;
+        true
+    }
+
+    /// A new document: its refs start empty and earlier snapshots are stale.
+    fn new_document(&self) {
+        let mut refs = self.refs.lock().unwrap_or_else(|e| e.into_inner());
+        self.document.fetch_add(1, Ordering::SeqCst);
+        refs.clear();
+    }
+
     pub fn resolve_ref(&self, reference: &str) -> Option<i64> {
         let reference = reference
             .trim()
@@ -214,6 +240,8 @@ impl Tab {
         *viewers = viewers.saturating_sub(1);
         if *viewers == 0 {
             cdp.send(Some(&self.session_id), "Page.stopScreencast", json!({}));
+            // Control belongs to a person at a pane: with no pane left, agents resume.
+            self.set_driver(BrowserDriver::Agent);
         }
     }
 
@@ -286,7 +314,7 @@ impl Tab {
                     let url = frame.and_then(|f| f.get("url")).and_then(Value::as_str);
                     self.set_page(url, None);
                     // Old refs point into the previous document.
-                    self.store_refs(HashMap::new());
+                    self.new_document();
                 }
             }
             "Page.navigatedWithinDocument" if self.is_main_frame(params) => {
@@ -499,6 +527,40 @@ mod tests {
             ]
         );
         assert!(tab.console(false).is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_a_navigation_during_a_snapshot_should_refuse_its_refs() {
+        let tab = tab();
+        let cdp = cdp();
+        let generation = tab.document_generation();
+        tab.on_event(
+            &event(
+                "Page.frameNavigated",
+                json!({"frame": {"id": "T1", "url": "http://b/"}}),
+            ),
+            &cdp,
+        );
+        assert!(!tab.store_refs_for(generation, HashMap::from([("e1".to_string(), 1)])));
+        assert_eq!(tab.resolve_ref("e1"), None);
+        assert!(tab.store_refs_for(
+            tab.document_generation(),
+            HashMap::from([("e1".to_string(), 1)])
+        ));
+        assert_eq!(tab.resolve_ref("e1"), Some(1));
+    }
+
+    #[tokio::test]
+    async fn given_the_last_viewer_leaves_should_hand_the_tab_back_to_agents() {
+        let tab = tab();
+        let cdp = cdp();
+        tab.add_viewer(&cdp);
+        tab.add_viewer(&cdp);
+        tab.set_driver(BrowserDriver::Human);
+        tab.remove_viewer(&cdp);
+        assert_eq!(tab.driver(), BrowserDriver::Human);
+        tab.remove_viewer(&cdp);
+        assert_eq!(tab.driver(), BrowserDriver::Agent);
     }
 
     #[test]

@@ -104,6 +104,8 @@ pub struct Instance {
     screenshots: PathBuf,
     /// When an op or viewer last used this browser.
     last_used: std::sync::Mutex<tokio::time::Instant>,
+    /// Opens creating a tab right now: the browser is not retired while any runs.
+    pending_opens: std::sync::atomic::AtomicUsize,
 }
 
 impl Drop for Instance {
@@ -119,6 +121,19 @@ impl Drop for Instance {
 }
 
 impl Instance {
+    /// Ends the browser's process group and waits (briefly) for it to exit.
+    async fn stop_and_wait(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            launch::unix::stop_group(pid);
+        }
+        let child = self._child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut child) = child {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        }
+    }
+
     fn touch(&self) {
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
     }
@@ -251,7 +266,18 @@ impl Instance {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(target_id.to_string(), tab.clone());
-        let session = Some(session_id.as_str());
+        if let Err(error) = self.init_tab(&tab).await {
+            // A half-initialized tab must not be listed or become the default.
+            self.remove_tab(target_id);
+            self.cdp
+                .send(None, "Target.closeTarget", json!({ "targetId": target_id }));
+            return Err(error);
+        }
+        Ok(tab)
+    }
+
+    async fn init_tab(&self, tab: &Tab) -> Result<()> {
+        let session = Some(tab.session_id.as_str());
         for domain in [
             "Page.enable",
             "Runtime.enable",
@@ -260,8 +286,7 @@ impl Instance {
         ] {
             self.cdp.call(session, domain, json!({})).await?;
         }
-        apply_viewport(&self.cdp, &tab).await?;
-        Ok(tab)
+        apply_viewport(&self.cdp, tab, tab.viewport()).await
     }
 
     fn on_event(self: &Arc<Self>, event: &CdpEvent) {
@@ -331,8 +356,7 @@ impl Instance {
     }
 }
 
-async fn apply_viewport(cdp: &Cdp, tab: &Tab) -> Result<()> {
-    let viewport = tab.viewport();
+async fn apply_viewport(cdp: &Cdp, tab: &Tab, viewport: Viewport) -> Result<()> {
     cdp.call(
         Some(&tab.session_id),
         "Emulation.setDeviceMetricsOverride",
@@ -372,6 +396,8 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
 /// The browsers of every project on this daemon.
 pub struct BrowserManager {
     instances: Mutex<HashMap<String, Arc<Instance>>>,
+    /// Serializes each project's browser startup.
+    startups: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     base_dir: Option<PathBuf>,
     idle_stop: Duration,
 }
@@ -391,6 +417,7 @@ impl BrowserManager {
     pub fn new(base_dir: Option<PathBuf>) -> Self {
         Self {
             instances: Mutex::new(HashMap::new()),
+            startups: Mutex::new(HashMap::new()),
             base_dir,
             idle_stop: IDLE_STOP,
         }
@@ -429,13 +456,50 @@ impl BrowserManager {
     }
 
     async fn get_or_launch(&self, root: &str) -> Result<Arc<Instance>> {
-        let mut instances = self.instances.lock().await;
-        if let Some(instance) = instances.get(root).filter(|i| i.cdp.is_alive()) {
-            return Ok(instance.clone());
+        // One startup per project at a time; other projects are never held up by it.
+        let startup = self
+            .startups
+            .lock()
+            .await
+            .entry(root.to_string())
+            .or_default()
+            .clone();
+        let _starting = startup.lock().await;
+        let dead = {
+            let mut instances = self.instances.lock().await;
+            match instances.get(root) {
+                Some(instance) if instance.cdp.is_alive() => return Ok(instance.clone()),
+                Some(_) => instances.remove(root),
+                None => None,
+            }
+        };
+        if let Some(dead) = dead {
+            // Its profile is reused next: make sure the old process is gone first.
+            dead.stop_and_wait().await;
         }
         let instance = self.launch(root).await?;
-        instances.insert(root.to_string(), instance.clone());
+        self.instances
+            .lock()
+            .await
+            .insert(root.to_string(), instance.clone());
         Ok(instance)
+    }
+
+    /// Forgets a project's browser once it has no tabs and no open in progress.
+    async fn retire_if_unused(&self, root: &str, instance: &Arc<Instance>) {
+        let mut instances = self.instances.lock().await;
+        let same = instances
+            .get(root)
+            .is_some_and(|current| Arc::ptr_eq(current, instance));
+        if same
+            && instance.is_empty()
+            && instance
+                .pending_opens
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
+        {
+            instances.remove(root);
+        }
     }
 
     #[cfg(not(unix))]
@@ -528,6 +592,7 @@ impl BrowserManager {
             initial_targets: std::sync::Mutex::new(initial),
             screenshots,
             last_used: std::sync::Mutex::new(tokio::time::Instant::now()),
+            pending_opens: std::sync::atomic::AtomicUsize::new(0),
         });
         tokio::spawn(pump(Arc::downgrade(&instance), cdp, events));
         tokio::spawn(stop_when_idle(Arc::downgrade(&instance), self.idle_stop));
@@ -561,7 +626,19 @@ impl BrowserManager {
             BrowserOp::Open { url } => {
                 let instance = self.get_or_launch(root).await?;
                 instance.touch();
-                let tab = instance.create_tab().await?;
+                instance
+                    .pending_opens
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let tab = match instance.create_tab().await {
+                    Ok(tab) => tab,
+                    Err(error) => {
+                        instance
+                            .pending_opens
+                            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        self.retire_if_unused(root, &instance).await;
+                        return Err(error);
+                    }
+                };
                 if let Some(url) = url.filter(|u| !u.trim().is_empty())
                     && let Err(error) = navigate(&instance.cdp, &tab, &url).await
                 {
@@ -576,11 +653,15 @@ impl BrowserManager {
                         )
                         .await;
                     instance.remove_tab(&tab.target_id);
-                    if instance.is_empty() {
-                        self.instances.lock().await.remove(root);
-                    }
+                    instance
+                        .pending_opens
+                        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    self.retire_if_unused(root, &instance).await;
                     return Err(error);
                 }
+                instance
+                    .pending_opens
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 return Ok(Response::BrowserTab { tab: tab.info() });
             }
             BrowserOp::Close { tab_id } => {
@@ -595,9 +676,7 @@ impl BrowserManager {
                     )
                     .await;
                 instance.remove_tab(&tab.target_id);
-                if instance.is_empty() {
-                    self.instances.lock().await.remove(root);
-                }
+                self.retire_if_unused(root, &instance).await;
                 return Ok(Response::Ok);
             }
             _ => {}
@@ -625,6 +704,7 @@ impl BrowserManager {
                 Ok(Response::BrowserTab { tab: tab.info() })
             }
             BrowserOp::Snapshot { .. } => {
+                let generation = tab.document_generation();
                 let tree = cdp
                     .call(session, "Accessibility.getFullAXTree", json!({}))
                     .await?;
@@ -634,7 +714,14 @@ impl BrowserManager {
                     .cloned()
                     .unwrap_or_default();
                 let snapshot = snapshot::format(&nodes);
-                tab.store_refs(snapshot.refs);
+                // The page may have navigated while the outline was built; its refs
+                // would then point into a document that is gone.
+                if !tab.store_refs_for(generation, snapshot.refs) {
+                    return Err(BrowserError::new(
+                        "BROWSER_PAGE_CHANGED",
+                        "the page navigated while it was read; take a new snapshot",
+                    ));
+                }
                 Ok(Response::BrowserSnapshot {
                     tab: tab.info(),
                     tree: snapshot.tree,
@@ -737,8 +824,9 @@ impl BrowserManager {
                     },
                 };
                 if viewport != tab.viewport() {
+                    // Recorded only once Chromium accepts it, so a failed resize is retried.
+                    apply_viewport(cdp, &tab, viewport).await?;
                     tab.set_viewport(viewport);
-                    apply_viewport(cdp, &tab).await?;
                     if tab.has_viewers() {
                         // New frame bounds take effect on a fresh screencast.
                         cdp.send(session, "Page.stopScreencast", json!({}));
@@ -819,7 +907,15 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// Adds a scheme to a bare address: local hosts get `http://`, others `https://`.
 pub fn normalize_url(url: &str) -> String {
     let url = url.trim();
-    if url.contains("://")
+    // A scheme only counts at the start (`localhost:3000/?r=http://x` has none).
+    let has_scheme = url.find("://").is_some_and(|end| {
+        let scheme = &url[..end];
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if has_scheme
         || [
             "about:",
             "data:",
@@ -1054,7 +1150,7 @@ async fn focus_and_select(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<()> {
                 "the element is gone; take a new snapshot",
             )
         })?;
-    cdp.call(
+    let focused = cdp.call(
         session,
         "Runtime.callFunctionOn",
         json!({
@@ -1063,6 +1159,17 @@ async fn focus_and_select(cdp: &Cdp, tab: &Tab, backend: i64) -> Result<()> {
         }),
     )
     .await?;
+    // A throw (say, an element that cannot take focus) is a successful reply with
+    // `exceptionDetails`; typing on would land in whatever field had focus before.
+    if let Some(details) = focused.get("exceptionDetails") {
+        let text = details
+            .get("exception")
+            .and_then(|e| e.get("description"))
+            .and_then(Value::as_str)
+            .or_else(|| details.get("text").and_then(Value::as_str))
+            .unwrap_or("the element could not take focus");
+        return Err(BrowserError::new("BROWSER_NOT_FOCUSABLE", text));
+    }
     Ok(())
 }
 
@@ -1354,6 +1461,10 @@ mod tests {
         );
         assert_eq!(normalize_url(" https://a.b "), "https://a.b");
         assert_eq!(normalize_url("about:blank"), "about:blank");
+        assert_eq!(
+            normalize_url("localhost:3000/?r=http://x"),
+            "http://localhost:3000/?r=http://x"
+        );
         assert_eq!(normalize_url("file:///tmp/a.html"), "file:///tmp/a.html");
     }
 
