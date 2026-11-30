@@ -824,6 +824,83 @@ mod tests {
         );
     }
 
+    /// A browser input pipe whose first write blocks the writer's thread inside
+    /// `poll_write` until the test releases it, then reports the pipe closed.
+    #[derive(Clone)]
+    struct Held {
+        entered: Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>>,
+        release: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl AsyncWrite for Held {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                let _ = entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+            std::task::Poll::Ready(Ok(0))
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn given_the_writer_is_paused_mid_write_should_not_tell_callers_closed_until_it_stops() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let pipe = Held {
+            entered: Arc::new(std::sync::Mutex::new(Some(entered_tx))),
+            release: Arc::new(std::sync::Mutex::new(release_rx)),
+        };
+        let (browser_out, client_in) = duplex(4096);
+        let cdp = Cdp::start(client_in, pipe.clone());
+        let call = tokio::spawn({
+            let cdp = cdp.clone();
+            async move {
+                cdp.call_within(Duration::from_secs(30), None, "Paused.type", json!({}))
+                    .await
+            }
+        });
+        // The writer's thread is now stopped inside the write.
+        tokio::task::spawn_blocking(move || entered_rx.recv().unwrap())
+            .await
+            .unwrap();
+        // The browser's output closes while the writer is paused there. The caller
+        // must not be told `Closed` yet: the writer still holds the pipe.
+        drop(browser_out);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !call.is_finished(),
+            "a caller was told Closed while the writer was paused mid-write"
+        );
+        // The writer resumes, sees the stop and drops the pipe: only then `Closed`.
+        release_tx.send(()).unwrap();
+        let outcome = tokio::time::timeout(FIXTURE_WAIT, call)
+            .await
+            .expect("the caller is answered once the writer stops")
+            .unwrap();
+        assert_eq!(outcome, Err(CdpError::Closed));
+        assert_eq!(
+            Arc::strong_count(&pipe.entered),
+            1,
+            "the writer dropped the pipe"
+        );
+    }
+
     #[tokio::test]
     async fn given_closed_reaches_a_caller_should_have_stopped_the_writer_first() {
         let pipe = Trickle::default();
