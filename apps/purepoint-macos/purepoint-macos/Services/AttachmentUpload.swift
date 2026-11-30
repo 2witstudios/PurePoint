@@ -67,9 +67,8 @@ nonisolated enum AttachmentUpload {
         throw UploadError.unexpectedResponse
     }
 
-    /// Uploads files in order, then types their remote paths as one shell-escaped
-    /// line without submitting, as a local drop does. Throws if an upload fails or
-    /// the line cannot be typed.
+    /// Uploads files in order, then types their remote paths without submitting.
+    /// Throws if an upload fails or the paths cannot be typed.
     static func uploadAndType(
         _ files: [(data: Data, name: String)], via client: DaemonClient, session: DaemonAttachSession?
     ) async throws {
@@ -77,10 +76,21 @@ nonisolated enum AttachmentUpload {
         for file in files {
             paths.append(try await upload(file.data, name: file.name, via: client))
         }
-        let line = paths.map(shellEscape).joined(separator: " ")
+        try await typePaths(paths, into: session)
+    }
+
+    /// Types uploaded paths at the agent's prompt without submitting. Throws if
+    /// the agent's terminal is not connected.
+    static func typePaths(_ paths: [String], into session: DaemonAttachSession?) async throws {
         // The upload uses its own connections, so it can finish while the
         // attach connection is reconnecting.
-        guard await session?.deliverInput(Data(line.utf8)) == true else { throw UploadError.notTyped }
+        guard await session?.deliverInput(Data(typedLine(paths).utf8)) == true else { throw UploadError.notTyped }
+    }
+
+    /// The paths as typed: shell-escaped, with a space on each side, so they stay
+    /// apart from text already at the prompt and from what the user types next.
+    static func typedLine(_ paths: [String]) -> String {
+        " " + paths.map(shellEscape).joined(separator: " ") + " "
     }
 
     /// Long edge of a photo sent to an agent: sharp enough to read, small enough to send.

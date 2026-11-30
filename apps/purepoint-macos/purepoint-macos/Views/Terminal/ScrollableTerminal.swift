@@ -271,9 +271,8 @@ class ScrollableTerminal: NSView, TerminalViewDelegate {
         return true
     }
 
-    /// Uploads files in order, then types their remote paths as one shell-escaped
-    /// line without submitting, as a local drop does. Beeps if any upload fails
-    /// or the line cannot be typed.
+    /// Uploads files in order, then types their remote paths without submitting.
+    /// Beeps if any upload fails or the paths cannot be typed.
     private func typeUploadedPaths(of files: [(data: Data, name: String)], via client: DaemonClient) {
         let session = attachSession
         Task {
