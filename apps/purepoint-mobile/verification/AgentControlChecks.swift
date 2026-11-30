@@ -30,6 +30,15 @@ import Foundation
         try await AgentControlScenarios.workspaceGrantToggleDoesNotInvalidatePrompt()
         try await AgentControlScenarios.duplicateInventoryKeepsFirstScopedIdentity()
         try await AgentControlScenarios.heldWorkspaceSpawnReceiptPreservesDurableRecoveryAndNeverReplays()
+        try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()
+        precondition(AgentAttachment(name: "e", data: Data()).chunks.map(\.done) == [true])
+        precondition(AgentAttachment.draft("", adding: ["/a b"]) == "'/a b' ")
+        precondition(AgentAttachment.draft("see\n", adding: ["/p"]) == "see\n'/p' ")
+        precondition(AgentAttachment.draft("keep", adding: []) == "keep")
+        let wide = String(repeating: "\u{6587}", count: 70) + ".txt"
+        precondition(wide.utf8.count == 214 && AgentAttachment.fittedName(wide).utf8.count <= AgentAttachment.maxNameBytes)
+        precondition(AgentAttachment.fittedName(wide) == String(repeating: "\u{6587}", count: 65) + ".txt")
+        precondition(AgentAttachment.fittedName("short.txt") == "short.txt")
         print("Phone control lifecycle and domain checks passed")
     }
 }

@@ -87,6 +87,21 @@ final class AgentControlTests: XCTestCase {
 }
 
 extension AgentControlTests {
+    @MainActor func testGivenAttachedFilesShouldUploadInChunksAndAddQuotedPathsToTheDraft() async throws {
+        try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()
+    }
+
+    func testGivenLongMultibyteNameShouldFitTheBridgeLimitBetweenCharactersAndKeepItsExtension() {
+        let wide = String(repeating: "\u{6587}", count: 70) + ".txt"
+        XCTAssertEqual(wide.utf8.count, 214)
+        let fitted = AgentAttachment.fittedName(wide)
+        XCTAssertLessThanOrEqual(fitted.utf8.count, AgentAttachment.maxNameBytes)
+        XCTAssertEqual(fitted, String(repeating: "\u{6587}", count: 65) + ".txt")
+        let emoji = String(repeating: "\u{1F469}\u{200D}\u{1F4BB}", count: 30)
+        XCTAssertEqual(AgentAttachment.fittedName(emoji), String(repeating: "\u{1F469}\u{200D}\u{1F4BB}", count: 18))
+        XCTAssertEqual(AgentAttachment.fittedName("notes.txt"), "notes.txt")
+    }
+
     @MainActor func testGivenNewerDraftShouldRetainFailedOriginalAcrossNavigationHostsAndRelaunch() async throws {
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()
     }
