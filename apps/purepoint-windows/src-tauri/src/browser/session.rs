@@ -154,7 +154,7 @@ impl Drop for TaskGuard {
 
 /// A running browser session. Dropping it closes the connection.
 pub struct BrowserSession {
-    ops: mpsc::UnboundedSender<BrowserOp>,
+    ops: mpsc::UnboundedSender<(BrowserOp, Option<u64>)>,
     _task: TaskGuard,
 }
 
@@ -177,6 +177,7 @@ impl BrowserSession {
             write_timeout: options.write_timeout,
             stable_after: options.stable_after,
             live_since: None,
+            streams: 0,
             viewport: None,
             sink,
             ops: rx,
@@ -190,7 +191,15 @@ impl BrowserSession {
     /// An op on the session's tab (a `None` tab id means it). Dropped while the stream is
     /// down, except `resize`, which is kept for the next attach.
     pub fn send(&self, op: BrowserOp) {
-        let _ = self.ops.send(op);
+        let _ = self.ops.send((op, None));
+    }
+
+    /// An op made for live stream `stream` (counted from 1, one per `Live` event). It is
+    /// dropped if another stream is live by the time it is written, so a late ack or
+    /// input from before a reconnect never reaches the replacement stream. A `resize`
+    /// still applies: only the newest size matters.
+    pub fn send_on(&self, op: BrowserOp, stream: u64) {
+        let _ = self.ops.send((op, Some(stream)));
     }
 }
 
@@ -219,10 +228,12 @@ struct Worker {
     stable_after: Duration,
     /// When the current attempt's stream went live, if it did.
     live_since: Option<tokio::time::Instant>,
+    /// How many streams have gone live (the current one's number while live).
+    streams: u64,
     /// The last `resize` the pane sent: (width, height, scale).
     viewport: Option<(u32, u32, f64)>,
     sink: Arc<dyn BrowserSink>,
-    ops: mpsc::UnboundedReceiver<BrowserOp>,
+    ops: mpsc::UnboundedReceiver<(BrowserOp, Option<u64>)>,
 }
 
 impl Worker {
@@ -267,7 +278,7 @@ impl Worker {
                 _ = &mut sleep => return true,
                 op = self.ops.recv() => match op {
                     None => return false,
-                    Some(op) => self.remember(&op),
+                    Some((op, _)) => self.remember(&op),
                 },
             }
         }
@@ -315,7 +326,7 @@ impl Worker {
     fn drop_stale_ops(&mut self) -> bool {
         loop {
             match self.ops.try_recv() {
-                Ok(op) => self.remember(&op),
+                Ok((op, _)) => self.remember(&op),
                 Err(mpsc::error::TryRecvError::Empty) => return true,
                 Err(mpsc::error::TryRecvError::Disconnected) => return false,
             }
@@ -397,6 +408,7 @@ impl Worker {
             return End::Stopped;
         }
         self.live_since = Some(tokio::time::Instant::now());
+        self.streams += 1;
         self.sink.event(BrowserEvent::Live);
         if let Some((width, height, scale)) = self.viewport {
             let resize = self.request(BrowserOp::Resize {
@@ -418,8 +430,12 @@ impl Worker {
         loop {
             tokio::select! {
                 op = self.ops.recv() => {
-                    let Some(op) = op else { return End::Stopped };
+                    let Some((op, made_for)) = op else { return End::Stopped };
                     self.remember(&op);
+                    let stale = made_for.is_some_and(|stream| stream != self.streams);
+                    if stale && !matches!(op, BrowserOp::Resize { .. }) {
+                        continue;
+                    }
                     let request = self.request(op);
                     if let Err(message) = self.write(&mut writer, &request).await {
                         return End::Retry { message, live: true };

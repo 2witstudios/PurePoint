@@ -157,15 +157,21 @@ pub async fn browser_open(
 }
 
 /// Write one op on the session's stream (dropped while it reconnects, except `resize`).
+/// With `stream`, the live stream it was made for: it is dropped if another is live by then.
 #[tauri::command]
 pub fn browser_send(
     browser: State<'_, BrowserState>,
     session_id: u32,
     op: serde_json::Value,
+    stream: Option<u64>,
 ) -> Result<(), DaemonError> {
     let op: BrowserOp =
         serde_json::from_value(op).map_err(|e| DaemonError::InvalidRequest(e.to_string()))?;
-    browser.get(session_id)?.send(op);
+    let session = browser.get(session_id)?;
+    match stream {
+        Some(stream) => session.send_on(op, stream),
+        None => session.send(op),
+    }
     Ok(())
 }
 

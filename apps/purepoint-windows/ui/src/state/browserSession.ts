@@ -79,6 +79,11 @@ export class BrowserSession {
   private tabId: string | null;
   private lastUrl: string | null;
   private stream: BrowserStream | null = null;
+  /**
+   * Streams gone live on the current backend session (one per `live` event), which is how
+   * the backend numbers them. Unlike the store's `stream`, it restarts with each session.
+   */
+  private sessionLive = 0;
   /** Bumped per start and stop, so a superseded stream's late events are dropped. */
   private generation = 0;
   private started = false;
@@ -120,6 +125,7 @@ export class BrowserSession {
     if (this.started) return;
     this.started = true;
     const generation = ++this.generation;
+    this.sessionLive = 0;
     this.store.setState({ phase: { kind: 'connecting' } });
     const current = (): boolean => generation === this.generation;
     this.open(
@@ -217,8 +223,10 @@ export class BrowserSession {
     this.send({ action: 'resize', ...viewport });
   }
 
+  /** Sends `op` bound to the live stream, if one is live (see `BrowserStream.send`). */
   private send(op: BrowserOp): void {
-    void this.stream?.send(op).catch(() => undefined);
+    const live = this.state.phase.kind === 'live' ? this.sessionLive : undefined;
+    void this.stream?.send(op, live).catch(() => undefined);
   }
 
   // MARK: - Stream events
@@ -230,6 +238,7 @@ export class BrowserSession {
         this.adopt(event.tab);
         return;
       case 'live':
+        this.sessionLive += 1;
         this.store.setState({ phase: { kind: 'live' }, stream: this.state.stream + 1 });
         return;
       case 'frame':

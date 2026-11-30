@@ -39,8 +39,13 @@ export interface BrowserOpenOptions {
 /** One pane's stream. */
 export interface BrowserStream {
   readonly id: BrowserSessionId;
-  /** An op on the stream's tab (leave `tab_id` out). */
-  send(op: BrowserOp): Promise<void>;
+  /**
+   * An op on the stream's tab (leave `tab_id` out). With `live`, the live stream it was
+   * made for (counted from 1, one per `live` event): the backend drops it if another
+   * stream is live by the time it is written, so a late ack or keystroke never reaches a
+   * replacement stream. Resizes still apply.
+   */
+  send(op: BrowserOp, live?: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -68,8 +73,8 @@ export const openBrowserStream: OpenBrowserStream = async (projectRoot, options,
   const inOrder = serialSender();
   return {
     id,
-    async send(op) {
-      await inOrder(() => invoke('browser_send', { sessionId: id, op }));
+    async send(op, live) {
+      await inOrder(() => invoke('browser_send', { sessionId: id, op, stream: live ?? null }));
     },
     async close() {
       await invoke('browser_close', { sessionId: id });

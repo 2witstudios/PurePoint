@@ -14,6 +14,8 @@ interface FakeStream {
   readonly options: BrowserOpenOptions;
   readonly emit: (event: BrowserStreamEvent) => void;
   readonly sent: BrowserOp[];
+  /** The live stream each sent op was bound to (`undefined` when none was live). */
+  readonly bound: (number | undefined)[];
   closed: boolean;
 }
 
@@ -21,12 +23,20 @@ interface FakeStream {
 function fakeBackend() {
   const streams: FakeStream[] = [];
   const open: OpenBrowserStream = (projectRoot, options, onEvent) => {
-    const fake: FakeStream = { projectRoot, options, emit: onEvent, sent: [], closed: false };
+    const fake: FakeStream = {
+      projectRoot,
+      options,
+      emit: onEvent,
+      sent: [],
+      bound: [],
+      closed: false,
+    };
     streams.push(fake);
     const stream: BrowserStream = {
       id: streams.length,
-      send: (op) => {
+      send: (op, live) => {
         fake.sent.push(op);
+        fake.bound.push(live);
         return Promise.resolve();
       },
       close: () => {
@@ -171,6 +181,31 @@ describe('BrowserSession', () => {
       { action: 'control', driver: 'agent' },
       { action: 'input', event: { kind: 'text', text: 'hi' } },
     ]);
+  });
+
+  it('givenOpsShouldBeBoundToTheLiveStreamAsTheBackendNumbersIt', async () => {
+    const { session, stream, backend } = makeSession();
+    session.start();
+    await settle();
+    // Before any stream is live, nothing is bound (the backend keeps only the resize).
+    session.resize(640, 400, 1);
+    stream().emit({ type: 'live' });
+    session.frameDrawn(1);
+    // A reconnect: the backend's second live stream.
+    stream().emit({ type: 'retrying', attempt: 1, delayMs: 300, message: 'down' });
+    stream().emit({ type: 'live' });
+    session.frameDrawn(1);
+    expect(stream().bound).toEqual([undefined, 1, 2]);
+    // A reopen starts a new backend session, which numbers its streams from 1 again,
+    // while the store's own count (for the canvas) carries on.
+    session.reopen();
+    await settle();
+    const reopened = backend.streams[1];
+    if (reopened === undefined) throw new Error('no reopened stream');
+    reopened.emit({ type: 'live' });
+    session.frameDrawn(1);
+    expect(reopened.bound.at(-1)).toBe(1);
+    expect(session.state.stream).toBe(3);
   });
 
   it('givenCopyShouldPutTheSelectionOnTheClipboardOnce', async () => {

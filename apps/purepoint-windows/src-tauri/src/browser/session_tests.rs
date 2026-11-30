@@ -549,3 +549,57 @@ async fn given_a_stream_that_stayed_up_should_start_the_retry_schedule_over() {
     ];
     assert_eq!(attempts, [1, 1]);
 }
+
+#[tokio::test]
+async fn given_an_op_made_for_an_earlier_stream_should_drop_it_but_keep_a_resize() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let session = BrowserSession::start(daemon.client(), options(Some("t1"), None), sink);
+    assert_eq!(attach_then_drop(&mut daemon, &mut seen).await, 1);
+
+    // The second stream goes live.
+    let mut stream = daemon.accept().await;
+    let _ = stream.request().await;
+    stream
+        .send(&Response::BrowserAttached {
+            tab: tab("t1", "http://localhost/"),
+        })
+        .await;
+    assert!(matches!(next(&mut seen).await, BrowserEvent::Tab { .. }));
+    assert_eq!(next(&mut seen).await, BrowserEvent::Live);
+
+    // An ack the pane made for the first stream arrives late: it never reaches this one.
+    session.send_on(
+        BrowserOp::FrameAck {
+            tab_id: None,
+            seq: 9,
+        },
+        1,
+    );
+    // A late resize still applies (only the newest size matters)...
+    session.send_on(
+        BrowserOp::Resize {
+            tab_id: None,
+            width: 640,
+            height: 480,
+            scale: 1.0,
+        },
+        1,
+    );
+    // ...and an op made for this stream goes through.
+    session.send_on(
+        BrowserOp::FrameAck {
+            tab_id: None,
+            seq: 2,
+        },
+        2,
+    );
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "resize", "tab_id": null, "width": 640, "height": 480, "scale": 1.0}}),
+    );
+    assert_request(
+        stream.request().await,
+        serde_json::json!({"type": "browser", "project_root": "/p", "op": {"action": "frame_ack", "tab_id": null, "seq": 2}}),
+    );
+}
