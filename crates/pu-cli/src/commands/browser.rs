@@ -252,9 +252,11 @@ mod tests {
             full_page: false,
         };
         let local = op_for(action(), None, Some(Path::new("/work")));
-        assert!(
-            matches!(local, BrowserOp::Screenshot { path: Some(p), .. } if p == "/work/shot.png")
-        );
+        let expected = Path::new("/work")
+            .join("shot.png")
+            .to_string_lossy()
+            .into_owned();
+        assert!(matches!(local, BrowserOp::Screenshot { path: Some(p), .. } if *p == expected));
         let remote = op_for(action(), None, None);
         assert!(matches!(remote, BrowserOp::Screenshot { path: Some(p), .. } if p == "shot.png"));
     }
