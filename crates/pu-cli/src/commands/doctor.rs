@@ -88,9 +88,9 @@ if [ "$os" = Linux ]; then
       *"Status: active"*) echo "ufw=active" ;;
       *) echo "ufw=inactive" ;;
     esac
-    printf '%s\n' "$ufw_status" | while read -r to rest; do
-      case " $rest " in
-        *" LIMIT "*) echo "ufw.limit=$to" ;;
+    printf '%s\n' "$ufw_status" | while read -r line; do
+      case " $line " in
+        *" LIMIT "*) echo "ufw.limit=$line" ;;
       esac
     done
   else
@@ -576,28 +576,54 @@ fn ufw(facts: &RemoteFacts) -> Finding {
         Some("inactive") => Finding::ok(CHECK, "inactive"),
         Some("active") => {
             let port = facts.get("sshd.port").unwrap_or("22");
-            // IPv4 and IPv6 rules print the same port: name each once.
-            let mut rules: Vec<&str> = Vec::new();
-            for rule in facts.all("ufw.limit").filter(|r| is_ssh_rule(r, port)) {
+            let mut rules: Vec<UfwLimit> = Vec::new();
+            for rule in facts
+                .all("ufw.limit")
+                .map(UfwLimit::parse)
+                .filter(|r| r.is_ssh(port))
+            {
                 if !rules.contains(&rule) {
                     rules.push(rule);
                 }
             }
+            // `ufw limit 22/tcp` adds an IPv4 and an IPv6 rule, and `ufw allow 22/tcp` both
+            // again: name the pair once, as its IPv4 rule.
+            let paired: Vec<bool> = rules
+                .iter()
+                .map(|rule| rule.v6 && rules.iter().any(|other| rule.is_v6_twin_of(other)))
+                .collect();
+            let mut paired = paired.into_iter();
+            rules.retain(|_| !paired.next().unwrap_or(false));
             if rules.is_empty() {
                 return Finding::ok(CHECK, "active, with no limit rule on ssh");
             }
-            let commands: Vec<String> = rules
+            let shown: Vec<String> = rules.iter().map(UfwLimit::describe).collect();
+            let detail = format!(
+                "a LIMIT rule covers ssh ({}): ufw denies an address that opens 6 connections within 30 s",
+                shown.join(", ")
+            );
+            // Each fix allows exactly what the limit rule matched: a rule whose restrictions
+            // cannot be restated is left to the user rather than replaced by a broader one.
+            let commands: Option<Vec<String>> = rules
                 .iter()
-                .map(|rule| format!("`sudo ufw allow {rule}` then `sudo ufw delete limit {rule}`"))
+                .map(|rule| {
+                    rule.spec().map(|spec| {
+                        format!("`sudo ufw allow {spec}` then `sudo ufw delete limit {spec}`")
+                    })
+                })
                 .collect();
-            Finding::warn(
-                CHECK,
-                format!(
-                    "a LIMIT rule covers ssh ({}): ufw denies an address that opens 6 connections within 30 s",
-                    rules.join(", ")
+            match commands {
+                Some(commands) => Finding::warn(
+                    CHECK,
+                    detail,
+                    format!("Allow ssh instead of limiting it: {}.", commands.join("; ")),
                 ),
-                format!("Allow ssh instead of limiting it: {}.", commands.join("; ")),
-            )
+                None => Finding::warn(
+                    CHECK,
+                    detail,
+                    "Replace each LIMIT rule on ssh with an ALLOW rule that keeps all of its other restrictions (source, destination, interface): run `sudo ufw status numbered` on the machine, add the matching `sudo ufw allow …` rule first, then delete the LIMIT rule by its number with `sudo ufw delete <number>`.",
+                ),
+            }
         }
         Some("needs_sudo") => Finding::skipped(
             CHECK,
@@ -607,11 +633,120 @@ fn ufw(facts: &RemoteFacts) -> Finding {
     }
 }
 
-fn is_ssh_rule(rule: &str, port: &str) -> bool {
-    let rule = rule.to_ascii_lowercase();
-    rule == port
-        || rule == format!("{port}/tcp")
-        || matches!(rule.as_str(), "openssh" | "ssh" | "ssh/tcp")
+/// One `LIMIT` line of `ufw status`: `To  LIMIT [IN]  From`, each column possibly several
+/// words (`22/tcp on eth0`, `10.0.0.5 22/tcp`, `Anywhere (v6)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UfwLimit {
+    /// The `To` column, without the `(v6)` marker.
+    to: Vec<String>,
+    /// The `From` column, without the `(v6)` marker; `None` when the line had no `LIMIT`.
+    from: Option<Vec<String>>,
+    /// The line is marked `(v6)`.
+    v6: bool,
+}
+
+impl UfwLimit {
+    fn parse(line: &str) -> Self {
+        let v6 = line.split_whitespace().any(|w| w == "(v6)");
+        let words: Vec<String> = line
+            .split_whitespace()
+            .filter(|w| *w != "(v6)")
+            .map(str::to_string)
+            .collect();
+        match words.iter().position(|w| w == "LIMIT") {
+            Some(at) => {
+                let mut from = &words[at + 1..];
+                if from.first().is_some_and(|w| w == "IN") {
+                    from = &from[1..];
+                }
+                UfwLimit {
+                    to: words[..at].to_vec(),
+                    from: Some(from.to_vec()),
+                    v6,
+                }
+            }
+            None => UfwLimit {
+                to: words,
+                from: None,
+                v6,
+            },
+        }
+    }
+
+    /// This is the IPv6 half of `other`, the same rule from anywhere.
+    fn is_v6_twin_of(&self, other: &UfwLimit) -> bool {
+        self.v6 && !other.v6 && self.to == other.to && self.is_from_anywhere() && other.is_from_anywhere()
+    }
+
+    fn is_from_anywhere(&self) -> bool {
+        self.from.as_deref().is_some_and(Self::is_anywhere)
+    }
+
+    fn is_ssh(&self, port: &str) -> bool {
+        self.to.iter().any(|word| {
+            let word = word.to_ascii_lowercase();
+            word == port
+                || word == format!("{port}/tcp")
+                || matches!(word.as_str(), "openssh" | "ssh" | "ssh/tcp")
+        })
+    }
+
+    fn describe(&self) -> String {
+        let v6 = if self.v6 { " (v6)" } else { "" };
+        match &self.from {
+            Some(from) if !Self::is_anywhere(from) => {
+                format!("{}{v6} from {}", self.to.join(" "), from.join(" "))
+            }
+            _ => format!("{}{v6}", self.to.join(" ")),
+        }
+    }
+
+    fn is_anywhere(from: &[String]) -> bool {
+        from.len() == 1 && from[0] == "Anywhere"
+    }
+
+    /// The ufw rule syntax that matches exactly what this rule does, for `allow` and
+    /// `delete limit`; `None` when it has restrictions this cannot restate.
+    fn spec(&self) -> Option<String> {
+        let [to] = self.to.as_slice() else {
+            return None;
+        };
+        if !to
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+        {
+            return None;
+        }
+        let from = self.from.as_deref()?;
+        if Self::is_anywhere(from) {
+            // `ufw allow <to>` would also allow IPv4, which an IPv6-only rule does not cover.
+            return (!self.v6).then(|| to.clone());
+        }
+        let [source] = from else {
+            return None;
+        };
+        if source.is_empty()
+            || !source
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '/'))
+        {
+            return None;
+        }
+        let (port, proto) = match to.split_once('/') {
+            Some((port, proto)) => (port, Some(proto)),
+            None => (to.as_str(), None),
+        };
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        Some(match proto {
+            Some(proto) if matches!(proto, "tcp" | "udp") => {
+                format!("proto {proto} from {source} to any port {port}")
+            }
+            Some(_) => return None,
+            None => format!("from {source} to any port {port}"),
+        })
+    }
 }
 
 const LINUX_SLEEP_TARGETS: &str =
@@ -916,7 +1051,7 @@ mod tests {
 
     const LINUX_NO_SUDO: &str = "doctor=1\nos=Linux\nclient_addr=192.0.2.7\nsshd_t=unavailable\nfail2ban=active\nsshguard=inactive\nufw=needs_sudo\nsleep.target=sleep.target static\nsleep.target=suspend.target static\nsleep.target=hibernate.target masked\nsleep.target=hybrid-sleep.target masked\npu=/home/me/.pu/bin/pu\npu.mux=no\ndaemon=running\ndone=1\n";
 
-    const LINUX_SUDO: &str = "doctor=1\nos=Linux\nclient_addr=192.0.2.7\nsshd_t=sudo\nsshd.port=22\nsshd.maxstartups=10:30:100\nsshd.maxsessions=10\nsshd.clientaliveinterval=0\nsshd.clientalivecountmax=3\nsshd.tcpkeepalive=yes\nfail2ban=inactive\nsshguard=inactive\nufw=active\nufw.limit=22/tcp\nufw.limit=22/tcp\nufw.limit=8080\nsleep.target=sleep.target masked\nsleep.target=suspend.target masked\nsleep.target=hibernate.target masked\nsleep.target=hybrid-sleep.target masked\npu=/home/me/.pu/bin/pu\npu.mux=yes\ndaemon=stopped\ndone=1\n";
+    const LINUX_SUDO: &str = "doctor=1\nos=Linux\nclient_addr=192.0.2.7\nsshd_t=sudo\nsshd.port=22\nsshd.maxstartups=10:30:100\nsshd.maxsessions=10\nsshd.clientaliveinterval=0\nsshd.clientalivecountmax=3\nsshd.tcpkeepalive=yes\nfail2ban=inactive\nsshguard=inactive\nufw=active\nufw.limit=22/tcp                     LIMIT       Anywhere\nufw.limit=22/tcp (v6)                LIMIT       Anywhere (v6)\nufw.limit=8080                       LIMIT       Anywhere\nsleep.target=sleep.target masked\nsleep.target=suspend.target masked\nsleep.target=hibernate.target masked\nsleep.target=hybrid-sleep.target masked\npu=/home/me/.pu/bin/pu\npu.mux=yes\ndaemon=stopped\ndone=1\n";
 
     const MAC: &str = "doctor=1\r\nos=Darwin\r\nclient_addr=100.101.102.103\r\nsshd_t=sudo\r\nsshd.maxstartups=10:30:100\r\nsshd.maxsessions=10\r\nsshd.clientaliveinterval=15\r\nsshd.clientalivecountmax=4\r\nsshd.tcpkeepalive=yes\r\nfail2ban=unknown\r\nsshguard=unknown\r\nsleep.pmset=10\r\npu=missing\r\ndone=1\r\n";
 
@@ -1033,11 +1168,118 @@ mod tests {
 
     #[test]
     fn given_ufw_limit_on_other_port_only_should_pass() {
-        let facts =
-            RemoteFacts::parse("ufw=active\nufw.limit=8080\nsshd.port=2222\nufw.limit=22\n");
+        let facts = RemoteFacts::parse(
+            "ufw=active\nufw.limit=8080 LIMIT Anywhere\nsshd.port=2222\nufw.limit=22 LIMIT Anywhere\n",
+        );
         assert_eq!(ufw(&facts).status, Status::Ok);
-        let facts = RemoteFacts::parse("ufw=active\nufw.limit=OpenSSH\n");
+        let facts = RemoteFacts::parse("ufw=active\nufw.limit=OpenSSH LIMIT Anywhere\n");
         assert_eq!(ufw(&facts).status, Status::Warn);
+    }
+
+    #[test]
+    fn given_ufw_limit_from_one_source_should_keep_the_source_in_the_fix() {
+        // given: `ufw limit proto tcp from 192.0.2.7 to any port 22`
+        let facts = RemoteFacts::parse(
+            "ufw=active\nufw.limit=22/tcp                     LIMIT       192.0.2.7\n",
+        );
+
+        // when
+        let finding = ufw(&facts);
+
+        // then: the allow covers that source only, never every address
+        assert_eq!(finding.status, Status::Warn);
+        assert!(
+            finding.detail.contains("22/tcp from 192.0.2.7"),
+            "{finding:?}"
+        );
+        assert_eq!(
+            finding.fix.as_deref(),
+            Some(
+                "Allow ssh instead of limiting it: `sudo ufw allow proto tcp from 192.0.2.7 to any port 22` then `sudo ufw delete limit proto tcp from 192.0.2.7 to any port 22`."
+            )
+        );
+    }
+
+    #[test]
+    fn given_ufw_limit_with_restrictions_it_cannot_restate_should_say_how_to_replace_it() {
+        // given: rules on an interface, to one address, an IPv6-only rule, and one of them
+        // next to a rule that could be restated
+        let cases = [
+            "22/tcp on eth0             LIMIT       Anywhere",
+            "10.0.0.5 22/tcp            LIMIT       Anywhere",
+            "22/tcp (v6)                LIMIT       Anywhere (v6)",
+            "OpenSSH                    LIMIT       192.0.2.0/24",
+            "22/tcp                     LIMIT       Anywhere (log)",
+        ];
+        for line in cases {
+            let facts = RemoteFacts::parse(&format!(
+                "ufw=active\nufw.limit=22 LIMIT Anywhere\nufw.limit={line}\n"
+            ));
+
+            // when
+            let finding = ufw(&facts);
+
+            // then: no broader allow is suggested, only how to replace the rule by hand
+            assert_eq!(finding.status, Status::Warn, "{line}");
+            let fix = finding.fix.as_deref().unwrap();
+            assert!(!fix.contains("sudo ufw allow 22"), "{line}: {fix}");
+            assert!(fix.contains("sudo ufw status numbered"), "{line}: {fix}");
+        }
+    }
+
+    #[test]
+    fn given_ufw_status_should_report_each_limit_line_whole() {
+        // given: a Linux machine whose ufw limits ssh from one address
+        if cfg!(windows) {
+            return;
+        }
+        let home = tempfile::TempDir::new().unwrap();
+        let bin = home.path().join(".pu/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake("uname", "echo Linux");
+        fake("sudo", "[ \"$1\" = -n ] && shift; exec \"$@\"");
+        fake(
+            "ufw",
+            "printf 'Status: active\\n\\nTo                         Action      From\\n--                         ------      ----\\n22/tcp                     LIMIT       192.0.2.7\\n80/tcp                     ALLOW       Anywhere\\n'",
+        );
+
+        // when
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg("-s")
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(REMOTE_SCRIPT.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let facts = RemoteFacts::parse(&String::from_utf8_lossy(&output.stdout));
+
+        // then
+        assert_eq!(
+            facts.all("ufw.limit").collect::<Vec<_>>(),
+            ["22/tcp                     LIMIT       192.0.2.7"]
+        );
+        assert!(
+            ufw(&facts)
+                .fix
+                .unwrap()
+                .contains("`sudo ufw allow proto tcp from 192.0.2.7 to any port 22`")
+        );
     }
 
     #[test]

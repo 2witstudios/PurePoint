@@ -103,7 +103,7 @@ sudo ufw allow 22/tcp
 sudo ufw delete limit 22/tcp
 ```
 
-Use the rule as `sudo ufw status` shows it (`22/tcp`, `OpenSSH`, or your SSH port). To keep a limit for everyone else, allow your overlay first: `sudo ufw allow from 100.64.0.0/10 to any port 22 proto tcp`.
+Use the rule as `sudo ufw status` shows it (`22/tcp`, `OpenSSH`, or your SSH port). If the rule has a source in the `From` column (`22/tcp  LIMIT  192.0.2.7`), keep it in both commands (`sudo ufw allow proto tcp from 192.0.2.7 to any port 22`, then `sudo ufw delete limit proto tcp from 192.0.2.7 to any port 22`), or the new rule lets every address in. `pu doctor` names these commands for you, or says to replace the rule by hand when it cannot restate it. To keep a limit for everyone else, allow your overlay first: `sudo ufw allow from 100.64.0.0/10 to any port 22 proto tcp`.
 
 ## Keep the machine awake
 
