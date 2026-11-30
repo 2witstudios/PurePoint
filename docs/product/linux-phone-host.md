@@ -79,7 +79,7 @@ Everything in the bridge and runtime packaging that assumes macOS or the Mac app
 
 ## Open Questions
 
-! [LPH-001] Ship official nodejs.org glibc Node builds only (glibc ≥ 2.28); musl/Alpine hosts are refused with a clear message — owner chose the best long-term option: PurePoint never maintains its own Node build or depends on an experimental source, and support follows automatically if Node.js publishes official musl builds.
+! [LPH-001] Ship official nodejs.org glibc Node builds only (glibc ≥ 2.28 and `libatomic.so.1`); musl/Alpine hosts are refused with a clear message — owner chose the best long-term option: PurePoint never maintains its own Node build or depends on an experimental source, and support follows automatically if Node.js publishes official musl builds.
 ! [LPH-002] A separate opt-in release asset `purepoint-pointguard-<version>-<arch>-linux-gnu.tar.gz` with `.sha256` and a release signature/provenance attestation, unpacked by `install.sh` (`PU_WITH_PHONE=1`) into a new `~/.pu/pointguard/<version>/`; `pu phone` runs only the payload whose manifest `puVersion` equals its own — servers that never pair a phone don't pay for Node, and a running version is never modified.
 ! [LPH-003] A hardened systemd user unit `pu-pointguard.service` written by `pu phone install`, pointing at the exact versioned payload; `pu phone restart` stops only when idle, rewrites the unit for the new version, starts it and prunes payloads nothing runs; `pu phone run` covers hosts without systemd — reuses the proven `pu daemon install` pattern, and all trust and session state lives outside the payload.
 ! [LPH-004] `${XDG_STATE_HOME:-~/.local/state}/purepoint/point-guard/`, 0700 directories and 0600 files verified with `lstat` — keeps remote-access trust out of `~/.pu`, which has a broader writer set.
@@ -102,7 +102,7 @@ Everything in the bridge and runtime packaging that assumes macOS or the Mac app
 
 Option A: official nodejs.org `linux-x64`/`linux-arm64` tarballs (glibc), the same 26.13.0 that the Mac pins.
 - Pro: the same upstream, version and SHA256SUMS flow as `node-release.json`; covers Debian/Ubuntu/Fedora/RHEL 8+, Amazon Linux 2023 and Raspberry Pi OS 64-bit.
-- Con: needs glibc ≥ 2.28 (Node 26's Linux build floor, unchanged from 22). Alpine/musl hosts are unsupported, unlike the static musl `pu` binaries (DIST-004).
+- Con: needs glibc ≥ 2.28 (Node 26's Linux build floor, unchanged from 22) and `libatomic.so.1`, which Node 26's Linux binaries link and Node 22's did not (the `libatomic1` package on Debian/Ubuntu, `libatomic` on Fedora/RHEL; most installs have it, minimal container images may not). Alpine/musl hosts are unsupported, unlike the static musl `pu` binaries (DIST-004).
 
 Option B: unofficial-builds musl Node.
 - Pro: runs on Alpine.
@@ -111,7 +111,7 @@ Option B: unofficial-builds musl Node.
 Option C: rely on the system Node.
 - Con: breaks PGSET-001's "no external Node" requirement and the pinned-runtime guarantees.
 
-Decided (LPH-001): A. Install detects musl or old glibc and refuses with a clear message. Musl support depends on Node.js publishing official musl builds; PurePoint will not build or vendor its own Node.
+Decided (LPH-001): A. Install detects musl or old glibc and refuses with a clear message; it then runs the bundled `bin/node --version` and refuses, naming glibc ≥ 2.28 and libatomic and quoting the loader's error, if that Node doesn't run (for example without `libatomic.so.1`). Musl support depends on Node.js publishing official musl builds; PurePoint will not build or vendor its own Node.
 
 #### [LPH-002] Packaging and distribution
 
@@ -344,6 +344,7 @@ These apply to the Linux host, and those marked (shared) also apply to the Mac b
 - **Two bridges on one host** (`pu phone run` while the unit is active): the state lock refuses the second (`lock_busy`) and nothing is adopted.
 - **`pu` upgraded but bridge payload not**: `pu phone` reports the version mismatch and does not administer it until `pu phone install`.
 - **musl/Alpine host**: install refuses with a clear "glibc ≥ 2.28 required for phone access" message, and `pu`/`pu-engine` keep working.
+- **glibc host without `libatomic.so.1`** (e.g. a minimal container image): the bundled Node doesn't start, so install refuses with a message naming glibc ≥ 2.28, libatomic and its package, followed by the loader's error, and `pu`/`pu-engine` keep working.
 - **Userspace Tailscale without operator rights**: the bridge runs, `status` shows the exact `tailscale serve` command still to run, and pairing refuses until the serve forward answers.
 - **A remote machine of the Linux host goes offline**: the phone shows it as unavailable, and the host and its other machines are unaffected.
 - **No lingering**: `pu phone install` warns, as `pu daemon install` does, that the bridge stops at logout.

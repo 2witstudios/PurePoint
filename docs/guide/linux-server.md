@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/
 pu phone install --now
 ```
 
-Phone access adds the Point Guard bridge, with its own copy of Node.js, in `~/.pu/pointguard/<version>/`. It needs glibc 2.28 or newer, so it doesn't run on Alpine or other musl systems. On those hosts the installer says so, and `pu` and `pu-engine` still install and work.
+Phone access adds the Point Guard bridge, with its own copy of Node.js, in `~/.pu/pointguard/<version>/`. It needs glibc 2.28 or newer and `libatomic` (the `libatomic1` package on Debian/Ubuntu, `libatomic` on Fedora/RHEL; most installs already have it), so it doesn't run on Alpine or other musl systems. On those hosts the installer says so, and `pu` and `pu-engine` still install and work.
 
 The payload is verified like `pu` itself: its SHA-256, then the release signature (with `minisign` or OpenSSL 3) or its build provenance (with a signed-in `gh`). Installation stops if a check fails or none can run, unless you set `PU_INSTALL_SKIP_VERIFY=1`. An existing version directory is never modified. Set `PU_PHONE_ARCHIVE` to install a local payload tarball.
 

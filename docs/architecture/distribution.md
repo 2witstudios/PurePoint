@@ -30,7 +30,7 @@ The tarball has no links, nothing group/other-writable, root-owned entries and a
 - It refuses musl or glibc < 2.28 with "glibc ≥ 2.28 required for phone access", exiting 3 while `pu`/`pu-engine` stay installed.
 - It verifies the SHA-256, then applies the DIST-004 rule to the payload: the minisign signature or `gh attestation verify` must succeed, any check that runs must pass, and only `PU_INSTALL_SKIP_VERIFY=1` installs an unverifiable download (with a warning). A local `PU_PHONE_ARCHIVE` is installed as given (its `.sha256` is checked when present).
 - It rejects absolute, `..`, out-of-directory or oddly named entries and every link or special file.
-- It unpacks into a fresh `~/.pu/pointguard/.install.*`, removes group/other write, and checks the manifest, the files `pu phone` runs, and that `bin/node` runs on the host.
+- It unpacks into a fresh `~/.pu/pointguard/.install.*`, removes group/other write, and checks the manifest, the files `pu phone` runs, and that `bin/node` runs on the host; if it doesn't (for example without `libatomic.so.1`, which Node 26's Linux builds need), it refuses with a message naming glibc ≥ 2.28 and libatomic and the loader's error, exiting 3.
 - It renames the payload (`mv -T`) onto `~/.pu/pointguard/<puVersion>/`. An existing complete version is never modified, so a running bridge's files stay intact; an incomplete one is refused.
 
 The next step it prints is `pu phone install --now`. `pu phone` runs only the payload whose `puVersion` equals its own.

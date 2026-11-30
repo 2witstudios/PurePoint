@@ -13,6 +13,7 @@
 #                   verified (prints a warning)
 #   PU_WITH_PHONE=1 also install phone access (the Point Guard bridge payload)
 #                   into ~/.pu/pointguard/<version>/; needs glibc >= 2.28
+#                   and libatomic
 #   PU_PHONE_ARCHIVE
 #                   install phone access from a local
 #                   purepoint-pointguard-*-linux-gnu.tar.gz (implies
@@ -26,8 +27,8 @@
 #
 # Linux builds of pu and pu-engine are static (musl) and run on any
 # distribution. Phone access bundles the official glibc Node.js build, so it
-# needs glibc >= 2.28 (not Alpine/musl). On macOS, prefer the PurePoint app,
-# which bundles everything.
+# needs glibc >= 2.28 and libatomic (not Alpine/musl). On macOS, prefer the
+# PurePoint app, which bundles everything.
 set -eu
 
 REPO="2witstudios/PurePoint"
@@ -438,8 +439,12 @@ printf '%s' "$pu_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || phone_die "pa
 payload_complete "$payload" "$pu_version" || phone_die "payload is incomplete"
 node_version=$(manifest_field nodeVersion "$manifest")
 # The bundled Node must run on this host before anything points at it.
-ran=$(env -i PATH=/usr/bin:/bin "$payload/bin/node" --version 2>/dev/null) || ran=""
-[ "$ran" = "v$node_version" ] || phone_die "the bundled Node.js does not run on this host (glibc ≥ 2.28 required for phone access)"
+# Official Node 26 Linux builds need glibc >= 2.28 and libatomic.so.1 (LPH-001).
+ran=$(env -i PATH=/usr/bin:/bin "$payload/bin/node" --version 2>"$tmp/node.err") || ran=""
+if [ "$ran" != "v$node_version" ]; then
+    why=$(head -n 1 "$tmp/node.err")
+    phone_die "the bundled Node.js does not run on this host (phone access needs glibc ≥ 2.28 and libatomic: install libatomic1 on Debian/Ubuntu, libatomic on Fedora/RHEL)${why:+: $why}"
+fi
 
 dest="$root/$pu_version"
 if [ -e "$dest" ] || [ -L "$dest" ]; then
