@@ -1185,21 +1185,33 @@ mod tests {
     async fn given_a_shutdown_with_an_agent_that_will_not_stop_should_save_within_its_budget() {
         // given: an agent that ignores SIGTERM, mid-turn, with a change not yet saved
         let (engine, pr, tmp) = project().await;
+        let ready = tmp.path().join("ignoring-term");
         std::fs::write(
             tmp.path().join("agent.sh"),
-            r#"
+            format!(
+                r#"
 while IFS= read -r line; do
   case "$line" in
-    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
-    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
-    *'"session/prompt"'*) trap '' TERM; sleep 60 ;;
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+    *'"session/prompt"'*) trap '' TERM; touch '{}'; sleep 60 ;;
   esac
 done
 "#,
+                ready.display()
+            ),
         )
         .unwrap();
         let agent_id = spawned(&engine, &pr, "hello").await;
         until(&engine, &agent_id, |s| s.is_running()).await;
+        // Only once the agent ignores SIGTERM does the stop cutoff matter.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the agent set its trap");
 
         // when: the daemon shuts down with one second to do it
         let started = std::time::Instant::now();

@@ -216,6 +216,8 @@ impl ChatSession {
         on_change: Notify,
     ) -> Arc<Self> {
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
+        // What is restored is already on disk: nothing is owed for it.
+        let restored = stored.as_ref().map_or(0, |snapshot| snapshot.revision);
         let conversation = match stored {
             Some(snapshot) => Conversation::from_snapshot(snapshot),
             None => Conversation::new(
@@ -232,7 +234,10 @@ impl ChatSession {
         let (updates, _) = broadcast::channel(1024);
         let store = store.map(|path| {
             let (latest, mut rx) = watch::channel(None::<Arc<Snapshot>>);
-            let (saved_tx, saved) = watch::channel(Saved::default());
+            let (saved_tx, saved) = watch::channel(Saved {
+                revision: restored,
+                failed: None,
+            });
             let frames = StdMutex::new(FrameLog::new(path.with_extension("frames.ndjson")));
             let forgotten = Arc::new(AtomicBool::new(false));
             let gone = forgotten.clone();
@@ -993,6 +998,14 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, line: &mu
 struct StderrTail {
     lines: Arc<StdMutex<VecDeque<String>>>,
     reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StderrTail {
+    /// A command the agent left behind can hold stderr open forever; the
+    /// reader must not outlive the supervisor that owns it.
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
 }
 
 async fn collect_stderr(
@@ -1807,6 +1820,71 @@ done
             s.requests
         );
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_stderr_reader_still_waiting_should_stop_when_its_owner_lets_go() {
+        // given: a reader that would wait forever, as on a pipe a leftover
+        // command holds open
+        let (alive, gone) = oneshot::channel::<()>();
+        let tail = StderrTail {
+            lines: Arc::default(),
+            reader: tokio::spawn(async move {
+                let _alive = alive;
+                std::future::pending::<()>().await;
+            }),
+        };
+
+        // when
+        drop(tail);
+
+        // then
+        let stopped = tokio::time::timeout(Duration::from_secs(1), gone).await;
+        assert!(stopped.is_ok(), "the reader kept running");
+    }
+
+    #[tokio::test]
+    async fn given_a_restored_conversation_should_flush_at_once() {
+        // given: a conversation restored from disk, with nothing new to save
+        let dir = tempfile::tempdir().unwrap();
+        let mut stored = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_old".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        stored.apply(
+            &Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "m0".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::AssistantMessage {
+                        text: "from before".into(),
+                    },
+                },
+            },
+            1,
+        );
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            Some(stored.snapshot().clone()),
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+
+        // when
+        let started = Instant::now();
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then
+        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
     }
 
     #[tokio::test]
