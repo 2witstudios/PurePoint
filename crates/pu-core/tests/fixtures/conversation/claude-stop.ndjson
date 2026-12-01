@@ -1,0 +1,11 @@
+{"dir":"out","frame":{"request":{"subtype":"initialize"},"request_id":"pu-init","type":"control_request"}}
+{"call":"send","text":"Write a 600 word essay about rivers."}
+{"dir":"out","frame":{"message":{"content":[{"text":"Write a 600 word essay about rivers.","type":"text"}],"role":"user"},"type":"user"}}
+{"dir":"in","frame":{"response":{"subtype":"success","request_id":"pu-init"},"type":"control_response"}}
+{"dir":"in","frame":{"type":"system","subtype":"init","cwd":"/work","session_id":"923361d8-7552-4b58-a40a-fc62b1663b37","model":"claude-opus-5-5","permissionMode":"default","claude_code_version":"2.1.333"}}
+{"dir":"in","frame":{"type":"system","subtype":"status","status":"requesting","session_id":"923361d8-7552-4b58-a40a-fc62b1663b37"}}
+{"call":"interrupt"}
+{"dir":"out","frame":{"request":{"subtype":"interrupt"},"request_id":"pu-interrupt-1","type":"control_request"}}
+{"dir":"in","frame":{"response":{"subtype":"success","request_id":"pu-interrupt-1"},"type":"control_response"}}
+{"dir":"in","frame":{"type":"user","message":{"content":[{"text":"[Request interrupted by user]","type":"text"}],"role":"user"},"parent_tool_use_id":null,"session_id":"923361d8-7552-4b58-a40a-fc62b1663b37"}}
+{"dir":"in","frame":{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":null,"num_turns":2,"session_id":"923361d8-7552-4b58-a40a-fc62b1663b37","errors":["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"]}}

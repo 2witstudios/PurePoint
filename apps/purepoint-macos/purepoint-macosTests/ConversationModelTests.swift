@@ -143,4 +143,159 @@ struct ConversationModelTests {
         }
         #expect(agents.map(\.mode) == ["chat", nil])
     }
+
+    // MARK: - The shared stream
+
+    /// The one stream every client is tested against. The daemon's tests build
+    /// it from recorded agent sessions and fail when the file is out of date
+    /// (crates/pu-core/src/conversation/replay.rs); the Windows app replays the
+    /// same file (ui/src/model/conversation.test.ts).
+    private struct SharedStream: Decodable {
+        struct Update: Decodable {
+            let revision: Int
+            let event: ConversationEvent
+        }
+        let initial: ConversationSnapshot
+        let updates: [Update]
+        let final: ConversationSnapshot
+    }
+
+    private func sharedStream() throws -> SharedStream {
+        let repository = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let file = repository.appendingPathComponent("crates/pu-core/tests/fixtures/conversation/shared-stream.json")
+        return try JSONDecoder().decode(SharedStream.self, from: Data(contentsOf: file))
+    }
+
+    @Test func givenEveryUpdateOfTheSharedStreamShouldArriveAtTheSnapshotTheDaemonHolds() throws {
+        let stream = try sharedStream()
+        var snapshot = stream.initial
+
+        for update in stream.updates {
+            snapshot.apply(update.event)
+            snapshot.revision = update.revision
+        }
+
+        #expect(snapshot == stream.final)
+        #expect(snapshot.turn?.failure == "usage_limit")
+        #expect(snapshot.turn?.retryAtMs == 1_800_000_000_000)
+        #expect(!snapshot.capabilities.questions)
+    }
+
+    @Test func givenTheSharedStreamShouldKnowEveryEventInIt() throws {
+        let stream = try sharedStream()
+
+        let unknown = stream.updates.filter {
+            if case .unknown = $0.event { return true }
+            return false
+        }
+
+        #expect(unknown.isEmpty)
+        #expect(!stream.updates.isEmpty)
+    }
+
+    // MARK: - Starting, failures, health
+
+    @Test func givenATurnThatStartsShouldBeStartingUntilTheAgentTakesTheMessage() throws {
+        var snapshot = try decodeSnapshot()
+
+        snapshot.apply(try event(#"{"type":"turn_started","turn_id":"turn-2"}"#))
+        #expect(snapshot.isStarting)
+
+        snapshot.apply(try event(#"{"type":"turn_acknowledged","turn_id":"turn-2"}"#))
+        #expect(!snapshot.isStarting)
+        #expect(snapshot.isRunning)
+    }
+
+    @Test func givenASnapshotFromADaemonThatDoesNotSayShouldTreatTheTurnAsTaken() throws {
+        let snapshot = try decodeSnapshot()
+
+        #expect(snapshot.turn?.acknowledged == true)
+        #expect(snapshot.omittedItems == 0)
+    }
+
+    @Test func givenATurnRefusedForAUsageLimitShouldSayWhichAgentAndThatItResets() {
+        let turn = ConversationTurn(
+            id: "t", status: "failed", error: "limit reached", failure: "usage_limit", retryAtMs: 10_000)
+
+        let text = turn.failureText(agentName: "Claude Code", now: Date(timeIntervalSince1970: 5))
+
+        #expect(text?.hasPrefix("Claude Code has reached its usage limit. It resets ") == true)
+        #expect(text?.hasSuffix("limit reached") == true)
+    }
+
+    @Test func givenAResetTimeAlreadyPastShouldNotPromiseAReset() {
+        let turn = ConversationTurn(id: "t", status: "failed", failure: "usage_limit", retryAtMs: 1_000)
+
+        let text = turn.failureText(agentName: "Codex", now: Date(timeIntervalSince1970: 5))
+
+        #expect(text == "Codex has reached its usage limit. The turn failed.")
+    }
+
+    @Test func givenASignInFailureShouldSayToSignInAndSendAgain() {
+        let turn = ConversationTurn(id: "t", status: "failed", error: "401", failure: "auth")
+
+        #expect(
+            turn.failureText(agentName: "Codex")
+                == "Codex is not signed in. Sign in from a terminal, then send the message again. 401")
+    }
+
+    @Test func givenATurnThatDidNotFailShouldSayNothing() {
+        #expect(ConversationTurn(id: "t", status: "interrupted").failureText(agentName: "Codex") == nil)
+    }
+
+    @Test func givenAgentHealthShouldSayWhatEachAgentCanDoHere() {
+        let chat = AgentHealth(agent: "claude", installed: true, version: "2.1.333", signedIn: true, chat: "supported")
+        let old = AgentHealth(agent: "claude", installed: true, version: "0.2.9", chat: "unsupported")
+        let missing = AgentHealth(agent: "codex", installed: false, chat: "unknown")
+
+        #expect(chat.summary == "Version 2.1.333 · signed in · opens as a chat")
+        #expect(old.summary == "Version 0.2.9 · too old to open as a chat, so it opens in a terminal")
+        #expect(missing.summary == "Not installed")
+    }
+
+    @Test func givenAnAgentHealthReportShouldParseThroughTheDaemonClient() {
+        let json = Data(
+            #"{"type":"agent_health_report","agents":[{"agent":"claude","installed":true,"version":"2.1.333","signed_in":true,"chat":"supported"},{"agent":"codex","installed":false,"chat":"unknown"}]}"#
+                .utf8)
+
+        guard case .agentHealthReport(let agents) = DaemonClient.parse(json) else {
+            Issue.record("expected agentHealthReport")
+            return
+        }
+        #expect(agents.map(\.agent) == ["claude", "codex"])
+        #expect(agents[0].signedIn == true)
+        #expect(agents[1].signedIn == nil)
+    }
+
+    // MARK: - Requests
+
+    private func encoded(_ request: DaemonRequest) throws -> [String: Any] {
+        try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    }
+
+    @Test func givenASpawnThatPrefersAChatShouldSayOnlyThatAndLeaveTheChoiceToTheDaemon() throws {
+        let preferred = try encoded(.spawn(projectRoot: "/p", prompt: "go", preferChat: true))
+        let plain = try encoded(.spawn(projectRoot: "/p", prompt: "go"))
+
+        #expect(preferred["prefer_chat"] as? Bool == true)
+        #expect(preferred["mode"] == nil)
+        #expect(plain["prefer_chat"] == nil)
+    }
+
+    @Test func givenATerminalCommandOrThePreferenceOffShouldNotPreferAChat() {
+        #expect(AgentChatPreference.prefersChat(command: nil, enabled: true))
+        #expect(AgentChatPreference.prefersChat(command: "", enabled: true))
+        #expect(!AgentChatPreference.prefersChat(command: "npm test", enabled: true))
+        #expect(!AgentChatPreference.prefersChat(command: nil, enabled: false))
+    }
+
+    @Test func givenASubscriptionWithALimitShouldAskForOnlyTheNewestItems() throws {
+        let limited = try encoded(.conversationSubscribe(agentId: "ag-1", limit: 400))
+        let whole = try encoded(.conversationSubscribe(agentId: "ag-1"))
+
+        #expect(limited["limit"] as? Int == 400)
+        #expect(whole["limit"] == nil)
+    }
 }

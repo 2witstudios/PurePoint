@@ -315,9 +315,15 @@ nonisolated enum DaemonRequest: Encodable {
         name: String? = nil, base: String? = nil, root: Bool = false,
         worktree: String? = nil, command: String? = nil, placement: SpawnPlacement? = nil,
         /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses its configured mode.
-        mode: String? = nil)
+        mode: String? = nil,
+        /// When neither `mode` nor the agent's config says: a chat if this agent can be driven as
+        /// one on that machine, else a terminal. The daemon knows which agents can; the app does not.
+        preferChat: Bool = false)
     case conversationGet(agentId: String)
-    case conversationSubscribe(agentId: String)
+    /// `limit`: only the newest this many items in the first snapshot.
+    case conversationSubscribe(agentId: String, limit: Int? = nil)
+    /// Whether each configured agent is installed, signed in and usable as a chat.
+    case agentHealth(projectRoot: String)
     case conversationSend(agentId: String, text: String)
     case conversationInterrupt(agentId: String)
     case conversationRespond(agentId: String, requestId: String, decision: ConversationDecision)
@@ -458,7 +464,7 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(rows, forKey: .key("rows"))
         case .spawn(
             let projectRoot, let prompt, let agent, let name, let base, let root, let worktree, let command,
-            let placement, let mode
+            let placement, let mode, let preferChat
         ):
             try container.encode("spawn", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -471,12 +477,17 @@ nonisolated enum DaemonRequest: Encodable {
             if let command { try container.encode(command, forKey: .key("command")) }
             if let placement { try container.encode(placement, forKey: .key("placement")) }
             if let mode { try container.encode(mode, forKey: .key("mode")) }
+            if preferChat { try container.encode(true, forKey: .key("prefer_chat")) }
         case .conversationGet(let agentId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
-        case .conversationSubscribe(let agentId):
+        case .conversationSubscribe(let agentId, let limit):
             try container.encode("conversation_subscribe", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
+            if let limit { try container.encode(limit, forKey: .key("limit")) }
+        case .agentHealth(let projectRoot):
+            try container.encode("agent_health", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
         case .conversationSend(let agentId, let text):
             try container.encode("conversation_send", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -775,6 +786,7 @@ nonisolated enum DaemonResponse: Decodable {
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
     case conversationSent(agentId: String, turnId: String)
+    case agentHealthReport([AgentHealth])
     case ok
     case shuttingDown
     case error(code: String, message: String)
@@ -931,6 +943,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "conversation_update":
             let p = try ConversationUpdatePayload(from: decoder)
             self = .conversationUpdate(agentId: p.agentId, revision: p.revision, event: p.event)
+        case "agent_health_report":
+            self = .agentHealthReport(try AgentHealthReportPayload(from: decoder).agents)
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
@@ -982,6 +996,10 @@ nonisolated struct AgentConfigPayload: Decodable {
         case projectCommand = "project_command"
         case inheritedCommand = "inherited_command"
     }
+}
+
+nonisolated struct AgentHealthReportPayload: Decodable {
+    let agents: [AgentHealth]
 }
 
 nonisolated struct ConversationSnapshotPayload: Decodable {

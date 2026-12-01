@@ -598,3 +598,15 @@
   width: 100%;
   max-width: 300px;
 }
+
+.settings-health-row {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  font-size: 12px;
+}
+
+.settings-health-name {
+  flex: 0 0 96px;
+  font-weight: 600;
+}

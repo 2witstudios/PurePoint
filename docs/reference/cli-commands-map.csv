@@ -21,6 +21,7 @@ pu reset,Reset,1,Kill all; remove all worktrees
 pu clean,Clean,1,Remove terminal-state worktrees
 pu send,Send,1,Send input to agent's PTY via daemon
 pu wait,ConversationSubscribe,1,Chat agents: blocks until the turn ends or the agent needs you; exit code says which
+pu doctor,AgentHealth,1,Whether each agent is installed; signed in and usable as a chat
 pu chat,ConversationGet,1,Chat agents: the conversation and anything it is waiting on
 pu stop,ConversationInterrupt,1,Chat agents: stops the running turn and keeps the agent
 pu approve,ConversationRespond,1,Chat agents: allows a pending approval

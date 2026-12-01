@@ -257,6 +257,7 @@ impl Engine {
             trigger: trigger_param,
             placement,
             mode,
+            prefer_chat,
         } = params;
         let root_path = Path::new(&project_root);
 
@@ -289,7 +290,40 @@ impl Engine {
         };
 
         // Chat or terminal: the request decides, else the agent's configured mode.
-        let mode = mode.or(agent_cfg.mode).unwrap_or_default();
+        let asked = mode.or(agent_cfg.mode);
+        let has_command = terminal_command.as_deref().is_some_and(|c| !c.is_empty());
+        let can_chat = !has_command
+            && agent_type != "terminal"
+            && Self::chat_driver(&agent_cfg, &agent_type).is_ok();
+        // Only look at the agent's program when chat is on the table.
+        let health = if can_chat && (prefer_chat || asked.is_some_and(|m| m.is_chat())) {
+            Some(
+                self.agent_health(&agent_type, &agent_cfg, &project_root)
+                    .await,
+            )
+        } else {
+            None
+        };
+        let unsupported = health
+            .as_ref()
+            .is_some_and(|h| h.chat == pu_core::protocol::ChatSupport::Unsupported);
+        let mode = match asked {
+            Some(mode) => mode,
+            // The client can show chats: use one where this agent can be one
+            // here, and a terminal where its program is too old for it.
+            None if prefer_chat && can_chat && !unsupported => pu_core::types::AgentMode::Chat,
+            None => pu_core::types::AgentMode::Terminal,
+        };
+        if mode.is_chat() && unsupported {
+            let health = health.expect("checked above");
+            return Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message: format!(
+                    "{agent_type} {} cannot run as a chat: it lacks the mode PurePoint drives it through. Update it, or spawn it with --terminal.",
+                    health.version.as_deref().unwrap_or("(unknown version)")
+                ),
+            };
+        }
         if mode.is_chat() {
             if terminal_command.as_deref().is_some_and(|c| !c.is_empty())
                 || agent_type == "terminal"

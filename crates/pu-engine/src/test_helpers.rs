@@ -28,6 +28,7 @@ pub(crate) async fn init_and_spawn_command(command: Option<&str>) -> (Engine, St
     // Spawn with --root so no git worktree needed
     let resp = engine
         .handle_request(Request::Spawn {
+            prefer_chat: Default::default(),
             mode: None,
             project_root: pr,
             prompt: String::new(),

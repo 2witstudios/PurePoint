@@ -40,7 +40,7 @@ enum StreamMode {
     Attach(String, Option<pu_core::protocol::Replay>, Option<String>),
     Grid(String),
     Status(String),
-    Conversation(String),
+    Conversation(String, Option<usize>),
     Projects,
     Fs { root: String, recursive: bool },
 }
@@ -55,7 +55,9 @@ impl StreamMode {
             } => Self::Attach(agent_id.clone(), *replay, client_id.clone()),
             Request::SubscribeGrid { project_root } => Self::Grid(project_root.clone()),
             Request::SubscribeStatus { project_root } => Self::Status(project_root.clone()),
-            Request::ConversationSubscribe { agent_id } => Self::Conversation(agent_id.clone()),
+            Request::ConversationSubscribe { agent_id, limit } => {
+                Self::Conversation(agent_id.clone(), *limit)
+            }
             Request::SubscribeProjects => Self::Projects,
             Request::SubscribeFs { root, recursive } => Self::Fs {
                 root: root.clone(),
@@ -357,14 +359,14 @@ impl IpcServer {
                     .await;
                 }
             }
-            StreamMode::Conversation(agent_id) => {
+            StreamMode::Conversation(agent_id, limit) => {
                 // The stream writes its own first frame, taken under the same
                 // lock as its subscription, so no change falls between them.
-                if !matches!(response, Response::ConversationSubscribed { .. }) {
+                if !matches!(response, Response::Conversation { .. }) {
                     return write_response(writer, &response).await.is_ok();
                 }
                 return streams::handle_conversation_stream(
-                    reader, pending, writer, engine, &agent_id,
+                    reader, pending, writer, engine, &agent_id, limit,
                 )
                 .await;
             }

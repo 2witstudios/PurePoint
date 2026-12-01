@@ -5,12 +5,15 @@ import Foundation
 actor DaemonConversationSubscription {
     let agentId: String
     private let client: DaemonClient
+    /// Only the newest this many items in each snapshot.
+    private let limit: Int?
     private var connection: (any DaemonByteStream)?
     private var stopped = false
 
-    init(agentId: String, client: DaemonClient) {
+    init(agentId: String, client: DaemonClient, limit: Int? = nil) {
         self.agentId = agentId
         self.client = client
+        self.limit = limit
     }
 
     /// Run until stopped, reconnecting when the stream drops. `onSnapshot`
@@ -58,7 +61,7 @@ actor DaemonConversationSubscription {
         let (conn, reader) = try await client.connect()
         connection?.close()
         connection = conn
-        try await DaemonClient.write(.conversationSubscribe(agentId: agentId), to: conn)
+        try await DaemonClient.write(.conversationSubscribe(agentId: agentId, limit: limit), to: conn)
 
         while !stopped {
             let line = try await reader.readLine()

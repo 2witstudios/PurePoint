@@ -48,7 +48,36 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::Conversation { snapshot } | Response::ConversationSubscribed { snapshot } => {
             conversation::print_snapshot(snapshot);
         }
-        Response::ConversationUpdate { .. } => {}
+        Response::ConversationUpdate { .. } | Response::ConversationUpdates { .. } => {}
+        Response::AgentHealthReport { agents } => {
+            use pu_core::protocol::ChatSupport;
+            for agent in agents {
+                let installed = match (&agent.version, agent.installed) {
+                    (Some(version), _) => version.clone(),
+                    (None, true) => "installed".into(),
+                    (None, false) => "not installed".into(),
+                };
+                let signed_in = match agent.signed_in {
+                    Some(true) => "signed in",
+                    Some(false) => "not signed in",
+                    None => "sign-in unknown",
+                };
+                let chat = match agent.chat {
+                    ChatSupport::Supported => "chat: yes",
+                    ChatSupport::Unsupported => "chat: no (update the agent)",
+                    ChatSupport::Unknown => "chat: untested",
+                    ChatSupport::None => "chat: no driver",
+                };
+                let note = match &agent.tested_version {
+                    Some(tested) => format!("  (chat tested with {tested})"),
+                    None => String::new(),
+                };
+                println!(
+                    "{:<12} {:<14} {:<16} {chat}{note}",
+                    agent.agent, installed, signed_in
+                );
+            }
+        }
         Response::ConversationSent { agent_id, turn_id } => {
             println!("Sent to {agent_id} (turn {turn_id})");
         }

@@ -64,6 +64,8 @@ pub(super) struct SpawnParams {
     placement: Option<pu_core::types::SpawnPlacement>,
     /// Chat or terminal; unset uses the agent's configured mode.
     mode: Option<pu_core::types::AgentMode>,
+    /// Chat if this agent can be one here, when nothing else says.
+    prefer_chat: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -113,6 +115,8 @@ pub struct Engine {
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
+    /// What the last passive look at each agent's program found, by command.
+    agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
 }
 
 impl Default for Engine {
@@ -260,6 +264,7 @@ impl Engine {
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
             chat_heartbeat: Arc::default(),
+            agent_probes: Arc::default(),
         }
     }
 
@@ -627,6 +632,7 @@ impl Engine {
                 trigger,
                 placement,
                 mode,
+                prefer_chat,
             } => {
                 self.handle_spawn(SpawnParams {
                     project_root,
@@ -644,6 +650,7 @@ impl Engine {
                     trigger,
                     placement,
                     mode,
+                    prefer_chat,
                 })
                 .await
             }
@@ -666,15 +673,23 @@ impl Engine {
                 agent_id,
             } => self.handle_resume(&project_root, &agent_id).await,
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
-            Request::ConversationGet { agent_id } => self.handle_conversation_get(&agent_id).await,
+            Request::ConversationGet { agent_id, limit } => {
+                self.handle_conversation_get(&agent_id, limit).await
+            }
+            Request::ConversationPoll {
+                agent_id,
+                after_revision,
+                limit,
+            } => {
+                self.handle_conversation_poll(&agent_id, after_revision, limit)
+                    .await
+            }
+            Request::AgentHealth { project_root } => self.handle_agent_health(&project_root).await,
             // The IPC server answers this itself so the snapshot and the
             // stream that follows it have no gap; here it only validates.
-            Request::ConversationSubscribe { agent_id } => match self.chat(&agent_id).await {
-                Ok(session) => Response::ConversationSubscribed {
-                    snapshot: Box::new(session.snapshot().await),
-                },
-                Err(e) => e,
-            },
+            Request::ConversationSubscribe { agent_id, limit } => {
+                self.handle_conversation_get(&agent_id, limit).await
+            }
             Request::ConversationSend { agent_id, text } => {
                 self.handle_conversation_send(&agent_id, &text).await
             }
@@ -1245,6 +1260,7 @@ mod tests {
 
         let resp = engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
                 mode: None,
                 project_root: pr,
                 prompt: "hello world".into(),
@@ -1307,6 +1323,7 @@ mod tests {
             .await;
         let resp = engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
                 mode: None,
                 project_root: pr.clone(),
                 prompt: String::new(),

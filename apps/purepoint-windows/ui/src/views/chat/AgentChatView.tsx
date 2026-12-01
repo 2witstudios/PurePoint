@@ -2,13 +2,16 @@
 // pane. The daemon delivers Claude Code, Codex and every ACP agent in one shape (`Snapshot`), so
 // this one view serves them all: the conversation, anything it is waiting on, and a composer.
 //
-// Difference from Swift: the conversation is polled (state/agentConversation.ts), not streamed.
+// Difference from Swift: the conversation is caught up by polling for changes
+// (state/agentConversation.ts), not streamed.
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   agentProductName,
   collectAnswers,
   diffCounts,
   isConversationRunning,
+  isConversationStarting,
+  turnFailureText,
 } from '../../model/conversation.ts';
 import type { Decision, FileChange, Item, RuntimeRequest } from '../../protocol';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
@@ -103,7 +106,9 @@ export function AgentChatView({
   const canSend = draft.trim() !== '';
   const canStop = running && (snapshot?.capabilities.interrupt ?? false) && !canSend;
   const model = snapshot?.thread.model;
-  const turnError = !running ? snapshot?.turn?.error : undefined;
+  const starting = isConversationStarting(snapshot);
+  const omitted = snapshot?.omitted_items ?? 0;
+  const turnError = turnFailureText(snapshot?.turn, agentType);
 
   return (
     <div className="agent-chat" data-testid="agent-chat" onMouseDown={onFocus}>
@@ -124,6 +129,12 @@ export function AgentChatView({
           }}
         >
           <div className="agent-chat-column">
+            {omitted > 0 && (
+              <div className="agent-chat-muted agent-chat-small" role="note">
+                {omitted} earlier {omitted === 1 ? 'item is' : 'items are'} not shown. Read the
+                whole conversation with <code>pu chat {agentId}</code>.
+              </div>
+            )}
             {items.map((item) => (
               <ConversationItemView key={item.id} item={item} />
             ))}
@@ -140,10 +151,10 @@ export function AgentChatView({
             ))}
             {running && requests.length === 0 && (
               <div className="agent-chat-muted agent-chat-small" role="status">
-                {agentName} is working…
+                {starting ? `Starting ${product}…` : `${agentName} is working…`}
               </div>
             )}
-            {turnError !== undefined && (
+            {turnError !== null && (
               <div className="agent-chat-failed agent-chat-small" role="alert">
                 {turnError}
               </div>

@@ -298,6 +298,7 @@ impl Engine {
 
                     let resp = self
                         .handle_spawn(SpawnParams {
+                            prefer_chat: Default::default(),
                             mode: None,
                             project_root: project_root.to_string(),
                             prompt: prompt.to_string(),
@@ -346,6 +347,7 @@ impl Engine {
                 let term_name = format!("{swarm_name}-terminal-{wt_index}");
                 let resp = self
                     .handle_spawn(SpawnParams {
+                        prefer_chat: Default::default(),
                         mode: None,
                         project_root: project_root.to_string(),
                         prompt: String::new(),

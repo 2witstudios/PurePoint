@@ -29,6 +29,16 @@ const STDERR_TAIL_LINES: usize = 20;
 /// A single frame larger than this is skipped.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long a stop waits for the agent to end the turn before the process is stopped.
+#[cfg(not(test))]
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
+/// Short in tests, which use an agent that never answers a stop.
+#[cfg(test)]
+const STOP_PATIENCE: Duration = Duration::from_millis(150);
+/// How many recent changes are kept for clients that poll.
+const RECENT_UPDATES: usize = 2048;
+/// The frame log starts a new file past this size, keeping one older one.
+const MAX_FRAME_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// How long to keep reading stdout after the agent has exited.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
@@ -46,6 +56,11 @@ pub struct Launch {
     pub model: Option<String>,
     /// A session ID chosen at spawn, for agents that accept one.
     pub session_id: Option<String>,
+    /// The agent program's version, if it was probed.
+    pub version: Option<String>,
+    /// Shown once in the conversation: the installed agent is older than
+    /// the one this chat mode was tested with.
+    pub version_note: Option<String>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -81,6 +96,8 @@ struct Process {
     /// hung agent can never block the session behind a full pipe.
     stdin: mpsc::UnboundedSender<Vec<u8>>,
     pid: u32,
+    /// Prefix for every ID made up while this process runs.
+    scope: String,
     plan: OpenPlan,
     /// The agent produced conversation content, so its session is real.
     opened: bool,
@@ -101,6 +118,9 @@ struct Inner {
     /// Set when the last process could not open the session, so the next
     /// one tries the other way instead of failing the same way forever.
     next_open: Option<OpenPlan>,
+    /// The most recent changes, so a client that polls can be sent only
+    /// what it has not seen.
+    recent: VecDeque<Update>,
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -109,6 +129,8 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 #[derive(Debug, Clone, Default)]
 pub struct Summary {
     pub running: bool,
+    /// The agent has shown it took the running turn's message.
+    pub acknowledged: bool,
     pub turn_id: Option<String>,
     /// How the last turn ended, when none is running.
     pub outcome: Option<pu_core::conversation::TurnStatus>,
@@ -123,6 +145,7 @@ impl Summary {
         let turn = snapshot.turn.as_ref();
         Self {
             running: snapshot.is_running(),
+            acknowledged: turn.is_some_and(|t| t.acknowledged),
             turn_id: turn.map(|t| t.id.clone()),
             outcome: turn
                 .map(|t| t.status)
@@ -147,6 +170,10 @@ impl Summary {
 /// so saves never land out of order, and it alone touches the file.
 struct Store {
     latest: watch::Sender<Option<Arc<Snapshot>>>,
+    /// The revision of the last snapshot written to disk.
+    saved: watch::Receiver<u64>,
+    /// Every frame to and from the agent, minus text deltas.
+    frames: StdMutex<FrameLog>,
     /// The agent was killed: the file is deleted and never written again.
     forgotten: Arc<AtomicBool>,
 }
@@ -179,6 +206,7 @@ impl ChatSession {
             None => Conversation::new(
                 agent_id,
                 Thread {
+                    agent_version: Default::default(),
                     driver: launch.kind,
                     native_session_id: None,
                     model: launch.model.clone(),
@@ -189,6 +217,8 @@ impl ChatSession {
         let (updates, _) = broadcast::channel(1024);
         let store = store.map(|path| {
             let (latest, mut rx) = watch::channel(None::<Arc<Snapshot>>);
+            let (saved_tx, saved) = watch::channel(0u64);
+            let frames = StdMutex::new(FrameLog::new(path.with_extension("frames.ndjson")));
             let forgotten = Arc::new(AtomicBool::new(false));
             let gone = forgotten.clone();
             tokio::spawn(async move {
@@ -198,12 +228,14 @@ impl ChatSession {
                     let snapshot = rx.borrow_and_update().clone();
                     let path = path.clone();
                     let gone = gone.clone();
+                    let saved_tx = saved_tx.clone();
                     let _ = tokio::task::spawn_blocking(move || {
                         if gone.load(Ordering::SeqCst) {
                             let _ = std::fs::remove_file(&path);
                             return;
                         }
                         let Some(snapshot) = snapshot else { return };
+                        let revision = snapshot.revision;
                         let Ok(bytes) = serde_json::to_vec(&*snapshot) else {
                             return;
                         };
@@ -217,11 +249,17 @@ impl ChatSession {
                         if gone.load(Ordering::SeqCst) {
                             let _ = std::fs::remove_file(&path);
                         }
+                        let _ = saved_tx.send(revision);
                     })
                     .await;
                 }
             });
-            Store { latest, forgotten }
+            Store {
+                latest,
+                forgotten,
+                saved,
+                frames,
+            }
         });
         Arc::new(Self {
             agent_id: agent_id.to_owned(),
@@ -236,6 +274,7 @@ impl ChatSession {
                 generation: 0,
                 last_activity: Instant::now(),
                 next_open: None,
+                recent: VecDeque::new(),
             }),
             updates,
             on_change,
@@ -257,6 +296,49 @@ impl ChatSession {
 
     pub async fn snapshot(&self) -> Snapshot {
         self.inner.lock().await.conversation.snapshot().clone()
+    }
+
+    /// The changes after `revision`, or `None` when they are no longer held
+    /// and the caller needs a whole snapshot.
+    pub async fn updates_since(&self, revision: u64) -> Option<Vec<Update>> {
+        let inner = self.inner.lock().await;
+        let current = inner.conversation.snapshot().revision;
+        if revision == current {
+            return Some(Vec::new());
+        }
+        let oldest = inner.recent.front()?.revision;
+        if revision > current || revision + 1 < oldest {
+            return None;
+        }
+        Some(
+            inner
+                .recent
+                .iter()
+                .filter(|u| u.revision > revision)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Resolves once a snapshot at or past `revision` is on disk.
+    pub async fn saved(&self, revision: u64) {
+        if let Some(store) = &self.store {
+            let mut saved = store.saved.clone();
+            let _ = saved.wait_for(|r| *r >= revision).await;
+        }
+    }
+
+    /// Resolves once no process is running for this agent.
+    pub async fn exited(&self) {
+        let done = self
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|c| c.done.clone());
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|d| *d).await;
+        }
     }
 
     /// The current state and every change after it, with no gap between.
@@ -292,7 +374,7 @@ impl ChatSession {
         Ok(turn_id)
     }
 
-    pub async fn interrupt(&self) -> Result<(), ChatError> {
+    pub async fn interrupt(self: &Arc<Self>) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
         if !inner.conversation.snapshot().is_running() {
             return Err(ChatError::NotRunning);
@@ -302,6 +384,27 @@ impl ChatSession {
         };
         let effects = process.driver.interrupt();
         self.run(&mut inner, effects);
+        // A stop is a promise. If the agent has not ended the turn by itself
+        // (it never took the message, or it ignores the request), end it by
+        // stopping the process; the session reopens on the next message.
+        let turn = inner
+            .conversation
+            .snapshot()
+            .turn
+            .as_ref()
+            .map(|t| t.id.clone());
+        let session = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(STOP_PATIENCE).await;
+            let still = {
+                let inner = session.inner.lock().await;
+                let snapshot = inner.conversation.snapshot();
+                snapshot.is_running() && snapshot.turn.as_ref().map(|t| t.id.clone()) == turn
+            };
+            if still {
+                session.stop().await;
+            }
+        });
         Ok(())
     }
 
@@ -336,6 +439,9 @@ impl ChatSession {
     pub fn forget(&self) {
         if let Some(store) = &self.store {
             store.forgotten.store(true, Ordering::SeqCst);
+            if let Ok(mut frames) = store.frames.lock() {
+                frames.remove();
+            }
             // Wake the writer, which deletes the file.
             store.latest.send_modify(|_| {});
         }
@@ -378,6 +484,13 @@ impl ChatSession {
                     .map(|_| pu_core::id::session_id()),
             ),
         };
+        // Short and unique to this process, so nothing it names can collide
+        // with what an earlier process left in the saved conversation.
+        let scope: String = pu_core::id::session_id()
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .take(8)
+            .collect();
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
@@ -386,6 +499,8 @@ impl ChatSession {
                 resume,
                 permission: self.launch.permission,
                 model: self.launch.model.clone(),
+                id_scope: scope.clone(),
+                agent_version: self.launch.version.clone(),
             },
         );
         let mut args = self.launch.args.clone();
@@ -428,11 +543,26 @@ impl ChatSession {
         inner.last_activity = Instant::now();
         let generation = inner.generation;
         inner.conversation.set_capabilities(driver.capabilities());
-        let effects = driver.start();
+        let mut effects = driver.start();
+        if let Some(note) = &self.launch.version_note {
+            // One fixed ID: shown once, however often the process restarts.
+            effects.push(Effect::Event(Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "version-note".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Warning,
+                        text: note.clone(),
+                    },
+                },
+            }));
+        }
         inner.process = Some(Process {
             driver,
             stdin: stdin_tx,
             pid,
+            scope,
             plan,
             opened: false,
         });
@@ -462,7 +592,7 @@ impl ChatSession {
                     let Some(process) = inner.process.as_mut() else {
                         continue;
                     };
-                    log_frame(&self.agent_id, "out", &frame);
+                    self.log_frame("out", &frame);
                     let mut line = frame.to_string().into_bytes();
                     line.push(b'\n');
                     let _ = process.stdin.send(line);
@@ -482,10 +612,15 @@ impl ChatSession {
                             notify = true;
                         }
                     }
-                    let _ = self.updates.send(Update {
+                    let update = Update {
                         revision: inner.conversation.snapshot().revision,
                         event,
-                    });
+                    };
+                    if inner.recent.len() == RECENT_UPDATES {
+                        inner.recent.pop_front();
+                    }
+                    inner.recent.push_back(update.clone());
+                    let _ = self.updates.send(update);
                 }
             }
         }
@@ -512,7 +647,7 @@ impl ChatSession {
         let Ok(frame) = serde_json::from_slice::<serde_json::Value>(line) else {
             return true;
         };
-        log_frame(&self.agent_id, "in", &frame);
+        self.log_frame("in", &frame);
         let mut inner = self.inner.lock().await;
         if inner.generation != generation {
             return false;
@@ -662,7 +797,7 @@ impl ChatSession {
             if !stopped && (was_running || code != Some(0)) && !tail.is_empty() {
                 effects.push(Effect::Event(Event::Item {
                     item: pu_core::conversation::Item {
-                        id: format!("stderr:{generation}"),
+                        id: format!("{}:stderr", process.scope),
                         turn_id: None,
                         status: ItemStatus::Completed,
                         body: ItemBody::Notice {
@@ -675,7 +810,7 @@ impl ChatSession {
             if let Some(text) = retry_notice {
                 effects.push(Effect::Event(Event::Item {
                     item: pu_core::conversation::Item {
-                        id: format!("reopen:{generation}"),
+                        id: format!("{}:reopen", process.scope),
                         turn_id: None,
                         status: ItemStatus::Completed,
                         body: ItemBody::Notice {
@@ -824,23 +959,96 @@ fn agent_command(command: &str, args: &[String], env: &[(String, String)]) -> Co
     }
 }
 
-/// With `PU_CONVERSATION_LOG_DIR` set, every frame to and from the agent is
-/// appended to `<dir>/<agent>.ndjson`. This is how a session on a signed-in
-/// machine is captured as a replay fixture; text deltas are included so the
-/// capture replays exactly.
-fn log_frame(agent_id: &str, direction: &str, frame: &serde_json::Value) {
-    let Some(dir) = std::env::var_os("PU_CONVERSATION_LOG_DIR") else {
-        return;
-    };
-    let path = PathBuf::from(dir).join(format!("{agent_id}.ndjson"));
-    let line = serde_json::json!({"dir": direction, "frame": frame}).to_string();
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        use std::io::Write;
-        let _ = writeln!(file, "{line}");
+/// True for the frames that carry one piece of streamed text. They are most
+/// of a session's volume and add nothing the finished item does not hold.
+fn is_text_delta(frame: &serde_json::Value) -> bool {
+    let method = frame["method"].as_str().unwrap_or("");
+    frame["event"]["type"] == "content_block_delta"
+        || method.ends_with("/delta")
+        || method.ends_with("Delta")
+        || frame["params"]["update"]["sessionUpdate"]
+            .as_str()
+            .is_some_and(|kind| kind.ends_with("_chunk"))
+}
+
+/// The record of what was said to and by an agent, kept beside its saved
+/// conversation. When a chat misbehaves this is the evidence, and a
+/// recording of a real session is what the drivers' replay tests run on.
+struct FrameLog {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    bytes: u64,
+    removed: bool,
+}
+
+impl FrameLog {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            file: None,
+            bytes: 0,
+            removed: false,
+        }
+    }
+
+    fn write(&mut self, line: &str) {
+        use std::io::{Seek, Write};
+        if self.removed {
+            return;
+        }
+        if self.bytes > MAX_FRAME_LOG_BYTES {
+            self.file = None;
+            let _ = std::fs::rename(&self.path, self.path.with_extension("1.ndjson"));
+            self.bytes = 0;
+        }
+        if self.file.is_none() {
+            if let Some(dir) = self.path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(file) = pu_core::private_fs::open_private_file(&self.path) {
+                self.bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+                self.file = Some(file);
+            }
+        }
+        if let Some(file) = self.file.as_mut() {
+            let _ = file.seek(std::io::SeekFrom::End(0));
+            if writeln!(file, "{line}").is_ok() {
+                self.bytes += line.len() as u64 + 1;
+            }
+        }
+    }
+
+    fn remove(&mut self) {
+        self.removed = true;
+        self.file = None;
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("1.ndjson"));
+    }
+}
+
+impl ChatSession {
+    /// Record one frame. With `PU_CONVERSATION_LOG_DIR` set, every frame
+    /// (text deltas included, so the capture replays exactly) is also
+    /// appended to `<dir>/<agent>.ndjson`.
+    fn log_frame(&self, direction: &str, frame: &serde_json::Value) {
+        let line = serde_json::json!({"dir": direction, "frame": frame}).to_string();
+        if let Some(dir) = std::env::var_os("PU_CONVERSATION_LOG_DIR") {
+            use std::io::Write;
+            let path = PathBuf::from(dir).join(format!("{}.ndjson", self.agent_id));
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+        if !is_text_delta(frame)
+            && let Some(store) = &self.store
+            && let Ok(mut frames) = store.frames.lock()
+        {
+            frames.write(&line);
+        }
     }
 }
 
@@ -873,6 +1081,8 @@ mod tests {
 
     fn session(dir: &std::path::Path, script: &str) -> Arc<ChatSession> {
         let launch = Launch {
+            version: Default::default(),
+            version_note: Default::default(),
             kind: DriverKind::Acp,
             command: "sh".into(),
             args: vec!["-c".into(), script.into()],
@@ -975,20 +1185,13 @@ mod tests {
 
         // when
         let path = dir.path().join("conversation.json");
-        let stored: Snapshot = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(bytes) = std::fs::read(&path)
-                    && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&bytes)
-                    && !snapshot.is_running()
-                    && snapshot.turn.is_some()
-                {
-                    return snapshot;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("conversation saved");
+        let revision = chat.snapshot().await.revision;
+        tokio::time::timeout(Duration::from_secs(5), chat.saved(revision))
+            .await
+            .expect("conversation saved");
+        let stored: Snapshot =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("a saved snapshot");
+        assert!(!stored.is_running() && stored.turn.is_some());
         let reopened = ChatSession::new(
             "ag-test",
             "/project",
@@ -1019,6 +1222,31 @@ mod tests {
         let s = chat.snapshot().await;
         assert_eq!(s.turn.unwrap().status, TurnStatus::Interrupted);
         assert_eq!(chat.pid().await, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_ignores_a_stop_request_should_still_end_the_turn_as_stopped() {
+        // given: an agent that takes the message and then says nothing
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("sleep for a while").await.unwrap();
+
+        // when: the user asks it to stop, the way the Stop button does
+        chat.interrupt().await.unwrap();
+
+        // then: the turn ends as stopped without the agent's cooperation
+        until(
+            &mut updates,
+            |e| matches!(e, Event::TurnEnded { status, .. } if *status == TurnStatus::Interrupted),
+        )
+        .await;
+        let s = chat.snapshot().await;
+        assert!(!s.is_running());
+
+        // and the conversation still works: the next message starts the agent again
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
     }
 
     #[tokio::test]
@@ -1090,6 +1318,7 @@ done
         let mut earlier = Conversation::new(
             "ag-test",
             Thread {
+                agent_version: Default::default(),
                 driver: DriverKind::Acp,
                 native_session_id: Some("ses_gone".into()),
                 model: None,
@@ -1122,13 +1351,9 @@ done
         // when: the first message meets the refusal, the second is sent after it
         chat.send("are you there").await.unwrap();
         until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while chat.pid().await.is_some() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the refused process is stopped");
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the refused process is stopped");
         chat.send("are you there").await.unwrap();
         until(
             &mut updates,

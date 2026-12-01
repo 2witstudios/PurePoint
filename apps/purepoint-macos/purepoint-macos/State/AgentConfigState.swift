@@ -119,6 +119,21 @@ final class AgentConfigState {
         }
     }
 
+    /// What the daemon found when it looked at each of the project's agents:
+    /// installed, signed in, able to run as a chat. Nil until asked.
+    private(set) var agentHealth: [AgentHealth]?
+
+    /// Ask the daemon to look. It runs only quick, passive commands.
+    func loadAgentHealth(projectRoot: String) async {
+        guard let response = try? await sendRequest(.agentHealth(projectRoot: projectRoot)),
+            case .agentHealthReport(let agents) = response
+        else {
+            agentHealth = []
+            return
+        }
+        agentHealth = agents
+    }
+
     func load(projectRoot: String) async {
         isLoading = true
         error = nil

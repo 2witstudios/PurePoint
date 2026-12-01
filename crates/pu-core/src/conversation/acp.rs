@@ -8,12 +8,16 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::driver::{Turns, content_text, pretty, replace_diff, str_at};
+use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
+
+/// An option this driver adds when the agent offers no way to say no. The
+/// protocol always accepts a cancelled outcome, so every request can be declined.
+const DECLINE: &str = "pu:decline";
 use super::{
-    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FileChange,
-    FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind, PlanEntry,
-    PlanStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds, Thread,
-    ToolCategory, TurnStatus,
+    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
+    FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
+    PlanEntry, PlanStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds,
+    Thread, ToolCategory, TurnStatus,
 };
 
 enum Call {
@@ -68,6 +72,7 @@ pub struct AcpDriver {
 impl AcpDriver {
     pub fn new(options: OpenOptions) -> Self {
         let thread = Thread {
+            agent_version: options.agent_version.clone(),
             driver: DriverKind::Acp,
             native_session_id: options.resume.clone(),
             model: options.model.clone(),
@@ -119,6 +124,8 @@ impl AcpDriver {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::Event(Event::TurnEnded {
+                    failure: Default::default(),
+                    retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
@@ -130,6 +137,8 @@ impl AcpDriver {
                 }));
                 self.turns.finish();
                 out.push(Effect::Event(Event::TurnEnded {
+                    failure: Default::default(),
+                    retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
@@ -151,6 +160,8 @@ impl AcpDriver {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::Event(Event::TurnEnded {
+                    failure: Default::default(),
+                    retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Interrupted,
                     error: None,
@@ -168,7 +179,11 @@ impl AcpDriver {
     }
 
     fn open_failed(&mut self, error: String, out: &mut Vec<Effect>) {
-        out.push(self.notice("acp:open-error", NoticeLevel::Error, error.clone()));
+        out.push(self.notice(
+            &scoped(&self.options.id_scope, "open-error"),
+            NoticeLevel::Error,
+            error.clone(),
+        ));
         self.open_error = Some(error);
         self.pump(out);
     }
@@ -220,11 +235,14 @@ impl AcpDriver {
         self.close_message(out);
         self.message_seq += 1;
         let prefix = if reasoning { "think" } else { "msg" };
-        let id = if native.is_empty() {
-            format!("{prefix}:{}", self.message_seq)
-        } else {
-            format!("{prefix}:{native}")
-        };
+        let id = scoped(
+            &self.options.id_scope,
+            &if native.is_empty() {
+                format!("{prefix}:{}", self.message_seq)
+            } else {
+                format!("{prefix}:{native}")
+            },
+        );
         let open = OpenMessage {
             id,
             reasoning,
@@ -269,7 +287,7 @@ impl AcpDriver {
             }
         }
         out.push(Effect::Event(Event::Item {
-            item: tool_item(&id, tool),
+            item: tool_item(&scoped(&self.options.id_scope, &id), tool),
         }));
         if matches!(tool.status.as_str(), "completed" | "failed") {
             self.tools.remove(&id);
@@ -281,6 +299,13 @@ impl AcpDriver {
             return;
         }
         let update = &params["update"];
+        // The first update after a prompt shows the agent has taken it.
+        if let Some((event, stop_held)) = self.turns.acknowledge() {
+            out.push(event);
+            if stop_held {
+                out.extend(self.interrupt());
+            }
+        }
         match str_at(update, "sessionUpdate") {
             "agent_message_chunk" => self.chunk(update, false, out),
             "agent_thought_chunk" => self.chunk(update, true, out),
@@ -339,6 +364,10 @@ impl AcpDriver {
                 self.can_load = result["agentCapabilities"]["loadSession"]
                     .as_bool()
                     .unwrap_or(false);
+                // Only now is it known what this agent can do.
+                out.push(Effect::Event(Event::Capabilities {
+                    capabilities: self.capabilities(),
+                }));
                 self.auth_hint = result["authMethods"]
                     .as_array()
                     .and_then(|methods| methods.first())
@@ -354,7 +383,7 @@ impl AcpDriver {
                     resume => {
                         if resume.is_some() {
                             out.push(self.notice(
-                                "acp:no-resume",
+                                &scoped(&self.options.id_scope, "no-resume"),
                                 NoticeLevel::Warning,
                                 "This agent cannot reopen an earlier session, so a new one was started.".into(),
                             ));
@@ -401,6 +430,7 @@ impl AcpDriver {
                         Some(str_at(&result["models"], "currentModelId")).filter(|m| !m.is_empty())
                     });
                 let thread = Thread {
+                    agent_version: self.options.agent_version.clone(),
                     driver: DriverKind::Acp,
                     native_session_id: Some(id),
                     model: model.map(str::to_owned).or(self.thread.model.clone()),
@@ -414,6 +444,14 @@ impl AcpDriver {
             Call::Prompt => {
                 self.close_message(out);
                 let interrupted = self.turns.interrupting;
+                // -32000 is the protocol's "authentication required".
+                let failure = error.as_ref().map(|_| {
+                    if frame["error"]["code"].as_i64() == Some(-32000) {
+                        FailureKind::Auth
+                    } else {
+                        FailureKind::Other
+                    }
+                });
                 let (status, error) = match (error, str_at(result, "stopReason")) {
                     (Some(_), _) if interrupted => (TurnStatus::Interrupted, None),
                     (Some(error), _) => (TurnStatus::Failed, Some(error)),
@@ -428,6 +466,12 @@ impl AcpDriver {
                 self.pending.clear();
                 if let Some(turn_id) = self.turns.finish() {
                     out.push(Effect::Event(Event::TurnEnded {
+                        failure: if status == TurnStatus::Failed {
+                            failure.or(Some(FailureKind::Other))
+                        } else {
+                            None
+                        },
+                        retry_at_ms: None,
                         turn_id,
                         status,
                         error,
@@ -456,11 +500,11 @@ impl AcpDriver {
         let title = str_at(call, "title");
         let request = RuntimeRequest {
             id: match &rpc_id {
-                Value::String(s) => format!("rpc-{s}"),
-                other => format!("rpc-{other}"),
+                Value::String(s) => scoped(&self.options.id_scope, &format!("rpc-{s}")),
+                other => scoped(&self.options.id_scope, &format!("rpc-{other}")),
             },
             turn_id: self.turn(),
-            item_id: (!tool_id.is_empty()).then(|| tool_id.to_owned()),
+            item_id: (!tool_id.is_empty()).then(|| scoped(&self.options.id_scope, tool_id)),
             kind,
             title: match kind {
                 RequestKind::Command => "Run a command".to_owned(),
@@ -494,6 +538,14 @@ impl AcpDriver {
             questions: Vec::new(),
             status: RequestStatus::Pending,
         };
+        let mut request = request;
+        if !request.options.iter().any(|o| o.kind == OptionKind::Deny) {
+            request.options.push(RequestOption {
+                id: DECLINE.into(),
+                label: "Decline".into(),
+                kind: OptionKind::Cancel,
+            });
+        }
         out.push(Effect::Event(Event::Request {
             request: request.clone(),
         }));
@@ -573,6 +625,12 @@ impl Driver for AcpDriver {
         let Some(session_id) = self.session_id.clone() else {
             return Vec::new();
         };
+        // Held until the agent shows it has the prompt: a cancel sent before
+        // that can be ignored.
+        if !self.turns.acknowledged() {
+            self.turns.stop_held = true;
+            return Vec::new();
+        }
         let mut out = vec![Effect::Write(json!({
             "jsonrpc": "2.0",
             "method": "session/cancel",
@@ -620,7 +678,11 @@ impl Driver for AcpDriver {
             Effect::Write(json!({
                 "jsonrpc": "2.0",
                 "id": pending.rpc_id,
-                "result": {"outcome": {"outcome": "selected", "optionId": option}},
+                "result": if option == DECLINE {
+                    json!({"outcome": {"outcome": "cancelled"}})
+                } else {
+                    json!({"outcome": {"outcome": "selected", "optionId": option}})
+                },
             })),
             Effect::Event(Event::Request {
                 request: pending.request,
@@ -641,6 +703,8 @@ impl Driver for AcpDriver {
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::Event(Event::TurnEnded {
+                failure: Default::default(),
+                retry_at_ms: Default::default(),
                 turn_id,
                 status: if interrupted {
                     TurnStatus::Interrupted

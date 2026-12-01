@@ -59,6 +59,12 @@ struct AgentChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
+                        if conversation.omittedItems > 0 {
+                            Text(
+                                "\(conversation.omittedItems) earlier \(conversation.omittedItems == 1 ? "item is" : "items are") not shown. Read the whole conversation with `pu chat \(agent.id)`."
+                            )
+                            .font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
                         ForEach(conversation.items) { item in
                             ConversationItemView(item: item)
                         }
@@ -69,9 +75,13 @@ struct AgentChatView: View {
                                 isAnswering: conversation.answering.contains(request.id),
                                 onDecide: { conversation.respond(to: request, decision: $0) })
                         }
-                        if conversation.isRunning && conversation.requests.isEmpty {
+                        if conversation.isStarting && conversation.requests.isEmpty {
+                            // Sent, not yet taken: the agent's program is still coming up.
+                            Text("Starting \(agentLabel)…")
+                                .font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 4)
+                        } else if conversation.isRunning && conversation.requests.isEmpty {
                             TypingDots().padding(.vertical, 4).accessibilityLabel("\(agent.displayName) is working")
-                        } else if let failure = conversation.snapshot?.turn?.error, !conversation.isRunning {
+                        } else if let failure = conversation.snapshot?.turn?.failureText(agentName: agentLabel) {
                             Label(failure, systemImage: "xmark.octagon")
                                 .font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled)
                         }

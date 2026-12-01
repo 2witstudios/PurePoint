@@ -18,6 +18,9 @@ final class AgentConversation {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var client: DaemonClient?
 
+    /// Newest items asked for; older ones are counted in `omittedItems`.
+    static let itemLimit = 400
+
     init(agentId: String) {
         self.agentId = agentId
     }
@@ -25,6 +28,10 @@ final class AgentConversation {
     var items: [ConversationItem] { snapshot?.items ?? [] }
     var requests: [ConversationRequest] { snapshot?.requests ?? [] }
     var isRunning: Bool { snapshot?.isRunning ?? false }
+    /// Sent, and the agent has not shown it took the message yet.
+    var isStarting: Bool { snapshot?.isStarting ?? false }
+    /// Older items the daemon holds that are not loaded here.
+    var omittedItems: Int { snapshot?.omittedItems ?? 0 }
     var canInterrupt: Bool { isRunning && (snapshot?.capabilities.interrupt ?? false) }
     var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -34,7 +41,8 @@ final class AgentConversation {
         if subscription != nil, self.client?.socketPath == client.socketPath { return }
         stop()
         self.client = client
-        let subscription = DaemonConversationSubscription(agentId: agentId, client: client)
+        let subscription = DaemonConversationSubscription(
+            agentId: agentId, client: client, limit: Self.itemLimit)
         self.subscription = subscription
         task = Task { [weak self] in
             await subscription.start(
@@ -134,20 +142,18 @@ final class AgentConversationStore {
     }
 }
 
-/// Whether a new agent opens as a chat. The app asks for chat on agents whose
-/// conversation it can render, unless the person prefers terminals.
+/// Whether a new agent opens as a chat. The app only says it would like a
+/// chat; the daemon decides whether this agent can be one on that machine and
+/// opens a terminal when it cannot, so the app keeps no list of agents.
 nonisolated enum AgentChatPreference {
     static let defaultsKey = "PP_openAgentsAsChat"
-    /// Agent types with a built-in chat driver in the daemon.
-    static let chatAgentTypes: Set<String> = ["claude", "codex", "opencode", "gemini", "cursor"]
 
     static var isEnabled: Bool {
         UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
     }
 
-    /// The `mode` to send with a spawn, or nil to leave it to the daemon.
-    static func mode(forAgentType agentType: String, command: String?) -> String? {
-        guard isEnabled, command?.isEmpty ?? true, chatAgentTypes.contains(agentType) else { return nil }
-        return "chat"
+    /// The `prefer_chat` to send with a spawn.
+    static func prefersChat(command: String?, enabled: Bool = isEnabled) -> Bool {
+        enabled && (command?.isEmpty ?? true)
     }
 }

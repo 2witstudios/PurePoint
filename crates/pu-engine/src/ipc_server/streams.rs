@@ -314,13 +314,18 @@ pub(super) async fn handle_conversation_stream(
     writer: &mut IpcWriter,
     engine: &Engine,
     agent_id: &str,
+    limit: Option<usize>,
 ) -> bool {
+    let trim = |snapshot: pu_core::conversation::Snapshot| match limit {
+        Some(limit) => snapshot.tail(limit),
+        None => snapshot,
+    };
     let (snapshot, mut rx) = match engine.subscribe_conversation(agent_id).await {
         Ok(subscription) => subscription,
         Err(response) => return write_response(writer, &response).await.is_ok(),
     };
     let first = Response::ConversationSubscribed {
-        snapshot: Box::new(snapshot),
+        snapshot: Box::new(trim(snapshot)),
     };
     if write_response(writer, &first).await.is_err() {
         return false;
@@ -338,7 +343,7 @@ pub(super) async fn handle_conversation_stream(
                         match engine.subscribe_conversation(agent_id).await {
                             Ok((snapshot, fresh)) => {
                                 rx = fresh;
-                                Response::ConversationSubscribed { snapshot: Box::new(snapshot) }
+                                Response::ConversationSubscribed { snapshot: Box::new(trim(snapshot)) }
                             }
                             Err(_) => break,
                         }

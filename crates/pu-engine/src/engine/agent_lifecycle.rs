@@ -934,6 +934,7 @@ mod bare_launch_resume_tests {
         .unwrap();
         let agent_id = match engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
                 mode: None,
                 project_root: pr.clone(),
                 prompt: String::new(),

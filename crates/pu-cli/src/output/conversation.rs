@@ -163,13 +163,23 @@ pub fn turn_line(snapshot: &Snapshot) -> String {
     match &snapshot.turn {
         None => "No turn has run yet.".into(),
         Some(turn) => match turn.status {
+            TurnStatus::Running if !turn.acknowledged => "Starting…".into(),
             TurnStatus::Running => "Working…".into(),
             TurnStatus::Completed => "Turn finished.".into(),
             TurnStatus::Interrupted => "Turn stopped.".into(),
-            TurnStatus::Failed => format!(
-                "Turn failed: {}",
-                clean_text(turn.error.as_deref().unwrap_or("no reason given"))
-            ),
+            TurnStatus::Failed => {
+                let why = match turn.failure {
+                    Some(pu_core::conversation::FailureKind::UsageLimit) => "Usage limit reached. ",
+                    Some(pu_core::conversation::FailureKind::Auth) => {
+                        "The agent is not signed in. "
+                    }
+                    _ => "",
+                };
+                format!(
+                    "Turn failed: {why}{}",
+                    clean_text(turn.error.as_deref().unwrap_or("no reason given"))
+                )
+            }
         },
     }
 }

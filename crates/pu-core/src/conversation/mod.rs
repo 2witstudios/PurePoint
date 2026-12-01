@@ -35,6 +35,24 @@ pub enum DriverKind {
     Acp,
 }
 
+/// The version of each built-in agent that its chat mode was last run
+/// against. An older install may work; it is not known to.
+pub fn tested_version(agent_type: &str) -> Option<&'static str> {
+    match agent_type {
+        "claude" => Some("2.1.332"),
+        "codex" => Some("0.172.0"),
+        "opencode" => Some("1.19.6"),
+        _ => None,
+    }
+}
+
+/// The first dotted number in a version string, as comparable parts.
+pub fn version_parts(text: &str) -> Option<Vec<u64>> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|part| part.contains('.') && part.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .map(|part| part.split('.').filter_map(|n| n.parse().ok()).collect())
+}
+
 impl DriverKind {
     /// The driver an agent type uses by default, if it has one.
     pub fn for_agent(agent_type: &str) -> Option<Self> {
@@ -293,11 +311,34 @@ pub enum TurnStatus {
     Interrupted,
 }
 
+/// Why a turn failed, when the agent said enough to tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The account's plan or rate limit is used up.
+    UsageLimit,
+    /// The agent is not signed in, or its sign-in was refused.
+    Auth,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Turn {
     pub id: String,
     pub status: TurnStatus,
+    /// False from the moment a message is submitted until the agent shows
+    /// it has taken it. Until then the turn is starting, not working.
+    #[serde(default = "crate::serde_defaults::default_true")]
+    pub acknowledged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub failure: Option<FailureKind>,
+    /// When a usage limit resets, if the agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub retry_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
@@ -320,6 +361,10 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub model: Option<String>,
+    /// The agent program's version, as it reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub agent_version: Option<String>,
 }
 
 /// What this agent supports. Clients show only what is true here.
@@ -360,9 +405,27 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     /// Requests still waiting for an answer.
     pub requests: Vec<RuntimeRequest>,
+    /// Older items left out because the client asked for the newest only.
+    #[serde(default, skip_serializing_if = "crate::conversation::is_zero")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub omitted_items: u64,
+}
+
+pub(crate) fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Snapshot {
+    /// The same conversation with only its newest `limit` items.
+    pub fn tail(mut self, limit: usize) -> Self {
+        if self.items.len() > limit {
+            let cut = self.items.len() - limit;
+            self.items.drain(..cut);
+            self.omitted_items += cut as u64;
+        }
+        self
+    }
+
     pub fn is_running(&self) -> bool {
         self.turn
             .as_ref()
@@ -381,12 +444,26 @@ pub enum Event {
     TurnStarted {
         turn_id: String,
     },
+    /// The agent has taken the turn's message: it is now working on it.
+    TurnAcknowledged {
+        turn_id: String,
+    },
     TurnEnded {
         turn_id: String,
         status: TurnStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        failure: Option<FailureKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        retry_at_ms: Option<i64>,
+    },
+    /// What the agent supports, once it has said (some only say after a handshake).
+    Capabilities {
+        capabilities: Capabilities,
     },
     /// Insert the item, or replace the one with the same ID.
     Item {

@@ -23,4 +23,8 @@ export type Snapshot = {
    * Requests still waiting for an answer.
    */
   requests: Array<RuntimeRequest>;
+  /**
+   * Older items left out because the client asked for the newest only.
+   */
+  omitted_items?: number;
 };

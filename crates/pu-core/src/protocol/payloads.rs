@@ -321,3 +321,40 @@ pub fn default_fs_read_max_bytes() -> u64 {
 pub fn default_git_exec_timeout_ms() -> u64 {
     30_000
 }
+
+/// Whether an agent can be driven as a chat on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChatSupport {
+    /// The installed program has the mode PurePoint drives it through.
+    Supported,
+    /// It is installed but too old (or otherwise lacks that mode).
+    Unsupported,
+    /// It has a chat driver, but nothing quick can confirm the mode.
+    Unknown,
+    /// This agent type has no chat driver.
+    None,
+}
+
+/// What a quick, passive look at one agent's program found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AgentHealth {
+    /// The agent's key in the config.
+    pub agent: String,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub version: Option<String>,
+    /// Absent when the agent offers no quick way to tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub signed_in: Option<bool>,
+    pub chat: ChatSupport,
+    /// The version this agent's chat mode was last run against, when the
+    /// installed one is older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub tested_version: Option<String>,
+}

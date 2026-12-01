@@ -116,12 +116,20 @@ impl Engine {
         }
         args.extend(extra_args.iter().cloned());
 
+        let health = self.agent_health(agent_type, agent_cfg, cwd).await;
         let mut env = self.agent_env().await;
         env.push(("PU_AGENT_ID".into(), entry.id.clone()));
         env.push(("PU_PROJECT_ROOT".into(), project_root.to_owned()));
         crate::build_cache::apply_cargo_target_env(&mut env, in_worktree.then(|| Path::new(cwd)));
         crate::signals::strip_inherited(&mut env);
         Ok(Launch {
+            version: health.version.clone(),
+            version_note: health.tested_version.as_ref().map(|tested| {
+                format!(
+                    "This chat was last tested with {agent_type} {tested}; {} is installed. If it misbehaves, update {agent_type} or spawn it with --terminal.",
+                    health.version.as_deref().unwrap_or("an older version"),
+                )
+            }),
             kind,
             command,
             args,
@@ -353,10 +361,12 @@ impl Engine {
                 generation: 0,
                 native_session_id: summary.native_session_id.clone().unwrap_or_default(),
             },
-            activity: if summary.running {
-                SignalActivity::Working
-            } else {
-                SignalActivity::Idle
+            // A message the agent has not yet taken is not work: until it
+            // has, say nothing about activity rather than claim it.
+            activity: match (summary.running, summary.acknowledged) {
+                (true, true) => SignalActivity::Working,
+                (true, false) => SignalActivity::Unknown,
+                (false, _) => SignalActivity::Idle,
             },
             pending_attention: summary
                 .requests
@@ -399,12 +409,43 @@ impl Engine {
         })
     }
 
-    pub(super) async fn handle_conversation_get(&self, agent_id: &str) -> Response {
+    pub(super) async fn handle_conversation_get(
+        &self,
+        agent_id: &str,
+        limit: Option<usize>,
+    ) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => Response::Conversation {
-                snapshot: Box::new(session.snapshot().await),
-            },
+            Ok(session) => {
+                let snapshot = session.snapshot().await;
+                Response::Conversation {
+                    snapshot: Box::new(match limit {
+                        Some(limit) => snapshot.tail(limit),
+                        None => snapshot,
+                    }),
+                }
+            }
             Err(e) => e,
+        }
+    }
+
+    /// Only what changed since a revision, for clients that poll.
+    pub(super) async fn handle_conversation_poll(
+        &self,
+        agent_id: &str,
+        after_revision: u64,
+        limit: Option<usize>,
+    ) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(e) => return e,
+        };
+        match session.updates_since(after_revision).await {
+            Some(updates) => Response::ConversationUpdates {
+                agent_id: agent_id.to_owned(),
+                revision: updates.last().map_or(after_revision, |u| u.revision),
+                events: updates.into_iter().map(|u| u.event).collect(),
+            },
+            None => self.handle_conversation_get(agent_id, limit).await,
         }
     }
 
@@ -518,6 +559,181 @@ impl Engine {
     }
 }
 
+/// How long one probe command may take before its answer is "unknown".
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a probe's answer is reused.
+const PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Run one quick command and return (succeeded, stdout + stderr). `None`
+/// when it could not start or did not finish in time.
+async fn probe(
+    command: &str,
+    args: &[&str],
+    cwd: &str,
+    env: &[(String, String)],
+) -> Option<(bool, String)> {
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env.iter().cloned())
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(PROBE_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    Some((output.status.success(), text))
+}
+
+impl Engine {
+    /// A passive look at one agent's program: is it there, which version,
+    /// is it signed in, can it be driven as a chat. Only commands that
+    /// print and exit are run, never one that opens a session, starts the
+    /// agent's tools or begins a sign-in.
+    pub(super) async fn agent_health(
+        &self,
+        agent_type: &str,
+        agent_cfg: &AgentConfig,
+        cwd: &str,
+    ) -> pu_core::protocol::AgentHealth {
+        use pu_core::protocol::{AgentHealth, ChatSupport};
+        let driver = agent_cfg
+            .driver
+            .or_else(|| DriverKind::for_agent(agent_type));
+        let command = agent_cfg
+            .command
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let unknown = AgentHealth {
+            agent: agent_type.to_owned(),
+            installed: false,
+            version: None,
+            signed_in: None,
+            chat: if driver.is_some() {
+                ChatSupport::Unknown
+            } else {
+                ChatSupport::None
+            },
+            tested_version: None,
+        };
+        if command.is_empty() || command == "shell" {
+            return unknown;
+        }
+        let key = format!("{agent_type}\u{0}{command}");
+        if let Some((at, health)) = self
+            .agent_probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            && at.elapsed() < PROBE_TTL
+        {
+            return health.clone();
+        }
+        let env = self.agent_env().await;
+        let signed_in = async {
+            let text = match agent_type {
+                "claude" => probe(&command, &["auth", "status"], cwd, &env).await?.1,
+                "codex" => probe(&command, &["login", "status"], cwd, &env).await?.1,
+                _ => return None,
+            };
+            if agent_type == "claude" {
+                let status: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
+                status.get("loggedIn")?.as_bool()
+            } else if text.contains("Not logged in") {
+                Some(false)
+            } else if text.contains("Logged in") {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        // The built-in agents each have a way to ask, without starting
+        // anything, whether the mode exists.
+        let mode = async {
+            let supported: Option<bool> = match (driver, agent_cfg.driver, agent_type) {
+                (None, ..) => return ChatSupport::None,
+                (Some(DriverKind::Claude), None, _) => probe(&command, &["--help"], cwd, &env)
+                    .await
+                    .map(|(_, text)| text.contains("stream-json")),
+                (Some(DriverKind::Codex), None, _) => {
+                    probe(&command, &["app-server", "--help"], cwd, &env)
+                        .await
+                        .map(|(ok, _)| ok)
+                }
+                (Some(DriverKind::Acp), None, "opencode") => {
+                    probe(&command, &["acp", "--help"], cwd, &env)
+                        .await
+                        .map(|(ok, _)| ok)
+                }
+                _ => None,
+            };
+            match supported {
+                Some(true) => ChatSupport::Supported,
+                Some(false) => ChatSupport::Unsupported,
+                None => ChatSupport::Unknown,
+            }
+        };
+        let (version, signed_in, mode) =
+            tokio::join!(probe(&command, &["--version"], cwd, &env), signed_in, mode);
+        let installed = version.is_some();
+        let version = version.and_then(|(_, text)| {
+            pu_core::conversation::version_parts(&text).map(|parts| {
+                parts
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            })
+        });
+        let tested = pu_core::conversation::tested_version(agent_type);
+        let older = match (&version, tested) {
+            (Some(have), Some(tested)) => {
+                pu_core::conversation::version_parts(have)
+                    < pu_core::conversation::version_parts(tested)
+            }
+            _ => false,
+        };
+        let health = AgentHealth {
+            agent: agent_type.to_owned(),
+            installed,
+            version,
+            signed_in,
+            chat: if installed { mode } else { unknown.chat },
+            tested_version: older.then(|| tested.unwrap_or_default().to_owned()),
+        };
+        // An answer that timed out is not worth remembering.
+        if installed {
+            self.agent_probes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (std::time::Instant::now(), health.clone()));
+        }
+        health
+    }
+
+    pub(super) async fn handle_agent_health(&self, project_root: &str) -> Response {
+        let cfg = match config::load_config_strict(Path::new(project_root)) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                return Response::Error {
+                    code: "CONFIG_ERROR".into(),
+                    message: format!("failed to load config: {e}"),
+                };
+            }
+        };
+        let mut agents = Vec::new();
+        for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
+            agents.push(self.agent_health(name, agent_cfg, project_root).await);
+        }
+        Response::AgentHealthReport { agents }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::time::Duration;
@@ -526,6 +742,9 @@ mod tests {
     use pu_core::protocol::{KillTarget, Request, Response, SuspendTarget};
     use pu_core::signals::{AttentionKind, OutcomeKind, SignalActivity};
     use pu_core::types::AgentMode;
+    use std::path::Path;
+
+    use pu_core::types::AgentLocation;
     use tempfile::TempDir;
 
     use crate::engine::Engine;
@@ -555,6 +774,7 @@ mod tests {
     async fn spawn(engine: &Engine, pr: &str, prompt: &str, mode: Option<AgentMode>) -> Response {
         engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
                 mode,
                 project_root: pr.into(),
                 prompt: prompt.into(),
@@ -584,6 +804,7 @@ mod tests {
     async fn conversation(engine: &Engine, agent_id: &str) -> Snapshot {
         match engine
             .handle_request(Request::ConversationGet {
+                limit: Default::default(),
                 agent_id: agent_id.into(),
             })
             .await
@@ -593,18 +814,27 @@ mod tests {
         }
     }
 
+    /// Wait on the conversation's own update stream: no sleeping, no polling.
     async fn until(engine: &Engine, agent_id: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let chat = engine.chat(agent_id).await.expect("a chat agent");
+        let (mut snapshot, mut updates) = chat.subscribe().await;
         tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let snapshot = conversation(engine, agent_id).await;
-                if done(&snapshot) {
-                    return snapshot;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+            while !done(&snapshot) {
+                updates.recv().await.expect("update stream open");
+                snapshot = chat.snapshot().await;
             }
+            snapshot
         })
         .await
         .expect("conversation reached the expected state")
+    }
+
+    /// Wait until everything in `snapshot` is on disk.
+    async fn saved(engine: &Engine, agent_id: &str, snapshot: &Snapshot) {
+        let chat = engine.chat(agent_id).await.expect("a chat agent");
+        tokio::time::timeout(Duration::from_secs(5), chat.saved(snapshot.revision))
+            .await
+            .expect("conversation saved");
     }
 
     async fn allow(engine: &Engine, agent_id: &str) {
@@ -793,18 +1023,13 @@ mod tests {
         let (engine, pr, tmp) = project().await;
         let agent_id = spawned(&engine, &pr, "list the files").await;
         allow(&engine, &agent_id).await;
-        until(&engine, &agent_id, finished).await;
+        let done = until(&engine, &agent_id, finished).await;
         let store = tmp
             .path()
             .join("project/.pu/conversations")
             .join(format!("{agent_id}.json"));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !store.exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("conversation saved");
+        saved(&engine, &agent_id, &done).await;
+        assert!(store.exists());
 
         // when
         engine
@@ -819,6 +1044,7 @@ mod tests {
         assert!(!store.exists());
         let response = engine
             .handle_request(Request::ConversationGet {
+                limit: Default::default(),
                 agent_id: agent_id.clone(),
             })
             .await;
@@ -828,27 +1054,11 @@ mod tests {
     #[tokio::test]
     async fn given_a_new_daemon_should_reopen_a_chat_agent_from_the_project() {
         // given
-        let (engine, pr, tmp) = project().await;
+        let (engine, pr, _tmp) = project().await;
         let agent_id = spawned(&engine, &pr, "list the files").await;
         allow(&engine, &agent_id).await;
-        until(&engine, &agent_id, finished).await;
-        let store = tmp
-            .path()
-            .join("project/.pu/conversations")
-            .join(format!("{agent_id}.json"));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let saved = std::fs::read(&store)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
-                if saved.as_ref().is_some_and(finished) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("finished conversation saved");
+        let done = until(&engine, &agent_id, finished).await;
+        saved(&engine, &agent_id, &done).await;
         engine.stop_all_chats().await;
         drop(engine);
 
@@ -877,6 +1087,7 @@ mod tests {
         // when
         let response = engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
                 mode: Some(AgentMode::Chat),
                 project_root: pr.clone(),
                 prompt: "hi".into(),
@@ -900,5 +1111,274 @@ mod tests {
             matches!(&response, Response::Error { code, .. } if code == "INVALID_ARGUMENT"),
             "{response:?}"
         );
+    }
+    /// A project whose `claude` is a program too old to have the mode chats use.
+    async fn project_with_old_claude() -> (Engine, String, TempDir) {
+        let (engine, pr, tmp) = project().await;
+        let old = tmp.path().join("old-claude.sh");
+        std::fs::write(&old, "#!/bin/sh\necho '0.2.9 (Claude Code)'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let config = format!(
+            "agents:\n  claude:\n    name: claude\n    command: {}\n  codex:\n    name: codex\n    command: {}\n",
+            old.display(),
+            tmp.path().join("not-installed").display(),
+        );
+        std::fs::write(Path::new(&pr).join(".pu/config.yaml"), config).unwrap();
+        (engine, pr, tmp)
+    }
+
+    async fn spawn_claude(
+        engine: &Engine,
+        pr: &str,
+        mode: Option<AgentMode>,
+        prefer_chat: bool,
+    ) -> Response {
+        engine
+            .handle_request(Request::Spawn {
+                prefer_chat,
+                mode,
+                project_root: pr.into(),
+                // No prompt: a terminal would wait for an input box this
+                // stand-in program never draws.
+                prompt: String::new(),
+                agent: "claude".into(),
+                name: None,
+                base: None,
+                root: true,
+                worktree: None,
+                command: None,
+                no_auto: false,
+                extra_args: vec![],
+                plan_mode: false,
+                no_trigger: false,
+                trigger: None,
+                placement: None,
+            })
+            .await
+    }
+
+    #[tokio::test]
+    async fn given_a_finished_turn_should_serve_only_the_changes_since_a_revision() {
+        // given: a client holding the conversation as it was while waiting
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+
+        // when
+        let response = engine
+            .handle_request(Request::ConversationPoll {
+                agent_id: agent_id.clone(),
+                after_revision: waiting.revision,
+                limit: None,
+            })
+            .await;
+
+        // then: applying them to what the client held gives the current state
+        let Response::ConversationUpdates {
+            revision, events, ..
+        } = response
+        else {
+            panic!("expected ConversationUpdates, got {response:?}");
+        };
+        assert_eq!(revision, done.revision);
+        let mut mirror = pu_core::conversation::Conversation::mirror(waiting);
+        for event in &events {
+            mirror.apply(event, 0);
+        }
+        assert_eq!(mirror.snapshot().items, done.items);
+        assert_eq!(mirror.snapshot().requests, done.requests);
+        assert_eq!(
+            mirror.snapshot().turn.as_ref().map(|t| t.status),
+            done.turn.as_ref().map(|t| t.status)
+        );
+    }
+
+    #[tokio::test]
+    async fn given_nothing_new_should_answer_a_poll_with_no_events() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+
+        // when
+        let response = engine
+            .handle_request(Request::ConversationPoll {
+                agent_id,
+                after_revision: done.revision,
+                limit: None,
+            })
+            .await;
+
+        // then
+        assert!(
+            matches!(
+                &response,
+                Response::ConversationUpdates { revision, events, .. }
+                    if *revision == done.revision && events.is_empty()
+            ),
+            "{response:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_revision_from_another_life_should_answer_a_poll_with_the_whole_conversation() {
+        // given: a revision the daemon never issued for this conversation
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+
+        // when
+        let response = engine
+            .handle_request(Request::ConversationPoll {
+                agent_id,
+                after_revision: done.revision + 1_000,
+                limit: None,
+            })
+            .await;
+
+        // then
+        assert!(
+            matches!(&response, Response::Conversation { snapshot } if snapshot.revision == done.revision),
+            "{response:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_limit_should_serve_the_newest_items_and_say_how_many_were_left_out() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        assert!(done.items.len() > 1);
+
+        // when
+        let response = engine
+            .handle_request(Request::ConversationGet {
+                agent_id,
+                limit: Some(1),
+            })
+            .await;
+
+        // then
+        let Response::Conversation { snapshot } = response else {
+            panic!("expected Conversation, got {response:?}");
+        };
+        assert_eq!(snapshot.items, done.items[done.items.len() - 1..]);
+        assert_eq!(snapshot.omitted_items, done.items.len() as u64 - 1);
+        assert_eq!(snapshot.revision, done.revision);
+    }
+
+    #[tokio::test]
+    async fn given_configured_agents_should_report_which_are_installed_and_can_chat() {
+        // given
+        let (engine, pr, _tmp) = project_with_old_claude().await;
+
+        // when
+        let response = engine
+            .handle_request(Request::AgentHealth { project_root: pr })
+            .await;
+
+        // then
+        let Response::AgentHealthReport { agents } = response else {
+            panic!("expected AgentHealthReport, got {response:?}");
+        };
+        let agent = |name: &str| agents.iter().find(|a| a.agent == name).expect("listed");
+        let claude = agent("claude");
+        assert!(claude.installed);
+        assert_eq!(claude.version.as_deref(), Some("0.2.9"));
+        assert_eq!(claude.chat, pu_core::protocol::ChatSupport::Unsupported);
+        assert!(claude.tested_version.is_some());
+        let codex = agent("codex");
+        assert!(!codex.installed);
+        assert_eq!(codex.version, None);
+    }
+
+    #[tokio::test]
+    async fn given_a_client_that_prefers_chats_should_open_a_terminal_for_an_agent_too_old_for_one()
+    {
+        // given
+        let (engine, pr, _tmp) = project_with_old_claude().await;
+
+        // when
+        let response = spawn_claude(&engine, &pr, None, true).await;
+
+        // then
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("expected SpawnResult, got {response:?}");
+        };
+        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
+        let mode = match manifest.find_agent(&agent_id).expect("in the manifest") {
+            AgentLocation::Root(agent) => agent.mode,
+            AgentLocation::Worktree { agent, .. } => agent.mode,
+        };
+        assert!(!mode.is_chat());
+    }
+
+    #[tokio::test]
+    async fn given_an_explicit_chat_for_an_agent_too_old_for_one_should_refuse_and_say_why() {
+        // given
+        let (engine, pr, _tmp) = project_with_old_claude().await;
+
+        // when
+        let response = spawn_claude(&engine, &pr, Some(AgentMode::Chat), false).await;
+
+        // then
+        assert!(
+            matches!(
+                &response,
+                Response::Error { code, message }
+                    if code == "SPAWN_FAILED" && message.contains("0.2.9") && message.contains("--terminal")
+            ),
+            "{response:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_client_that_prefers_chats_should_open_one_for_an_agent_that_can() {
+        // given: `fake` has no mode of its own once the project stops setting one
+        let (engine, pr, tmp) = project().await;
+        let config = std::fs::read_to_string(Path::new(&pr).join(".pu/config.yaml"))
+            .unwrap()
+            .replace("    mode: chat\n", "");
+        std::fs::write(Path::new(&pr).join(".pu/config.yaml"), config).unwrap();
+        let _ = &tmp;
+
+        // when
+        let response = engine
+            .handle_request(Request::Spawn {
+                prefer_chat: true,
+                mode: None,
+                project_root: pr.clone(),
+                prompt: "list the files".into(),
+                agent: "fake".into(),
+                name: None,
+                base: None,
+                root: true,
+                worktree: None,
+                command: None,
+                no_auto: false,
+                extra_args: vec![],
+                plan_mode: false,
+                no_trigger: false,
+                trigger: None,
+                placement: None,
+            })
+            .await;
+
+        // then
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("expected SpawnResult, got {response:?}");
+        };
+        let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        assert_eq!(waiting.requests.len(), 1);
     }
 }

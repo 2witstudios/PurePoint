@@ -30,6 +30,7 @@ impl Conversation {
             turn: None,
             items: Vec::new(),
             requests: Vec::new(),
+            omitted_items: 0,
         })
     }
 
@@ -104,6 +105,9 @@ impl Conversation {
                     self.snapshot.turn = Some(Turn {
                         id: turn_id.clone(),
                         status: TurnStatus::Running,
+                        acknowledged: false,
+                        failure: None,
+                        retry_at_ms: None,
                         error: None,
                         started_at_ms: now_ms,
                         ended_at_ms: None,
@@ -111,11 +115,36 @@ impl Conversation {
                     true
                 }
             }
+            Event::TurnAcknowledged { turn_id } => match self.snapshot.turn.as_mut() {
+                Some(turn)
+                    if turn.id == *turn_id
+                        && turn.status == TurnStatus::Running
+                        && !turn.acknowledged =>
+                {
+                    turn.acknowledged = true;
+                    true
+                }
+                _ => false,
+            },
             Event::TurnEnded {
                 turn_id,
                 status,
                 error,
-            } => self.end_turn(turn_id, *status, error.clone(), now_ms),
+                failure,
+                retry_at_ms,
+            } => {
+                let ended = self.end_turn(turn_id, *status, error.clone(), now_ms);
+                if ended && let Some(turn) = self.snapshot.turn.as_mut() {
+                    turn.failure = *failure;
+                    turn.retry_at_ms = *retry_at_ms;
+                }
+                ended
+            }
+            Event::Capabilities { capabilities } => {
+                let changed = self.snapshot.capabilities != *capabilities;
+                self.snapshot.capabilities = *capabilities;
+                changed
+            }
             Event::Item { item } => self.upsert(item),
             Event::TextDelta { item_id, text } => self.append(item_id, text),
             Event::Request { request } => {
@@ -229,6 +258,7 @@ mod tests {
         Conversation::new(
             "ag-1",
             Thread {
+                agent_version: Default::default(),
                 driver: DriverKind::Claude,
                 native_session_id: None,
                 model: None,
@@ -358,6 +388,8 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                failure: Default::default(),
+                retry_at_ms: Default::default(),
                 turn_id: "t1".into(),
                 status: TurnStatus::Interrupted,
                 error: None,
@@ -387,6 +419,8 @@ mod tests {
         // when
         let changed = c.apply(
             &Event::TurnEnded {
+                failure: Default::default(),
+                retry_at_ms: Default::default(),
                 turn_id: "t1".into(),
                 status: TurnStatus::Completed,
                 error: None,
@@ -464,5 +498,106 @@ mod tests {
                 text: "updated".into()
             }
         );
+    }
+
+    #[test]
+    fn given_a_turn_should_be_unacknowledged_until_the_agent_takes_its_message_once() {
+        // given
+        let mut c = conversation();
+        c.apply(
+            &Event::TurnStarted {
+                turn_id: "t1".into(),
+            },
+            1,
+        );
+        assert!(!c.snapshot().turn.as_ref().unwrap().acknowledged);
+        let taken = Event::TurnAcknowledged {
+            turn_id: "t1".into(),
+        };
+
+        // when
+        let first = c.apply(&taken, 2);
+        let again = c.apply(&taken, 3);
+        let other = c.apply(
+            &Event::TurnAcknowledged {
+                turn_id: "t0".into(),
+            },
+            4,
+        );
+
+        // then
+        assert!(first);
+        assert!(!again && !other, "only the first one is a change");
+        assert!(c.snapshot().turn.as_ref().unwrap().acknowledged);
+    }
+
+    #[test]
+    fn given_a_turn_that_fails_should_keep_why_and_when_to_retry() {
+        // given
+        let mut c = conversation();
+        c.apply(
+            &Event::TurnStarted {
+                turn_id: "t1".into(),
+            },
+            1,
+        );
+
+        // when
+        c.apply(
+            &Event::TurnEnded {
+                turn_id: "t1".into(),
+                status: TurnStatus::Failed,
+                error: Some("limit".into()),
+                failure: Some(crate::conversation::FailureKind::UsageLimit),
+                retry_at_ms: Some(9_000),
+            },
+            2,
+        );
+
+        // then
+        let turn = c.snapshot().turn.as_ref().unwrap();
+        assert_eq!(
+            turn.failure,
+            Some(crate::conversation::FailureKind::UsageLimit)
+        );
+        assert_eq!(turn.retry_at_ms, Some(9_000));
+    }
+
+    #[test]
+    fn given_capabilities_the_agent_reports_should_replace_the_assumed_ones_once() {
+        // given
+        let mut c = conversation();
+        let mut capabilities = c.snapshot().capabilities;
+        capabilities.resume = !capabilities.resume;
+        let event = Event::Capabilities { capabilities };
+
+        // when
+        let first = c.apply(&event, 1);
+        let again = c.apply(&event, 2);
+
+        // then
+        assert!(first && !again);
+        assert_eq!(c.snapshot().capabilities, capabilities);
+    }
+
+    #[test]
+    fn given_a_limit_should_keep_the_newest_items_and_count_the_rest() {
+        // given
+        let mut c = conversation();
+        for n in 0..5 {
+            c.apply(&message(&format!("m{n}"), "x", ItemStatus::Completed), 1);
+        }
+        let whole = c.snapshot().clone();
+
+        // when
+        let tail = whole.clone().tail(2);
+        let all = whole.clone().tail(10);
+
+        // then
+        let ids: Vec<&str> = tail.items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["m3", "m4"]);
+        assert_eq!(tail.omitted_items, 3);
+        assert_eq!(tail.revision, whole.revision);
+        assert_eq!(all, whole);
     }
 }

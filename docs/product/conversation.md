@@ -16,12 +16,14 @@ agent's own program (claude, codex, opencode, …), signed in as usual
 driver  (pure state machine, pu-core/src/conversation/{claude,codex,acp}.rs)
    →  Event  →  Conversation reducer  →  Snapshot
 chat host  (pu-engine/src/chat.rs): process, pipes, persistence
-   →  conversation_get / conversation_subscribe  →  CLI and apps
+   →  conversation_get / conversation_subscribe / conversation_poll  →  CLI and apps
 ```
 
 An agent has a **mode**: `terminal` (a PTY, as before) or `chat` (this spec). A chat agent is an ordinary manifest agent with `mode: chat`. It has no PTY. Its process is disposable: it is started on the first message, stopped after 15 idle minutes, and reopened from the agent's own session ID on the next message.
 
 A conversation is a list of **items** (user message, assistant message, reasoning, command, file change, tool, plan, notice), at most one current **turn**, and the **requests** the agent is waiting on (approvals and questions). Each change is one **event**. The same item ID replaces the earlier copy.
+
+A turn is **starting** from the moment its message is submitted until the agent shows it has taken it (`acknowledged`), then **working** until it ends as completed, failed or interrupted. A failed turn carries a `failure` kind: `usage_limit` (with `retry_at_ms` when the agent says when it resets), `auth` (not signed in) or `other`. A turn can also start with no message from the person, when the agent speaks on its own (a background task reporting back); it is shown as a turn of its own.
 
 ## Decisions
 
@@ -35,7 +37,14 @@ A conversation is a list of **items** (user message, assistant message, reasonin
 - ! [CONV-008] The daemon saves each conversation to `.pu/conversations/<agent>.json` and reopens the agent's session by its native ID — a daemon restart loses no conversation. If the agent cannot reopen that session, the next message starts a new one and the conversation says so.
 - ! [CONV-009] A chat agent reports its turn state through the existing signal snapshot — clients that already show working, waiting and finished need no change to show them for chat agents.
 - ! [CONV-010] Terminal-era commands keep working where they have a meaning: `pu send` submits a message and `pu read` returns the conversation. `pu attach`, `pu logs` and raw key input return `NOT_A_TERMINAL`.
-- ! [CONV-011] The daemon's default mode stays `terminal`. A client asks for `chat` only when it can render one — an older or unported client never receives an agent it cannot show.
+- ! [CONV-011] The daemon's default mode stays `terminal`. A client that can render a chat sends `prefer_chat` with a spawn and the daemon decides — an older or unported client never receives an agent it cannot show, and no client keeps a list of which agents can chat.
+- ! [CONV-017] Every ID the daemon hands out for something the agent named (items, requests, turns it started itself) carries a prefix unique to that process of the agent — agents reuse counters such as `1` after a restart, and a saved conversation must never have a new item replace an old one. IDs PurePoint makes itself are UUIDs.
+- ! [CONV-018] A stop is held until the agent has taken the message, then sent; if the turn has not ended ten seconds after the person asked, the daemon stops the agent's process and ends the turn as interrupted — stopping before the agent has the message can be ignored or strand the session, and Stop must always work. The session reopens on the next message.
+- ! [CONV-019] Every approval can be declined. When an ACP agent offers only ways to allow, the daemon adds a decline option and answers the agent with the protocol's `cancelled` outcome — a person is never left with only "yes".
+- ! [CONV-020] The daemon checks an agent's program only with quick, passive commands (`--version`, `--help`, the agent's own sign-in status command), never by opening a session — a health check must not spend the person's plan or leave a session behind. Results are cached for five minutes.
+- ! [CONV-021] Every frame to and from a chat agent is kept in `.pu/conversations/<agent>.frames.ndjson` (streamed text deltas left out, rotated at 8 MiB, deleted with the agent) — when a turn goes wrong on someone's machine there is a record of what the agent actually sent.
+- ! [CONV-022] Replay fixtures hold both directions of a real session, and a replay fails if a driver sends a frame the recorded client did not, omits one, or sends it at a different point — a fixture that only feeds input proves nothing about what PurePoint sends.
+- ! [CONV-023] One event stream (`crates/pu-core/tests/fixtures/conversation/shared-stream.json`, built from the recordings by the daemon's tests) is replayed by the Rust reducer, the Swift model and the TypeScript model, and each must reach the same final snapshot — three folds of one model cannot be allowed to drift.
 
 ## Open Questions
 
@@ -43,7 +52,7 @@ A conversation is a list of **items** (user message, assistant message, reasonin
 - ? [CONV-013] Should triggers and swarms run on chat agents? Chat agents are spawned with no trigger today. Turn completion is now a real event, which is what idle triggers were approximating.
 - ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)?
 - ? [CONV-015] Images and other attachments in a message. The model carries text only.
-- ? [CONV-016] A conversation stream for the Windows shell. The Windows app polls `conversation_get`.
+- ? [CONV-016] A conversation stream for the Windows shell. The Windows app asks for the changes since the revision it holds (`conversation_poll`) on a timer.
 
 ## Interfaces
 
@@ -63,18 +72,24 @@ agents:
     mode: chat
 ```
 
+A spawn that names no mode uses the agent's `mode`; with none, `prefer_chat` from the client; otherwise a terminal. With `prefer_chat`, an agent whose installed program is too old for its chat mode opens as a terminal; asked for explicitly (`mode: chat` or `--chat`), the spawn is refused with the reason.
+
 Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex app-server`); `opencode` → acp driver (`opencode acp`). An agent a user names `gemini` or `cursor` also defaults to the acp driver (`<command> --experimental-acp` and `<command> acp`); neither has been run. Claude keeps its configured launch args in chat mode; Codex and ACP servers take different flags and get none of them.
 
 ### IPC (protocol 15)
 
 | Request | Reply |
 |---|---|
-| `spawn` with `mode: "chat"` | `spawn_result` |
-| `conversation_get {agent_id}` | `conversation {snapshot}` |
-| `conversation_subscribe {agent_id}` | `conversation_subscribed {snapshot}`, then `conversation_update {agent_id, revision, event}` per change. Sent again in full if the subscriber falls behind. Any later request ends the stream. |
+| `spawn` with `mode: "chat"`, or `prefer_chat: true` | `spawn_result` |
+| `conversation_get {agent_id, limit?}` | `conversation {snapshot}`. With `limit`, only the newest that many items; `snapshot.omitted_items` counts the rest. |
+| `conversation_subscribe {agent_id, limit?}` | `conversation_subscribed {snapshot}`, then `conversation_update {agent_id, revision, event}` per change. Sent again in full if the subscriber falls behind. Ends with `CONVERSATION_CLOSED` when the agent is killed. Any later request ends the stream. |
+| `conversation_poll {agent_id, after_revision, limit?}` | `conversation_updates {agent_id, revision, events}`: the changes after that revision (none if nothing changed). `conversation {snapshot}` instead when the daemon no longer holds that far back (it keeps the last 2048 changes) or the revision is not one it issued. |
 | `conversation_send {agent_id, text}` | `conversation_sent {agent_id, turn_id}` |
 | `conversation_interrupt {agent_id}` | `ok` |
 | `conversation_respond {agent_id, request_id, decision}` | `ok` |
+| `agent_health {project_root}` | `agent_health_report {agents}`: per configured agent, `installed`, `version`, `signed_in` (absent when the agent has no quick way to tell), `chat` (`supported`, `unsupported`, `unknown`, `none`) and `tested_version` when the installed program is older than the one chats were tested with. |
+
+Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`.
 
 `decision` is `{option_id?, answers?, text?}`: an approval names one of the request's option IDs; a question maps each question ID to the chosen labels or typed text. Status reports and manifest entries carry `mode: "chat"`.
 
@@ -92,6 +107,7 @@ Errors: `NOT_A_CHAT` (conversation request on a terminal agent), `NOT_A_TERMINAL
 | `pu approve <agent> [--session\|--always\|--option id]` | Allow a pending approval |
 | `pu deny <agent> [--reason text]` | Refuse a pending approval |
 | `pu answer <agent> <answer>…` | Answer a pending question, one answer per question |
+| `pu doctor` | Each configured agent: installed, version, signed in, usable as a chat |
 
 ## Requirements
 
@@ -107,31 +123,44 @@ Errors: `NOT_A_CHAT` (conversation request on a terminal agent), `NOT_A_TERMINAL
 - REQ-CONV-010: Given a terminal-only request on a chat agent, should refuse it with a message naming the commands that work.
 - REQ-CONV-011: Given an agent type with no chat driver, should refuse to spawn it as a chat and say how to add a driver.
 - REQ-CONV-012: Given a killed chat agent, should stop its process and delete its saved conversation.
+- REQ-CONV-013: Given a message the agent has not shown it took, should report the turn as starting, not working.
+- REQ-CONV-014: Given a stop before the agent took the message, should hold the stop until it has, and should end the turn as interrupted even if the agent never answers.
+- REQ-CONV-015: Given two processes of one agent, should never hand out the same ID for different things.
+- REQ-CONV-016: Given output from the agent with no message from the person, should show it as a running turn of its own.
+- REQ-CONV-017: Given a turn refused for a usage limit or a missing sign-in, should say which, and when a limit resets if the agent said.
+- REQ-CONV-018: Given a client that prefers chats and an agent that cannot be one here, should open a terminal; given an explicit request for a chat, should refuse and say why.
+- REQ-CONV-019: Given a permission request with no way to refuse, should offer one.
+- REQ-CONV-020: Given a revision a client holds, should serve only the changes since, or the whole conversation when it cannot.
+- REQ-CONV-021: Given a recorded session, should send exactly the frames the recorded client sent, at the same points.
 
 ## Verification Status
 
-What has been run, and against what, as of 2026-11-29:
+What has been run, and against what, as of 2026-12-01:
 
 | Path | Evidence |
 |---|---|
-| Claude Code 2.1.332 | Live through the daemon and CLI: turn, file-edit approval, question, stop mid-reply, follow-up, resume after daemon restart. Replay fixture from a real session. |
-| OpenCode 1.19.6 (ACP) | Live through the daemon and CLI: turn with a command and an edit, follow-up, resume after restart. Replay fixture from a real session. |
-| Codex 0.172.0 | Live handshake, thread start and a turn that fails for lack of a login. The fixture is that session. **A signed-in turn, approvals and resume are written from the published schema and not yet run.** |
+| Claude Code 2.1.333 | Live through the daemon and CLI: turn, file-edit approval, question, a stop sent the instant after the message (held, then honoured), follow-up, resume after daemon restart. Three replay fixtures with both directions: approval, question, stop. |
+| OpenCode 1.19.6 (ACP) | Live through the daemon and CLI: turn with a command and an edit, follow-up, resume after restart. Replay fixture with both directions. |
+| Codex 0.172.0 | Live handshake, thread start and a turn that fails for lack of a login (reported as `auth`). The fixture is that session, both directions. **A signed-in turn, approvals and resume are written from the published schema and not yet run.** |
 | Gemini, Cursor | Through the generic ACP driver. Not run. |
-| macOS and iPad app | Model and subscription type-checked with Swift 6.2 on Linux; the model replayed a live daemon stream to the daemon's own final state. **The app has not been built in Xcode.** |
-| Windows app | Type-checked, linted and unit-tested; its event fold replays the same live stream. **Not run on Windows.** The Windows process launch for `.cmd` agent shims is unrun. |
+| Usage limits | Claude's and Codex's limit signals are handled from their published shapes and tested with hand-written frames. **No real limit was hit.** |
+| Agent speaking unprompted | Tested with a hand-written frame after a recorded session. **Not seen live.** |
+| Guaranteed stop | Tested against a stand-in agent that ignores the stop request. |
+| `pu doctor` / `agent_health` | Live: Claude Code reported installed, signed in and chat-capable; OpenCode installed and chat-capable; a missing Codex reported not installed. A too-old program is tested with a stand-in. |
+| macOS and iPad app | Model, store and subscription compiled with Swift 6.2 on Linux, and the chat view type-checked against stand-ins for SwiftUI; the compiled model folds the shared stream to the daemon's final state. Settings and protocol changes are syntax-checked only. **The app has not been built in Xcode.** |
+| Windows app | Type-checked, linted and unit-tested; its fold replays the shared stream. **Not run on Windows.** The Windows process launch for `.cmd` agent shims is unrun. |
 
-To capture a session from a signed-in machine as a fixture, start the daemon with `PU_CONVERSATION_LOG_DIR=<dir>`; every frame to and from each chat agent is appended to `<dir>/<agent>.ndjson`.
+To capture a session from a signed-in machine as a fixture, start the daemon with `PU_CONVERSATION_LOG_DIR=<dir>`; every frame to and from each chat agent (text deltas included) is appended to `<dir>/<agent>.ndjson`. Remove machine paths and account details, add a `{"call":…}` line before each frame the client sent because the person did something, and replay it as the tests in `crates/pu-core/src/conversation/replay.rs` do.
 
 ### Still to verify on a signed-in machine
 
 1. Build the macOS app in Xcode and run its tests (`ConversationModelTests` covers the new model). Fix any compile errors in `Views/Chat/AgentChatView.swift`, the one file that could not be type-checked against real SwiftUI.
 2. Spawn a Claude Code agent from the app. It should open as a chat pane; send a message, approve an edit, answer a question, stop a turn, quit and relaunch, and send again.
-3. Spawn a Codex agent as a chat with `PU_CONVERSATION_LOG_DIR` set, run a turn that executes a command and edits a file, approve both, and resume after a daemon restart. Commit the captured frames as a fixture and add a replay test beside the existing ones in `crates/pu-core/src/conversation/replay.rs`.
+3. Run `pu doctor` and check it matches the machine. Then spawn a Codex agent as a chat with `PU_CONVERSATION_LOG_DIR` set, run a turn that executes a command and edits a file, approve both, and resume after a daemon restart. Commit the captured frames as a fixture and add a replay test beside the existing ones in `crates/pu-core/src/conversation/replay.rs`.
 4. On Windows, spawn a Claude Code or OpenCode chat agent and confirm the process starts (npm `.cmd` shims) and is gone after `pu kill`.
 
 Known gaps: the iPhone app lists chat agents but opens them as terminals, which a chat agent does not have. Swarms and schedules spawn terminal agents unless an agent's `mode` is set to `chat` in `.pu/config.yaml`.
 
 ## Sum Sheet
 
-ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable. DefaultToChat ⇒ everyClientRenders ∧ driverProvenSignedIn.
+ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. DefaultToChat ⇒ everyClientRenders ∧ driverProvenSignedIn.

@@ -49,6 +49,7 @@ Key behaviors:
 | `pu read <agent_id> --follow` | `--limit <n>`, `--json` | Chat agents: print the conversation, then each item as it finishes |
 | `pu chat <agent_id>` | `--json` | Chat agents: the conversation and anything it is waiting on |
 | `pu wait <agent_id>` | `--timeout <s>`, `--json` | Chat agents: block until the turn ends or the agent needs a person. Exit 0 finished, 1 failed, 2 stopped, 3 waiting on you, 124 timed out |
+| `pu doctor` | `--json` | Each configured agent: installed, version, signed in, usable as a chat. Runs only quick, passive commands |
 | `pu stop <agent_id>` | `--json` | Chat agents: stop the running turn, keeping the agent |
 | `pu approve <agent_id>` | `--request <id>`, `--session`, `--always`, `--option <id>`, `--json` | Chat agents: allow a pending approval |
 | `pu deny <agent_id>` | `--request <id>`, `--reason <text>`, `--json` | Chat agents: refuse a pending approval |

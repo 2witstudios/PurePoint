@@ -29,7 +29,7 @@ struct SettingsAgentsView: View {
                     Divider()
                     Toggle("Open new agents as chats", isOn: $openAgentsAsChat)
                         .toggleStyle(.switch)
-                    Text("Claude Code, Codex and OpenCode open as a conversation instead of a terminal. PurePoint runs the agent's own program, so it keeps the account and plan it is already signed into. Turn this off to get terminals. Agents already running are not changed.")
+                    Text("A chat shows the agent's messages, commands and edits as a conversation instead of a terminal. PurePoint runs the agent's own program, so it keeps the account and plan it is already signed into. An agent that cannot run as a chat opens in a terminal. Agents already running are not changed.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -109,6 +109,33 @@ struct SettingsAgentsContentView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let health = state.agentHealth {
+                        ForEach(health) { agent in
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(agent.agent)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 96, alignment: .leading)
+                                Text(agent.summary)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Label("Chats — What Each Agent Can Do Here", systemImage: "bubble.left")
+            }
+            .groupBoxStyle(SettingsGroupBoxStyle())
+            .task(id: projectRoot) {
+                await state.loadAgentHealth(projectRoot: projectRoot)
             }
 
             if state.isLoading && state.agents.isEmpty {

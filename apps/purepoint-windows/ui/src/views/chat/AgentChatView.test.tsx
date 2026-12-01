@@ -16,7 +16,7 @@ const snapshot: Snapshot = {
     questions: true,
     resume: true,
   },
-  turn: { id: 't1', status: 'running', started_at_ms: 1 },
+  turn: { id: 't1', status: 'running', acknowledged: true, started_at_ms: 1 },
   items: [
     { id: 'u1', turn_id: 't1', status: 'completed', type: 'user_message', text: 'fix the test' },
     {
@@ -59,6 +59,14 @@ function daemon(current: () => Snapshot) {
       sent.push(request);
       if (request.type === 'conversation_get') {
         return Promise.resolve({ type: 'conversation', snapshot: current() });
+      }
+      if (request.type === 'conversation_poll') {
+        return Promise.resolve({
+          type: 'conversation_updates',
+          agent_id: 'ag-1',
+          revision: request.after_revision,
+          events: [],
+        });
       }
       if (request.type === 'conversation_send') {
         return Promise.resolve({ type: 'conversation_sent', agent_id: 'ag-1', turn_id: 't2' });
@@ -178,5 +186,90 @@ describe('AgentChatView', () => {
     renderChat(client);
 
     expect(await screen.findByRole('alert')).toHaveTextContent('gone');
+  });
+
+  it('given a message the agent has not taken yet should say it is starting, not working', async () => {
+    const { client } = daemon(() => ({
+      ...snapshot,
+      requests: [],
+      turn: { id: 't1', status: 'running', acknowledged: false, started_at_ms: 1 },
+    }));
+
+    renderChat(client);
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Starting Claude Code…');
+  });
+
+  it('given a turn that failed for lack of a sign-in should say how to fix it', async () => {
+    const { client } = daemon(() => ({
+      ...snapshot,
+      requests: [],
+      turn: {
+        id: 't1',
+        status: 'failed',
+        acknowledged: true,
+        started_at_ms: 1,
+        error: '401 Unauthorized',
+        failure: 'auth',
+      },
+    }));
+
+    renderChat(client);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Claude Code is not signed in. Sign in from a terminal, then send the message again.',
+    );
+  });
+
+  it('given a long conversation cut to its newest items should say how many are not shown', async () => {
+    const { client, sent } = daemon(() => ({ ...snapshot, omitted_items: 12 }));
+
+    renderChat(client);
+
+    expect(await screen.findByRole('note')).toHaveTextContent('12 earlier items are not shown');
+    expect(sent[0]).toEqual({ type: 'conversation_get', agent_id: 'ag-1', limit: 400 });
+  });
+
+  it('given changes since the revision it holds should apply them without refetching', async () => {
+    const sent: Request[] = [];
+    const client: DaemonRequester = {
+      send: (request: Request): Promise<Response> => {
+        sent.push(request);
+        if (request.type === 'conversation_get') {
+          return Promise.resolve({ type: 'conversation', snapshot: { ...snapshot, requests: [] } });
+        }
+        if (request.type === 'conversation_poll' && request.after_revision === 5) {
+          return Promise.resolve({
+            type: 'conversation_updates',
+            agent_id: 'ag-1',
+            revision: 7,
+            events: [
+              {
+                type: 'item',
+                item: { id: 'a1', status: 'running', type: 'assistant_message', text: 'All ' },
+              },
+              { type: 'text_delta', item_id: 'a1', text: 'green.' },
+            ],
+          });
+        }
+        return Promise.resolve({
+          type: 'conversation_updates',
+          agent_id: 'ag-1',
+          revision: 7,
+          events: [],
+        });
+      },
+    };
+
+    renderChat(client);
+
+    expect(await screen.findByText('All green.', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(sent.filter((request) => request.type === 'conversation_get')).toHaveLength(1);
+    expect(sent).toContainEqual({
+      type: 'conversation_poll',
+      agent_id: 'ag-1',
+      after_revision: 5,
+      limit: 400,
+    });
   });
 });

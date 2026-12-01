@@ -11,4 +11,8 @@ export type Thread = {
    */
   native_session_id?: string;
   model?: string;
+  /**
+   * The agent program's version, as it reports it.
+   */
+  agent_version?: string;
 };

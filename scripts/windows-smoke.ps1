@@ -63,6 +63,7 @@ $SkippedRows = [ordered]@{
     'pu daemon install'   = 'writes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'pu daemon uninstall' = 'deletes the real HKCU Run key (not redirected by HOME); smoke runs must never touch it'
     'agent login'         = 'interactive: claude /login and codex login need a browser'
+    'pu doctor'           = 'runs the installed agent CLIs; none are installed in the smoke environment'
     'pu chat'             = 'chat agents need an agent CLI that is installed and signed in'
     'pu wait'             = 'chat agents need an agent CLI that is installed and signed in'
     'pu stop'             = 'chat agents need an agent CLI that is installed and signed in'

@@ -11,7 +11,7 @@ import { useThemeStore } from '../../theme/themeStore.ts';
 import { createTerminalFontStore } from '../terminal/terminalFontStore.ts';
 import { makeTestApp, memoryStorage } from '../shell/testApp.ts';
 import { SettingsAboutView } from './SettingsAboutView.tsx';
-import { SettingsAgentsView } from './SettingsAgentsView.tsx';
+import { AgentChats, SettingsAgentsView } from './SettingsAgentsView.tsx';
 import { SettingsDisplayView } from './SettingsDisplayView.tsx';
 import { SettingsGeneralView } from './SettingsGeneralView.tsx';
 import { SettingsHotkeysView } from './SettingsHotkeysView.tsx';
@@ -167,6 +167,38 @@ function fakeDaemon() {
 }
 
 describe('Agents', () => {
+  test('given the daemon’s look at each agent, should show which can open as a chat', async () => {
+    const sent: Request[] = [];
+    const config = new AgentConfigState({
+      ensureDaemon: () => Promise.resolve(),
+      sendRequest: (request) => {
+        sent.push(request);
+        return Promise.resolve({
+          type: 'agent_health_report',
+          agents: [
+            {
+              agent: 'claude',
+              installed: true,
+              version: '2.1.333',
+              signed_in: true,
+              chat: 'supported',
+            },
+            { agent: 'codex', installed: false, chat: 'unknown' },
+          ],
+        });
+      },
+    });
+
+    render(<AgentChats config={config} projectRoot="/p" />);
+
+    expect(
+      await screen.findByText('Version 2.1.333 · signed in · opens as a chat'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Not installed')).toBeInTheDocument();
+    expect(sent).toEqual([{ type: 'agent_health', project_root: '/p' }]);
+    expect(screen.getByRole('switch', { name: 'Open new agents as chats' })).toBeChecked();
+  });
+
   test('given an All Projects launch arg, should save it through the daemon', async () => {
     const { config, sent } = fakeDaemon();
     render(<SettingsAgentsView app={makeTestApp()} config={config} />);

@@ -1,13 +1,17 @@
 // One chat agent's conversation as a pane shows it. The Windows backend has no conversation
-// stream yet, so this polls `conversation_get`: quickly while a turn runs, slowly otherwise, and
-// at once after anything the person does. (The macOS app follows `conversation_subscribe`.)
+// stream yet, so this asks the daemon for what changed since the revision it holds
+// (`conversation_poll`): quickly while a turn runs, slowly otherwise, and at once after anything
+// the person does. Each answer is the events since then, folded with the same reducer the macOS
+// app uses on its stream, or a whole snapshot when the daemon no longer holds that far back.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isConversationRunning } from '../model/conversation.ts';
+import { applyConversationEvent, isConversationRunning } from '../model/conversation.ts';
 import type { Decision, Request, Snapshot } from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection.ts';
 
 export const CONVERSATION_POLL_RUNNING_MS = 400;
 export const CONVERSATION_POLL_IDLE_MS = 2500;
+/** Newest items asked for; older ones are counted in `omitted_items`. */
+export const CONVERSATION_ITEM_LIMIT = 400;
 
 export interface AgentConversation {
   snapshot: Snapshot | null;
@@ -43,18 +47,41 @@ export function useAgentConversation(
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let running = false;
+    let held: Snapshot | null = null;
 
     const refresh = async (): Promise<void> => {
       clearTimeout(timer);
       try {
-        const response = await client.send({ type: 'conversation_get', agent_id: agentId });
+        const response = await client.send(
+          held === null
+            ? { type: 'conversation_get', agent_id: agentId, limit: CONVERSATION_ITEM_LIMIT }
+            : {
+                type: 'conversation_poll',
+                agent_id: agentId,
+                after_revision: held.revision,
+                limit: CONVERSATION_ITEM_LIMIT,
+              },
+        );
         if (cancelled) return;
+        let next: Snapshot | null = null;
         if (response.type === 'conversation') {
-          const next = response.snapshot;
-          running = isConversationRunning(next);
-          setSnapshot((previous) => (previous?.revision === next.revision ? previous : next));
+          next = response.snapshot;
+        } else if (response.type === 'conversation_updates' && held !== null) {
+          next =
+            response.events.length === 0
+              ? held
+              : {
+                  ...response.events.reduce(applyConversationEvent, held),
+                  revision: response.revision,
+                };
+        }
+        if (next !== null) {
+          const shown = next;
+          held = shown;
+          running = isConversationRunning(shown);
+          setSnapshot((previous) => (previous?.revision === shown.revision ? previous : shown));
           setAnswering((previous) => {
-            const pending = new Set(next.requests.map((request) => request.id));
+            const pending = new Set(shown.requests.map((request) => request.id));
             const kept = [...previous].filter((id) => pending.has(id));
             return kept.length === previous.size ? previous : new Set(kept);
           });

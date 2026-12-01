@@ -35,6 +35,12 @@ pub struct OpenOptions {
     pub session_id: Option<String>,
     pub permission: PermissionMode,
     pub model: Option<String>,
+    /// Unique to this process of the agent. Every ID a driver hands out
+    /// carries it, so IDs from one process can never collide with those a
+    /// saved conversation already holds from an earlier one.
+    pub id_scope: String,
+    /// The agent program's version, if the host probed it.
+    pub agent_version: Option<String>,
 }
 
 /// IDs the engine assigns to a submitted message and the turn it starts.
@@ -106,7 +112,13 @@ pub fn open(kind: DriverKind, options: OpenOptions) -> Box<dyn Driver> {
 pub(super) struct Turns {
     waiting: VecDeque<(SendIds, String)>,
     current: Option<String>,
+    /// The agent has shown it took the current turn's message.
+    acknowledged: bool,
     pub interrupting: bool,
+    /// A stop asked for before the agent took the message. Stopping then can
+    /// be ignored or strand the session, so it is held until it has.
+    pub stop_held: bool,
+    unsolicited: u64,
 }
 
 impl Turns {
@@ -142,8 +154,47 @@ impl Turns {
         }
         let (ids, text) = self.waiting.pop_front()?;
         self.current = Some(ids.turn_id.clone());
+        self.acknowledged = false;
         self.interrupting = false;
+        self.stop_held = false;
         Some((ids.turn_id, text))
+    }
+
+    pub fn acknowledged(&self) -> bool {
+        self.acknowledged
+    }
+
+    /// Note that the agent took the current turn's message. Returns the
+    /// event the first time, and whether a held stop should now be sent.
+    pub fn acknowledge(&mut self) -> Option<(Effect, bool)> {
+        let turn_id = self.current.clone()?;
+        if self.acknowledged {
+            return None;
+        }
+        self.acknowledged = true;
+        let stop = std::mem::take(&mut self.stop_held);
+        Some((Effect::Event(Event::TurnAcknowledged { turn_id }), stop))
+    }
+
+    /// The agent started working with no message from us (a background task
+    /// reporting back, for example). Opens a turn so that work is shown as
+    /// work. Returns its events, or nothing if a turn is already open.
+    pub fn begin_unsolicited(&mut self, scope: &str) -> Vec<Effect> {
+        if self.current.is_some() {
+            return Vec::new();
+        }
+        self.unsolicited += 1;
+        let turn_id = format!("turn-{scope}-agent-{}", self.unsolicited);
+        self.current = Some(turn_id.clone());
+        self.acknowledged = true;
+        self.interrupting = false;
+        self.stop_held = false;
+        vec![
+            Effect::Event(Event::TurnStarted {
+                turn_id: turn_id.clone(),
+            }),
+            Effect::Event(Event::TurnAcknowledged { turn_id }),
+        ]
     }
 
     /// Take every message still waiting; returns their turn IDs.
@@ -154,7 +205,17 @@ impl Turns {
     /// End the current turn; returns its ID.
     pub fn finish(&mut self) -> Option<String> {
         self.interrupting = false;
+        self.stop_held = false;
         self.current.take()
+    }
+}
+
+/// An ID for the conversation, from one the agent or this driver made up.
+pub(super) fn scoped(scope: &str, id: &str) -> String {
+    if scope.is_empty() {
+        id.to_owned()
+    } else {
+        format!("{scope}:{id}")
     }
 }
 

@@ -99,6 +99,7 @@ fn given_spawn_request_without_placement_should_omit_it() {
 #[test]
 fn given_spawn_request_with_all_fields_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
         mode: None,
         project_root: "/test".into(),
         prompt: "fix auth".into(),
@@ -152,6 +153,7 @@ fn given_spawn_request_should_default_plan_mode_to_false() {
 #[test]
 fn given_spawn_request_with_no_auto_true_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
         mode: None,
         project_root: "/test".into(),
         prompt: "fix".into(),
@@ -189,6 +191,7 @@ fn given_spawn_request_without_extra_args_should_default_to_empty() {
 #[test]
 fn given_spawn_request_with_extra_args_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
         mode: None,
         project_root: "/test".into(),
         prompt: "fix".into(),
@@ -218,6 +221,7 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
 #[test]
 fn given_spawn_request_with_plan_mode_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
         mode: None,
         project_root: "/test".into(),
         prompt: "research auth".into(),

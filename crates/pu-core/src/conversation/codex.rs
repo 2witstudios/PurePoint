@@ -9,10 +9,10 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::driver::{Turns, content_text, pretty, str_at};
+use super::driver::{Turns, content_text, pretty, scoped, str_at};
 use super::{
-    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FileChange,
-    FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
+    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
+    FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
     PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RequestKind, RequestOption,
     RequestStatus, RuntimeRequest, SendIds, Thread, ToolCategory, TurnStatus,
 };
@@ -42,6 +42,8 @@ pub struct CodexDriver {
     /// The current turn's message, held until the thread is open.
     unsent: Option<String>,
     interrupt_sent: bool,
+    /// Why the turn that is ending failed, from Codex's own error kind.
+    failure: Option<FailureKind>,
     next_id: u64,
     calls: HashMap<u64, Call>,
     pending: HashMap<String, Pending>,
@@ -50,6 +52,7 @@ pub struct CodexDriver {
 impl CodexDriver {
     pub fn new(options: OpenOptions) -> Self {
         let thread = Thread {
+            agent_version: options.agent_version.clone(),
             driver: DriverKind::Codex,
             native_session_id: options.resume.clone(),
             model: options.model.clone(),
@@ -63,6 +66,7 @@ impl CodexDriver {
             native_turn: None,
             unsent: None,
             interrupt_sent: false,
+            failure: None,
             next_id: 0,
             calls: HashMap::new(),
             pending: HashMap::new(),
@@ -84,6 +88,8 @@ impl CodexDriver {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::Event(Event::TurnEnded {
+                    failure: Default::default(),
+                    retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
@@ -95,6 +101,8 @@ impl CodexDriver {
                 }));
                 self.turns.finish();
                 out.push(Effect::Event(Event::TurnEnded {
+                    failure: Default::default(),
+                    retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
@@ -142,7 +150,12 @@ impl CodexDriver {
             } else {
                 None
             };
+            let failure = (status == TurnStatus::Failed)
+                .then(|| self.failure.take().unwrap_or(FailureKind::Other));
+            self.failure = None;
             out.push(Effect::Event(Event::TurnEnded {
+                failure,
+                retry_at_ms: None,
                 turn_id,
                 status,
                 error,
@@ -215,6 +228,7 @@ impl CodexDriver {
                 self.thread_id = Some(id.clone());
                 let model = str_at(result, "model");
                 let thread = Thread {
+                    agent_version: self.options.agent_version.clone(),
                     driver: DriverKind::Codex,
                     native_session_id: Some(id),
                     model: (!model.is_empty())
@@ -247,7 +261,7 @@ impl CodexDriver {
     fn open_failed(&mut self, error: String, out: &mut Vec<Effect>) {
         out.push(Effect::Event(Event::Item {
             item: Item {
-                id: "codex:open-error".into(),
+                id: scoped(&self.options.id_scope, "open-error"),
                 turn_id: None,
                 status: ItemStatus::Completed,
                 body: ItemBody::Notice {
@@ -269,11 +283,13 @@ impl CodexDriver {
         if !self.ours(params) {
             return;
         }
+        let scope = self.options.id_scope.clone();
+        let scope = scope.as_str();
         let delta = |out: &mut Vec<Effect>| {
             let text = str_at(params, "delta");
             if !text.is_empty() {
                 out.push(Effect::Event(Event::TextDelta {
-                    item_id: str_at(params, "itemId").to_owned(),
+                    item_id: scoped(scope, str_at(params, "itemId")),
                     text: text.to_owned(),
                 }));
             }
@@ -284,9 +300,24 @@ impl CodexDriver {
                 if !id.is_empty() {
                     self.native_turn = Some(id.to_owned());
                 }
+                // A turn Codex opened by itself (a continuation after
+                // background work) is still work to show.
+                out.extend(self.turns.begin_unsolicited(scope));
+                // Codex has registered the turn: a stop can now take effect.
+                if let Some((event, _)) = self.turns.acknowledge() {
+                    out.push(event);
+                }
+                if self.turns.interrupting {
+                    out.extend(self.interrupt());
+                }
             }
             "item/started" | "item/completed" => {
-                if let Some(item) = item(&params["item"], method == "item/completed", self.turn()) {
+                if let Some(item) = item(
+                    scope,
+                    &params["item"],
+                    method == "item/completed",
+                    self.turn(),
+                ) {
                     out.push(Effect::Event(Event::Item { item }));
                 }
             }
@@ -323,7 +354,7 @@ impl CodexDriver {
                 }));
             }
             "serverRequest/resolved" => {
-                let id = request_key(&params["requestId"]);
+                let id = scoped(scope, &request_key(&params["requestId"]));
                 if let Some(mut pending) = self.pending.remove(&id) {
                     pending.request.status = RequestStatus::Resolved;
                     out.push(Effect::Event(Event::Request {
@@ -341,6 +372,7 @@ impl CodexDriver {
                 {
                     return;
                 }
+                self.failure = failure_kind(&turn["error"]["codexErrorInfo"]);
                 let (status, error) = match str_at(turn, "status") {
                     "completed" => (TurnStatus::Completed, None),
                     "interrupted" => (TurnStatus::Interrupted, None),
@@ -483,9 +515,9 @@ impl CodexDriver {
         };
         let item_id = str_at(params, "itemId");
         let request = RuntimeRequest {
-            id: request_key(&rpc_id),
+            id: scoped(&self.options.id_scope, &request_key(&rpc_id)),
             turn_id: self.turn(),
-            item_id: (!item_id.is_empty()).then(|| item_id.to_owned()),
+            item_id: (!item_id.is_empty()).then(|| scoped(&self.options.id_scope, item_id)),
             kind,
             title,
             detail,
@@ -565,9 +597,13 @@ impl Driver for CodexDriver {
             return Vec::new();
         }
         self.turns.interrupting = true;
+        // Held until Codex reports the turn started: a stop sent before
+        // that can be ignored.
+        if !self.turns.acknowledged() {
+            return Vec::new();
+        }
         let (Some(thread_id), Some(turn_id)) = (self.thread_id.clone(), self.native_turn.clone())
         else {
-            // Remembered, and sent as soon as the turn has an ID.
             return Vec::new();
         };
         if self.interrupt_sent {
@@ -665,6 +701,33 @@ impl Driver for CodexDriver {
     }
 }
 
+/// Codex's error kind is a bare name, or an object keyed by the name.
+fn failure_kind(info: &Value) -> Option<FailureKind> {
+    let name = match info {
+        Value::String(name) => name.as_str(),
+        Value::Object(map) => {
+            let unauthorized = map
+                .values()
+                .any(|detail| detail["httpStatusCode"].as_i64() == Some(401));
+            if unauthorized {
+                return Some(FailureKind::Auth);
+            }
+            map.keys().next().map(String::as_str)?
+        }
+        _ => return None,
+    };
+    Some(match name {
+        "usageLimitExceeded"
+        | "rateLimitExceeded"
+        | "sessionBudgetExceeded"
+        | "apiKeySpendLimitExceeded"
+        | "projectSpendLimitExceeded"
+        | "organizationSpendLimitExceeded" => FailureKind::UsageLimit,
+        "unauthorized" => FailureKind::Auth,
+        _ => FailureKind::Other,
+    })
+}
+
 fn request_key(rpc_id: &Value) -> String {
     match rpc_id {
         Value::String(s) => format!("rpc-{s}"),
@@ -729,7 +792,7 @@ fn lines(value: &Value) -> String {
 }
 
 /// Map one Codex thread item. `None` for items the conversation does not show.
-fn item(native: &Value, completed: bool, turn_id: Option<String>) -> Option<Item> {
+fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -> Option<Item> {
     let id = str_at(native, "id");
     if id.is_empty() {
         return None;
@@ -848,7 +911,7 @@ fn item(native: &Value, completed: bool, turn_id: Option<String>) -> Option<Item
         other => tool(other, ToolCategory::Other, "", String::new(), String::new()),
     };
     Some(Item {
-        id: id.to_owned(),
+        id: scoped(scope, id),
         turn_id,
         status: own_status.unwrap_or(lifecycle),
         body,

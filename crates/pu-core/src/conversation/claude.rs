@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
-use super::driver::{Turns, content_text, pretty, replace_diff, str_at};
+use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 use super::{
-    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FileChange,
-    FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
+    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
+    FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
     PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RequestKind, RequestOption,
     RequestStatus, RuntimeRequest, SendIds, Thread, ToolCategory, TurnStatus,
 };
@@ -35,6 +35,8 @@ struct ToolCall {
 
 struct Pending {
     request: RuntimeRequest,
+    /// The agent's own ID for the request, which the reply must carry.
+    native_id: String,
     input: Value,
     suggestions: Value,
 }
@@ -53,11 +55,16 @@ pub struct ClaudeDriver {
     tools: HashMap<String, ToolCall>,
     pending: HashMap<String, Pending>,
     control_seq: u64,
+    /// The last usage-limit notice: whether the request was refused, and when the limit resets.
+    limit: Option<(bool, Option<i64>)>,
+    /// The agent named a sign-in problem during this turn.
+    auth_failed: bool,
 }
 
 impl ClaudeDriver {
     pub fn new(options: OpenOptions) -> Self {
         let thread = Thread {
+            agent_version: options.agent_version.clone(),
             driver: DriverKind::Claude,
             native_session_id: options.resume.clone().or(options.session_id.clone()),
             model: options.model.clone(),
@@ -73,6 +80,8 @@ impl ClaudeDriver {
             tools: HashMap::new(),
             pending: HashMap::new(),
             control_seq: 0,
+            limit: None,
+            auth_failed: false,
         }
     }
 
@@ -84,6 +93,10 @@ impl ClaudeDriver {
                 "message": {"role": "user", "content": [{"type": "text", "text": text}]},
             })));
         }
+    }
+
+    fn id(&self, native: &str) -> String {
+        scoped(&self.options.id_scope, native)
     }
 
     fn turn(&self) -> Option<String> {
@@ -126,7 +139,7 @@ impl ClaudeDriver {
                     return;
                 };
                 let block = &event["content_block"];
-                let id = format!("{message}:{index}");
+                let id = self.id(&format!("{message}:{index}"));
                 let entry = match str_at(block, "type") {
                     "text" => {
                         let text = str_at(block, "text").to_owned();
@@ -174,6 +187,18 @@ impl ClaudeDriver {
 
     fn assistant(&mut self, frame: &Value, out: &mut Vec<Effect>) {
         let message = &frame["message"];
+        match str_at(frame, "error") {
+            "authentication_failed"
+            | "oauth_org_not_allowed"
+            | "account_on_hold"
+            | "verification_required"
+            | "cloud_credential_error" => self.auth_failed = true,
+            "rate_limit" | "billing_error" => {
+                let resets = self.limit.and_then(|(_, resets)| resets);
+                self.limit = Some((true, resets));
+            }
+            _ => {}
+        }
         let message_id = str_at(message, "id").to_owned();
         let streamed = self.streamed.contains(&message_id);
         let Some(blocks) = message["content"].as_array() else {
@@ -192,7 +217,7 @@ impl ClaudeDriver {
                         turn_id: self.turn(),
                     };
                     out.push(Effect::Event(Event::Item {
-                        item: tool_item(&id, &call, ItemStatus::Running, ""),
+                        item: tool_item(&self.id(&id), &call, ItemStatus::Running, ""),
                     }));
                     self.tools.insert(id, call);
                 }
@@ -202,7 +227,7 @@ impl ClaudeDriver {
                         continue;
                     }
                     self.unstreamed += 1;
-                    let id = format!("{message_id}:a{}", self.unstreamed);
+                    let id = self.id(&format!("{message_id}:a{}", self.unstreamed));
                     out.push(self.message_item(
                         &id,
                         text,
@@ -234,14 +259,15 @@ impl ClaudeDriver {
             } else {
                 ItemStatus::Completed
             };
-            let item = tool_item(id, &call, status, &output);
+            let item_id = self.id(id);
+            let item = tool_item(&item_id, &call, status, &output);
             let shows_output =
                 matches!(item.body, ItemBody::Command { .. } | ItemBody::Tool { .. });
             out.push(Effect::Event(Event::Item { item }));
             if failed && !shows_output && !output.is_empty() {
                 out.push(Effect::Event(Event::Item {
                     item: Item {
-                        id: format!("{id}:error"),
+                        id: format!("{item_id}:error"),
                         turn_id: call.turn_id.clone(),
                         status: ItemStatus::Completed,
                         body: ItemBody::Notice {
@@ -347,9 +373,9 @@ impl ClaudeDriver {
         };
         let tool_use_id = str_at(body, "tool_use_id");
         let request = RuntimeRequest {
-            id: request_id.clone(),
+            id: self.id(&request_id),
             turn_id: self.turn(),
-            item_id: (!tool_use_id.is_empty()).then(|| tool_use_id.to_owned()),
+            item_id: (!tool_use_id.is_empty()).then(|| self.id(tool_use_id)),
             kind,
             title,
             detail,
@@ -361,8 +387,9 @@ impl ClaudeDriver {
             request: request.clone(),
         }));
         self.pending.insert(
-            request_id,
+            request.id.clone(),
             Pending {
+                native_id: request_id,
                 request,
                 input,
                 suggestions,
@@ -377,6 +404,22 @@ impl ClaudeDriver {
         };
         let failed =
             frame["is_error"].as_bool().unwrap_or(false) || str_at(frame, "subtype") != "success";
+        let limited = self.limit.is_some_and(|(refused, _)| refused);
+        let (failure, retry_at_ms) = if interrupted || !failed {
+            (None, None)
+        } else if limited {
+            (
+                Some(FailureKind::UsageLimit),
+                self.limit.and_then(|(_, resets)| resets),
+            )
+        } else if self.auth_failed {
+            (Some(FailureKind::Auth), None)
+        } else {
+            (Some(FailureKind::Other), None)
+        };
+        self.limit = None;
+        self.auth_failed = false;
+        self.tools.clear();
         let (status, error) = if interrupted {
             (TurnStatus::Interrupted, None)
         } else if failed {
@@ -395,6 +438,8 @@ impl ClaudeDriver {
         self.stream_message = None;
         self.pending.clear();
         out.push(Effect::Event(Event::TurnEnded {
+            failure,
+            retry_at_ms,
             turn_id,
             status,
             error,
@@ -469,7 +514,25 @@ impl Driver for ClaudeDriver {
         // Frames from a subagent carry the tool call that spawned it; only the
         // root conversation is shown.
         let root = frame.get("parent_tool_use_id").is_none_or(Value::is_null);
-        match str_at(frame, "type") {
+        let kind = str_at(frame, "type");
+        let working = root
+            && (matches!(kind, "stream_event" | "assistant")
+                || (kind == "system" && str_at(frame, "subtype") == "status"));
+        if working {
+            // Output with no turn open is the agent continuing by itself:
+            // a background task reporting back, for example.
+            if kind != "system" {
+                out.extend(self.turns.begin_unsolicited(&self.options.id_scope));
+            }
+            // The first sign that the agent took the message.
+            if let Some((event, stop_held)) = self.turns.acknowledge() {
+                out.push(event);
+                if stop_held {
+                    out.extend(self.interrupt());
+                }
+            }
+        }
+        match kind {
             "system" if str_at(frame, "subtype") == "init" => {
                 let session = str_at(frame, "session_id");
                 let model = str_at(frame, "model");
@@ -484,6 +547,13 @@ impl Driver for ClaudeDriver {
                     self.thread = thread.clone();
                     out.push(Effect::Event(Event::Thread { thread }));
                 }
+            }
+            "rate_limit_event" => {
+                let info = &frame["rate_limit_info"];
+                self.limit = Some((
+                    str_at(info, "status") == "rejected",
+                    info["resetsAt"].as_i64().map(|seconds| seconds * 1000),
+                ));
             }
             "stream_event" if root => self.stream_event(&frame["event"], &mut out),
             "assistant" if root => self.assistant(frame, &mut out),
@@ -504,7 +574,8 @@ impl Driver for ClaudeDriver {
                 }
             }
             "control_cancel_request" => {
-                if let Some(mut pending) = self.pending.remove(str_at(frame, "request_id")) {
+                let id = self.id(str_at(frame, "request_id"));
+                if let Some(mut pending) = self.pending.remove(&id) {
                     pending.request.status = RequestStatus::Cancelled;
                     out.push(Effect::Event(Event::Request {
                         request: pending.request,
@@ -528,6 +599,11 @@ impl Driver for ClaudeDriver {
             return Vec::new();
         }
         self.turns.interrupting = true;
+        if !self.turns.acknowledged() {
+            // Sent as soon as the agent has taken the message.
+            self.turns.stop_held = true;
+            return Vec::new();
+        }
         self.control_seq += 1;
         vec![Effect::Write(json!({
             "type": "control_request",
@@ -589,7 +665,7 @@ impl Driver for ClaudeDriver {
         Ok(vec![
             Effect::Write(json!({
                 "type": "control_response",
-                "response": {"subtype": "success", "request_id": request_id, "response": response},
+                "response": {"subtype": "success", "request_id": pending.native_id, "response": response},
             })),
             Effect::Event(Event::Request {
                 request: pending.request,
@@ -608,6 +684,8 @@ impl Driver for ClaudeDriver {
         let mut out = Vec::new();
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::Event(Event::TurnEnded {
+                failure: Default::default(),
+                retry_at_ms: Default::default(),
                 turn_id,
                 status: if interrupted {
                     TurnStatus::Interrupted
@@ -624,6 +702,8 @@ impl Driver for ClaudeDriver {
                 turn_id: turn_id.clone(),
             }));
             out.push(Effect::Event(Event::TurnEnded {
+                failure: Default::default(),
+                retry_at_ms: Default::default(),
                 turn_id,
                 status: TurnStatus::Failed,
                 error: Some(format!("{reason} before this message was sent")),

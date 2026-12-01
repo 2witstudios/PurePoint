@@ -173,8 +173,63 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
     /// `running`, `completed`, `failed` or `interrupted`.
     var status: String
     var error: String?
+    /// False from the moment a message is submitted until the agent shows it
+    /// has taken it. Until then the turn is starting, not working.
+    var acknowledged = true
+    /// Why a failed turn failed: `usage_limit`, `auth` or `other`.
+    var failure: String?
+    /// When a usage limit resets, if the agent said.
+    var retryAtMs: Int64?
 
-    private enum CodingKeys: String, CodingKey { case id, status, error }
+    private enum CodingKeys: String, CodingKey {
+        case id, status, error, acknowledged, failure
+        case retryAtMs = "retry_at_ms"
+    }
+
+    init(
+        id: String, status: String, error: String? = nil, acknowledged: Bool = true, failure: String? = nil,
+        retryAtMs: Int64? = nil
+    ) {
+        self.id = id
+        self.status = status
+        self.error = error
+        self.acknowledged = acknowledged
+        self.failure = failure
+        self.retryAtMs = retryAtMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        status = try c.decode(String.self, forKey: .status)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        acknowledged = (try? c.decodeIfPresent(Bool.self, forKey: .acknowledged)) ?? true
+        failure = try? c.decodeIfPresent(String.self, forKey: .failure)
+        retryAtMs = try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs)
+    }
+
+    /// Sent, and the agent has not shown it took the message yet.
+    var isStarting: Bool { status == "running" && !acknowledged }
+
+    /// What to tell the person about a failed turn, in words that say what to
+    /// do next. Nil when the turn did not fail.
+    func failureText(agentName: String, now: Date = Date()) -> String? {
+        guard status == "failed" else { return nil }
+        let detail = error ?? "The turn failed."
+        switch failure {
+        case "usage_limit":
+            guard let retryAtMs, Double(retryAtMs) / 1000 > now.timeIntervalSince1970 else {
+                return "\(agentName) has reached its usage limit. \(detail)"
+            }
+            let when = Date(timeIntervalSince1970: Double(retryAtMs) / 1000)
+                .formatted(.dateTime.weekday(.abbreviated).hour().minute())
+            return "\(agentName) has reached its usage limit. It resets \(when). \(detail)"
+        case "auth":
+            return "\(agentName) is not signed in. Sign in from a terminal, then send the message again. \(detail)"
+        default:
+            return detail
+        }
+    }
 }
 
 nonisolated struct ConversationThread: Decodable, Equatable, Sendable {
@@ -220,29 +275,48 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var turn: ConversationTurn?
     var items: [ConversationItem]
     var requests: [ConversationRequest]
+    /// Older items not in `items`: the daemon was asked for only the newest.
+    var omittedItems: Int
 
     private enum CodingKeys: String, CodingKey {
         case revision, thread, capabilities, turn, items, requests
         case agentId = "agent_id"
+        case omittedItems = "omitted_items"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decode(String.self, forKey: .agentId)
+        revision = try c.decode(Int.self, forKey: .revision)
+        thread = try c.decode(ConversationThread.self, forKey: .thread)
+        capabilities = try c.decode(ConversationCapabilities.self, forKey: .capabilities)
+        turn = try c.decodeIfPresent(ConversationTurn.self, forKey: .turn)
+        items = try c.decode([ConversationItem].self, forKey: .items)
+        requests = try c.decode([ConversationRequest].self, forKey: .requests)
+        omittedItems = (try? c.decodeIfPresent(Int.self, forKey: .omittedItems)) ?? 0
     }
 
     var isRunning: Bool { turn?.status == "running" }
+    var isStarting: Bool { turn?.isStarting ?? false }
 }
 
 /// One change to a conversation.
 nonisolated enum ConversationEvent: Decodable, Sendable {
     case thread(ConversationThread)
     case turnStarted(turnId: String)
-    case turnEnded(turnId: String, status: String, error: String?)
+    case turnAcknowledged(turnId: String)
+    case turnEnded(turnId: String, status: String, error: String?, failure: String?, retryAtMs: Int64?)
+    case capabilities(ConversationCapabilities)
     case item(ConversationItem)
     case textDelta(itemId: String, text: String)
     case request(ConversationRequest)
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, thread, item, request, status, error, text
+        case type, thread, item, request, status, error, text, failure, capabilities
         case turnId = "turn_id"
         case itemId = "item_id"
+        case retryAtMs = "retry_at_ms"
     }
 
     init(from decoder: Decoder) throws {
@@ -254,7 +328,13 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
             self = .turnEnded(
                 turnId: try c.decode(String.self, forKey: .turnId),
                 status: try c.decode(String.self, forKey: .status),
-                error: try c.decodeIfPresent(String.self, forKey: .error))
+                error: try c.decodeIfPresent(String.self, forKey: .error),
+                failure: try? c.decodeIfPresent(String.self, forKey: .failure),
+                retryAtMs: try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs))
+        case "turn_acknowledged":
+            self = .turnAcknowledged(turnId: try c.decode(String.self, forKey: .turnId))
+        case "capabilities":
+            self = .capabilities(try c.decode(ConversationCapabilities.self, forKey: .capabilities))
         case "item": self = .item(try c.decode(ConversationItem.self, forKey: .item))
         case "text_delta":
             self = .textDelta(
@@ -274,11 +354,19 @@ extension ConversationSnapshot {
         case .thread(let thread):
             self.thread = thread
         case .turnStarted(let turnId):
-            turn = ConversationTurn(id: turnId, status: "running", error: nil)
-        case .turnEnded(let turnId, let status, let error):
+            if turn?.id == turnId, turn?.status == "running" { return }
+            turn = ConversationTurn(id: turnId, status: "running", acknowledged: false)
+        case .turnAcknowledged(let turnId):
+            guard turn?.id == turnId, turn?.status == "running" else { return }
+            turn?.acknowledged = true
+        case .capabilities(let capabilities):
+            self.capabilities = capabilities
+        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs):
             guard turn?.id == turnId, turn?.status == "running" else { return }
             turn?.status = status
             turn?.error = error
+            turn?.failure = failure
+            turn?.retryAtMs = retryAtMs
             let closed: ConversationItemStatus = status == "completed" ? .completed : .cancelled
             for index in items.indices where items[index].status == .running {
                 items[index].status = closed
@@ -306,8 +394,13 @@ extension ConversationSnapshot {
                 break
             }
         case .request(let request):
-            requests.removeAll { $0.id == request.id }
-            if request.status == "pending" { requests.append(request) }
+            let index = requests.firstIndex { $0.id == request.id }
+            switch (index, request.status == "pending") {
+            case (let index?, true): requests[index] = request
+            case (nil, true): requests.append(request)
+            case (let index?, false): requests.remove(at: index)
+            case (nil, false): break
+            }
         case .unknown:
             break
         }
@@ -333,5 +426,57 @@ nonisolated struct ConversationDecision: Encodable, Sendable {
         try c.encodeIfPresent(optionId, forKey: .optionId)
         if !answers.isEmpty { try c.encode(answers, forKey: .answers) }
         try c.encodeIfPresent(text, forKey: .text)
+    }
+}
+
+/// What a quick, passive look at one agent's program found (`agent_health`).
+nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
+    /// The agent's key in the config.
+    let agent: String
+    let installed: Bool
+    let version: String?
+    /// Nil when the agent offers no quick way to tell.
+    let signedIn: Bool?
+    /// `supported`, `unsupported`, `unknown` or `none`.
+    let chat: String
+    /// The version chats were tested with, when the installed one is older.
+    let testedVersion: String?
+
+    var id: String { agent }
+
+    private enum CodingKeys: String, CodingKey {
+        case agent, installed, version, chat
+        case signedIn = "signed_in"
+        case testedVersion = "tested_version"
+    }
+
+    init(
+        agent: String, installed: Bool, version: String? = nil, signedIn: Bool? = nil, chat: String,
+        testedVersion: String? = nil
+    ) {
+        self.agent = agent
+        self.installed = installed
+        self.version = version
+        self.signedIn = signedIn
+        self.chat = chat
+        self.testedVersion = testedVersion
+    }
+
+    /// One line on whether this agent can be used as a chat on this machine.
+    var summary: String {
+        guard installed else { return "Not installed" }
+        var parts = [version.map { "Version \($0)" } ?? "Installed"]
+        if signedIn == true { parts.append("signed in") }
+        if signedIn == false { parts.append("not signed in") }
+        switch chat {
+        case "supported": parts.append("opens as a chat")
+        case "unsupported": parts.append("too old to open as a chat, so it opens in a terminal")
+        case "unknown": parts.append("chat support not checked")
+        default: parts.append("opens in a terminal")
+        }
+        if chat == "supported", let testedVersion {
+            parts.append("older than \(testedVersion), the version chats were tested with")
+        }
+        return parts.joined(separator: " · ")
     }
 }

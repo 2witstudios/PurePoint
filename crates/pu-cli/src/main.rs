@@ -191,6 +191,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Check that each agent is installed, signed in and usable as a chat
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show a chat agent's conversation and anything it is waiting on
     Chat {
         agent_id: String,
@@ -1032,6 +1037,7 @@ async fn async_main() {
                 commands::read::run(&socket, &agent_id, limit, since, session_id, json).await
             }
         }
+        Commands::Doctor { json } => commands::conversation::doctor(&socket, json).await,
         Commands::Chat { agent_id, json } => {
             commands::conversation::show(&socket, &agent_id, json).await
         }

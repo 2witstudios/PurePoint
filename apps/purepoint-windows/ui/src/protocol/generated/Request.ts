@@ -105,9 +105,31 @@ export type Request =
        * Unset uses the agent's configured mode.
        */
       mode?: AgentMode | null;
+      /**
+       * When neither `mode` nor the agent's config says: open as a chat if
+       * this agent can be driven as one here, else as a terminal. A client
+       * that renders chats sets this instead of knowing which agents can.
+       */
+      prefer_chat?: boolean;
     }
-  | { type: 'conversation_get'; agent_id: string }
-  | { type: 'conversation_subscribe'; agent_id: string }
+  | {
+      type: 'conversation_get';
+      agent_id: string;
+      /**
+       * Only the newest this many items; the snapshot says how many were left out.
+       */
+      limit?: number | null;
+    }
+  | { type: 'conversation_poll'; agent_id: string; after_revision: number; limit?: number | null }
+  | { type: 'agent_health'; project_root: string }
+  | {
+      type: 'conversation_subscribe';
+      agent_id: string;
+      /**
+       * Only the newest this many items in the first snapshot.
+       */
+      limit?: number | null;
+    }
   | { type: 'conversation_send'; agent_id: string; text: string }
   | { type: 'conversation_interrupt'; agent_id: string }
   | { type: 'conversation_respond'; agent_id: string; request_id: string; decision: Decision }

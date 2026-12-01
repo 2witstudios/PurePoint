@@ -33,6 +33,7 @@ impl Stream {
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
         let request = serde_json::to_string(&Request::ConversationSubscribe {
+            limit: Default::default(),
             agent_id: agent_id.to_owned(),
         })?;
         writer.write_all(request.as_bytes()).await?;
@@ -217,6 +218,7 @@ pub async fn show(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliEr
     let response = request(
         socket,
         &Request::ConversationGet {
+            limit: Default::default(),
             agent_id: agent_id.to_owned(),
         },
         json,
@@ -262,6 +264,7 @@ async fn pending(
     let response = request(
         socket,
         &Request::ConversationGet {
+            limit: Default::default(),
             agent_id: agent_id.to_owned(),
         },
         false,
@@ -389,4 +392,17 @@ pub async fn answer(
         decision.answers.insert(question.id.clone(), chosen);
     }
     respond(socket, agent_id, &request.id, decision, json).await
+}
+
+/// `pu doctor`: what a quick, passive look at each agent's program finds.
+pub async fn doctor(socket: &Path, json: bool) -> Result<(), CliError> {
+    let response = request(
+        socket,
+        &Request::AgentHealth {
+            project_root: crate::commands::project_root_string()?,
+        },
+        json,
+    )
+    .await?;
+    output::print_response(&response, json)
 }

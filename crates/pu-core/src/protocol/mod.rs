@@ -156,15 +156,42 @@ pub enum Request {
         /// Unset uses the agent's configured mode.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::types::AgentMode>,
+        /// When neither `mode` nor the agent's config says: open as a chat if
+        /// this agent can be driven as one here, else as a terminal. A client
+        /// that renders chats sets this instead of knowing which agents can.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        prefer_chat: bool,
     },
     /// The current state of a chat agent's conversation.
     ConversationGet {
         agent_id: String,
+        /// Only the newest this many items; the snapshot says how many were left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// What changed after a revision the client already holds, for clients
+    /// that poll instead of subscribing. Replies with `conversation_updates`,
+    /// or a whole `conversation` when the daemon no longer holds the changes.
+    ConversationPoll {
+        agent_id: String,
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        after_revision: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// Whether each configured agent is installed, signed in and usable as a
+    /// chat. Runs only quick, passive commands: it never opens a session.
+    AgentHealth {
+        project_root: String,
     },
     /// The current state, then every change as it happens. Any later
     /// request on the connection ends the stream.
     ConversationSubscribe {
         agent_id: String,
+        /// Only the newest this many items in the first snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
     },
     /// Submit a message. It runs as its own turn, after any turn in progress.
     ConversationSend {
@@ -701,6 +728,16 @@ pub enum Response {
         agent_id: String,
         turn_id: String,
     },
+    ConversationUpdates {
+        agent_id: String,
+        /// The revision after the last event, or the one asked about when nothing changed.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        revision: u64,
+        events: Vec<crate::conversation::Event>,
+    },
+    AgentHealthReport {
+        agents: Vec<AgentHealth>,
+    },
     StatusSubscribed,
     StatusEvent {
         worktrees: Vec<WorktreeEntry>,
@@ -928,6 +965,7 @@ impl Request {
             | Self::DeleteTrigger { project_root, .. }
             | Self::EvaluateGate { project_root, .. }
             | Self::Diff { project_root, .. }
+            | Self::AgentHealth { project_root, .. }
             | Self::Pulse { project_root, .. } => Some(project_root),
             _ => None,
         }

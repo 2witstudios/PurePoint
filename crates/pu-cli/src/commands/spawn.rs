@@ -75,6 +75,7 @@ pub async fn run(
     let resp = client::send_request(
         socket,
         &Request::Spawn {
+            prefer_chat: Default::default(),
             mode,
             project_root,
             prompt: final_prompt,

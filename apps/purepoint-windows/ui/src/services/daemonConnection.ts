@@ -414,6 +414,8 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   conversation_subscribed: passthrough(),
   conversation_update: passthrough(),
   conversation_sent: passthrough(),
+  conversation_updates: passthrough(),
+  agent_health_report: passthrough(),
   attach_ready: (o) => ({
     type: 'attach_ready',
     buffered_bytes: at(o, 'buffered_bytes', number, '$'),
