@@ -19,6 +19,8 @@ class RoutingTests(unittest.TestCase):
         for paths, expected in (
             (["README.md"], ()),
             (["apps/shared/ChatMarkdown/ChatMarkdown.swift"], routed),
+            (["apps/shared/AgentChat/AgentChatView.swift"], routed),
+            (["apps/purepoint-macos/purepoint-macos/Models/Conversation.swift"], ("macos", "mobile_swift")),
             (["apps/purepoint-mobile/bridge/core.js"], ("macos", "mobile", "mobile_swift", "packaging")),
             (["apps/purepoint-mobile/bridge/core.test.js"], ("macos", "mobile", "mobile_swift")),
             (["apps/purepoint-mobile/runtime/package-runtime.py"], ("macos", "mobile", "packaging")),
@@ -169,7 +171,7 @@ class GateTests(unittest.TestCase):
 
     def test_every_routed_job_is_gated(self):
         self.assertEqual({job for job, _ in CHECKS}, {
-            "macos", "release-archive", "mobile-bridge", "mobile-swift",
+            "macos", "ipad", "release-archive", "mobile-bridge", "mobile-swift",
             "runtime-package", "runtime-universal", "runtime-rust", "runtime-linux",
         })
 

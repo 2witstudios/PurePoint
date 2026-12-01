@@ -7,6 +7,22 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
+		BB11223344556677889900A1 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
+		BB11223344556677889900A2 /* AgentChatItemViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A2 /* AgentChatItemViews.swift */; };
+		BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
+		BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
+		BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A5 /* ChatImagePicker.swift */; };
+		BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A6 /* ChatRegexHighlighter.swift */; };
+		FBAD00A02F80000000000000 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
+		FBAD00A12F80000000000000 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
+		FBAD00A22F80000000000000 /* AgentChatItemViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A2 /* AgentChatItemViews.swift */; };
+		FBAD00A32F80000000000000 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
+		FBAD00A42F80000000000000 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
+		FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A5 /* ChatImagePicker.swift */; };
+		FBAD00A62F80000000000000 /* ChatRegexHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A6 /* ChatRegexHighlighter.swift */; };
+		BB11223344556677889900A8 /* AgentChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A8 /* AgentChatTests.swift */; };
+		FBAD00A82F80000000000000 /* AgentChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A8 /* AgentChatTests.swift */; };
 		BB1122334455667788990000 /* ChatMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990000 /* ChatMarkdown.swift */; };
 		BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990001 /* ChatMarkdownView.swift */; };
 		BB1122334455667788990002 /* ChatBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990002 /* ChatBubble.swift */; };
@@ -89,6 +105,14 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A1 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatView.swift; path = ../shared/AgentChat/AgentChatView.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A2 /* AgentChatItemViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatItemViews.swift; path = ../shared/AgentChat/AgentChatItemViews.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A3 /* ChatComposerInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerInput.swift; path = ../shared/AgentChat/ChatComposerInput.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A4 /* ChatComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerTextView.swift; path = ../shared/AgentChat/ChatComposerTextView.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A5 /* ChatImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatImagePicker.swift; path = ../shared/AgentChat/ChatImagePicker.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A6 /* ChatRegexHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatRegexHighlighter.swift; path = ../shared/AgentChat/ChatRegexHighlighter.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A8 /* AgentChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTests.swift; path = ../shared/AgentChat/AgentChatTests.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990000 /* ChatMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatMarkdown.swift; path = ../shared/ChatMarkdown/ChatMarkdown.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990001 /* ChatMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatMarkdownView.swift; path = ../shared/ChatMarkdown/ChatMarkdownView.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990002 /* ChatBubble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatBubble.swift; path = ../shared/ChatMarkdown/ChatBubble.swift; sourceTree = SOURCE_ROOT; };
@@ -106,7 +130,6 @@
 			membershipExceptions = (
 				ActiveProjectRoutingTests.swift,
 				AttachmentUploadTests.swift,
-				ChatStateTests.swift,
 				ClaudeConversationIndexTests.swift,
 				ClaudeProcessTests.swift,
 				CommandPaletteNamingTests.swift,
@@ -235,9 +258,25 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		AA11223344556677889900AF /* AgentChat */ = {
+			isa = PBXGroup;
+			children = (
+				AA11223344556677889900A0 /* AgentChatTheme.swift */,
+				AA11223344556677889900A1 /* AgentChatView.swift */,
+				AA11223344556677889900A2 /* AgentChatItemViews.swift */,
+				AA11223344556677889900A3 /* ChatComposerInput.swift */,
+				AA11223344556677889900A4 /* ChatComposerTextView.swift */,
+				AA11223344556677889900A5 /* ChatImagePicker.swift */,
+				AA11223344556677889900A6 /* ChatRegexHighlighter.swift */,
+				AA11223344556677889900A8 /* AgentChatTests.swift */,
+			);
+			name = AgentChat;
+			sourceTree = "<group>";
+		};
 		FBC7CFB12F53F1FD00F8E0A1 = {
 			isa = PBXGroup;
 			children = (
+				AA11223344556677889900AF /* AgentChat */,
 				AA1122334455667788990001 /* ChatMarkdownView.swift */,
 				AA1122334455667788990002 /* ChatBubble.swift */,
 				AA1122334455667788990000 /* ChatMarkdown.swift */,
@@ -581,6 +620,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBAD00A02F80000000000000 /* AgentChatTheme.swift in Sources */,
+				FBAD00A12F80000000000000 /* AgentChatView.swift in Sources */,
+				FBAD00A22F80000000000000 /* AgentChatItemViews.swift in Sources */,
+				FBAD00A32F80000000000000 /* ChatComposerInput.swift in Sources */,
+				FBAD00A42F80000000000000 /* ChatComposerTextView.swift in Sources */,
+				FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */,
+				FBAD00A62F80000000000000 /* ChatRegexHighlighter.swift in Sources */,
 				FBAD00182F80000000000000 /* ChatMarkdownView.swift in Sources */,
 				FBAD00192F80000000000000 /* ChatBubble.swift in Sources */,
 				FBAD001A2F80000000000000 /* ChatMarkdown.swift in Sources */,
@@ -592,6 +638,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBAD00A82F80000000000000 /* AgentChatTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -599,6 +646,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
+				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
+				BB11223344556677889900A2 /* AgentChatItemViews.swift in Sources */,
+				BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */,
+				BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */,
+				BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */,
+				BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */,
 				BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */,
 				BB1122334455667788990002 /* ChatBubble.swift in Sources */,
 				BB1122334455667788990000 /* ChatMarkdown.swift in Sources */,
@@ -609,6 +663,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB11223344556677889900A8 /* AgentChatTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

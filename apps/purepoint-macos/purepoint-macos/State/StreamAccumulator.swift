@@ -11,7 +11,7 @@ final class StreamAccumulator {
     private var pendingAssistantBlocks: [StreamContentBlock]?
 
     /// Called when the throttle timer fires, passing the assistant message ID.
-    /// The owner (ChatState) uses this to flush accumulated text to the UI.
+    /// The owner uses this to flush accumulated text to the UI.
     var flushHandler: (@MainActor (String) -> Void)?
 
     /// Process a single stream event, mutating the messages array.
@@ -183,8 +183,8 @@ final class StreamAccumulator {
     }
 }
 
-/// Result from handling a stream event — lets ChatState act on side effects
-/// without StreamAccumulator needing to know about ChatState's other properties.
+/// Result from handling a stream event — lets the owner act on side effects
+/// without StreamAccumulator needing to know about the owner.
 enum StreamEventResult {
     case none
     case sessionId(String)

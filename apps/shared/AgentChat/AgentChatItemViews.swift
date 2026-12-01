@@ -1,176 +1,8 @@
 import SwiftUI
 
-/// A chat agent's pane: its conversation, anything it is waiting on, and a
-/// composer. The same view serves Claude Code, Codex and any ACP agent, because
-/// the daemon delivers them all in one shape (`ConversationSnapshot`).
-struct AgentChatView: View {
-    let agent: AgentModel
-    var isFocused = false
-    var onFocus: () -> Void = {}
-    @Environment(AppState.self) private var appState
-    @FocusState private var composerFocused: Bool
-
-    private static let bottomID = "conversation-bottom"
-
-    private var conversation: AgentConversation {
-        AgentConversationStore.shared.conversation(for: agent.id)
-    }
-
-    /// The agent's daemon, as an identity the subscription can restart on.
-    private var clientSocket: String? { appState.client(forAgentId: agent.id)?.socketPath }
-
-    var body: some View {
-        let conversation = self.conversation
-        VStack(spacing: 0) {
-            transcript(conversation)
-            if let error = conversation.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled)
-                    .frame(maxWidth: PurePointTheme.chatContentWidth, alignment: .leading)
-                    .padding(.horizontal, PurePointTheme.chatHorizontalPadding).padding(.bottom, 6)
-            }
-            composer(conversation)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: Theme.chatBackground))
-        .simultaneousGesture(TapGesture().onEnded { onFocus() })
-        .task(id: clientSocket) {
-            if let client = appState.client(forAgentId: agent.id) {
-                conversation.start(client: client)
-            }
-        }
-        .onAppear { composerFocused = isFocused }
-        .onChange(of: isFocused) { _, focused in composerFocused = focused }
-    }
-
-    // MARK: - Transcript
-
-    @ViewBuilder
-    private func transcript(_ conversation: AgentConversation) -> some View {
-        if conversation.items.isEmpty && conversation.requests.isEmpty {
-            VStack(spacing: 8) {
-                Text(agent.displayName).font(.title3).foregroundStyle(.secondary)
-                Text("Send a message to start. This chat runs on the account \(agentLabel) is signed into.")
-                    .font(.system(size: 12)).foregroundStyle(.tertiary).multilineTextAlignment(.center)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if conversation.omittedItems > 0 {
-                            Text(
-                                "\(conversation.omittedItems) earlier \(conversation.omittedItems == 1 ? "item is" : "items are") not shown. Read the whole conversation with `pu chat \(agent.id)`."
-                            )
-                            .font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                        ForEach(conversation.items) { item in
-                            ConversationItemView(item: item)
-                        }
-                        ForEach(conversation.requests) { request in
-                            ConversationRequestCard(
-                                agentName: agent.displayName,
-                                request: request,
-                                isAnswering: conversation.answering.contains(request.id),
-                                onDecide: { conversation.respond(to: request, decision: $0) })
-                        }
-                        if conversation.isStarting && conversation.requests.isEmpty {
-                            // Sent, not yet taken: the agent's program is still coming up.
-                            Text("Starting \(agentLabel)…")
-                                .font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 4)
-                        } else if conversation.isRunning && conversation.requests.isEmpty {
-                            TypingDots().padding(.vertical, 4).accessibilityLabel("\(agent.displayName) is working")
-                        } else if let failure = conversation.snapshot?.turn?.failureText(agentName: agentLabel) {
-                            Label(failure, systemImage: "xmark.octagon")
-                                .font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled)
-                        }
-                        Color.clear.frame(height: 1).id(Self.bottomID)
-                    }
-                    .frame(maxWidth: PurePointTheme.chatContentWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, PurePointTheme.chatHorizontalPadding)
-                    .padding(.vertical, 20)
-                }
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: conversation.items.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-                }
-                .onChange(of: conversation.requests.count) { _, _ in
-                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                }
-            }
-        }
-    }
-
-    // MARK: - Composer
-
-    private func composer(_ conversation: AgentConversation) -> some View {
-        let draft = Binding(get: { conversation.draft }, set: { conversation.draft = $0 })
-        return VStack(spacing: 6) {
-            HStack(alignment: .bottom, spacing: 10) {
-                TextField(conversation.isRunning ? "Queue a message…" : "Message \(agent.displayName)…", text: draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(PurePointTheme.chatFont)
-                    .lineLimit(1...8)
-                    .focused($composerFocused)
-                    .onSubmit { conversation.send() }
-                    .padding(.vertical, 6)
-                if conversation.canInterrupt && !conversation.canSend {
-                    Button {
-                        conversation.interrupt()
-                    } label: {
-                        Image(systemName: "stop.fill").frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.bordered).clipShape(Circle())
-                    .accessibilityLabel("Stop").help("Stop this turn. The agent stays.")
-                } else {
-                    Button {
-                        conversation.send()
-                    } label: {
-                        Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.borderedProminent).clipShape(Circle())
-                    .disabled(!conversation.canSend)
-                    .accessibilityLabel("Send message").help("Send message (Return)")
-                }
-            }
-            .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 6)
-            .background {
-                RoundedRectangle(cornerRadius: PurePointTheme.composerCornerRadius)
-                    .fill(Color(nsColor: Theme.composerBackground))
-                    .shadow(color: Color(nsColor: Theme.composerShadow), radius: 12, y: 6)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: PurePointTheme.composerCornerRadius)
-                    .strokeBorder(composerFocused ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08))
-            }
-            Text(footer(conversation))
-                .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1)
-                .frame(maxWidth: .infinity)
-        }
-        .frame(maxWidth: PurePointTheme.chatContentWidth)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, PurePointTheme.chatHorizontalPadding)
-        .padding(.top, 8).padding(.bottom, 14)
-    }
-
-    private var agentLabel: String {
-        switch agent.agentType {
-        case "claude": return "Claude Code"
-        case "codex": return "Codex"
-        case "opencode": return "OpenCode"
-        default: return agent.agentType.capitalized
-        }
-    }
-
-    private func footer(_ conversation: AgentConversation) -> String {
-        var parts = [agentLabel]
-        if let model = conversation.snapshot?.thread.model, !model.isEmpty { parts.append(model) }
-        parts.append("uses the account it is signed into")
-        return parts.joined(separator: " · ")
-    }
-}
+// The agent chat's transcript items and request cards (CHAT-3.1), shared by macOS, iPad and
+// iPhone. They draw the v16 conversation model (`Models/Conversation.swift`) with the
+// `AgentChatTheme` tokens; CHAT-3.2–3.4 replace them with the designed cards.
 
 // MARK: - Items
 
@@ -184,17 +16,17 @@ struct ConversationItemView: View {
             HStack {
                 Spacer(minLength: 48)
                 Text(text)
-                    .font(PurePointTheme.chatFont).lineSpacing(3).textSelection(.enabled)
+                    .font(AgentChatTheme.bodyFont).lineSpacing(3).textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(
-                        Color(nsColor: Theme.userBubbleBackground), in: RoundedRectangle(cornerRadius: 16))
+                        AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius16))
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("You: " + text)
         case .assistantMessage(let text):
             if !text.isEmpty {
                 ChatMarkdownView(text: text).equatable()
-                    .font(PurePointTheme.chatFont)
+                    .font(AgentChatTheme.bodyFont)
             }
         case .reasoning(let text):
             // Some agents report that they thought without saying what.
@@ -216,8 +48,8 @@ struct ConversationItemView: View {
             ConversationPlanView(entries: entries)
         case .notice(let level, let text):
             Label(text, systemImage: level == "error" ? "xmark.octagon" : level == "warning" ? "exclamationmark.triangle" : "info.circle")
-                .font(.system(size: 12))
-                .foregroundStyle(level == "error" ? Color.red : Color.secondary)
+                .font(AgentChatTheme.captionFont)
+                .foregroundStyle(level == "error" ? AgentChatTheme.error : Color.secondary)
                 .textSelection(.enabled)
         case .webSearch, .compaction, .subagent, .unknown:
             // Protocol 17 bodies are drawn by the new chat views (CHAT-3.3).
@@ -234,10 +66,10 @@ private struct ConversationReasoningView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $isExpanded) {
             Text(text)
-                .font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                .font(AgentChatTheme.captionFont).foregroundStyle(.secondary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         } label: {
-            Text(isRunning ? "Thinking…" : "Thought").font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(isRunning ? "Thinking…" : "Thought").font(AgentChatTheme.captionFont).foregroundStyle(.secondary)
         }
     }
 }
@@ -250,15 +82,15 @@ private struct ConversationCard<Header: View, Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-                .font(.system(size: 12))
+                .font(AgentChatTheme.captionFont)
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(nsColor: Theme.cardHeaderBackground))
+                .background(AgentChatTheme.raised)
             content
         }
-        .background(Color(nsColor: Theme.cardBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+        .background(AgentChatTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(Color.primary.opacity(0.08)))
     }
 }
 
@@ -287,7 +119,7 @@ private struct ConversationCommandCard: View {
     var body: some View {
         ConversationCard {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verb).fontWeight(.semibold).foregroundStyle(failed ? Color.red : Color.primary)
+                Text(verb).fontWeight(.semibold).foregroundStyle(failed ? AgentChatTheme.error : Color.primary)
                 Text(command).font(.system(size: 12, design: .monospaced)).lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 0)
                 if let exitCode, exitCode != 0 {
@@ -340,13 +172,13 @@ private struct ConversationFileChangeCard: View {
     var body: some View {
         ConversationCard {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verb).fontWeight(.semibold).foregroundStyle(status == .failed ? Color.red : Color.primary)
+                Text(verb).fontWeight(.semibold).foregroundStyle(status == .failed ? AgentChatTheme.error : Color.primary)
                 Text(change.path)
                     .font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.head)
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
-                Text("+\(added)").foregroundStyle(Color(nsColor: Theme.additionText))
-                Text("−\(removed)").foregroundStyle(Color(nsColor: Theme.deletionText))
+                Text("+\(added)").foregroundStyle(AgentChatTheme.addText)
+                Text("−\(removed)").foregroundStyle(AgentChatTheme.removeText)
             }
         } content: {
             let shown = showAll ? lines : Array(lines.prefix(Self.collapsedLines))
@@ -370,14 +202,14 @@ private struct ConversationFileChangeCard: View {
     }
 
     private func lineColor(_ line: Substring) -> Color {
-        if line.hasPrefix("+") { return Color(nsColor: Theme.additionText) }
-        if line.hasPrefix("-") { return Color(nsColor: Theme.deletionText) }
+        if line.hasPrefix("+") { return AgentChatTheme.addText }
+        if line.hasPrefix("-") { return AgentChatTheme.removeText }
         return .secondary
     }
 
     private func lineBackground(_ line: Substring) -> Color {
-        if line.hasPrefix("+") { return Color(nsColor: Theme.additionBackground) }
-        if line.hasPrefix("-") { return Color(nsColor: Theme.deletionBackground) }
+        if line.hasPrefix("+") { return AgentChatTheme.addBackground }
+        if line.hasPrefix("-") { return AgentChatTheme.removeBackground }
         return .clear
     }
 }
@@ -422,12 +254,12 @@ private struct ConversationToolRow: View {
 
     private var label: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(verb).foregroundStyle(status == .failed ? Color.red : Color.secondary)
+            Text(verb).foregroundStyle(status == .failed ? AgentChatTheme.error : Color.secondary)
             Text(title.isEmpty ? name : title)
                 .font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-            if status == .failed { Text("failed").foregroundStyle(.red) }
+            if status == .failed { Text("failed").foregroundStyle(AgentChatTheme.error) }
         }
-        .font(.system(size: 12)).foregroundStyle(.secondary)
+        .font(AgentChatTheme.captionFont).foregroundStyle(.secondary)
     }
 
     private func detail(_ text: String, label: String) -> some View {
@@ -447,23 +279,23 @@ private struct ConversationPlanView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Plan").font(PurePointTheme.chatLabelFont).foregroundStyle(.secondary)
+            Text("Plan").font(AgentChatTheme.titleFont).foregroundStyle(.secondary)
             ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: symbol(entry.status))
-                        .foregroundStyle(entry.status == "in_progress" ? Color(nsColor: Theme.pointGuardAccent) : Color.secondary)
+                        .foregroundStyle(entry.status == "in_progress" ? AgentChatTheme.accent : Color.secondary)
                     Text(entry.text)
                         .fontWeight(entry.status == "in_progress" ? .semibold : .regular)
                         .foregroundStyle(entry.status == "completed" ? Color.secondary : Color.primary)
                 }
-                .font(.system(size: 13))
+                .font(AgentChatTheme.smallFont)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(entry.text), \(entry.status.replacingOccurrences(of: "_", with: " "))")
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 10))
+        .background(AgentChatTheme.surface, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
     }
 
     private func symbol(_ status: String) -> String {
@@ -486,7 +318,7 @@ struct ConversationRequestCard: View {
     @State private var picked: [String: Set<String>] = [:]
     @State private var typed: [String: String] = [:]
 
-    private var accent: Color { Color(nsColor: Theme.pointGuardAccent) }
+    private var accent: Color { AgentChatTheme.accent }
 
     private var heading: String {
         request.kind == "question" ? "\(agentName) has a question" : "\(agentName) wants to: \(request.title.lowercased())"
@@ -494,14 +326,14 @@ struct ConversationRequestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(heading).font(PurePointTheme.chatLabelFont).foregroundStyle(accent)
+            Text(heading).font(AgentChatTheme.titleFont).foregroundStyle(accent)
             if !request.detail.isEmpty {
                 Text(request.detail)
                     .font(.system(size: 12.5, design: .monospaced)).textSelection(.enabled)
                     .lineLimit(12)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: Theme.tabBarBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .background(AgentChatTheme.background, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
             }
             if request.questions.isEmpty {
                 ViewThatFits(in: .horizontal) {
@@ -519,8 +351,8 @@ struct ConversationRequestCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: Theme.cardBackground), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(accent.opacity(0.9)))
+        .background(AgentChatTheme.surface, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
+        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius12).strokeBorder(accent.opacity(0.9)))
         .accessibilityElement(children: .contain)
     }
 
@@ -539,7 +371,7 @@ struct ConversationRequestCard: View {
 
     private func questionView(_ question: ConversationQuestion) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(question.question).font(PurePointTheme.chatFont).textSelection(.enabled)
+            Text(question.question).font(AgentChatTheme.bodyFont).textSelection(.enabled)
             ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                 let isPicked = picked[question.id, default: []].contains(option.label)
                 Button {
@@ -551,16 +383,16 @@ struct ConversationRequestCard: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(option.label).fontWeight(.medium)
                             if !option.description.isEmpty {
-                                Text(option.description).font(.system(size: 12)).foregroundStyle(.secondary)
+                                Text(option.description).font(AgentChatTheme.captionFont).foregroundStyle(.secondary)
                             }
                         }
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 8)
+                        RoundedRectangle(cornerRadius: AgentChatTheme.radius8)
                             .strokeBorder(isPicked ? accent : Color.primary.opacity(0.12)))
                 }
                 .buttonStyle(.plain)

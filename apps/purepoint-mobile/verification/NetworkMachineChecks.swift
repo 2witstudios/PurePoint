@@ -52,7 +52,7 @@ final class DelayedTrustRead: @unchecked Sendable {
         model.selectMachine(a.hostId); try await wait { model.connected && model.snapshot?.title == "A" }
         precondition(model.draft == "A draft" && model.attachments.map(\.id) == ["A"] && model.submissions.filter { $0.text == "A canceled" }.count == 1, "Given A/B/A over real pinned WSS, should retain drafts/files/canceled receipts without duplicates")
         for op in ["sessions", "history", "send", "answer"] { try mark("hold-A-" + op) }
-        let history = Task { await model.browse(Conversation(id: "A-session", title: "A", date: nil)) }
+        let history = Task { await model.browse(PointGuardConversation(id: "A-session", title: "A", date: nil)) }
         let sessions = Task { await model.loadConversations() }
         let answer = Task { await model.answer(model.snapshot!.dialogs[0], confirmed: true) }
         model.draft = "A submitted"; model.submit(mode: "send")

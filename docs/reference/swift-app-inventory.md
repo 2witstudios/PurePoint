@@ -43,7 +43,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | PiChatModel.swift | App-owned Pi bridge chat: authoritative snapshots, native history, queue/Stop, extension dialogs, private draft and submission recovery |
 | PiChatDomain.swift | Desktop types and projection for the merged Pi bridge v1 contract |
 | PiPairingSecret.swift | Desktop Keychain pairing credential |
-| ChatState.swift | Legacy Claude chat UI state: messages, sessions, streaming and conversation loading; Point Guard chat uses PiChatModel |
+| AgentConversation.swift | One chat agent's conversation (`ConversationSnapshot` subscription, draft, send, interrupt, answers) |
 | DiffState.swift | Diff viewing state |
 | WorkspaceRegistry.swift | @Observable — the canonical workspace list per project. Reconciles the manifest against the stored layout so every agent occupies exactly one tab, of one pane, of exactly one workspace; the sidebar renders these and nothing else |
 | KeyBindingState.swift | Hotkey-to-key mappings, delegates to HotkeyMonitor |
@@ -130,15 +130,26 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
-| ChatAreaView.swift | Main chat display area |
-| ChatInputView.swift | Message input with send |
-| CodeBlockView.swift | Syntax-highlighted code block |
-| ContentBlockView.swift | Routes to text/code/tool blocks |
+| AgentChatPane.swift | A chat agent's pane: the shared `AgentChatView` (`apps/shared/AgentChat/`) filled from `AgentConversation`, with tree-sitter code highlighting |
 | ConversationSidebarView.swift | Session list with search and timeline grouping |
-| MarkdownTextView.swift | Markdown rendering |
-| MessageStreamView.swift | Streaming message display for assistant responses |
 | PointGuardView.swift | Root terminal with conversation sidebar — spawns shell via daemon, auto-launches configured agent, handles conversation switching |
-| ToolCallCardView.swift | Tool use display card |
+
+The legacy Claude chat (`ChatAreaView`, `ChatInputView`, `MessageStreamView`, `ContentBlockView`, `ToolCallCardView`, `MarkdownTextView`, `CodeBlockView`, `State/ChatState.swift`) was deleted in CHAT-3.1.
+
+## Shared with iPad and iPhone (`apps/shared/`)
+
+Compiled into the macOS, iPad and iPhone targets as explicit file references.
+
+| File | Purpose |
+|---|---|
+| ChatMarkdown/ChatMarkdown.swift, ChatMarkdownView.swift, ChatBubble.swift | Chat Markdown parsing and rendering; `ChatMarkdownCodeView` takes an injectable `ChatCodeHighlighter` |
+| AgentChat/AgentChatView.swift | Agent chat shell: header, transcript and composer slots, welcome state, composer box |
+| AgentChat/AgentChatItemViews.swift | Transcript items and approval/question cards for the conversation model |
+| AgentChat/AgentChatTheme.swift | Agent chat tokens (spacing, radii, type, colors), mirrored in Windows `tokens.css` |
+| AgentChat/ChatComposerInput.swift | Composer key rules and `/` `@` trigger detection (pure) |
+| AgentChat/ChatComposerTextView.swift | Composer text input: NSTextView on macOS, UITextView on iOS |
+| AgentChat/ChatImagePicker.swift | Attach control: NSOpenPanel on macOS, Photos and Files on iOS |
+| AgentChat/ChatRegexHighlighter.swift | Regex code highlighter (iPhone; macOS and iPad use tree-sitter) |
 
 ## Views — Agents Hub
 

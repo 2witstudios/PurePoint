@@ -5,6 +5,10 @@ on:
     branches: [main, pu/windows]
     paths: &windows-app-paths
       - "apps/purepoint-windows/**"
+      # tokens.test.ts checks the CSS tokens against these Swift theme files.
+      - "apps/purepoint-macos/purepoint-macos/Theme/**"
+      - "apps/shared/AgentChat/AgentChatTheme.swift"
+      - "scripts/extract-swift-tokens.mjs"
       - "apps/purepoint-mobile/bridge/**"
       - "apps/purepoint-mobile/package.json"
       - "apps/purepoint-mobile/package-lock.json"

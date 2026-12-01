@@ -1,6 +1,12 @@
 #if os(macOS)
 import Foundation
 
+protocol ClaudeProcessProvider: Sendable {
+    func start(prompt: String, cwd: String, sessionId: String?) async throws -> AsyncStream<StreamEvent>
+    func resume(sessionId: String, prompt: String, cwd: String) async throws -> AsyncStream<StreamEvent>
+    func cancel() async
+}
+
 actor ClaudeProcess: ClaudeProcessProvider {
     private var process: Process?
     private var continuation: AsyncStream<StreamEvent>.Continuation?

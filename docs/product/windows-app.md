@@ -564,7 +564,7 @@ These Mac and iPad items are not ported. Each one's Windows replacement is liste
 
 | Not ported | Windows replacement |
 |---|---|
-| Legacy chat: `State/ChatState.swift`, `Views/Chat/{ChatAreaView,ChatInputView,ConversationSidebarView}.swift`, and `CodeBlockView`, `ContentBlockView`, `MarkdownTextView`, `MessageStreamView` (reachable only from `ChatAreaView`), plus `ChatStateTests` | None needed: unused in the Mac app (iPad DEC-9). Point Guard chat is ported separately (WIN-9.4 – 9.6), and session lists and stream accumulation are ported (WIN-8.16) |
+| Legacy chat: `Views/Chat/ConversationSidebarView.swift` (`State/ChatState.swift`, `ChatAreaView`, `ChatInputView`, `CodeBlockView`, `ContentBlockView`, `MarkdownTextView`, `MessageStreamView`, `ToolCallCardView` and `ChatStateTests` were deleted from the Mac app in CHAT-3.1) | None needed: unused in the Mac app (iPad DEC-9). Point Guard chat is ported separately (WIN-9.4 – 9.6), and session lists and stream accumulation are ported (WIN-8.16) |
 | `Views/MockUI/*`, `Views/PresentedControlDefaults.swift` | None: unreferenced on the Mac |
 | The `+iOS` files, `PurePointiPadApp.swift`, and the iOS-only tests | None: iPad build only. The Mac originals they twin are ported |
 | Sparkle (`CheckForUpdatesViewModel` and its feed) | `tauri-plugin-updater` with a signed `latest.json` (REQ-WINAPP-076) |
