@@ -135,6 +135,9 @@ impl Replay {
                 other => panic!("unknown call {other}"),
             }
         } else if line["dir"] == "out" {
+            while self.unmatched.front().is_some_and(session_read) {
+                self.unmatched.pop_front();
+            }
             let written = self.unmatched.pop_front().unwrap_or_else(|| {
                 panic!(
                     "the recorded client sent a frame here and the driver sent none: {}",
@@ -155,6 +158,7 @@ impl Replay {
     /// Play to the end; the driver must have sent exactly what was recorded.
     fn play(&mut self) {
         while self.step() {}
+        self.unmatched.retain(|frame| !session_read(frame));
         assert!(
             self.unmatched.is_empty(),
             "the driver sent frames the recorded client did not: {:?}",
@@ -200,6 +204,17 @@ impl Replay {
     fn wrote(&self, matches: impl Fn(&Value) -> bool) -> usize {
         self.writes.iter().filter(|w| matches(w)).count()
     }
+}
+
+/// Codex's session reads (`codex::SESSION_READS`) postdate these
+/// recordings; `codex_tests.rs` replays them against the live captures.
+fn session_read(frame: &Value) -> bool {
+    frame["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("session-"))
+        && frame["method"]
+            .as_str()
+            .is_some_and(|m| super::codex::SESSION_READS.contains(&m))
 }
 
 fn options() -> OpenOptions {
@@ -372,9 +387,13 @@ fn given_a_recorded_codex_session_without_a_login_should_fail_the_turn_as_not_si
         s.thread.native_session_id.as_deref(),
         Some("01a22f9f-abaf-74a3-be0d-4d61cdb8db73")
     );
+    let users = s
+        .items
+        .iter()
+        .filter(|i| matches!(i.body, ItemBody::UserMessage { .. }))
+        .count();
     assert_eq!(
-        s.items.len(),
-        1,
+        users, 1,
         "Codex's echo of the user message is not shown twice"
     );
 }
