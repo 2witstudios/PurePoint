@@ -249,6 +249,7 @@ impl Turns {
 
     /// Take back a message still waiting, by its message ID, so a driver can
     /// send it now or drop it.
+    #[allow(dead_code)] // for drivers' `send_now` and `cancel_queued`
     pub fn withdraw(&mut self, message_id: &str) -> Option<(SendIds, String)> {
         let at = self
             .waiting

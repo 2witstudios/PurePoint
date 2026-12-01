@@ -722,8 +722,41 @@ impl Engine {
             Request::ConversationSubscribe { agent_id, limit } => {
                 self.handle_conversation_get(&agent_id, limit).await
             }
-            Request::ConversationSend { agent_id, text } => {
-                self.handle_conversation_send(&agent_id, &text).await
+            Request::ConversationSend {
+                agent_id,
+                text,
+                attachments,
+                mentions,
+            } => {
+                let message = pu_core::conversation::UserMessage {
+                    text,
+                    attachments,
+                    mentions,
+                };
+                self.handle_conversation_message(&agent_id, message).await
+            }
+            Request::ConversationSetModel { agent_id, model } => {
+                self.handle_conversation_set_model(&agent_id, &model).await
+            }
+            Request::ConversationSetMode { agent_id, mode } => {
+                self.handle_conversation_set_mode(&agent_id, &mode).await
+            }
+            Request::ConversationSteer {
+                agent_id,
+                queued_id,
+            } => self.handle_conversation_steer(&agent_id, &queued_id).await,
+            Request::ConversationUnqueue {
+                agent_id,
+                queued_id,
+            } => {
+                self.handle_conversation_unqueue(&agent_id, &queued_id)
+                    .await
+            }
+            Request::ConversationCompact { agent_id } => {
+                self.handle_conversation_compact(&agent_id).await
+            }
+            Request::ConversationRetry { agent_id } => {
+                self.handle_conversation_retry(&agent_id).await
             }
             Request::ConversationInterrupt { agent_id } => {
                 self.handle_conversation_interrupt(&agent_id).await
