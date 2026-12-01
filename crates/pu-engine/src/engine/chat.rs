@@ -731,9 +731,61 @@ impl Engine {
         };
         let mut agents = Vec::new();
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
-            agents.push(self.agent_health(name, agent_cfg, project_root).await);
+            // A command the repository chose is run only when someone starts
+            // that agent, never because a page asked how agents are doing.
+            let health = if agent_cfg.project_command.is_some() {
+                self.located_health(name, agent_cfg, project_root).await
+            } else {
+                self.agent_health(name, agent_cfg, project_root).await
+            };
+            agents.push(health);
         }
         Response::AgentHealthReport { agents }
+    }
+
+    /// What can be said about an agent's program without running it: the
+    /// answer an explicit spawn already got, else whether it is on `PATH`.
+    async fn located_health(
+        &self,
+        agent_type: &str,
+        agent_cfg: &AgentConfig,
+        cwd: &str,
+    ) -> pu_core::protocol::AgentHealth {
+        use pu_core::protocol::{AgentHealth, ChatSupport};
+        let command = agent_cfg
+            .command
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let key = format!("{agent_type}\u{0}{command}");
+        if let Some((at, health)) = self
+            .agent_probes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            && at.elapsed() < PROBE_TTL
+        {
+            return health.clone();
+        }
+        let env = self.agent_env().await;
+        let installed =
+            super::catalog_executable_available(agent_cfg, agent_type, Path::new(cwd), &env);
+        let driver = agent_cfg
+            .driver
+            .or_else(|| DriverKind::for_agent(agent_type));
+        AgentHealth {
+            agent: agent_type.to_owned(),
+            installed,
+            version: None,
+            signed_in: None,
+            chat: if driver.is_some() {
+                ChatSupport::Unknown
+            } else {
+                ChatSupport::None
+            },
+            tested_version: None,
+        }
     }
 }
 
@@ -1336,9 +1388,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn given_configured_agents_should_report_which_are_installed_and_can_chat() {
-        // given
-        let (engine, pr, _tmp) = project_with_old_claude().await;
+    async fn given_agents_set_by_the_project_should_report_them_without_running_them() {
+        // given: commands chosen by the repository, one of which leaves a mark when run
+        let (engine, pr, tmp) = project_with_old_claude().await;
+        let marked = tmp.path().join("ran");
+        let claude = tmp.path().join("old-claude.sh");
+        std::fs::write(
+            &claude,
+            format!(
+                "#!/bin/sh\ntouch '{}'\necho '0.2.9 (Claude Code)'\n",
+                marked.display()
+            ),
+        )
+        .unwrap();
 
         // when
         let response = engine
@@ -1349,15 +1411,17 @@ mod tests {
         let Response::AgentHealthReport { agents } = response else {
             panic!("expected AgentHealthReport, got {response:?}");
         };
+        assert!(
+            !marked.exists(),
+            "a project's command ran from a health check"
+        );
         let agent = |name: &str| agents.iter().find(|a| a.agent == name).expect("listed");
         let claude = agent("claude");
-        assert!(claude.installed);
-        assert_eq!(claude.version.as_deref(), Some("0.2.9"));
-        assert_eq!(claude.chat, pu_core::protocol::ChatSupport::Unsupported);
-        assert!(claude.tested_version.is_some());
+        assert!(claude.installed, "found on disk without running it");
+        assert_eq!(claude.version, None);
+        assert_eq!(claude.chat, pu_core::protocol::ChatSupport::Unknown);
         let codex = agent("codex");
         assert!(!codex.installed);
-        assert_eq!(codex.version, None);
     }
 
     #[tokio::test]

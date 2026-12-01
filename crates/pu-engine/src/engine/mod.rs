@@ -187,7 +187,7 @@ fn agent_origin(name: &str, ac: &pu_core::types::AgentConfig) -> &'static str {
 /// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
 /// A worktree-relative command or its arguments may still fail at launch.
 #[cfg(windows)]
-fn catalog_executable_available(
+pub(super) fn catalog_executable_available(
     ac: &pu_core::types::AgentConfig,
     id: &str,
     cwd: &Path,
@@ -208,7 +208,7 @@ fn catalog_executable_available(
 /// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
 /// A worktree-relative command or its arguments may still fail at launch.
 #[cfg(unix)]
-fn catalog_executable_available(
+pub(super) fn catalog_executable_available(
     ac: &pu_core::types::AgentConfig,
     id: &str,
     cwd: &Path,

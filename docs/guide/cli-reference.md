@@ -424,7 +424,7 @@ pu --machine studio attach ag-xxx
 
 ## doctor
 
-With no `--machine`, list each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`. See [Chat agents](chat-agents.md).
+With no `--machine`, list each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`, and never a command set in the project's own `.pu/config.yaml`, which it only looks up on `PATH`. See [Chat agents](chat-agents.md).
 
 ```sh
 pu doctor [--json]
