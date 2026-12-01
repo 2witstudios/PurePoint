@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent chat — conversation</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#141416}
+a{color:#FFB07A}a:hover{color:#FFC89F}
+</style>
+</helmet>
+<div style="min-height: 1240px; background: #141416; color: #EDEDEF; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid #232328">
+    <div style="display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0">
+      <img src="./purepoint-logo.png" alt="" style="width: 28px; height: 28px; object-fit: contain; flex: none">
+      <div style="min-width: 0">
+        <div style="font-size: 14px; font-weight: 600">Fix stale daemon after update</div>
+        <div style="font-size: 12px; color: #9A9AA3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Claude · purepoint · pu/daemon-update-race</div>
+      </div>
+    </div>
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+      <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #FFB07A; padding: 6px 10px; border-radius: 999px; background: rgba(255,138,61,0.12)">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background: {{accent}}"></span>Working · 0:48
+      </span>
+      <button type="button" aria-label="Context used: 38 percent of 200k tokens" style="display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; border: 0; background: #1E1E22; color: #B4B4BC; font: inherit; font-size: 12px">
+        <svg width="16" height="16" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="14" fill="none" stroke="#33333B" stroke-width="5"></circle><circle cx="18" cy="18" r="14" fill="none" stroke="#B4B4BC" stroke-width="5" stroke-dasharray="33 88" stroke-linecap="round" transform="rotate(-90 18 18)"></circle></svg>
+        38%
+      </button>
+      <span style="font-size: 12px; color: #9A9AA3; padding: 0 4px">$0.42</span>
+      <button type="button" aria-label="More options" style="width: 32px; height: 32px; border-radius: 8px; border: 0; background: transparent; color: #9A9AA3; display: flex; align-items: center; justify-content: center">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg>
+      </button>
+    </div>
+  </header>
+
+  <div style="flex: 1 1 auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 32px; padding: 32px 24px 16px">
+    <main style="flex: 999 1 560px; max-width: 720px; min-width: 0; display: flex; flex-direction: column; gap: 28px">
+
+      <div style="display: flex; justify-content: flex-end">
+        <div style="max-width: 80%; background: #26262C; border-radius: 18px 18px 6px 18px; padding: 12px 16px; font-size: 15px; line-height: 1.55">The app kept a v14 daemon after I updated to 0.9.2. Can you figure out why and fix it?</div>
+      </div>
+
+      <section style="display: flex; gap: 14px">
+        <img src="./purepoint-logo.png" alt="" style="width: 24px; height: 24px; object-fit: contain; flex: none; margin-top: 2px">
+        <div style="flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+
+          <button type="button" style="align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; border: 0; background: transparent; padding: 0; color: #9A9AA3; font: inherit; font-size: 13px">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"></path></svg>
+            Thought · 12s
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+          </button>
+
+          <div style="border: 1px solid #26262C; border-radius: 14px; overflow: hidden">
+            <button type="button" style="width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 0; background: #1A1A1E; color: #C9C9D0; font: inherit; font-size: 13px; text-align: left">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+              <span style="flex: 1 1 auto">Read 3 files, searched 2, ran 1</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+            </button>
+            <div style="display: flex; flex-direction: column; padding: 6px 0; background: #17171A">
+              <sc-for list="{{activity}}" as="a" hint-placeholder-count="6">
+                <div style="display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 40px; font-size: 13px; color: #A6A6AF">
+                  <span style="width: 54px; flex: none; color: #8E8E98">{{a.verb}}</span>
+                  <span style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #D4D4DA; flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{a.target}}</span>
+                  <span style="color: #8E8E98; font-size: 12px">{{a.meta}}</span>
+                </div>
+              </sc-for>
+            </div>
+          </div>
+
+          <div style="font-size: 15px; line-height: 1.65; color: #E4E4E8; display: flex; flex-direction: column; gap: 12px">
+            <p style="margin: 0">Found it. When the new app launched, a daemon was already running — the <code style="font-family: 'JetBrains Mono', monospace; font-size: 13px; background: #222227; padding: 2px 6px; border-radius: 6px">pu</code> CLI had restarted the old v14 engine from <code style="font-family: 'JetBrains Mono', monospace; font-size: 13px; background: #222227; padding: 2px 6px; border-radius: 6px">~/.pu/bin</code> during the update.</p>
+            <p style="margin: 0">The app only restarts a daemon when its engine file is <em>newer</em> than the PID file, and installs keep the build’s timestamp — so it attached to v14. I’ll make it compare the protocol version and the actual engine file instead:</p>
+          </div>
+
+          <div style="border-radius: 12px; background: #101012; border: 1px solid #232328; overflow: hidden">
+            <div style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px 8px 14px; border-bottom: 1px solid #1F1F24; font-size: 12px; color: #8E8E98">
+              <span>swift</span>
+              <button type="button" style="display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: #9A9AA3; font: inherit; font-size: 12px; padding: 4px 6px">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>Copy
+              </button>
+            </div>
+            <pre style="margin: 0; padding: 14px 16px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.6; color: #D4D4DA; overflow-x: auto"><span style="color: #FF8F7A">case</span> .healthy(<span style="color: #FF8F7A">_</span>, <span style="color: #FF8F7A">let</span> version):
+    <span style="color: #FF8F7A">if</span> version != appProtocolVersion {
+        <span style="color: #FF8F7A">return</span> .restart(.protocolMismatch)  <span style="color: #8E8E98">// v14 ≠ v15</span>
+    }
+    <span style="color: #FF8F7A">return</span> running.isSameEngine(as: expected)
+        ? .attach : .restart(.<span style="color: #7CB7FF">executableMismatch</span>)</pre>
+          </div>
+
+          <div style="border: 1px solid #26262C; border-radius: 14px; overflow: hidden; background: #17171A">
+            <div style="display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; background: #1A1A1E; border-bottom: 1px solid #232328">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#C9C9D0" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"></path></svg>
+              <span style="font-size: 13px; color: #EDEDEF; font-weight: 500">Edited</span>
+              <span style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #D4D4DA; flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Services/DaemonLifecycle.swift</span>
+              <span style="font-size: 12px; color: #56D364">+42</span>
+              <span style="font-size: 12px; color: #F47067">−18</span>
+              <button type="button" style="height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid #33333B; background: transparent; color: #C9C9D0; font: inherit; font-size: 12px">Open</button>
+            </div>
+            <div style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 1.7">
+              <div style="padding: 2px 14px; color: #8E8E98; background: #1A1A1E">@@ ensureDaemonNow() @@</div>
+              <div style="display: flex; background: rgba(244,112,103,0.10)"><span style="width: 40px; text-align: right; padding-right: 10px; color: #8E8E98">108</span><span style="color: #F47067; width: 14px">−</span><span style="color: #E4C6C3">let restart = healthy &amp;&amp; shouldRestart(binaryPath: binaryPath)</span></div>
+              <div style="display: flex; background: rgba(86,211,100,0.10)"><span style="width: 40px; text-align: right; padding-right: 10px; color: #8E8E98">108</span><span style="color: #56D364; width: 14px">+</span><span style="color: #C9E8CC">let decision = DaemonCompatibility.decide(health: health, …)</span></div>
+              <div style="display: flex; background: rgba(86,211,100,0.10)"><span style="width: 40px; text-align: right; padding-right: 10px; color: #8E8E98">109</span><span style="color: #56D364; width: 14px">+</span><span style="color: #C9E8CC">print("[Daemon] health=\(health), decision=\(decision)")</span></div>
+              <div style="padding: 6px 14px 8px 64px; color: #8E8E98; font-family: Inter, sans-serif; font-size: 12px">38 more lines</div>
+            </div>
+          </div>
+
+          <div style="display: flex; align-items: center; gap: 10px; font-size: 13px; color: #A6A6AF">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{accent}}" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"></path></svg>
+            Running <code style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #D4D4DA">cargo test -p pu-core</code>
+            <span style="color: #8E8E98">· 0:14</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside style="flex: 1 1 240px; max-width: 260px; align-self: flex-start">
+      <div style="border: 1px solid #26262C; border-radius: 14px; background: #19191D; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+        <div style="display: flex; align-items: center; justify-content: space-between">
+          <span style="font-size: 13px; font-weight: 600">Plan</span>
+          <span style="font-size: 12px; color: #9A9AA3">3 of 5</span>
+        </div>
+        <div style="height: 4px; border-radius: 2px; background: #2A2A30"><div style="width: 60%; height: 4px; border-radius: 2px; background: {{accent}}"></div></div>
+        <sc-for list="{{plan}}" as="p" hint-placeholder-count="5">
+          <div style="display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.45">
+            <sc-if value="{{p.done}}" hint-placeholder-val="{{ true }}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#56D364" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex: none; margin-top: 1px"><path d="M5 12l5 5L20 7"></path></svg>
+            </sc-if>
+            <sc-if value="{{p.active}}" hint-placeholder-val="{{ false }}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{accent}}" stroke-width="2.4" aria-hidden="true" style="flex: none; margin-top: 1px"><circle cx="12" cy="12" r="8"></circle><circle cx="12" cy="12" r="3" fill="{{accent}}"></circle></svg>
+            </sc-if>
+            <sc-if value="{{p.todo}}" hint-placeholder-val="{{ false }}">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5A5A63" stroke-width="2" aria-hidden="true" style="flex: none; margin-top: 1px"><circle cx="12" cy="12" r="8"></circle></svg>
+            </sc-if>
+            <span style="color: {{p.color}}">{{p.text}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </aside>
+  </div>
+
+  <footer style="padding: 8px 24px 24px; display: flex; justify-content: center">
+    <div style="width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 8px">
+      <div style="align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: #B4B4BC; background: #1C1C20; border: 1px solid #2A2A30; border-radius: 999px; padding: 6px 8px 6px 12px">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+        “Also update the Linux guide”
+        <button type="button" style="border: 0; background: #26262C; color: #C9C9D0; font: inherit; font-size: 12px; border-radius: 999px; padding: 3px 10px">Send now</button>
+        <button type="button" aria-label="Remove queued message" style="width: 22px; height: 22px; border: 0; background: transparent; color: #8E8E98; display: flex; align-items: center; justify-content: center">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+        </button>
+      </div>
+      <div style="border-radius: 20px; background: #1E1E23; border: 1px solid #2E2E35; box-shadow: 0 8px 32px rgba(0,0,0,0.35); padding: 12px 12px 10px 18px; display: flex; align-items: flex-end; gap: 8px">
+        <label for="msg2" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Message Claude</label>
+        <textarea id="msg2" rows="1" placeholder="Message Claude" style="flex: 1 1 auto; resize: none; border: 0; outline: none; background: transparent; color: #EDEDEF; font: inherit; font-size: 15px; line-height: 1.5; padding: 6px 0"></textarea>
+        <button type="button" aria-label="Attach files or images" style="width: 34px; height: 34px; border-radius: 10px; border: 1px solid #33333B; background: transparent; color: #B4B4BC; display: flex; align-items: center; justify-content: center">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+        </button>
+        <button type="button" aria-label="Stop Claude" style="width: 36px; height: 36px; border-radius: 50%; border: 0; background: #EDEDEF; color: #141416; display: flex; align-items: center; justify-content: center">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>
+        </button>
+      </div>
+    </div>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#FF8A3D","options":["#FF8A3D","#F2B84B","#7CB7FF","#B58CFF"]},"$preview":{"width":1280,"height":1240}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const plan = [
+      ['Find why the app kept v14', 'done'],
+      ['Replace the timestamp check', 'done'],
+      ['Install binaries before daemon checks', 'done'],
+      ['Run pu-core tests', 'active'],
+      ['Open the PR', 'todo']
+    ].map(([text, s]) => ({ text, done: s === 'done', active: s === 'active', todo: s === 'todo', color: s === 'todo' ? '#9A9AA3' : (s === 'done' ? '#B4B4BC' : '#EDEDEF') }));
+    return {
+      accent: this.props.accent ?? '#FF8A3D',
+      plan,
+      activity: [
+        { verb: 'Read', target: 'Services/DaemonLifecycle.swift', meta: '264 lines' },
+        { verb: 'Read', target: 'Services/CLIInstaller.swift', meta: '96 lines' },
+        { verb: 'Searched', target: 'PROTOCOL_VERSION', meta: '6 matches' },
+        { verb: 'Searched', target: 'ensureDaemon(', meta: '3 matches' },
+        { verb: 'Read', target: '~/.pu/daemon.log', meta: 'last 60 lines' },
+        { verb: 'Ran', target: 'pu health', meta: 'protocol v15' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

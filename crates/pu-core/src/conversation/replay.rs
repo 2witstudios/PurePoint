@@ -862,3 +862,169 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
     assert_eq!(built["final"]["items"].as_array().unwrap().len(), 7);
     assert_eq!(built["final"]["turn"]["failure"], "usage_limit");
 }
+
+/// Live captures (CHAT-1.1) of each agent's whole protocol surface, recorded
+/// by a scripted client rather than the drivers: see `live/README.md`. They
+/// hold requests today's drivers do not send yet, so they are checked for
+/// shape and scrubbing and folded through the drivers, not replayed exactly.
+const LIVE: [(&str, DriverKind, &str); 16] = [
+    (
+        "claude-startup",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-startup.ndjson"),
+    ),
+    (
+        "claude-commands",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-commands.ndjson"),
+    ),
+    (
+        "claude-tools",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-tools.ndjson"),
+    ),
+    (
+        "claude-permissions",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-permissions.ndjson"),
+    ),
+    (
+        "claude-controls",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-controls.ndjson"),
+    ),
+    (
+        "claude-steer",
+        DriverKind::Claude,
+        include_str!("../../tests/fixtures/conversation/live/claude-steer.ndjson"),
+    ),
+    (
+        "codex-startup",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-startup.ndjson"),
+    ),
+    (
+        "codex-inputs",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-inputs.ndjson"),
+    ),
+    (
+        "codex-tools",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-tools.ndjson"),
+    ),
+    (
+        "codex-patch",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-patch.ndjson"),
+    ),
+    (
+        "codex-controls",
+        DriverKind::Codex,
+        include_str!("../../tests/fixtures/conversation/live/codex-controls.ndjson"),
+    ),
+    (
+        "opencode-startup",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-startup.ndjson"),
+    ),
+    (
+        "opencode-inputs",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-inputs.ndjson"),
+    ),
+    (
+        "opencode-controls",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-controls.ndjson"),
+    ),
+    (
+        "opencode-model",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-model.ndjson"),
+    ),
+    (
+        "opencode-image",
+        DriverKind::Acp,
+        include_str!("../../tests/fixtures/conversation/live/opencode-image.ndjson"),
+    ),
+];
+
+#[test]
+fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_account_details() {
+    for (name, _, text) in LIVE {
+        for (n, line) in text.lines().enumerate() {
+            // given
+            let value: Value = serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("{name}:{} is not JSON: {e}", n + 1));
+
+            // then
+            let shaped = value.get("call").is_some_and(Value::is_string)
+                || (matches!(value["dir"].as_str(), Some("in" | "out"))
+                    && value["frame"].is_object());
+            assert!(shaped, "{name}:{} is neither a frame nor a call", n + 1);
+            for leak in ["/Users/", "/private/", "claude-501", "@gmail"] {
+                assert!(!line.contains(leak), "{name}:{} holds {leak}", n + 1);
+            }
+            for word in line.split(|c: char| c == '"' || c.is_whitespace()) {
+                if word.contains('@') && word.contains(".com") {
+                    assert!(
+                        word.ends_with("user@example.com"),
+                        "{name}:{} holds an email",
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
+    for (name, kind, text) in LIVE {
+        // given
+        let mut driver = open(kind, options());
+        let thread = super::Thread {
+            agent_version: None,
+            driver: kind,
+            native_session_id: None,
+            model: None,
+        };
+        let mut conversation = Conversation::new("ag-live", thread, driver.capabilities());
+        let fold = |conversation: &mut Conversation, effects: Vec<Effect>| {
+            for effect in effects {
+                if let Effect::Event(event) = effect {
+                    conversation.apply(&event, 1_000);
+                }
+            }
+        };
+        let started = driver.start();
+        fold(&mut conversation, started);
+
+        // when
+        for line in text.lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            if value["call"] == "send" {
+                let n = conversation.snapshot().items.len();
+                let ids = SendIds {
+                    message_id: format!("user-{n}"),
+                    turn_id: format!("turn-{n}"),
+                };
+                // A message sent while one runs is queued (CONV-007).
+                if let Ok(effects) = driver.send(ids, value["text"].as_str().unwrap()) {
+                    fold(&mut conversation, effects);
+                }
+            } else if value["dir"] == "in" {
+                let effects = driver.handle(&value["frame"]);
+                fold(&mut conversation, effects);
+            }
+        }
+
+        // then
+        let replied =
+            conversation.snapshot().items.iter().any(
+                |i| matches!(&i.body, ItemBody::AssistantMessage { text } if !text.is_empty()),
+            );
+        assert!(replied, "{name} folds to no reply from the agent");
+    }
+}

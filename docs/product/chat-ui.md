@@ -1,0 +1,226 @@
+# Chat UI
+
+**Maturity: SPECIFIED** | ID Prefix: CHATUI | Dependencies: `product/conversation.md`, `product/desktop-app.md`, `product/ipad-app.md`, `product/windows-app.md`, `product/point-guard-setup.md`, `design/rules.md`
+
+## Purpose
+
+How every PurePoint client shows a chat agent: one calm, single-column conversation that reads like a chat, not a log. The approved design is the source of truth (`docs/design/mockups/agent-chat/`, five screens: Welcome, Conversation, Composer, Approvals, States). This spec turns those screens into requirements for macOS, iPad, Windows and iPhone. What the agent sends, and which agent supports what, is in `conversation.md` (protocol 17, CONV-024 to CONV-034).
+
+## Conceptual Model
+
+```
+Snapshot (conversation.md)          Client
+  session_info  ───────────────►    Header (title, status, context ring, cost) · Usage popover · Model/Mode chips · / menu
+  items (+ times, parent_item_id) ► Transcript: user bubbles · assistant text · Thought line · activity groups ·
+                                     code blocks · diff cards · subagent cards · compaction dividers
+  requests      ───────────────►    Approval, question and plan cards (inline, at the end of the transcript)
+  turn          ───────────────►    Status pill · Stop · banners (usage limit, lost connection, sign-in)
+  queued        ───────────────►    Queue chips above the composer (Send now, remove)
+  capabilities  ───────────────►    Which controls exist at all
+```
+
+- **Transcript.** A column at most 720 wide, centred. User messages are right-aligned bubbles; everything the agent does in one turn sits in one section beside a 24-point PurePoint logo.
+- **Activity group.** Consecutive tool and command items in one turn fold into one summary line ("Read 3 files, searched 2, ran 1") that expands to one row per item.
+- **Cards.** File changes, subagents, approvals, questions and plans are cards: 14-radius, a header row, a body.
+- **Composer.** One rounded field with chips for attachments, mode and model, a send button that becomes Stop while the agent works, and the queue above it.
+- **Capability gating.** A control exists only when the agent supports it and the data for it has arrived (CONV-005, CONV-024). Nothing is greyed out "because the agent can't": it is not drawn.
+
+## Research Notes
+
+**2026-12-01.** The design was approved by the owner on 2026-12-01 (`docs/design/mockups/agent-chat/README.md`). The live captures of CHAT-1.1 (`docs/research/chat-parity-findings.md`) prove the data behind each element; where an agent sends nothing for an element, the element is hidden for that agent. Reusable pieces found in discovery: `SyntaxHighlightManager.highlightRuns` (tree-sitter), `DiffCardView`, `PiTranscriptScrollCoordinator` (follow while streaming), `ComposerTextView`, `FileIndex.list`, `CommandPalettePanel.filterItems`, Pi's composer queue and `PiAttachmentChip` on Apple; `channelComposer.ts`, `paletteFilter.ts`, CodeMirror/lezer, `AttachmentChip` and `tokens.test.ts` on Windows. `apps/shared/ChatMarkdown/` already compiles into the macOS, iPad and iPhone targets.
+
+## Decisions
+
+- ! [CHATUI-001] The chat views are shared SwiftUI in `apps/shared/AgentChat/`, compiled into the macOS, iPad and iPhone targets, with platform seams only for the composer text view (NSTextView / UITextView) and pickers; Windows is a React port of the same views — one design, one behaviour, three hosts (plan DEC-1).
+- ! [CHATUI-002] The PurePoint logo is the only avatar and the welcome centrepiece; there are no prompt-suggestion cards — owner direction.
+- ! [CHATUI-003] No explanatory copy, helper hints, empty-state explanations or disclaimers anywhere in the chat; labels are exactly the design's short ones (Copy table) — owner direction. Icon-only buttons carry an accessibility label, which is not shown as text.
+- ! [CHATUI-004] A control the agent does not support is hidden, never disabled or faked (CONV-005); a value the agent has not sent is not shown (CONV-024).
+- ! [CHATUI-005] Activity is grouped by the client from the item list, not by the daemon — the model stays one item per thing the agent did, and each client can expand a group to its items.
+- ! [CHATUI-006] Durations ("Thought · 12s", "· 0:14", "Working · 0:48", a subagent's "2m 14s") come from the daemon's item and turn times (CONV-026), never a client clock started on arrival — reopening a chat shows the same numbers.
+- ! [CHATUI-007] One token scale (spacing, radii, type, colours) from the design, defined once per platform: Swift theme constants for Apple, `theme/tokens.css` for Windows, kept equal by `tokens.test.ts` — the clients must look like one product.
+- ! [CHATUI-008] The plan panel is a sticky side panel when the window is wide enough for the transcript and the panel, and a "Plan · 3 of 5" chip above the composer that opens it otherwise — the transcript column never shrinks below its reading width.
+- ! [CHATUI-009] The transcript follows new output while the reader is at the bottom and stops following the moment they scroll up; it never jumps while they read.
+
+## Requirements
+
+### Welcome (Main.dc.html)
+
+- REQ-CHATUI-001: Given a chat agent with no messages, should show the 112-point logo in a ring, the heading "What are we working on?" and the composer, centred, and nothing else in the transcript area.
+- REQ-CHATUI-002: Given the welcome screen, should show the header with "New chat · {Agent}", the project and branch, and the status "Ready".
+
+### Transcript (Conversation.dc.html)
+
+- REQ-CHATUI-003: Given a user message, should show it as a right-aligned bubble (max 80% of the column, radius 18 with a 6 tail corner at bottom right, 15-point text), with its image attachments as thumbnails above the text.
+- REQ-CHATUI-004: Given assistant text, should render it as markdown (paragraphs, lists, emphasis, links in the accent-light colour, inline code on a #222227 chip) at 15 points with 1.65 line height, beside the logo.
+- REQ-CHATUI-005: Given a reasoning item, should show "Thought · {duration}" when it has ended and "Thinking" while it runs; it expands to the reasoning text, and does not expand when the agent sent no text.
+- REQ-CHATUI-006: Given consecutive read, search, command, web search and other tool items in one turn with no assistant text, file change, subagent, request or plan between them, should show them as one activity group.
+- REQ-CHATUI-007: Given an activity group, should summarise it as counts in order of first appearance, joined by commas, first word capitalised: "Read N file(s)", "searched N", "ran N", "searched the web N", "used N tool(s)"; with any failed item, append ", N failed".
+- REQ-CHATUI-008: Given an expanded activity group, should show one row per item: a verb column (Read, Searched, Ran, Searched web, Used), the target in monospace (path relative to the project, pattern, command, query, tool name) truncated in the middle, and meta when known: a read's line count ("264 lines"), a search's match count ("6 matches"), a command's non-zero exit ("exit 1"), "failed" for a failed item.
+- REQ-CHATUI-009: Given a running command or tool at the end of a turn, should show it on its own line below the group ("Running `cargo test -p pu-core` · 0:14", the duration ticking), and fold it into the group when it ends.
+- REQ-CHATUI-010: Given a fenced code block, should show it in a card (#101012, radius 12) with the language label and "Copy" in its header and syntax highlighting for known languages (tree-sitter on Apple, lezer on Windows), plain monospace otherwise.
+- REQ-CHATUI-011: Given "Copy" on a code block, should copy the block's text exactly, and swap the copy icon for a check mark for two seconds.
+- REQ-CHATUI-012: Given a file change, should show a diff card: "Edited", "Created" or "Deleted", the path, "+N" in green and "−N" in red, and "Open" where the client has an editor; with hunks, the hunk header and line numbers (new number for added and context lines, old number for removed), three changed lines and "N more lines" that expands the rest; without hunks, the removed and added lines with no numbers.
+- REQ-CHATUI-013: Given a subagent item, should show a card with the logo, "{Agent type} agent · {title}" and its duration, its own activity rows (verb and target) and its final reply in muted text; expanded while it runs, collapsed to the header when it ends, toggled by a click.
+- REQ-CHATUI-014: Given items with a `parent_item_id`, should show them only inside that subagent's card, never in the main column.
+- REQ-CHATUI-015: Given a compaction item, should show a divider across the column: a line, "Earlier messages summarized", a line.
+- REQ-CHATUI-016: Given new output while the reader is at the bottom, should keep the newest line in view; given the reader has scrolled up, should not move.
+- REQ-CHATUI-017: Given a notice item (session restarted, version note), should show it as one muted line in the column.
+
+### Banners (States.dc.html)
+
+- REQ-CHATUI-018: Given a turn failed as `usage_limit`, or `rate_limit.status` rejected, should show the amber banner "Usage limit reached · resets at {time}" (the time in the viewer's locale, "Usage limit reached" alone when no reset time is known) with "Notify me" when a reset time is known.
+- REQ-CHATUI-019: Given "Notify me", should schedule a local notification at the reset time that names the agent, and hide the button.
+- REQ-CHATUI-020: Given a turn failed with `other` because the agent's process ended or the session could not open, should show the red banner "Lost connection to {Agent}" with "Retry", which sends `conversation_retry`.
+- REQ-CHATUI-021: Given a turn failed as `auth`, or `agent_health.signed_in` false, should show the banner "{Agent} isn’t signed in" with the logo and "Sign in", which opens a terminal running the agent's own login command.
+- REQ-CHATUI-022: Given the condition behind a banner clears (a turn completes, the agent signs in), should remove the banner.
+
+### Approvals, questions and plan (Approvals.dc.html)
+
+- REQ-CHATUI-023: Given a command approval, should show a card with the logo, "Run this command?", the command in a monospace block, and the agent's options: "Allow" (accent, filled), the allow-always option labelled from the agent ("Always allow cargo test"), and "Deny" at the right.
+- REQ-CHATUI-024: Given a file-change approval, should show a card with "Edit", the path and +/− counts, the diff preview with line numbers, and "Apply", "Apply all edits this session" (when the agent offers it) and "Deny".
+- REQ-CHATUI-025: Given any other approval, should show "{Tool}?" with the agent's description and its options, "Deny" always present (CONV-019).
+- REQ-CHATUI-026: Given a question, should show the question as the card title, each choice as a radio row (or a checkbox row for multi-select) with its label and detail, "Something else…" as a text field, and "Answer", enabled once a choice is made or text is typed.
+- REQ-CHATUI-027: Given a plan to sign off, should show "Plan" and the numbered steps, with "Start building" (approve) and "Keep planning" (decline).
+- REQ-CHATUI-028: Given a request that is answered, cancelled or expires, should remove its card.
+
+### Header and usage (Conversation.dc.html, States.dc.html)
+
+- REQ-CHATUI-029: Given a conversation, should show the logo, the session title or the agent's name, "{Agent} · {project} · {branch}" (branch omitted outside a worktree), the status pill, the context ring, the cost and the more-options button.
+- REQ-CHATUI-030: Given the turn state, should show the pill as "Ready" (green dot) with no turn or a finished one, and "Working · m:ss" (accent, ticking from the turn's start) from the moment the message is sent until the turn ends, a pending request included (its card is the signal).
+- REQ-CHATUI-031: Given `usage.context_used` and `usage.context_window`, should show the ring with the percentage and the accessibility label "Context used: {n} percent of {window} tokens"; with no window, the token count without a ring; with no usage, nothing.
+- REQ-CHATUI-032: Given `usage.cost_usd` and the `cost` capability, should show the cost to two decimals ("$0.42", "<$0.01" below a cent); otherwise nothing.
+- REQ-CHATUI-033: Given the ring is activated, should open the usage popover: the ring with "{used} of {window}" and "context used", rows Input, Cached, Output and Cost this chat (the cost row only with cost), a divider, Model (current model's label), MCP ("3 connected", or "2 of 3 connected", with a status dot; omitted with no MCP data), Account (the plan; omitted with no account), and "Compact now" when the agent supports `compact`.
+- REQ-CHATUI-034: Given token counts, should abbreviate them as "48.2k", "1.2M", and exact below 1000.
+- REQ-CHATUI-035: Given a todo or plan item with steps and a wide window, should show the sticky plan panel: "Plan", "{done} of {total}", a progress bar in the accent, and each step with a done mark (#B4B4BC text), an active ring (accent, #EDEDEF text) or a todo ring (#9A9AA3 text).
+- REQ-CHATUI-036: Given a plan and a narrow window, should show "Plan · {done} of {total}" as a chip above the composer that opens the panel as a popover (macOS, Windows) or sheet (iPad compact, iPhone).
+
+### Composer (Main.dc.html, Conversation.dc.html, Composer.dc.html)
+
+- REQ-CHATUI-037: Given the composer, should show the placeholder "Message {Agent}", grow with its text up to a third of the window, send on Enter (Return on iPhone's send button) and insert a newline on Shift+Enter.
+- REQ-CHATUI-038: Given the `attachments` capability, should show the attach button ("+", label "Attach files or images") and accept images by picker, paste and drop, each shown as a chip with a thumbnail, the file name and a remove button ("Remove {name}"); without the capability, none of these.
+- REQ-CHATUI-039: Given an attached image, should upload it with `attach_file` as soon as it is added and send the message with the returned path; while an upload runs, the send button waits for it.
+- REQ-CHATUI-040: Given the `set_mode` capability and `modes`, should show the mode chip (shield icon, the current mode's label, chevron) that lists the agent's modes and sends `conversation_set_mode`; the chip shows the confirmed mode.
+- REQ-CHATUI-041: Given the `set_model` capability and `models`, should show the model chip (current model's label, chevron) that lists the agent's models and sends `conversation_set_model`; the chip shows the confirmed model.
+- REQ-CHATUI-042: Given "/" typed at the start of the message, should open the `/` menu above the composer with groups "Commands" (kind `command`), "Skills" (kind `skill`) and "Saved prompts" (`list_templates`), each row the name and its description (a saved prompt's detail is "PurePoint · {file}"), filtered as the person types, the first row highlighted; ↑/↓ move, Enter or Tab choose, Esc closes. Empty groups are not shown.
+- REQ-CHATUI-043: Given a command or skill chosen from the `/` menu, should insert "/{name} " into the message; given a saved prompt, should insert its text.
+- REQ-CHATUI-044: Given "@" typed after a space or at the start, should open the file menu listing project files from the file index that match the text after "@" (name, then its folder dimmed); choosing one inserts the path as an accent-coloured mention and sends it in `mentions`.
+- REQ-CHATUI-045: Given a turn running and an empty composer, should show Stop (square, label "Stop {Agent}") in place of send; given text, should show send, which queues the message.
+- REQ-CHATUI-046: Given queued messages, should show each above the composer as a chip with the quoted text truncated to one line, "Send now" when the agent supports `steer`, and a remove button ("Remove queued message") that sends `conversation_unqueue`.
+- REQ-CHATUI-047: Given "Send now", should send `conversation_steer` for that message.
+- REQ-CHATUI-048: Given the agent is not signed in, should keep the composer usable; the message fails with the sign-in banner.
+
+### Copy and accessibility
+
+- REQ-CHATUI-049: Given any chat screen, should show only the labels in the Copy table and the agent's own content; no hints, helper text, disclaimers or explanations.
+- REQ-CHATUI-050: Given an icon-only control, should give it the accessibility label in the Copy table.
+- REQ-CHATUI-051: Given keyboard use, should reach every control in reading order, with menus and cards operable by keyboard alone.
+- REQ-CHATUI-052: Given the system's larger text sizes (iPad, iPhone) or zoom (macOS, Windows), should scale the type scale proportionally without clipping.
+
+### Capability gating
+
+- REQ-CHATUI-053: Given the table in Interfaces → Capability gating, should show each control exactly when its condition holds.
+- REQ-CHATUI-054: Given an older daemon (protocol 16), should refuse it before reading any conversation (CONV-006).
+
+### Per client
+
+- REQ-CHATUI-055 (macOS): Given a chat agent pane, should render the shared views with an NSTextView composer, the plan panel at the side when the pane is at least 1040 wide, Esc to stop (when the composer is empty), the app's other shortcuts unchanged, and "Open" in diff cards opening the file in the app's editor.
+- REQ-CHATUI-056 (iPad): Given a chat agent, should render the shared views (`purepoint-ipad` target) with a UITextView composer, hardware-keyboard shortcuts as on macOS, pointer hover states, and the narrow layout in compact width and Slide Over.
+- REQ-CHATUI-057 (Windows): Given a chat agent, should render the React port in `apps/purepoint-windows/ui/src/views/chat/` from the same tokens (`tokens.css`, checked by `tokens.test.ts`), polling `conversation_poll` (CONV-016), with Esc to stop when the composer is empty.
+- REQ-CHATUI-058 (iPhone): Given a chat agent, should open it in the shared views instead of a terminal, reached through the Point Guard bridge (CONV-033): the header shows the title and status pill, and the ring and cost move into the usage sheet opened from the header; the plan panel is a chip and sheet; diff cards have no "Open"; attachments come from Photos and Files; with the View only grant the composer, approval buttons, chips and queue controls are not drawn and the transcript is read-only.
+- REQ-CHATUI-059 (all): Given light appearance, should use the app's light theme colours on the same scale; the design's colours are the dark appearance.
+
+## Interfaces
+
+### Token scale
+
+From the design. Apple: constants beside the existing theme (`Theme`); Windows: CSS custom properties in `theme/tokens.css`, mirrored and checked by `tokens.test.ts`.
+
+| Token | Value |
+|---|---|
+| Spacing | 4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40 |
+| Radius | 6 inline code and small chips · 8 small buttons · 10 buttons, chips, menus rows · 12 code blocks · 14 cards, popover, plan panel · 18 user bubble (6 on its tail corner) · 20 composer · full (999) pills, Send now |
+| Column | transcript max 720; composer max 760; plan panel 240–260; gap between them 32; transcript padding 32 top, 24 sides |
+| Type family | Inter where bundled, else the system UI font; monospace: the platform's (SF Mono, Cascadia Mono), JetBrains Mono in the design |
+| Type sizes | 30 welcome heading (600, −0.02em) · 15 messages (user 1.55, assistant 1.65 line height) · 14 header title (600), banners · 13.5 card buttons · 13 secondary text, activity summary, menu rows · 12.5 monospace rows, queue chip · 12 meta, header subtitle, pills, code header · 11.5 smallest labels |
+| Background | #141416 |
+| Surfaces | #1B1B1F, #1E1E23 (composer, raised), #1A1A1E (card headers, welcome ring), #17171A (card bodies), #19191D (plan panel), #101012 (code), #26262C (user bubble, chips, Send now), #222227 (inline code), #2C2C33 (highlighted menu row) |
+| Borders | #232328 (header rule, code), #26262C (cards), #2E2E35 (composer, choices), #33333B (outline buttons) |
+| Text | #EDEDEF primary · #E4E4E8 assistant body · #D4D4DA monospace · #C9C9D0 buttons · #B4B4BC secondary · #9A9AA3 tertiary · #8E8E98 muted, line numbers |
+| Accent | the existing `Theme.pointGuardAccent` (design #FF8A3D; light-accent text #FFB07A; text on accent #1A0E05) |
+| Status | success #56D364 (added lines, Ready, connected) · danger #F47067 (removed lines, lost connection) · warning #F2B84B (usage limit; text #F4D9A6) · info #7CB7FF |
+| Diff rows | added background rgba(86,211,100,0.10), text #C9E8CC · removed background rgba(244,112,103,0.10), text #E4C6C3 |
+| Code tokens | keyword #FF8F7A · type and member #7CB7FF · comment #8E8E98 · string #C9E8CC · number #F2B84B · other #D4D4DA |
+| Elevation | composer and popovers: 0 8 32 rgba(0,0,0,0.35) |
+
+### Copy
+
+Every visible string in the chat. `{Agent}` is the agent's display name (Claude, Codex, OpenCode, or the configured name).
+
+| Where | Text |
+|---|---|
+| Welcome | "What are we working on?" · header "New chat · {Agent}" |
+| Status pill | "Ready" · "Working · 0:48" |
+| Composer | placeholder "Message {Agent}" · labels "Attach files or images", "Send message", "Stop {Agent}", "Remove {file}" |
+| Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" |
+| Queue | the quoted message · "Send now" · label "Remove queued message" |
+| `/` menu | "Commands" · "Skills" · "Saved prompts" |
+| Transcript | "Thinking" · "Thought · 12s" · "Read 3 files, searched 2, ran 1" · verbs "Read", "Searched", "Ran", "Searched web", "Used" · "Running `{command}` · 0:14" · "Copy" · "Edited", "Created", "Deleted", "Open", "38 more lines" · "{Type} agent · {title}" · "Earlier messages summarized" |
+| Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
+| Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
+| Header | "Context used: 38 percent of 200k tokens" (label) · "$0.42" · label "More options" |
+| Usage popover | "76k of 200k" · "context used" · "Input" · "Cached" · "Output" · "Cost this chat" · "Model" · "MCP" · "3 connected" · "Account" · "Compact now" |
+| Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |
+
+### Capability gating
+
+| Control | Shown when |
+|---|---|
+| Attach button, paste and drop of images | `capabilities.attachments` (Codex: and the current model's input takes images) |
+| Mode chip | `capabilities.set_mode` and `session_info.modes` |
+| Model chip | `capabilities.set_model` and `session_info.models` |
+| `/` menu groups | Commands / Skills: `session_info.commands` of that kind; Saved prompts: templates exist |
+| `@` menu | always (mentions are text for any agent; drivers pass them in their own form) |
+| Send now | `capabilities.steer` |
+| Remove queued message | always |
+| Stop | `capabilities.interrupt` and a running turn |
+| Context ring | `session_info.usage.context_used` (ring needs `context_window`) |
+| Cost (header and popover row) | `capabilities.cost` and `session_info.usage.cost_usd` |
+| MCP row | `session_info.mcp_servers` |
+| Account row | `session_info.account` |
+| Compact now | `capabilities.compact` |
+| Usage-limit banner | turn failure `usage_limit` or `rate_limit.status` rejected; "Notify me" needs `resets_at_ms` |
+| Subagent card | a `subagent` item |
+| Compaction divider | a `compaction` item |
+| Plan panel | a todo/plan item with steps |
+| Approval option buttons | the request's own options |
+| Thought line expansion | reasoning text present |
+| Line numbers in diffs | `hunks` present |
+| "Open" in diff cards | the client has an editor (not iPhone) |
+| Composer and every action (iPhone) | the device grant allows acting (Terminals only, Full) |
+
+Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everything but cost. OpenCode — attachments (vision models read them), mode and model chips, Commands, compact, cost, usage ring; no Send now, subagents, usage-limit banner, MCP or account rows.
+
+## Edge Cases
+
+| Case | Behaviour |
+|---|---|
+| Hundreds of commands and skills (plugins) | The `/` menu shows the best 8 per group for the typed text and scrolls; typing narrows it. |
+| A command and a skill with the same name | Both listed, each in its group. |
+| No `/` or `@` match | The menu closes; the text stays as typed. |
+| A queued message is started by the daemon while its chip is visible | The chip disappears and the message appears as the next turn's bubble; a late remove or Send now is ignored (`NOT_FOUND`). |
+| A model change confirmed after the person picked another | The chip shows the last confirmed value. |
+| A diff with thousands of lines | Three lines shown; "N more lines" expands up to 400 lines, then "Open" (or nothing on iPhone). |
+| A very long command or path in an activity row | Truncated in the middle with the full text on hover (macOS, iPad pointer, Windows) or long-press (iPhone). |
+| A code block in an unknown language | Plain monospace, label shows the given language or nothing. |
+| A turn with only tool items and no text | The group and its live line; no empty text block. |
+| The agent speaks unprompted (CONV-016) | A turn section with no user bubble above it. |
+| A subagent that never reports completion and the turn ends | The card stays "running" with its duration frozen at the turn's end. |
+| Several approvals at once | Cards stacked in arrival order; each answered alone. |
+| Reopening a long chat | Opens at the bottom, following; older items load as the reader scrolls up (`omitted_items`). |
+| Usage arrives before the window | Token count shown without a ring until the window arrives. |
+| Reset time already passed when the banner shows | "Usage limit reached" without a time or "Notify me". |
+| The window narrows while the plan panel is open | The panel turns into the chip; nothing reflows inside the transcript. |
+
+## Sum Sheet
+
+oneDesignEveryClient ∧ sharedSwiftViews ∧ windowsPortSameTokens ∧ logoNotPlaceholders ∧ noSuggestionCards ∧ noHelperCopy ∧ hiddenNotDisabled ∧ clientGroupsActivity ∧ daemonTimesOnly ∧ followUnlessScrolledUp ∧ planPanelOrChip ∧ capabilityGatesEveryControl ∧ iPhoneThroughBridgeUnderGrants.
