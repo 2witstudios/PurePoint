@@ -82,6 +82,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
         AgentChatScreenContent(
             snapshot: controls.snapshot,
             draft: Binding(get: { controls.draft }, set: { controls.draft = $0 }),
+            error: controls.error,
             answering: controls.answering,
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls),
@@ -94,6 +95,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
 struct AgentChatScreenContent<Transcript: View>: View {
     let snapshot: ConversationSnapshot?
     @Binding var draft: String
+    /// Why the conversation cannot be shown or the last action failed.
+    var error: String? = nil
     var answering: Set<String> = []
     var canAct = true
     let actions: AgentChatActions
@@ -105,7 +108,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var headerActions: [AgentChatHeaderAction] = []
     @ViewBuilder var transcript: () -> Transcript
 
-    @State private var width: CGFloat = 0
+    @State private var size: CGSize = .zero
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var isCompact: Bool { sizeClass == .compact }
@@ -115,7 +118,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
 
     private var isEmpty: Bool { (snapshot?.items.isEmpty ?? true) && (snapshot?.requests.isEmpty ?? true) }
     private var plan: AgentChatPlanProgress? { snapshot.flatMap { AgentChatPlanProgress(items: $0.items) } }
-    private var showsPlanBeside: Bool { !isCompact && AgentChatLayout.showsPlanBeside(width: width) }
+    private var showsPlanBeside: Bool { !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
 
     var body: some View {
         let plan = self.plan
@@ -145,7 +148,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
         } composer: {
             composer
         }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
     }
 
     /// The overflow menu: Compact now (when the agent supports it), then the host's items.
@@ -158,9 +161,17 @@ struct AgentChatScreenContent<Transcript: View>: View {
     }
 
     private var composer: some View {
-        AgentChatComposerBox(
-            snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions, canAct: canAct,
-            isFocused: isFocused)
+        VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
+            }
+            AgentChatComposerBox(
+                snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions, canAct: canAct,
+                isFocused: isFocused,
+                // The text grows up to a third of the window (REQ-CHATUI-037).
+                maxTextHeight: max(120, size.height / 3))
+        }
     }
 }
 

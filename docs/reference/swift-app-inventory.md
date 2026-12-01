@@ -44,6 +44,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 | PiChatDomain.swift | Desktop types and projection for the merged Pi bridge v1 contract |
 | PiPairingSecret.swift | Desktop Keychain pairing credential |
 | AgentConversation.swift | One chat agent's conversation (`ConversationSnapshot` subscription, draft, send, interrupt, answers) |
+| AgentConversation+Composer.swift | The composer's uploads (`attach_file`), `@` files (`FileIndex`) and saved prompts for a chat agent's workspace |
 | DiffState.swift | Diff viewing state |
 | WorkspaceRegistry.swift | @Observable — the canonical workspace list per project. Reconciles the manifest against the stored layout so every agent occupies exactly one tab, of one pane, of exactly one workspace; the sidebar renders these and nothing else |
 | KeyBindingState.swift | Hotkey-to-key mappings, delegates to HotkeyMonitor |
@@ -130,7 +131,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
-| AgentChatPane.swift | A chat agent's pane: the shared `AgentChatView` (`apps/shared/AgentChat/`) filled from `AgentConversation`, with tree-sitter code highlighting |
+| AgentChatPane.swift | A chat agent's pane: the shared `AgentChatScreenContent` (`apps/shared/AgentChat/`) filled from `AgentConversation`, with tree-sitter code highlighting |
 | ConversationSidebarView.swift | Session list with search and timeline grouping |
 | PointGuardView.swift | Root terminal with conversation sidebar — spawns shell via daemon, auto-launches configured agent, handles conversation switching |
 
@@ -143,8 +144,16 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | File | Purpose |
 |---|---|
 | ChatMarkdown/ChatMarkdown.swift, ChatMarkdownView.swift, ChatBubble.swift | Chat Markdown parsing and rendering; `ChatMarkdownCodeView` takes an injectable `ChatCodeHighlighter` |
-| AgentChat/AgentChatView.swift | Agent chat shell: header, transcript and composer slots, welcome state, composer box |
-| AgentChat/AgentChatItemViews.swift | Transcript items and approval/question cards for the conversation model |
+| AgentChat/AgentChatView.swift | Agent chat shell: header, transcript and composer slots, welcome state |
+| AgentChat/AgentChatScreen.swift | The whole chat screen from `AgentConversationControls` or a snapshot plus `AgentChatActions` |
+| AgentChat/AgentChatItemViews.swift | Transcript items for the conversation model |
+| AgentChat/AgentChatApprovalModel.swift | Approval, question and plan cards as values: titles, bodies, buttons from option kinds (pure) |
+| AgentChat/AgentChatApprovalCards.swift | Approval, question and plan cards |
+| AgentChat/AgentChatHeaderModel.swift | Status pill, usage and cost formatting, plan progress (pure) |
+| AgentChat/AgentChatHeaderBar.swift | Header, context ring, usage popover, plan panel |
+| AgentChat/AgentChatComposerModel.swift | `/` and `@` menus, mentions, composer capability gating (pure) |
+| AgentChat/AgentChatComposerBox.swift | Composer: menus, attachment and queue chips, mode and model chips, Send/Stop |
+| AgentChat/ChatFuzzyMatch.swift | The command palette's ranking, shared with the composer menus (pure) |
 | AgentChat/AgentChatTheme.swift | Agent chat tokens (spacing, radii, type, colors), mirrored in Windows `tokens.css` |
 | AgentChat/ChatComposerInput.swift | Composer key rules and `/` `@` trigger detection (pure) |
 | AgentChat/ChatComposerTextView.swift | Composer text input: NSTextView on macOS, UITextView on iOS |
