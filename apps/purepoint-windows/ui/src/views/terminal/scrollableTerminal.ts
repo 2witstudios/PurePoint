@@ -277,11 +277,12 @@ export class ScrollableTerminal {
 
   /**
    * Windows Terminal's right-click: copy the selection, or paste when there is none. A mouse-mode
-   * TUI owns the click unless Shift is held, the same rule as selection.
+   * TUI owns the click unless Shift is held, the same rule as selection; xterm.js has already sent
+   * it the button report. Never WebView2's menu (debug builds keep it) over a terminal.
    */
   private handleRightClick(event: MouseEvent): void {
-    if (this.term.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
     event.preventDefault();
+    if (this.term.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
     if (this.term.hasSelection()) this.copySelection();
     else this.pasteClipboard();
   }
@@ -296,8 +297,9 @@ export class ScrollableTerminal {
   }
 
   pasteClipboard({ fallbackToControlV = false }: PasteOptions = {}): void {
+    // Typed input, as the key was before: it clears the selection and scrolls to the bottom.
     const noText = () => {
-      if (fallbackToControlV && !this.disposed) this.options.onData(CONTROL_V);
+      if (fallbackToControlV && !this.disposed) this.term.input(CONTROL_V, true);
     };
     const clipboard = this.clipboard;
     if (clipboard === null) {

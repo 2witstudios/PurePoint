@@ -178,6 +178,16 @@ describe('ScrollableTerminal clipboard', () => {
     expect(sent).toEqual(['\x16']);
   });
 
+  it('sends ^V like typed input, clearing the selection, when the clipboard has no text', async () => {
+    clipboardText = '';
+    await write('selected text');
+    terminal.term.select(0, 0, 8);
+    keydown('KeyV');
+    await flush();
+    expect(sent).toEqual(['\x16']);
+    expect(terminal.term.hasSelection()).toBe(false);
+  });
+
   it('sends ^V on Ctrl+V when the clipboard cannot be read', async () => {
     clipboard.readText.mockImplementation(() => Promise.reject(new Error('denied')));
     keydown('KeyV');
@@ -236,8 +246,10 @@ describe('ScrollableTerminal clipboard', () => {
     await write('\x1b[?1000h');
     const plain = rightClick();
     await flush();
-    expect(plain.defaultPrevented).toBe(false);
+    // No browser menu over the TUI, and no clipboard access.
+    expect(plain.defaultPrevented).toBe(true);
     expect(clipboard.readText).not.toHaveBeenCalled();
+    expect(sent.join('')).not.toContain('hello');
 
     const shifted = rightClick({ shiftKey: true });
     await flush();
