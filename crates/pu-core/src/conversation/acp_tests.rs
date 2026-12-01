@@ -1,0 +1,1089 @@
+//! The ACP driver against OpenCode's live captures (CHAT-1.1), frame for
+//! frame in both directions, and against the subsets Gemini and Cursor
+//! send (synthetic frames for what was not captured).
+
+use std::collections::VecDeque;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+
+use super::AcpDriver;
+use crate::conversation::{
+    Attachment, Capabilities, CommandKind, Conversation, Cost, Decision, Driver, DriverKind,
+    Effect, Event, FailureKind, FileChangeKind, Hunk, ItemBody, ItemStatus, Mention, NoticeLevel,
+    OpenOptions, OptionKind, SendIds, Snapshot, Thread, TokenCounts, TurnStatus, UserMessage,
+};
+
+const STARTUP: &str =
+    include_str!("../../tests/fixtures/conversation/live/opencode-startup.ndjson");
+const INPUTS: &str = include_str!("../../tests/fixtures/conversation/live/opencode-inputs.ndjson");
+const CONTROLS: &str =
+    include_str!("../../tests/fixtures/conversation/live/opencode-controls.ndjson");
+const MODEL: &str = include_str!("../../tests/fixtures/conversation/live/opencode-model.ndjson");
+const IMAGE: &str = include_str!("../../tests/fixtures/conversation/live/opencode-image.ndjson");
+
+const SESSION: &str = "ses-1";
+
+fn options() -> OpenOptions {
+    OpenOptions {
+        cwd: "/work".into(),
+        ..OpenOptions::default()
+    }
+}
+
+/// A driver, the conversation it folds into, and every frame it wrote.
+struct Harness {
+    driver: AcpDriver,
+    conversation: Conversation,
+    writes: Vec<Value>,
+    unmatched: VecDeque<Value>,
+    events: Vec<Event>,
+    sends: usize,
+    files: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new(options: OpenOptions) -> Self {
+        let mut driver = AcpDriver::new(options);
+        let thread = Thread {
+            agent_version: None,
+            driver: DriverKind::Acp,
+            native_session_id: None,
+            model: None,
+        };
+        let conversation = Conversation::new("ag-acp", thread, driver.capabilities());
+        let started = driver.start();
+        let mut harness = Self {
+            driver,
+            conversation,
+            writes: Vec::new(),
+            unmatched: VecDeque::new(),
+            events: Vec::new(),
+            sends: 0,
+            files: tempfile::tempdir().unwrap(),
+        };
+        harness.absorb(started);
+        harness
+    }
+
+    fn absorb(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Write(mut frame) => {
+                    if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
+                        *version = json!("0.0.0");
+                    }
+                    self.writes.push(frame.clone());
+                    self.unmatched.push_back(frame);
+                }
+                Effect::Event(event) => {
+                    self.conversation.apply(&event, 1_000);
+                    self.events.push(event);
+                }
+            }
+        }
+    }
+
+    fn feed(&mut self, frame: Value) {
+        let effects = self.driver.handle(&frame);
+        self.absorb(effects);
+    }
+
+    fn send(&mut self, message: UserMessage) {
+        self.sends += 1;
+        let ids = SendIds {
+            message_id: format!("user-{}", self.sends),
+            turn_id: format!("turn-{}", self.sends),
+        };
+        let effects = self.driver.send_with_ids(ids, &message).expect("accepted");
+        self.absorb(effects);
+    }
+
+    fn snapshot(&self) -> &Snapshot {
+        self.conversation.snapshot()
+    }
+
+    fn last_write(&self) -> &Value {
+        self.writes.last().expect("a frame was written")
+    }
+
+    /// Write the image a recorded prompt carried, so it can be attached.
+    fn attachment(&self, part: &Value) -> Attachment {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(part["data"].as_str().unwrap())
+            .unwrap();
+        let path = self.files.path().join("red.png");
+        std::fs::write(&path, bytes).unwrap();
+        Attachment {
+            path: path.to_string_lossy().into_owned(),
+            mime: part["mimeType"].as_str().unwrap().to_owned(),
+        }
+    }
+
+    /// The message a recorded `send` call made, with the images and
+    /// mentions its prompt carried, as a person would attach them.
+    fn message(&self, text: &str, prompt: Option<&Value>) -> UserMessage {
+        let mut message = UserMessage {
+            text: text.to_owned(),
+            ..Default::default()
+        };
+        for part in prompt.and_then(Value::as_array).into_iter().flatten() {
+            match part["type"].as_str() {
+                Some("image") => message.attachments.push(self.attachment(part)),
+                Some("resource_link") => message.mentions.push(Mention {
+                    path: part["uri"]
+                        .as_str()
+                        .unwrap()
+                        .trim_start_matches("file:///work/")
+                        .to_owned(),
+                }),
+                _ => {}
+            }
+        }
+        message
+    }
+
+    /// Replay a live capture. Every frame the recorded client sent must
+    /// come from the driver, exactly and at the same point, except:
+    /// - `set_mode` calls: the client used `session/set_mode`; the driver
+    ///   uses `session/set_config_option {configId: mode}` (plan amendment A5),
+    ///   under the same request ID;
+    /// - lines in `skip` (a second prompt while one runs, which the driver
+    ///   queues rather than sends: asserted on its own below).
+    fn replay(&mut self, fixture: &str, skip: &[usize]) {
+        let lines: Vec<Value> = fixture
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let mut translate: Option<Value> = None;
+        // Request IDs the recorded client used on skipped frames, which the
+        // driver never took: later IDs are that many lower.
+        let mut skipped: Vec<u64> = Vec::new();
+        let shifted = |frame: &Value, skipped: &[u64]| {
+            let mut frame = frame.clone();
+            if let Some(id) = frame["id"].as_u64() {
+                frame["id"] = json!(id - skipped.iter().filter(|s| **s < id).count() as u64);
+            }
+            frame
+        };
+        for (index, line) in lines.iter().enumerate() {
+            let number = index + 1;
+            if skip.contains(&number) {
+                if line["dir"] == "out" && line["frame"]["method"].is_string() {
+                    skipped.extend(line["frame"]["id"].as_u64());
+                }
+                continue;
+            }
+            match line["call"].as_str() {
+                Some("send") => {
+                    let prompt = lines[index + 1..]
+                        .iter()
+                        .find(|l| l["dir"] == "out")
+                        .map(|l| &l["frame"]["params"]["prompt"]);
+                    let message = self.message(line["text"].as_str().unwrap(), prompt);
+                    self.send(message);
+                }
+                Some("respond") => {
+                    let kind = match line["decision"].as_str().unwrap() {
+                        "allow" => OptionKind::AllowOnce,
+                        _ => OptionKind::Deny,
+                    };
+                    let id = format!("rpc-{}", line["request"].as_str().unwrap());
+                    let request = self
+                        .snapshot()
+                        .requests
+                        .iter()
+                        .find(|r| r.id == id)
+                        .unwrap_or_else(|| panic!("line {number}: no request {id}"))
+                        .clone();
+                    let option = request.options.iter().find(|o| o.kind == kind).unwrap();
+                    let decision = Decision {
+                        option_id: Some(option.id.clone()),
+                        ..Default::default()
+                    };
+                    let effects = self.driver.respond(&id, &decision).unwrap();
+                    self.absorb(effects);
+                }
+                Some("set_config_option") => {
+                    let value = line["value"].as_str().unwrap();
+                    let effects = match line["config"].as_str().unwrap() {
+                        "model" => self.driver.set_model(value),
+                        "mode" => self.driver.set_mode(value),
+                        other => panic!("line {number}: no control for {other}"),
+                    };
+                    self.absorb(effects);
+                }
+                Some("set_mode") => {
+                    let mode = line["mode"].as_str().unwrap();
+                    let effects = self.driver.set_mode(mode);
+                    self.absorb(effects);
+                    translate = Some(json!({"configId": "mode", "value": mode}));
+                }
+                Some(other) => panic!("line {number}: unknown call {other}"),
+                None if line["dir"] == "out" => {
+                    let mut expected = shifted(&line["frame"], &skipped);
+                    if let Some(params) = translate.take() {
+                        assert_eq!(expected["method"], "session/set_mode");
+                        expected["method"] = json!("session/set_config_option");
+                        let session = expected["params"]["sessionId"].clone();
+                        expected["params"] = params;
+                        expected["params"]["sessionId"] = session;
+                    }
+                    let written = self.unmatched.pop_front().unwrap_or_else(|| {
+                        panic!("line {number}: the recorded client sent {expected} and the driver nothing")
+                    });
+                    assert_eq!(written, expected, "line {number}: a different frame");
+                }
+                None if line["frame"]["method"].is_string() => self.feed(line["frame"].clone()),
+                None => self.feed(shifted(&line["frame"], &skipped)),
+            }
+        }
+        assert!(
+            self.unmatched.is_empty(),
+            "the driver sent frames the recorded client did not: {:?}",
+            self.unmatched
+        );
+    }
+
+    /// Handshake with a synthetic agent: `initialize` answered with
+    /// `agent`, `session/new` with `session`.
+    fn open(options: OpenOptions, agent: Value, session: Value) -> Self {
+        let mut harness = Self::new(options);
+        harness.feed(json!({"jsonrpc": "2.0", "id": 1, "result": agent}));
+        let mut result = session;
+        result["sessionId"] = json!(SESSION);
+        harness.feed(json!({"jsonrpc": "2.0", "id": 2, "result": result}));
+        harness
+    }
+
+    fn update(&mut self, update: Value) {
+        self.feed(json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": SESSION, "update": update},
+        }));
+    }
+
+    /// Answer the last request the driver wrote.
+    fn answer(&mut self, result: Value) {
+        let id = self.last_write()["id"].clone();
+        self.feed(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+
+    fn reply(&mut self, text: &str) {
+        self.update(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        }));
+    }
+
+    fn notices(&self) -> Vec<String> {
+        self.snapshot()
+            .items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::Notice { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn opencode_agent() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}},
+    })
+}
+
+fn gemini_agent() -> Value {
+    json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": false}})
+}
+
+fn config_session(model: &str, mode: &str) -> Value {
+    json!({"configOptions": [
+        {"id": "model", "name": "Model", "category": "model", "type": "select",
+         "currentValue": model,
+         "options": [{"value": "a/one", "name": "One"}, {"value": "b/two", "name": "Two"}]},
+        {"id": "effort", "category": "thought_level", "type": "select", "currentValue": "default",
+         "options": [{"value": "low", "name": "Low"}, {"value": "default", "name": "Default"}]},
+        {"id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
+         "currentValue": mode,
+         "options": [{"value": "build", "name": "Build", "description": "Default"},
+                     {"value": "plan", "name": "Plan"}]},
+    ]})
+}
+
+// ---- Live captures ----
+
+#[test]
+fn given_opencode_startup_should_report_commands_models_modes_usage_cost_and_turn_usage() {
+    // given
+    let mut h = Harness::new(options());
+
+    // when
+    h.replay(STARTUP, &[]);
+
+    // then
+    let s = h.snapshot();
+    let session = &s.session;
+    let commands: Vec<(&str, CommandKind)> = session
+        .commands
+        .iter()
+        .map(|c| (c.name.as_str(), c.kind))
+        .collect();
+    assert_eq!(
+        commands,
+        [
+            ("init", CommandKind::Command),
+            ("review", CommandKind::Command),
+            ("compact", CommandKind::Command)
+        ]
+    );
+    assert_eq!(session.commands[2].description, "Compact the session");
+    assert_eq!(session.models.len(), 3);
+    assert_eq!(
+        session.models[0].id,
+        "kimi-code-plan-cn/kimi-for-coding-highspeed"
+    );
+    assert_eq!(
+        session.models[0].label,
+        "kimi-code-plan-cn/Kimi For Coding HighSpeed"
+    );
+    assert_eq!(
+        session.current_model.as_deref(),
+        Some("opencode-go/beam-contributor")
+    );
+    let modes: Vec<&str> = session.modes.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(modes, ["build", "plan"], "the effort option is not a mode");
+    assert_eq!(session.current_mode.as_deref(), Some("build"));
+    assert_eq!(
+        session.modes[1].description.as_deref(),
+        Some("Read-only agent for exploring the codebase and planning work before implementation.")
+    );
+    let usage = session.usage.as_ref().unwrap();
+    assert_eq!(usage.context_used, 17245);
+    assert_eq!(usage.context_window, Some(1_048_576));
+    assert_eq!(
+        usage.cost,
+        Some(Cost {
+            amount: 4.83e-05,
+            currency: "USD".into()
+        })
+    );
+    let turn = s.turn.as_ref().unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(
+        turn.usage.as_ref().unwrap().last,
+        Some(TokenCounts {
+            input_tokens: 15685,
+            output_tokens: 3,
+            cache_read_tokens: 1536,
+            cache_write_tokens: 0,
+            reasoning_tokens: 21,
+        })
+    );
+    assert_eq!(usage.last, turn.usage.as_ref().unwrap().last);
+    assert_eq!(usage.total, None, "ACP reports no session total");
+    assert!(session.rate_limit.is_none() && session.mcp_servers.is_empty());
+    assert!(session.account.is_none() && session.title.is_none());
+    assert_eq!(
+        s.capabilities,
+        Capabilities {
+            streaming: true,
+            interrupt: true,
+            approvals: true,
+            questions: false,
+            resume: true,
+            set_model: true,
+            set_mode: true,
+            attachments: true,
+            steer: false,
+            compact: true,
+            cost: true,
+        }
+    );
+    assert_eq!(
+        s.thread.model.as_deref(),
+        Some("opencode-go/beam-contributor")
+    );
+}
+
+#[test]
+fn given_opencode_inputs_should_send_a_mention_as_a_resource_link_and_an_image_as_an_image_part() {
+    // given
+    let mut h = Harness::new(options());
+
+    // when: the outbound prompts are asserted frame for frame
+    h.replay(INPUTS, &[]);
+
+    // then
+    let prompts: Vec<&Value> = h
+        .writes
+        .iter()
+        .filter(|w| w["method"] == "session/prompt")
+        .map(|w| &w["params"]["prompt"])
+        .collect();
+    assert_eq!(
+        prompts[0][1],
+        json!({"type": "resource_link", "uri": "file:///work/README.md", "name": "README.md"})
+    );
+    assert_eq!(prompts[1][1]["type"], "image");
+    assert_eq!(prompts[1][1]["mimeType"], "image/png");
+    assert_eq!(
+        prompts[2],
+        &json!([{"type": "text", "text": "/shout make it loud"}])
+    );
+    let replies: Vec<&str> = h
+        .snapshot()
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::AssistantMessage { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies[0], "# Lighthouse demo");
+    assert_eq!(replies[2], "MAKE IT LOUD");
+}
+
+#[test]
+fn given_opencode_image_should_send_the_uploaded_file_as_base64_and_get_the_reply() {
+    // given
+    let mut h = Harness::new(options());
+
+    // when
+    h.replay(IMAGE, &[]);
+
+    // then
+    assert!(h.snapshot().capabilities.attachments);
+    assert_eq!(
+        h.snapshot().session.current_model.as_deref(),
+        Some("opencode-go/claude-haiku-5-5")
+    );
+    assert!(
+        h.snapshot()
+            .items
+            .iter()
+            .any(|i| matches!(&i.body, ItemBody::AssistantMessage { text } if text == "Red"))
+    );
+}
+
+#[test]
+fn given_opencode_model_should_change_model_and_mode_through_config_options() {
+    // given
+    let mut h = Harness::new(options());
+
+    // when
+    h.replay(MODEL, &[]);
+
+    // then
+    let s = h.snapshot();
+    assert_eq!(
+        s.session.current_model.as_deref(),
+        Some("opencode-go/glm-5.3-flash")
+    );
+    assert_eq!(s.thread.model.as_deref(), Some("opencode-go/glm-5.3-flash"));
+    assert_eq!(s.session.current_mode.as_deref(), Some("plan"));
+    let usage = s.session.usage.as_ref().unwrap();
+    assert_eq!(usage.context_window, Some(1_000_000));
+    assert_eq!(usage.cost.as_ref().unwrap().amount, 0.00339064);
+    assert_eq!(
+        h.writes
+            .iter()
+            .filter(|w| w["method"] == "session/set_mode")
+            .count(),
+        0,
+        "modes go through session/set_config_option"
+    );
+}
+
+#[test]
+fn given_opencode_controls_should_approve_deny_switch_fail_on_auth_and_compact() {
+    // given
+    let mut h = Harness::new(options());
+
+    // when: lines 52–54 are a second prompt sent while one runs, which
+    // OpenCode refused; the driver queues it instead (tested below).
+    h.replay(CONTROLS, &[52, 53, 54]);
+
+    // then: the new file's diff has line numbers
+    let s = h.snapshot();
+    let change = s
+        .items
+        .iter()
+        .find_map(|i| match &i.body {
+            ItemBody::FileChange { changes } => Some(&changes[0]),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(change.path, "/work/acp.txt");
+    assert_eq!(change.kind, FileChangeKind::Add);
+    assert_eq!(
+        change.hunks,
+        [Hunk {
+            old_start: 0,
+            old_lines: 0,
+            new_start: 1,
+            new_lines: 1,
+            lines: vec!["+hello".into()],
+        }]
+    );
+    // the provider that is not signed in failed its turn as auth
+    let ended: Vec<(TurnStatus, Option<FailureKind>)> = h
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TurnEnded {
+                status, failure, ..
+            } => Some((*status, *failure)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        [
+            (TurnStatus::Completed, None),
+            (TurnStatus::Interrupted, None),
+            (TurnStatus::Failed, Some(FailureKind::Auth)),
+            (TurnStatus::Completed, None),
+            (TurnStatus::Completed, None),
+            (TurnStatus::Completed, None),
+        ]
+    );
+    // the model went to highspeed and back; the mode stayed build
+    let models: Vec<&str> = h
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Thread { thread } => thread.model.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        models,
+        [
+            "opencode-go/beam-contributor",
+            "kimi-code-plan-cn/kimi-for-coding-highspeed",
+            "opencode-go/beam-contributor"
+        ]
+    );
+    assert_eq!(
+        s.session.current_model.as_deref(),
+        Some("opencode-go/beam-contributor")
+    );
+    assert_eq!(s.session.current_mode.as_deref(), Some("build"));
+    // `/compact` gave one compaction divider, started then completed
+    let compactions: Vec<_> = s
+        .items
+        .iter()
+        .filter(|i| matches!(i.body, ItemBody::Compaction { .. }))
+        .collect();
+    assert_eq!(compactions.len(), 1);
+    assert_eq!(
+        compactions[0].id,
+        "compaction:msg_2339c73f5001cxbECxnmf3QQ3W"
+    );
+    assert_eq!(compactions[0].status, ItemStatus::Completed);
+    assert_eq!(compactions[0].turn_id.as_deref(), Some("turn-5"));
+}
+
+#[test]
+fn given_a_message_while_opencode_runs_a_turn_should_queue_it_and_send_it_when_the_turn_ends() {
+    // given: lines 1–51 of the capture, a turn still streaming
+    let mut h = Harness::new(options());
+    let head: String = CONTROLS.lines().take(51).collect::<Vec<_>>().join("\n");
+    h.replay(&head, &[]);
+    let prompts = |h: &Harness| {
+        h.writes
+            .iter()
+            .filter(|w| w["method"] == "session/prompt")
+            .count()
+    };
+    let before = prompts(&h);
+
+    // when
+    h.send(UserMessage {
+        text: "Also write the word BANANA.".into(),
+        ..Default::default()
+    });
+
+    // then: nothing is sent while the turn runs (no steer)
+    assert_eq!(prompts(&h), before);
+    assert!(!h.driver.capabilities().steer);
+    h.feed(json!({"jsonrpc": "2.0", "id": 10, "result": {"stopReason": "end_turn"}}));
+    assert_eq!(prompts(&h), before + 1);
+    assert_eq!(
+        h.last_write()["params"]["prompt"],
+        json!([{"type": "text", "text": "Also write the word BANANA."}])
+    );
+}
+
+// ---- Synthetic: what OpenCode did not send, and Gemini / Cursor subsets ----
+
+#[test]
+fn given_a_gemini_session_with_legacy_modes_should_list_them_and_change_mode_with_set_mode() {
+    // given
+    let session = json!({"modes": {
+        "currentModeId": "default",
+        "availableModes": [
+            {"id": "default", "name": "Default", "description": "Ask before edits"},
+            {"id": "yolo", "name": "YOLO"},
+        ],
+    }});
+    let mut h = Harness::open(options(), gemini_agent(), session);
+    assert_eq!(
+        h.snapshot().session.current_mode.as_deref(),
+        Some("default")
+    );
+    assert!(h.snapshot().capabilities.set_mode);
+    assert!(!h.snapshot().capabilities.set_model);
+
+    // when
+    let effects = h.driver.set_mode("yolo");
+    h.absorb(effects);
+
+    // then
+    assert_eq!(
+        h.last_write(),
+        &json!({"jsonrpc": "2.0", "id": 3, "method": "session/set_mode",
+                "params": {"sessionId": SESSION, "modeId": "yolo"}})
+    );
+    assert_eq!(
+        h.snapshot().session.current_mode.as_deref(),
+        Some("default")
+    );
+    h.answer(json!({}));
+    assert_eq!(h.snapshot().session.current_mode.as_deref(), Some("yolo"));
+    h.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}));
+    assert_eq!(
+        h.snapshot().session.current_mode.as_deref(),
+        Some("default")
+    );
+    assert!(h.driver.set_model("anything").is_empty());
+}
+
+#[test]
+fn given_legacy_models_should_list_them_and_change_model_with_set_model() {
+    // given
+    let session = json!({"models": {
+        "currentModelId": "gemini-pro",
+        "availableModels": [
+            {"modelId": "gemini-pro", "name": "Pro"},
+            {"modelId": "gemini-flash", "name": "Flash"},
+        ],
+    }});
+    let mut h = Harness::open(options(), gemini_agent(), session);
+
+    // when
+    let effects = h.driver.set_model("gemini-flash");
+    h.absorb(effects);
+    h.answer(json!({}));
+
+    // then
+    assert_eq!(h.writes[2]["method"], "session/set_model");
+    assert_eq!(h.writes[2]["params"]["modelId"], "gemini-flash");
+    let s = h.snapshot();
+    assert_eq!(s.session.models[1].label, "Flash");
+    assert_eq!(s.session.current_model.as_deref(), Some("gemini-flash"));
+    assert_eq!(s.thread.model.as_deref(), Some("gemini-flash"));
+}
+
+#[test]
+fn given_an_agent_that_says_nothing_extra_should_report_no_extra_capabilities_or_session_info() {
+    // given: a Cursor-like agent with no options, commands, images or cost
+    let mut h = Harness::open(options(), gemini_agent(), json!({}));
+
+    // when
+    h.send(UserMessage {
+        text: "hi".into(),
+        ..Default::default()
+    });
+    h.reply("hello");
+    h.update(json!({"sessionUpdate": "usage_update", "used": 100, "size": 2000}));
+    h.answer(json!({"stopReason": "end_turn"}));
+
+    // then
+    let s = h.snapshot();
+    let c = s.capabilities;
+    assert!(!(c.set_model || c.set_mode || c.attachments || c.steer || c.compact || c.cost));
+    assert!(s.session.commands.is_empty() && s.session.models.is_empty());
+    let usage = s.session.usage.as_ref().unwrap();
+    assert_eq!(
+        (usage.context_used, usage.context_window),
+        (100, Some(2000))
+    );
+    assert_eq!(usage.cost, None);
+    assert_eq!(s.turn.as_ref().unwrap().usage, None);
+    assert!(h.driver.compact().is_empty());
+    assert!(h.driver.set_model("x").is_empty() && h.driver.set_mode("x").is_empty());
+}
+
+#[test]
+fn given_a_session_title_should_show_it() {
+    // given
+    let mut h = Harness::open(options(), opencode_agent(), json!({}));
+
+    // when
+    h.update(json!({"sessionUpdate": "session_info_update", "title": "Fix the login bug"}));
+
+    // then
+    assert_eq!(
+        h.snapshot().session.title.as_deref(),
+        Some("Fix the login bug")
+    );
+    assert!(h.snapshot().items.is_empty());
+}
+
+#[test]
+fn given_a_refused_model_change_should_warn_and_keep_the_current_model() {
+    // given
+    let mut h = Harness::open(
+        options(),
+        opencode_agent(),
+        config_session("a/one", "build"),
+    );
+    let effects = h.driver.set_model("b/two");
+    h.absorb(effects);
+
+    // when
+    let id = h.last_write()["id"].clone();
+    h.feed(
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "no such model"}}),
+    );
+
+    // then
+    assert_eq!(h.snapshot().session.current_model.as_deref(), Some("a/one"));
+    assert_eq!(h.notices(), ["The model was not changed: no such model"]);
+}
+
+#[test]
+fn given_a_configured_model_should_set_it_after_session_new_and_before_the_first_prompt() {
+    // given
+    let mut h = Harness::new(OpenOptions {
+        model: Some("b/two".into()),
+        ..options()
+    });
+    h.send(UserMessage {
+        text: "hi".into(),
+        ..Default::default()
+    });
+
+    // when
+    h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": opencode_agent()}));
+    let mut session = config_session("a/one", "build");
+    session["sessionId"] = json!(SESSION);
+    h.feed(json!({"jsonrpc": "2.0", "id": 2, "result": session}));
+
+    // then
+    let methods: Vec<&str> = h
+        .writes
+        .iter()
+        .map(|w| w["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(
+        h.writes[2]["params"],
+        json!({"sessionId": SESSION, "configId": "model", "value": "b/two"})
+    );
+}
+
+#[test]
+fn given_a_mode_change_before_the_session_opens_should_send_it_once_it_is_open() {
+    // given
+    let mut h = Harness::new(options());
+    let effects = h.driver.set_mode("plan");
+    assert!(effects.is_empty());
+
+    // when
+    h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": opencode_agent()}));
+    let mut session = config_session("a/one", "build");
+    session["sessionId"] = json!(SESSION);
+    h.feed(json!({"jsonrpc": "2.0", "id": 2, "result": session}));
+
+    // then
+    assert_eq!(
+        h.last_write()["params"],
+        json!({"sessionId": SESSION, "configId": "mode", "value": "plan"})
+    );
+}
+
+#[test]
+fn given_grouped_model_options_should_list_every_choice() {
+    // given
+    let session = json!({"configOptions": [{
+        "id": "model", "category": "model", "type": "select", "currentValue": "x/1",
+        "options": [
+            {"group": "x", "name": "X", "options": [{"value": "x/1", "name": "One"}]},
+            {"group": "y", "name": "Y", "options": [{"value": "y/2", "name": "Two"}]},
+        ],
+    }]});
+
+    // when
+    let h = Harness::open(options(), opencode_agent(), session);
+
+    // then
+    let ids: Vec<&str> = h
+        .snapshot()
+        .session
+        .models
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(ids, ["x/1", "y/2"]);
+}
+
+#[test]
+fn given_an_image_for_an_agent_that_takes_none_should_warn_and_send_only_the_text() {
+    // given
+    let mut h = Harness::open(options(), gemini_agent(), json!({}));
+    let path = h.files.path().join("shot.png");
+    std::fs::write(&path, b"png").unwrap();
+
+    // when
+    h.send(UserMessage {
+        text: "look".into(),
+        attachments: vec![Attachment {
+            path: path.to_string_lossy().into_owned(),
+            mime: "image/png".into(),
+        }],
+        ..Default::default()
+    });
+
+    // then
+    assert_eq!(
+        h.last_write()["params"]["prompt"],
+        json!([{"type": "text", "text": "look"}])
+    );
+    assert_eq!(
+        h.notices(),
+        ["shot.png was not sent: this agent does not take images."]
+    );
+    let notice = h
+        .snapshot()
+        .items
+        .iter()
+        .find(|i| matches!(i.body, ItemBody::Notice { .. }))
+        .unwrap();
+    assert!(matches!(
+        notice.body,
+        ItemBody::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn given_a_file_that_is_not_an_image_and_a_mention_should_send_resource_links() {
+    // given
+    let mut h = Harness::open(options(), opencode_agent(), json!({}));
+
+    // when
+    h.send(UserMessage {
+        text: "read these".into(),
+        attachments: vec![Attachment {
+            path: "/tmp/notes.txt".into(),
+            mime: "text/plain".into(),
+        }],
+        mentions: vec![Mention {
+            path: "docs/my notes.md".into(),
+        }],
+    });
+
+    // then
+    assert_eq!(
+        h.last_write()["params"]["prompt"],
+        json!([
+            {"type": "text", "text": "read these"},
+            {"type": "resource_link", "uri": "file:///tmp/notes.txt", "name": "notes.txt"},
+            {"type": "resource_link", "uri": "file:///work/docs/my%20notes.md", "name": "my notes.md"},
+        ])
+    );
+}
+
+#[test]
+fn given_send_message_should_number_the_message_and_its_turn_itself() {
+    // given
+    let mut h = Harness::open(
+        OpenOptions {
+            id_scope: "p1".into(),
+            ..options()
+        },
+        opencode_agent(),
+        json!({}),
+    );
+
+    // when
+    let effects = h
+        .driver
+        .send_message(&UserMessage {
+            text: "hi".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    h.absorb(effects);
+
+    // then
+    let user = &h.snapshot().items[0];
+    assert_eq!(user.id, "p1:user-1");
+    assert_eq!(user.turn_id.as_deref(), Some("p1:turn-1"));
+    assert_eq!(h.last_write()["method"], "session/prompt");
+}
+
+#[test]
+fn given_compact_when_the_agent_lists_it_should_send_the_compact_command() {
+    // given
+    let mut h = Harness::open(options(), opencode_agent(), json!({}));
+    assert!(h.driver.compact().is_empty());
+    h.update(
+        json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "compact", "description": "Compact the session"},
+            {"name": "review", "description": "Review", "input": {"hint": "[commit|branch]"}},
+        ]}),
+    );
+    assert!(h.snapshot().capabilities.compact);
+
+    // when
+    let effects = h.driver.compact();
+    h.absorb(effects);
+
+    // then
+    assert_eq!(
+        h.last_write()["params"]["prompt"],
+        json!([{"type": "text", "text": "/compact"}])
+    );
+    assert_eq!(
+        h.snapshot().session.commands[1].argument_hint.as_deref(),
+        Some("[commit|branch]")
+    );
+}
+
+#[test]
+fn given_an_authentication_error_with_another_code_should_fail_the_turn_as_auth() {
+    // given
+    let mut h = Harness::open(options(), opencode_agent(), json!({}));
+    h.send(UserMessage {
+        text: "hi".into(),
+        ..Default::default()
+    });
+
+    // when
+    let id = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc": "2.0", "id": id,
+        "error": {"code": -32603, "message": "Authentication required: provider authentication required"}}));
+
+    // then
+    let turn = h.snapshot().turn.as_ref().unwrap();
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(turn.failure, Some(FailureKind::Auth));
+}
+
+#[test]
+fn given_a_web_search_tool_should_show_a_web_search_item() {
+    // given
+    let mut h = Harness::open(options(), opencode_agent(), json!({}));
+    h.send(UserMessage {
+        text: "search".into(),
+        ..Default::default()
+    });
+
+    // when
+    h.update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "name": "websearch",
+        "title": "websearch", "kind": "fetch", "status": "completed",
+        "rawInput": {"query": "rust 2024 edition"}}),
+    );
+
+    // then
+    let item = &h.snapshot().items[1];
+    assert_eq!(
+        item.body,
+        ItemBody::WebSearch {
+            query: "rust 2024 edition".into(),
+            results: vec![]
+        }
+    );
+    assert_eq!(item.status, ItemStatus::Completed);
+}
+
+#[test]
+fn given_session_facts_while_loading_should_keep_them_and_drop_the_replayed_history() {
+    // given
+    let mut h = Harness::new(OpenOptions {
+        resume: Some(SESSION.into()),
+        ..options()
+    });
+    h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": opencode_agent()}));
+    assert_eq!(h.last_write()["method"], "session/load");
+
+    // when
+    h.update(json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "old reply"}}));
+    h.update(json!({"sessionUpdate": "available_commands_update",
+        "availableCommands": [{"name": "compact", "description": "Compact"}]}));
+    h.feed(json!({"jsonrpc": "2.0", "id": 2, "result": config_session("a/one", "plan")}));
+
+    // then
+    let s = h.snapshot();
+    assert!(s.items.is_empty());
+    assert_eq!(s.session.commands.len(), 1);
+    assert_eq!(s.session.current_mode.as_deref(), Some("plan"));
+    assert!(s.capabilities.compact && s.capabilities.resume);
+}
+
+#[test]
+fn given_session_updates_should_not_count_as_the_agent_taking_the_prompt() {
+    // given
+    let mut h = Harness::open(options(), opencode_agent(), json!({}));
+    h.send(UserMessage {
+        text: "hi".into(),
+        ..Default::default()
+    });
+
+    // when
+    h.update(json!({"sessionUpdate": "available_commands_update", "availableCommands": []}));
+    h.update(json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}));
+
+    // then
+    assert!(!h.snapshot().turn.as_ref().unwrap().acknowledged);
+    h.reply("hello");
+    assert!(h.snapshot().turn.as_ref().unwrap().acknowledged);
+}
+
+#[test]
+fn given_an_image_sent_before_the_handshake_should_send_it_once_the_agent_says_it_takes_images() {
+    // given
+    let mut h = Harness::new(options());
+    let path = h.files.path().join("shot.png");
+    std::fs::write(&path, b"png").unwrap();
+    h.send(UserMessage {
+        text: "look".into(),
+        attachments: vec![Attachment {
+            path: path.to_string_lossy().into_owned(),
+            mime: "image/png".into(),
+        }],
+        ..Default::default()
+    });
+
+    // when
+    h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": opencode_agent()}));
+    h.feed(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
+
+    // then
+    assert_eq!(
+        h.last_write()["params"]["prompt"],
+        json!([
+            {"type": "text", "text": "look"},
+            {"type": "image", "mimeType": "image/png", "data": "cG5n"},
+        ])
+    );
+    assert!(h.notices().is_empty());
+}
