@@ -25,6 +25,16 @@ A conversation is a list of **items** (user message, assistant message, reasonin
 
 A turn is **starting** from the moment its message is submitted until the agent shows it has taken it (`acknowledged`), then **working** until it ends as completed, failed or interrupted. A failed turn carries a `failure` kind: `usage_limit` (with `retry_at_ms` when the agent says when it resets), `auth` (not signed in) or `other`. A turn can also start with no message from the person, when the agent speaks on its own (a background task reporting back); it is shown as a turn of its own.
 
+## Research Notes
+
+**Researched: 2026-11-29, updated 2026-12-01.** Background, the audit of the outside-in observers and the comparison with T3 Code are in `docs/research/unified-conversation-adapter.md`. Findings for each open question:
+
+- *Default to chat (CONV-012).* Claude Code and OpenCode have been run live through the daemon; Codex has been run only to a failed sign-in, and Gemini and Cursor not at all (Verification Status). The macOS app has now been built and its model tests run in CI; the Windows app is unit-tested but not run on Windows; the iPhone app opens chat agents as terminals. Clients already ask for chat with `prefer_chat`, so a daemon default only changes what the CLI and older clients get.
+- *Triggers and swarms (CONV-013).* Idle triggers fire after 30 seconds of output silence (`trigger_executor.rs`), the one place the engine still treats silence as completion (AL-001). A chat agent reports turn completion as an event (`TurnEnded`), so a trigger could fire on it exactly. Chat agents are spawned with `no_trigger` today, and swarm and schedule definitions spawn terminal agents unless an agent's `mode` is `chat`.
+- *Point Guard (CONV-014).* The Pi bridge is this adapter in miniature: an app-owned Node bridge to Pi's RPC with `send`, `stop`, `new`, `resume`, `answer` and `history` (PGSET). Under daemon ownership it would survive the app quitting and be reachable from the phone and CLI like any chat agent; the phone's device trust and grants (PGSET) are written against the app-owned bridge and would have to be shown to hold first.
+- *Attachments (CONV-015).* Claude's `stream-json` input and ACP's prompt content both accept image parts (OpenCode advertises `promptCapabilities.image`); the canonical message is text only, and the CLI has no way to send a file.
+- *Windows stream (CONV-016).* The macOS app subscribes (`conversation_subscribe`); the Windows shell's Tauri backend has no subscription transport for conversations, so it polls `conversation_poll`, which returns only the events since the revision it holds.
+
 ## Decisions
 
 - ! [CONV-001] The daemon owns chat sessions and drives each agent through the agent's own structured protocol — never by scraping a terminal. Process liveness and turn state stay separate, as in AL-001; for a chat agent the turn state is authoritative because the daemon holds the session.
@@ -52,7 +62,7 @@ The decisions above are firm. These questions are narrowed to the options below 
 
 - ? [CONV-012] When should the daemon's own default become `chat` for an agent type? (a) Per agent, at the owned-phase checkpoint, once every client renders conversations and that driver is proven against a signed-in agent; the terminal stays a per-agent setting. (b) Never as a daemon default: keep CONV-011 and let each client ask with `prefer_chat`. (a) gives CLI-only users chat without flags; (b) keeps an older client from ever meeting an agent it cannot show.
 - ? [CONV-013] Should triggers and swarms run on chat agents? (a) Yes, firing idle triggers on the real turn-ended event instead of 30 seconds of silence. (b) Not yet: chat agents spawn with no trigger until the observer phase lands. (a) is more accurate; (b) avoids two trigger paths while terminal agents still use the silence rule.
-- ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)? (a) Move it, once the phone trust and device-grant rules are shown to hold under daemon ownership. (b) Keep it app-owned and record that.
+- ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)? (a) Move it, once the phone trust and device-grant rules are shown to hold under daemon ownership. (b) Keep it app-owned and record that. (a) gives Point Guard one model with every other agent, survival across app restarts and CLI access, at the cost of re-proving the phone's trust rules against a daemon-owned session; (b) keeps those rules as proven and leaves two chat paths to maintain.
 - ? [CONV-015] Images and other attachments in a message. (a) Add attachment parts to the message and pass them to drivers whose protocol carries them (Claude, ACP), reported per capability. (b) Text only, with files referenced by path. (a) matches the terminal experience; (b) keeps the model and every client simpler.
 - ? [CONV-016] A conversation stream for the Windows shell. (a) A Tauri-side subscription, as macOS has. (b) Keep polling `conversation_poll` on a timer. (a) is instant and lighter on the daemon; (b) already works and needs no new transport.
 
@@ -149,17 +159,16 @@ What has been run, and against what, as of 2026-12-01:
 | Agent speaking unprompted | Tested with a hand-written frame after a recorded session. **Not seen live.** |
 | Guaranteed stop | Tested against a stand-in agent that ignores the stop request. |
 | `pu doctor` / `agent_health` | Live: Claude Code reported installed, signed in and chat-capable; OpenCode installed and chat-capable; a missing Codex reported not installed. A too-old program is tested with a stand-in. |
-| macOS and iPad app | Model, store and subscription compiled with Swift 6.2 on Linux, and the chat view type-checked against stand-ins for SwiftUI; the compiled model folds the shared stream to the daemon's final state. Settings and protocol changes are syntax-checked only. **The app has not been built in Xcode.** |
+| macOS and iPad app | Built with Xcode in CI (macOS Build & Test and the universal release archive), and its tests pass, `ConversationModelTests` included: the model folds the shared stream to the daemon's final state. **The chat pane has not been used by a person against a live agent.** |
 | Windows app | Type-checked, linted and unit-tested; its fold replays the shared stream. **Not run on Windows.** The Windows process launch for `.cmd` agent shims is unrun. |
 
 To capture a session from a signed-in machine as a fixture, start the daemon with `PU_CONVERSATION_LOG_DIR=<dir>`; every frame to and from each chat agent (text deltas included) is appended to `<dir>/<agent>.ndjson`. Remove machine paths and account details, add a `{"call":…}` line before each frame the client sent because the person did something, and replay it as the tests in `crates/pu-core/src/conversation/replay.rs` do.
 
 ### Still to verify on a signed-in machine
 
-1. Build the macOS app in Xcode and run its tests (`ConversationModelTests` covers the new model). Fix any compile errors in `Views/Chat/AgentChatView.swift`, the one file that could not be type-checked against real SwiftUI.
-2. Spawn a Claude Code agent from the app. It should open as a chat pane; send a message, approve an edit, answer a question, stop a turn, quit and relaunch, and send again.
-3. Run `pu doctor` and check it matches the machine. Then spawn a Codex agent as a chat with `PU_CONVERSATION_LOG_DIR` set, run a turn that executes a command and edits a file, approve both, and resume after a daemon restart. Commit the captured frames as a fixture and add a replay test beside the existing ones in `crates/pu-core/src/conversation/replay.rs`.
-4. On Windows, spawn a Claude Code or OpenCode chat agent and confirm the process starts (npm `.cmd` shims) and is gone after `pu kill`.
+1. Spawn a Claude Code agent from the app. It should open as a chat pane; send a message, approve an edit, answer a question, stop a turn, quit and relaunch, and send again.
+2. Run `pu doctor` and check it matches the machine. Then spawn a Codex agent as a chat with `PU_CONVERSATION_LOG_DIR` set, run a turn that executes a command and edits a file, approve both, and resume after a daemon restart. Commit the captured frames as a fixture and add a replay test beside the existing ones in `crates/pu-core/src/conversation/replay.rs`.
+3. On Windows, spawn a Claude Code or OpenCode chat agent and confirm the process starts (npm `.cmd` shims) and is gone after `pu kill`.
 
 Known gaps: the iPhone app lists chat agents but opens them as terminals, which a chat agent does not have. Swarms and schedules spawn terminal agents unless an agent's `mode` is set to `chat` in `.pu/config.yaml`.
 
