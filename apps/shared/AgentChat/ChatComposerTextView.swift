@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #else
@@ -27,8 +28,36 @@ struct ChatComposerTextView {
     var onTriggerChange: (ChatComposerTrigger?) -> Void = { _ in }
     var onCompletionKey: (ChatComposerKeyAction) -> Void = { _ in }
     var onFocusChange: (Bool) -> Void = { _ in }
+    /// Chosen `@` mentions, drawn as chips in the text (UTF-16 ranges of the current text).
+    var mentionRanges: [NSRange] = []
+    /// Images pasted or dropped into the text, as readable local files. Nil leaves paste and
+    /// drop to the text view (an agent that takes no attachments).
+    var onImages: (([URL]) -> Void)? = nil
+    var isEditable = true
+    /// Escape with no menu open (macOS, hardware keyboards): true when the host used it, such
+    /// as Stop while the composer is empty.
+    var onEscape: (() -> Bool)? = nil
 
     static let fontSize: CGFloat = 15
+}
+
+/// Pasted and dropped images as plain local files the composer can upload.
+nonisolated enum ChatComposerImageFile {
+    static func write(_ data: Data, fileExtension: String, name: String = "Pasted Image") -> URL? {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-attachments", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("\(name) \(UUID().uuidString.prefix(6)).\(fileExtension)")
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    static func isImage(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
+    }
 }
 
 /// Edits the composer from outside: choosing a completion row, inserting text, focusing.
@@ -59,12 +88,19 @@ extension ChatComposerTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSTextView.scrollableTextView()
+        let scrollView = NSScrollView()
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
-        let textView = scrollView.documentView as! NSTextView
+        let textView = ImageAcceptingTextView(frame: .zero)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        scrollView.documentView = textView
+        textView.onImages = onImages
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.importsGraphics = false
@@ -90,10 +126,13 @@ extension ChatComposerTextView: NSViewRepresentable {
         coordinator.parent = self
         controller?.coordinator = coordinator
         guard let textView = coordinator.textView else { return }
+        (textView as? ImageAcceptingTextView)?.onImages = onImages
+        textView.isEditable = isEditable
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         }
+        coordinator.highlightMentions()
         if isFocused, let window = textView.window, window.firstResponder !== textView {
             DispatchQueue.main.async { window.makeFirstResponder(textView) }
         }
@@ -124,6 +163,20 @@ extension ChatComposerTextView: NSViewRepresentable {
             reportTrigger()
         }
 
+        /// Draws the chosen mentions as chips; skipped while an input method is composing.
+        func highlightMentions() {
+            guard let textView, let storage = textView.textStorage, !textView.hasMarkedText() else { return }
+            let whole = NSRange(location: 0, length: storage.length)
+            storage.beginEditing()
+            storage.removeAttribute(.backgroundColor, range: whole)
+            storage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: whole)
+            for range in parent.mentionRanges where NSMaxRange(range) <= storage.length {
+                storage.addAttribute(.foregroundColor, value: NSColor(AgentChatControlsStyle.mentionText), range: range)
+                storage.addAttribute(.backgroundColor, value: NSColor(AgentChatControlsStyle.mentionBackground), range: range)
+            }
+            storage.endEditing()
+        }
+
         func textViewDidChangeSelection(_ notification: Notification) {
             reportTrigger()
         }
@@ -150,7 +203,8 @@ extension ChatComposerTextView: NSViewRepresentable {
                 for: key, modifiers: modifiers, hasMarkedText: textView.hasMarkedText(),
                 completionOpen: parent.completionOpen)
             switch action {
-            case .passThrough: return false
+            case .passThrough:
+                return key == .escape ? (parent.onEscape?() ?? false) : false
             case .send: parent.onSend()
             case .insertNewline: textView.insertNewlineIgnoringFieldEditor(nil)
             case .moveCompletion, .acceptCompletion, .dismissCompletion: parent.onCompletionKey(action)
@@ -197,6 +251,61 @@ extension ChatComposerTextView: NSViewRepresentable {
     }
 }
 
+/// The macOS text view, handing pasted and dropped images to the composer.
+final class ImageAcceptingTextView: NSTextView {
+    var onImages: (([URL]) -> Void)?
+
+    override func paste(_ sender: Any?) {
+        let pasteboard = NSPasteboard.general
+        if let onImages, pasteboard.string(forType: .string) == nil {
+            if let urls = imageFiles(on: pasteboard) {
+                onImages(urls)
+                return
+            }
+            if let png = pastedPNG(pasteboard), let url = ChatComposerImageFile.write(png, fileExtension: "png") {
+                onImages([url])
+                return
+            }
+        }
+        super.paste(sender)
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if onImages != nil, imageFiles(on: sender.draggingPasteboard) != nil { return .copy }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if onImages != nil, imageFiles(on: sender.draggingPasteboard) != nil { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if let onImages, let urls = imageFiles(on: sender.draggingPasteboard) {
+            onImages(urls)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
+    /// Image files on the pasteboard, when every file is an image.
+    private func imageFiles(on pasteboard: NSPasteboard) -> [URL]? {
+        guard
+            let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+                as? [URL], !urls.isEmpty, urls.allSatisfy(ChatComposerImageFile.isImage)
+        else { return nil }
+        return urls
+    }
+
+    private func pastedPNG(_ pasteboard: NSPasteboard) -> Data? {
+        if let png = pasteboard.data(forType: .png) { return png }
+        guard let image = NSImage(pasteboard: pasteboard), let tiff = image.tiffRepresentation,
+            let bitmap = NSBitmapImageRep(data: tiff)
+        else { return nil }
+        return bitmap.representation(using: .png, properties: [:])
+    }
+}
+
 extension ChatComposerModifiers {
     init(_ flags: NSEvent.ModifierFlags) {
         var modifiers: ChatComposerModifiers = []
@@ -226,6 +335,9 @@ extension ChatComposerTextView: UIViewRepresentable {
         textView.smartDashesType = .no
         textView.autocorrectionType = .default
         textView.text = text
+        textView.onImages = onImages
+        textView.textDropDelegate = context.coordinator
+        textView.handlesEscape = onEscape != nil
         textView.onKey = { [weak coordinator = context.coordinator] key, modifiers in
             coordinator?.handle(key, modifiers: modifiers) ?? false
         }
@@ -239,11 +351,15 @@ extension ChatComposerTextView: UIViewRepresentable {
         coordinator.parent = self
         controller?.coordinator = coordinator
         textView.completionOpen = completionOpen
+        textView.onImages = onImages
+        textView.isEditable = isEditable
+        textView.handlesEscape = onEscape != nil
         if textView.text != text, textView.markedTextRange == nil {
             textView.text = text
             let end = textView.endOfDocument
             textView.selectedTextRange = textView.textRange(from: end, to: end)
         }
+        coordinator.highlightMentions()
         if isFocused, !textView.isFirstResponder, textView.window != nil {
             DispatchQueue.main.async { textView.becomeFirstResponder() }
         }
@@ -261,7 +377,28 @@ extension ChatComposerTextView: UIViewRepresentable {
     /// A text view that hands hardware-keyboard Return, Tab, the arrows and Escape to the composer.
     final class KeyedTextView: UITextView {
         var onKey: ((ChatComposerKey, ChatComposerModifiers) -> Bool)?
+        var onImages: (([URL]) -> Void)?
         var completionOpen = false
+        var handlesEscape = false
+
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(paste(_:)), onImages != nil, UIPasteboard.general.hasImages { return true }
+            return super.canPerformAction(action, withSender: sender)
+        }
+
+        override func paste(_ sender: Any?) {
+            let pasteboard = UIPasteboard.general
+            if let onImages, pasteboard.hasImages, !pasteboard.hasStrings {
+                let urls = (pasteboard.images ?? []).compactMap { image in
+                    image.pngData().flatMap { ChatComposerImageFile.write($0, fileExtension: "png") }
+                }
+                if !urls.isEmpty {
+                    onImages(urls)
+                    return
+                }
+            }
+            super.paste(sender)
+        }
 
         override var keyCommands: [UIKeyCommand]? {
             // While an input method is composing, Return confirms the composition.
@@ -274,6 +411,8 @@ extension ChatComposerTextView: UIViewRepresentable {
                     command("\t", []), command(UIKeyCommand.inputUpArrow, []),
                     command(UIKeyCommand.inputDownArrow, []), command(UIKeyCommand.inputEscape, []),
                 ]
+            } else if handlesEscape {
+                commands.append(command(UIKeyCommand.inputEscape, []))
             }
             return commands + (super.keyCommands ?? [])
         }
@@ -306,7 +445,7 @@ extension ChatComposerTextView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate {
         var parent: ChatComposerTextView
         weak var textView: KeyedTextView?
 
@@ -315,6 +454,57 @@ extension ChatComposerTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
             reportTrigger()
+        }
+
+        /// Draws the chosen mentions as chips; skipped while an input method is composing.
+        func highlightMentions() {
+            guard let textView, textView.markedTextRange == nil else { return }
+            let storage = textView.textStorage
+            let whole = NSRange(location: 0, length: storage.length)
+            storage.beginEditing()
+            storage.removeAttribute(.backgroundColor, range: whole)
+            storage.addAttribute(.foregroundColor, value: UIColor.label, range: whole)
+            for range in parent.mentionRanges where NSMaxRange(range) <= storage.length {
+                storage.addAttribute(.foregroundColor, value: UIColor(AgentChatControlsStyle.mentionText), range: range)
+                storage.addAttribute(.backgroundColor, value: UIColor(AgentChatControlsStyle.mentionBackground), range: range)
+            }
+            storage.endEditing()
+        }
+
+        // Dropped images become attachments; other drops insert text as usual.
+        private func hasOnlyImages(_ session: UIDropSession) -> Bool {
+            parent.onImages != nil && session.hasItemsConforming(toTypeIdentifiers: [UTType.image.identifier])
+                && !session.canLoadObjects(ofClass: NSString.self)
+        }
+
+        func textDroppableView(
+            _ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: UITextDropRequest
+        ) -> UITextDropProposal {
+            hasOnlyImages(drop.dropSession) ? UITextDropProposal(operation: .copy) : drop.suggestedProposal
+        }
+
+        func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
+            guard hasOnlyImages(drop.dropSession), let onImages = parent.onImages else { return }
+            let providers = drop.dropSession.items.map(\.itemProvider)
+            Task { @MainActor in
+                var urls: [URL] = []
+                for provider in providers {
+                    if let url = await Self.imageFile(from: provider) { urls.append(url) }
+                }
+                if !urls.isEmpty { onImages(urls) }
+            }
+        }
+
+        private static func imageFile(from provider: NSItemProvider) async -> URL? {
+            guard let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) else { return nil }
+            return await withCheckedContinuation { continuation in
+                _ = provider.loadDataRepresentation(for: type) { data, _ in
+                    let url = data.flatMap {
+                        ChatComposerImageFile.write($0, fileExtension: type.preferredFilenameExtension ?? "png", name: "Image")
+                    }
+                    continuation.resume(returning: url)
+                }
+            }
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -331,7 +521,8 @@ extension ChatComposerTextView: UIViewRepresentable {
                 for: key, modifiers: modifiers, hasMarkedText: textView.markedTextRange != nil,
                 completionOpen: parent.completionOpen)
             switch action {
-            case .passThrough: return false
+            case .passThrough:
+                return key == .escape ? (parent.onEscape?() ?? false) : false
             case .send: parent.onSend()
             case .insertNewline: textView.insertText("\n")
             case .moveCompletion, .acceptCompletion, .dismissCompletion: parent.onCompletionKey(action)
