@@ -1,0 +1,545 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import net from "node:net";
+import { EventEmitter, once } from "node:events";
+import { mkdir, writeFile, rm } from "node:fs/promises";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import WebSocket from "ws";
+import { createDaemons } from "./daemon.js";
+import { terminalConnection } from "./terminals.js";
+import { serve } from "./network.js";
+import { openTrustStore } from "./trust.js";
+import { daemonEndpoint } from "./pipe-name.js";
+import { privateTemp } from "./private-temp.test-helper.js";
+import {
+  conversationAccess,
+  conversationActOperations,
+  conversationOperations,
+  conversationPolling,
+  conversationReadOperations,
+} from "./conversations.js";
+
+async function until(fn) {
+  for (let i = 0; i < 400; i++) {
+    if (fn()) return;
+    await delay(5);
+  }
+  throw new Error("Timed out waiting for requirement");
+}
+
+const v17 = [
+  "conversation_set_model",
+  "conversation_set_mode",
+  "conversation_steer",
+  "conversation_unqueue",
+  "conversation_compact",
+  "conversation_retry",
+];
+
+/** A daemon speaking the conversation IPC on one socket. */
+async function daemon(t, socketPath, label) {
+  const sockets = new Set();
+  const requests = [];
+  const state = { legacy: false, hold: false, held: [] };
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    let pending = "";
+    const send = (x) => socket.write(JSON.stringify(x) + "\n");
+    socket.on("data", (data) => {
+      pending += data.toString();
+      let index;
+      while ((index = pending.indexOf("\n")) >= 0) {
+        const r = JSON.parse(pending.slice(0, index));
+        pending = pending.slice(index + 1);
+        requests.push(r);
+        if (state.hold && r.type.startsWith("conversation_")) {
+          state.held.push({ r, socket });
+          continue;
+        }
+        if (r.type === "health")
+          send({ type: "health_report", protocol_version: 17 });
+        else if (r.type === "inventory")
+          send({
+            type: "inventory",
+            complete: true,
+            agents: [
+              {
+                id: "ag-chat",
+                name: "Chat",
+                agent_type: "claude",
+                state: "running",
+                started_at: "2026-12-01T13:00:00Z",
+                mode: "chat",
+              },
+              {
+                id: "ag-term",
+                name: "Term",
+                agent_type: "claude",
+                state: "running",
+                started_at: "2026-12-01T13:00:00Z",
+              },
+            ],
+          });
+        else if (r.type === "attach_file")
+          send({
+            type: "attach_file_result",
+            received: r.offset + Buffer.from(r.data_base64, "base64").length,
+            ...(r.done
+              ? { path: `/home/u/.pu/attachments/${r.upload_id}/${r.name}` }
+              : {}),
+          });
+        else if (r.type === "conversation_get")
+          send({
+            type: "conversation",
+            snapshot: { agent_id: r.agent_id, revision: 3, machine: label },
+          });
+        else if (r.type === "conversation_poll")
+          send({
+            type: "conversation_updates",
+            agent_id: r.agent_id,
+            revision: r.after_revision + 1,
+            events: [{ type: "text_delta", item_id: "i1", delta: "hi" }],
+          });
+        else if (r.type === "conversation_send")
+          send({ type: "conversation_sent", agent_id: r.agent_id, turn_id: "t1" });
+        else if (r.agent_id !== "ag-chat")
+          send({
+            type: "error",
+            code: "AGENT_NOT_FOUND",
+            message: `agent ${r.agent_id} is not a chat`,
+          });
+        else if (state.legacy && v17.includes(r.type))
+          send({
+            type: "error",
+            code: "PARSE_ERROR",
+            message: `unknown variant \`${r.type}\``,
+          });
+        else send({ type: "ok" });
+      }
+    });
+  });
+  await new Promise((resolve) =>
+    server.listen(daemonEndpoint(socketPath), resolve),
+  );
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return { requests, state };
+}
+
+/** A local daemon plus a registered remote machine ("studio"). */
+async function fixture(t) {
+  const home = await privateTemp("pc-");
+  t.after(() => rm(home, { recursive: true, force: true }));
+  await mkdir(path.join(home, "machines", "studio"), { recursive: true });
+  await writeFile(
+    path.join(home, "machines.json"),
+    JSON.stringify({ machines: [{ id: "studio", name: "Studio" }] }),
+  );
+  const local = await daemon(t, path.join(home, "daemon.sock"), "local");
+  const studio = await daemon(
+    t,
+    path.join(home, "machines", "studio", "daemon.sock"),
+    "studio",
+  );
+  return { home, local, studio, daemons: createDaemons({ puHome: home }) };
+}
+
+function client(f, initial = "control") {
+  let permission = initial;
+  const records = [];
+  const connection = terminalConnection({
+    ws: { readyState: 1, bufferedAmount: 0, send() {} },
+    identity: { deviceId: "phone" },
+    permission: () => permission,
+    send: (r) => records.push(r),
+    daemons: f.daemons,
+  });
+  return {
+    connection,
+    records,
+    request: connection.request,
+    change(value) {
+      permission = value;
+      connection.changed();
+    },
+  };
+}
+
+const conversation = (r) =>
+  r.type.startsWith("conversation_") || r.type === "attach_file";
+
+/** A valid phone request for every op. */
+function sample(op) {
+  const base = { op, machine: "local", agent_id: "ag-chat" };
+  switch (op) {
+    case "conversation_get":
+      return { ...base, limit: 50 };
+    case "conversation_poll":
+      return { ...base, after_revision: 3, limit: 50 };
+    case "conversation_send":
+      return {
+        ...base,
+        text: "Look at @src/main.rs",
+        attachments: ["/home/u/.pu/attachments/up-1/shot.png"],
+        mentions: ["src/main.rs"],
+      };
+    case "conversation_respond":
+      return { ...base, request_id: "r1", decision: { option_id: "allow" } };
+    case "conversation_set_model":
+      return { ...base, model: "opus" };
+    case "conversation_set_mode":
+      return { ...base, mode: "plan" };
+    case "conversation_steer":
+    case "conversation_unqueue":
+      return { ...base, queued_id: "q1" };
+    case "conversation_attach":
+      return {
+        op,
+        machine: "local",
+        agentId: "ag-chat",
+        uploadId: "up-1",
+        name: "shot.png",
+        offset: 0,
+        data: Buffer.from("png").toString("base64"),
+        done: true,
+      };
+    default:
+      return base;
+  }
+}
+
+test("grant access: View only reads, Terminals only and Full act, No access has nothing, unknown fails closed", () => {
+  assert.equal(conversationAccess("control"), "act");
+  assert.equal(conversationAccess("view"), "read");
+  assert.equal(conversationAccess("off"), "off");
+  assert.equal(conversationAccess("bogus"), "off");
+  assert.equal(conversationAccess(undefined), "off");
+  assert.deepEqual(
+    [...conversationOperations].sort(),
+    [
+      "conversation_attach",
+      "conversation_compact",
+      "conversation_get",
+      "conversation_interrupt",
+      "conversation_poll",
+      "conversation_respond",
+      "conversation_retry",
+      "conversation_send",
+      "conversation_set_mode",
+      "conversation_set_model",
+      "conversation_steer",
+      "conversation_unqueue",
+    ],
+  );
+  assert.deepEqual(conversationReadOperations, [
+    "conversation_get",
+    "conversation_poll",
+  ]);
+  assert.ok(conversationPolling.activeMs < conversationPolling.idleMs);
+});
+
+test("relays each op by name with its payload unchanged and returns the daemon reply unchanged", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  for (const op of conversationOperations) {
+    if (op === "conversation_attach") continue;
+    const { op: _, machine, ...payload } = sample(op);
+    f.local.requests.length = 0;
+    const reply = await c.request({ version: 1, id: op, clientId: "c", ...sample(op) });
+    assert.deepEqual(f.local.requests, [{ ...payload, type: op }], op);
+    assert.ok(reply && typeof reply.type === "string", op);
+  }
+  assert.deepEqual(
+    await c.request(sample("conversation_poll")),
+    {
+      type: "conversation_updates",
+      agent_id: "ag-chat",
+      revision: 4,
+      events: [{ type: "text_delta", item_id: "i1", delta: "hi" }],
+    },
+  );
+  assert.deepEqual(await c.request(sample("conversation_send")), {
+    type: "conversation_sent",
+    agent_id: "ag-chat",
+    turn_id: "t1",
+  });
+  assert.equal(f.studio.requests.length, 0);
+});
+
+test("a get or poll without a limit asks for the phone's bounded item count", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  await c.request({ op: "conversation_get", machine: "local", agent_id: "ag-chat" });
+  await c.request({
+    op: "conversation_poll",
+    machine: "local",
+    agent_id: "ag-chat",
+    after_revision: 0,
+  });
+  assert.deepEqual(
+    f.local.requests.map((r) => r.limit),
+    [conversationPolling.itemLimit, conversationPolling.itemLimit],
+  );
+});
+
+test("routes to the agent's machine like terminal relays and refuses unknown machines", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  const reply = await c.request({ ...sample("conversation_get"), machine: "studio" });
+  assert.equal(reply.snapshot.machine, "studio");
+  await c.request({ ...sample("conversation_send"), machine: "studio" });
+  assert.deepEqual(
+    f.studio.requests.map((r) => r.type),
+    ["conversation_get", "conversation_send"],
+  );
+  assert.equal(f.local.requests.length, 0);
+  await assert.rejects(
+    c.request({ ...sample("conversation_get"), machine: "nowhere" }),
+    /Unknown machine/,
+  );
+});
+
+test("passes daemon refusals through unchanged, including ops a daemon before v17 does not know", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  f.local.state.legacy = true;
+  for (const op of v17)
+    await assert.rejects(c.request(sample(op)), (error) => {
+      assert.equal(error.message, `unknown variant \`${op}\``);
+      assert.equal(error.daemonCode, "PARSE_ERROR");
+      return true;
+    });
+  await assert.rejects(
+    c.request({ ...sample("conversation_interrupt"), agent_id: "ag-term" }),
+    (error) => error.daemonCode === "AGENT_NOT_FOUND",
+  );
+  f.local.state.legacy = false;
+  assert.deepEqual(await c.request(sample("conversation_steer")), { type: "ok" });
+});
+
+test("rejects malformed and oversized requests before they reach a daemon", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  await assert.rejects(
+    c.request({ op: "conversation_get", machine: "local" }),
+    /machine and agent_id/,
+  );
+  await assert.rejects(
+    c.request({ op: "conversation_get", agent_id: "ag-chat" }),
+    /machine and agent_id/,
+  );
+  await assert.rejects(
+    c.request({ ...sample("conversation_get"), agent_id: "../x" }),
+    /machine and agent_id/,
+  );
+  await assert.rejects(
+    c.request({ ...sample("conversation_send"), text: "x".repeat(200 * 1024) }),
+    /at most/,
+  );
+  // The phone cannot rename the op through the payload.
+  await c.request({ ...sample("conversation_get"), type: "kill" });
+  assert.deepEqual(
+    f.local.requests.map((r) => r.type),
+    ["conversation_get"],
+  );
+});
+
+test("uploads attachments to the agent's machine and sends their paths with the message", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  const chunk = (fields) => ({
+    op: "conversation_attach",
+    machine: "studio",
+    agentId: "ag-chat",
+    uploadId: "up-9",
+    name: "shot.png",
+    ...fields,
+  });
+  assert.deepEqual(
+    await c.request(
+      chunk({ offset: 0, data: Buffer.from("abc").toString("base64"), done: false }),
+    ),
+    { received: 3, path: null },
+  );
+  const last = await c.request(
+    chunk({ offset: 3, data: Buffer.from("def").toString("base64"), done: true }),
+  );
+  assert.equal(last.path, "/home/u/.pu/attachments/up-9/shot.png");
+  await c.request({
+    op: "conversation_send",
+    machine: "studio",
+    agent_id: "ag-chat",
+    text: "What is this?",
+    attachments: [last.path],
+  });
+  assert.deepEqual(f.studio.requests.at(-1), {
+    type: "conversation_send",
+    agent_id: "ag-chat",
+    text: "What is this?",
+    attachments: [last.path],
+  });
+  await assert.rejects(c.request(chunk({ agentId: "missing", offset: 0, data: "eA==", done: true })), /Agent not found/);
+  await assert.rejects(c.request(chunk({ offset: 0, data: "eA", done: true })), /canonical base64/);
+  c.change("view");
+  await assert.rejects(
+    c.request(chunk({ offset: 0, data: "eA==", done: true })),
+    /read-only/,
+  );
+});
+
+test("every op under every grant in the unit relay: View reads only, Control acts, Off and unknown get nothing", async (t) => {
+  const f = await fixture(t);
+  for (const grant of ["control", "view", "off", "bogus"]) {
+    const c = client(f, grant);
+    for (const op of conversationOperations) {
+      const before = f.local.requests.filter(conversation).length;
+      const allowed =
+        grant === "control" ||
+        (grant === "view" && conversationReadOperations.includes(op));
+      if (allowed) await c.request(sample(op));
+      else
+        await assert.rejects(
+          c.request(sample(op)),
+          grant === "view" ? /read-only/ : /View or Control/,
+          `${grant} ${op}`,
+        );
+      assert.equal(
+        f.local.requests.filter(conversation).length,
+        before + (allowed ? 1 : 0),
+        `${grant} ${op}`,
+      );
+    }
+    assert.equal(
+      (await c.request({ op: "permissions" })).conversations,
+      conversationAccess(grant),
+    );
+    c.connection.dispose();
+  }
+});
+
+test("a downgrade cancels an in-flight act and withholds its result; later acts are refused", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  f.local.state.hold = true;
+  const pending = c.request(sample("conversation_send"));
+  await until(() => f.local.state.held.length === 1);
+  c.change("view");
+  await assert.rejects(pending, /permission/);
+  await until(() => f.local.state.held[0].socket.destroyed);
+  assert.equal(c.records.at(-1).conversations, "read");
+  f.local.state.hold = false;
+  await assert.rejects(c.request(sample("conversation_interrupt")), /read-only/);
+  assert.equal((await c.request(sample("conversation_get"))).type, "conversation");
+  c.change("off");
+  await assert.rejects(c.request(sample("conversation_get")), /View or Control/);
+});
+
+test("the agent list marks chat agents so the phone opens them as conversations", async (t) => {
+  const f = await fixture(t),
+    c = client(f, "view");
+  t.after(c.connection.dispose);
+  const { machines } = await c.request({ op: "agents" });
+  for (const machine of machines)
+    assert.deepEqual(
+      machine.agents.map((a) => [a.id, a.mode]),
+      [
+        ["ag-chat", "chat"],
+        ["ag-term", "terminal"],
+      ],
+    );
+});
+
+test("end to end over the paired WebSocket: every op under Full, Terminals only, View only and No access", async (t) => {
+  const f = await fixture(t);
+  const trust = await openTrustStore({ directory: path.join(f.home, "trust") });
+  t.after(() => trust.close());
+  const controller = new EventEmitter();
+  controller.request = async () => ({});
+  const server = await serve(controller, {
+    host: "127.0.0.1",
+    port: 0,
+    trust,
+    tls: trust.tls,
+    daemons: f.daemons,
+  });
+  t.after(server.shutdown);
+  const url = `wss://127.0.0.1:${server.address().port}/v1`;
+  const device = await trust.enroll({
+    name: "Phone",
+    enrollmentToken: JSON.parse(
+      trust.createEnrollment({ endpoint: url }).payload,
+    ).enrollmentToken,
+  });
+  const ws = new WebSocket(url, {
+    rejectUnauthorized: false,
+    headers: {
+      Authorization: `Bearer ${device.credential}`,
+      "X-PointGuard-Client-ID": device.clientId,
+    },
+  });
+  t.after(() => ws.terminate());
+  const messages = [];
+  ws.on("message", (b) => messages.push(JSON.parse(b.toString())));
+  await once(ws, "open");
+  let next = 0;
+  const request = async (fields) => {
+    const id = String(++next);
+    ws.send(JSON.stringify({ version: 1, id, clientId: device.clientId, ...fields }));
+    await until(() => messages.some((r) => r.type === "receipt" && r.id === id));
+    return messages.find((r) => r.type === "receipt" && r.id === id);
+  };
+  const grants = [
+    ["Full", "control", true, "act"],
+    ["Terminals only", "control", false, "act"],
+    ["View only", "view", false, "read"],
+    ["No access", "off", false, "off"],
+  ];
+  for (const [name, terminals, management, access] of grants) {
+    await trust.setTerminals(device.deviceId, terminals);
+    await trust.setWorkspaceManagement(device.deviceId, management);
+    assert.equal(
+      (await request({ op: "permissions" })).data.conversations,
+      access,
+      name,
+    );
+    for (const op of conversationOperations) {
+      const before = f.local.requests.filter(conversation).length;
+      const receipt = await request(sample(op));
+      const allowed =
+        access === "act" ||
+        (access === "read" && conversationReadOperations.includes(op));
+      assert.equal(receipt.ok, allowed, `${name} ${op}: ${receipt.error}`);
+      assert.equal(
+        f.local.requests.filter(conversation).length,
+        before + (allowed ? 1 : 0),
+        `${name} ${op} reached the daemon`,
+      );
+    }
+  }
+  // Daemon refusals reach the phone unchanged, code included.
+  await trust.setTerminals(device.deviceId, "control");
+  f.local.state.legacy = true;
+  const refused = await request(sample("conversation_compact"));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, "unknown variant `conversation_compact`");
+  assert.equal(refused.code, "PARSE_ERROR");
+  const read = await request(sample("conversation_get"));
+  assert.deepEqual(read.data, {
+    type: "conversation",
+    snapshot: { agent_id: "ag-chat", revision: 3, machine: "local" },
+  });
+  assert.ok(conversationActOperations.length + 2 === conversationOperations.length);
+  await trust.close();
+});

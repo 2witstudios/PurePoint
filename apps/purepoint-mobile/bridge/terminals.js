@@ -7,6 +7,14 @@ import {
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { createDaemons, connectDaemon, daemonRequest } from "./daemon.js";
+import { relayAttachmentChunk } from "./attachments.js";
+import {
+  conversationAccess,
+  conversationActs,
+  conversationOperation,
+  conversationOperations,
+  relayConversation,
+} from "./conversations.js";
 
 const keys = Object.freeze({
   Esc: "\x1b",
@@ -31,9 +39,8 @@ const ops = new Set([
   "terminal.size",
   "agent.prompt",
   "agent.attach",
+  ...conversationOperations,
 ]);
-/** Raw bytes per `agent.attach` chunk. Base64 stays under the daemon connection's 256 KiB write backlog. */
-export const attachChunkBytes = 128 * 1024;
 export const terminalOperation = (op) => ops.has(op);
 // Enter emptied an input box the daemon actually saw: the turn was taken.
 const submittedUnconfirmed = (error) =>
@@ -71,8 +78,19 @@ export function terminalConnection({
     if (disposed || value === "off" || (control && value !== "control"))
       throw new Error("Terminal permission required");
   };
+  // Chat agents follow the same grant (DEC-6): View reads, Control acts.
+  const conversationAllowed = (act) => {
+    const access = conversationAccess(permission());
+    if (disposed || access === "off" || (act && access !== "act"))
+      throw new Error(
+        access === "read"
+          ? "Chat agents are read-only on this device. Acting needs Agents and terminals: Control."
+          : "Chat agents need Agents and terminals: View or Control on this device.",
+      );
+  };
   const permissions = () => ({
     terminals: permission(),
+    conversations: conversationAccess(permission()),
     workspaceManagement: management(),
     chat: chat(),
     workspace: workspaceFeatures,
@@ -254,12 +272,12 @@ export function terminalConnection({
         : {}),
     });
   }
-  const operation = async (control, fn) => {
-    allowed(control);
+  const operation = async (control, fn, gate = allowed) => {
+    gate(control);
     const abort = new AbortController();
     pending.add(abort);
     const check = () => {
-      allowed(control);
+      gate(control);
       if (abort.signal.aborted) throw new Error("Terminal permission changed");
     };
     try {
@@ -278,6 +296,12 @@ export function terminalConnection({
   const request = async (r) => {
     if (r.op === "permissions") return permissions();
     if (workspaceOperations.includes(r.op)) return workspace.request(r);
+    if (conversationOperation(r.op))
+      return operation(
+        conversationActs(r.op),
+        (signal, check) => relayConversation(r, { daemons, signal, check }),
+        conversationAllowed,
+      );
     return operation(
       [
         "terminal.keys",
@@ -326,6 +350,8 @@ export function terminalConnection({
                         worktreeId: a.worktree_id ?? null,
                         screenAware: version >= 10 && a.screen_aware === true,
                         phase: version >= 10 ? (a.phase ?? null) : null,
+                        // Chat agents open as conversations, not terminals.
+                        mode: a.mode === "chat" ? "chat" : "terminal",
                       })),
                     };
                   } catch (error) {
@@ -357,60 +383,15 @@ export function terminalConnection({
           }
           return { machines: result };
         }
-        if (r.op === "agent.attach") {
+        if (r.op === "agent.attach")
           // One chunk of a file for the agent's machine (daemon `attach_file`).
           // The phone types the returned path; nothing here writes to the terminal.
-          if (
-            typeof r.machine !== "string" ||
-            typeof r.agentId !== "string" ||
-            !/^[A-Za-z0-9_-]{1,128}$/.test(r.agentId) ||
-            typeof r.uploadId !== "string" ||
-            !/^[A-Za-z0-9_-]{1,64}$/.test(r.uploadId) ||
-            typeof r.name !== "string" ||
-            !r.name.trim() ||
-            Buffer.byteLength(r.name) > 200 ||
-            !Number.isSafeInteger(r.offset) ||
-            r.offset < 0 ||
-            typeof r.done !== "boolean" ||
-            typeof r.data !== "string"
-          )
-            throw new Error(
-              "Attachment requires machine, agent, upload, name, offset, data and done",
-            );
-          const bytes = Buffer.from(r.data, "base64");
-          if (
-            bytes.length > attachChunkBytes ||
-            bytes.toString("base64") !== r.data ||
-            (!bytes.length && !r.done)
-          )
-            throw new Error(
-              `Attachment chunks are canonical base64 up to ${attachChunkBytes} bytes`,
-            );
-          const machine = await daemons.resolve(r.machine);
-          check();
-          if (r.offset === 0) {
-            const { inventory } = await daemons.inspect(machine, { signal });
-            check();
-            if (!inventory.agents.some((a) => a.id === r.agentId))
-              throw new Error("Agent not found");
-          }
-          const reply = await daemonRequest(
-            machine.socket,
-            {
-              type: "attach_file",
-              upload_id: r.uploadId,
-              name: r.name,
-              offset: r.offset,
-              data_base64: r.data,
-              done: r.done,
-            },
-            { signal, timeout: 15000 },
-          );
-          check();
-          if (reply.type !== "attach_file_result")
-            throw new Error("Agent daemon does not support attachments");
-          return { received: reply.received, path: reply.path ?? null };
-        }
+          return relayAttachmentChunk(r, {
+            daemons,
+            daemonRequest,
+            signal,
+            check,
+          });
         if (r.op === "terminal.open" || r.op === "agent.prompt") {
           if (
             typeof r.machine !== "string" ||

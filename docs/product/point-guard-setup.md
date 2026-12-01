@@ -60,6 +60,24 @@ Terminal and workspace grants bound a phone's direct controls, but Point Guard i
 
 Phone: `permissions` results and events include the derived `chat: off|read|send`.
 
+### Chat agent conversations from device grants (CHAT-5.1)
+
+Chat agents have no terminal, so the phone reaches them through the daemon's conversation IPC, relayed by the bridge (`bridge/conversations.js`) to the agent's machine. DEC-6: they follow the Agents and terminals grant, not Workspace management, because acting on a chat agent is the same reach as typing into its terminal.
+
+| Access choice | Grants | Read conversations | Act on conversations | Point Guard chat |
+|---|---|---|---|---|
+| Full access | Control + Workspace management | yes | yes | send |
+| Terminals only | Control | yes | yes | read |
+| View only | View | yes | no | read |
+| No access | Off | no | no | off |
+
+- REQ-PGSET-007: Given a conversation op from a device, should check its access before contacting any daemon: `conversation_get` and `conversation_poll` need View or Control; `conversation_send`, `conversation_respond`, `conversation_interrupt`, `conversation_set_model`, `conversation_set_mode`, `conversation_steer`, `conversation_unqueue`, `conversation_compact`, `conversation_retry` and `conversation_attach` need Control; Off and malformed grants get nothing.
+- REQ-PGSET-008: Given an allowed op, should forward its payload unchanged to the named machine's daemon as that request type and return the daemon's reply, or its refusal message and code, unchanged.
+- REQ-PGSET-009: Given a downgrade, should cancel the device's conversation acts in flight, withhold their results and refuse further acts, and push `conversations: off|read|act` with its permissions.
+- REQ-PGSET-010: Given an attachment for a chat agent, should relay its chunks to the agent's machine (`attach_file`) and return the stored path for `conversation_send.attachments`.
+
+The phone polls (CONV-016): every 1 s while a turn is starting or working or a request awaits an answer, every 3 s otherwise while on screen; the mobile README holds the client protocol notes.
+
 ### Existing native Pi directory permissions
 
 Given an existing user-owned native Pi agent directory with group/other read or traverse permissions but no group/other write permissions, should reuse it without changing its mode or canonical auth/settings/session data. New native directories are created owner-only (0700). Existing native directories must be real directories, not symlinks, and owned by the current user; reject group/other-writable directories with sanitized actionable recovery. Native auth files remain strictly owner-only regular files with valid JSON; unsafe/corrupt files are never silently repaired. Managed Point Guard and trust directories remain strictly owner-only.
