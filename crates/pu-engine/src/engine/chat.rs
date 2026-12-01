@@ -116,7 +116,13 @@ impl Engine {
         }
         args.extend(extra_args.iter().cloned());
 
-        let health = self.agent_health(agent_type, agent_cfg, cwd).await;
+        // Also reached when a saved chat is only reopened: a program the
+        // project chose is not run for it (a spawn has already asked).
+        let health = if command_chosen_by_project(agent_type, agent_cfg) {
+            self.located_health(agent_type, agent_cfg, cwd).await
+        } else {
+            self.agent_health(agent_type, agent_cfg, cwd).await
+        };
         let mut env = self.agent_env().await;
         env.push(("PU_AGENT_ID".into(), entry.id.clone()));
         env.push(("PU_PROJECT_ROOT".into(), project_root.to_owned()));
@@ -1239,6 +1245,59 @@ done
         let path = Path::new(&pr).join(format!(".pu/conversations/{agent_id}.json"));
         let stored: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(stored.revision, live.revision);
+    }
+
+    #[tokio::test]
+    async fn given_a_new_daemon_reopening_a_chat_should_not_run_the_project_command_to_check_it() {
+        // given: an agent whose project-set program leaves a mark when asked its version
+        let (engine, pr, tmp) = project().await;
+        let marked = tmp.path().join("probed");
+        let program = tmp.path().join("agent-program");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then touch '{}'; echo 1.0; exit 0; fi\n{}",
+                marked.display(),
+                crate::chat::FAKE_ACP
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  fake:\n    name: fake\n    command: {}\n    driver: acp\n    mode: chat\n",
+                program.display()
+            ),
+        )
+        .unwrap();
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        until(&engine, &agent_id, finished).await;
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
+        drop(engine);
+        let _ = std::fs::remove_file(&marked);
+
+        // when: a new daemon opens the saved conversation
+        let restarted = Engine::new();
+        restarted
+            .handle_request(Request::Init {
+                project_root: pr.clone(),
+            })
+            .await;
+        let s = conversation(&restarted, &agent_id).await;
+
+        // then
+        assert_eq!(s.items.len(), 3);
+        assert!(
+            !marked.exists(),
+            "the project's program ran to reopen a transcript"
+        );
     }
 
     #[tokio::test]
