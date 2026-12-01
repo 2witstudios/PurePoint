@@ -76,6 +76,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
     var headerActions: [AgentChatHeaderAction] = []
+    var phoneLayout = false
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -87,7 +88,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
-            isFocused: isFocused, headerActions: headerActions, transcript: transcript)
+            isFocused: isFocused, headerActions: headerActions, phoneLayout: phoneLayout, transcript: transcript)
     }
 }
 
@@ -106,6 +107,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
     var headerActions: [AgentChatHeaderAction] = []
+    var phoneLayout = false
     @ViewBuilder var transcript: () -> Transcript
 
     @State private var size: CGSize = .zero
@@ -116,9 +118,13 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private let isCompact = false
     #endif
 
-    private var isEmpty: Bool { (snapshot?.items.isEmpty ?? true) && (snapshot?.requests.isEmpty ?? true) }
+    private var isEmpty: Bool {
+        (snapshot?.items.isEmpty ?? true) && (snapshot?.requests.isEmpty ?? true)
+            && AgentChatBanner.derive(
+                turn: snapshot?.turn, rateLimit: snapshot?.session.rateLimit, nowMs: ConversationSnapshot.nowMs()) == nil
+    }
     private var plan: AgentChatPlanProgress? { snapshot.flatMap { AgentChatPlanProgress(items: $0.items) } }
-    private var showsPlanBeside: Bool { !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
+    private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
 
     var body: some View {
         let plan = self.plan
@@ -132,7 +138,8 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 plan: beside ? nil : plan,
                 canAct: canAct,
                 onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                actions: menuActions)
+                actions: menuActions,
+                phoneLayout: phoneLayout)
         } transcript: {
             HStack(alignment: .top, spacing: AgentChatTheme.space32) {
                 VStack(spacing: 0) {

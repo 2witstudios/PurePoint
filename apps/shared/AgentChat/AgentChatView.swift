@@ -48,6 +48,7 @@ struct AgentChatWelcome<Composer: View>: View {
                     AgentChatLogo(size: AgentChatTheme.welcomeLogoFrame)
                     Text("What are we working on?")
                         .font(AgentChatTheme.heroFont)
+                        .tracking(-0.6)
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
                 }
@@ -75,47 +76,23 @@ struct AgentChatLogo: View {
                 height: size * AgentChatTheme.welcomeLogoSize / AgentChatTheme.welcomeLogoFrame
             )
             .frame(width: size, height: size)
-            .background(AgentChatTheme.surface, in: Circle())
+            .background(AgentChatTheme.cardHeader, in: Circle())
             .overlay(Circle().strokeBorder(AgentChatTheme.border))
             .background(Circle().fill(AgentChatTheme.accent.opacity(0.05)).padding(-size * 0.09))
             .accessibilityLabel("PurePoint")
     }
 }
 
-/// The scrolling transcript column. It follows the bottom whenever `followKey` changes
-/// (a new item or request); CHAT-3.2 replaces this with follow-while-streaming.
-struct AgentChatTranscript<Content: View>: View {
-    var followKey: Int
-    @ViewBuilder var content: () -> Content
-
-    private static var bottomID: String { "agent-chat-bottom" }
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: AgentChatTheme.space16) {
-                    content()
-                    Color.clear.frame(height: 1).id(Self.bottomID)
-                }
-                .agentChatColumn()
-                .padding(.vertical, AgentChatTheme.space20)
-            }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: followKey) { _, _ in
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            }
-        }
-    }
-}
-
 extension View {
-    /// The chat column: at most `contentWidth` wide, centred, with side margins for the device.
-    func agentChatColumn() -> some View {
-        modifier(AgentChatColumn())
+    /// The chat column: at most `width` wide (the composer's `contentWidth` unless given),
+    /// centred, with side margins for the device.
+    func agentChatColumn(width: CGFloat = AgentChatTheme.contentWidth) -> some View {
+        modifier(AgentChatColumn(width: width))
     }
 }
 
 private struct AgentChatColumn: ViewModifier {
+    var width: CGFloat
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var margin: CGFloat { sizeClass == .compact ? AgentChatTheme.space16 : AgentChatTheme.space24 }
@@ -125,7 +102,7 @@ private struct AgentChatColumn: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .frame(maxWidth: AgentChatTheme.contentWidth, alignment: .leading)
+            .frame(maxWidth: width, alignment: .leading)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, margin)
     }

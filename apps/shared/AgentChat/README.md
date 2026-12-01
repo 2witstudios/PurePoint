@@ -1,13 +1,13 @@
-# Shared agent chat (CHAT-3.1, CHAT-3.4–3.6)
+# Shared agent chat (CHAT-3.1, CHAT-3.2–3.6)
 
 The chat agent views for macOS, iPad and iPhone (plan DEC-1). Like `../ChatMarkdown/`, every
 file here is an explicit file reference in both Xcode projects:
 
 | Target | Project | App sources | Tests |
 |---|---|---|---|
-| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift` and `AgentChatControlsTests.swift` in `purepoint-macosTests` |
-| `purepoint-ipad` | same project | same | both test files in `purepoint-ipadTests` |
-| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | both test files in `PurePointTests` |
+| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift` and `AgentChatTranscriptTests.swift` in `purepoint-macosTests` |
+| `purepoint-ipad` | same project | same | all three test files in `purepoint-ipadTests` |
+| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | all three test files in `PurePointTests` |
 
 A new file must be added to all three targets (and the iPhone project's file list), or one of
 the builds fails in CI.
@@ -26,7 +26,7 @@ the builds fails in CI.
   out the header, the host's transcript with the plan panel beside it when the window is at least
   1040 wide (`AgentChatLayout`), and the composer. A nil action hides its control like a missing
   capability.
-- `AgentChatItemViews.swift`: transcript items, until CHAT-3.2–3.3 replace them.
+- `AgentChatTranscriptModel.swift` and `AgentChatTranscriptViews.swift`: follow-while-streaming, grouped activity, cards and banners.
 - `AgentChatApprovalModel.swift` / `AgentChatApprovalCards.swift` (CHAT-3.4): command, edit,
   question, plan and other approval cards. Labels come from the option kinds (`allow_once` →
   "Allow", "Apply" or "Start building"; `allow_session` on an edit → "Apply all edits this

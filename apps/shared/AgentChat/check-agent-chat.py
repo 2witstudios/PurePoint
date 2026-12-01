@@ -26,9 +26,10 @@ SOURCES = [
     root / 'AgentChatApprovalModel.swift',
     root / 'AgentChatHeaderModel.swift',
     root / 'AgentChatComposerModel.swift',
+    root / 'AgentChatTranscriptModel.swift',
     conversation,
 ]
-TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift']
+TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift']
 env = dict(os.environ)
 env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
 
@@ -53,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='agent-chat-checks-') as folder:
 
 VIEWS = [
     root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
-    root / 'AgentChatItemViews.swift', markdown / 'ChatBubble.swift',
+    root / 'AgentChatTranscriptViews.swift', markdown / 'ChatBubble.swift',
     root / 'AgentChatApprovalCards.swift', root / 'AgentChatHeaderBar.swift', root / 'AgentChatComposerBox.swift',
     root / 'AgentChatScreen.swift',
 ]

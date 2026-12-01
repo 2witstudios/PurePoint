@@ -82,6 +82,41 @@ nonisolated enum AgentChatTheme {
     static let error: Color = adaptive(dark: (0.9569, 0.4392, 0.4039, 1.0), light: (0.58, 0.10, 0.10, 1.0))
     static let errorBackground: Color = adaptive(dark: (0.9569, 0.4392, 0.4039, 0.07), light: (0.99, 0.92, 0.92, 1.0))
 
+    // MARK: - Transcript (CHAT-3.2, CHAT-3.3)
+
+    static let space6: CGFloat = 6
+    static let space10: CGFloat = 10
+    static let space14: CGFloat = 14
+    static let space28: CGFloat = 28
+    static let radius6: CGFloat = 6
+    /// The user bubble's tail corner (bottom right); its other corners are `radius18`.
+    static let radius18: CGFloat = 18
+    /// The transcript column; the composer below it is `contentWidth`.
+    static let transcriptWidth: CGFloat = 720
+    /// The avatar beside an agent's section.
+    static let avatarSize: CGFloat = 24
+    /// Assistant text line height: 15pt at 1.65.
+    static let assistantLineHeight: CGFloat = 24.75
+    static let monoFont = Font.system(size: 12.5, design: .monospaced)
+    static let cardTitleFont = Font.system(size: 13.5, weight: .medium)
+    static let bannerFont = Font.system(size: 14)
+    static let cardHeader: Color = adaptive(dark: (0.1020, 0.1020, 0.1176, 1.0), light: (0.9529, 0.9529, 0.9569, 1.0))
+    static let cardBody: Color = adaptive(dark: (0.0902, 0.0902, 0.1020, 1.0), light: (0.9804, 0.9804, 0.9843, 1.0))
+    static let codeBackground: Color = adaptive(dark: (0.0627, 0.0627, 0.0706, 1.0), light: (0.9608, 0.9608, 0.9686, 1.0))
+    static let codeBorder: Color = adaptive(dark: (0.1373, 0.1373, 0.1569, 1.0), light: (0.8824, 0.8824, 0.8941, 1.0))
+    static let inlineCode: Color = adaptive(dark: (0.1333, 0.1333, 0.1529, 1.0), light: (0.9216, 0.9216, 0.9333, 1.0))
+    static let borderButton: Color = adaptive(dark: (0.2, 0.2, 0.2314, 1.0), light: (0.7804, 0.7804, 0.8, 1.0))
+    static let textBody: Color = adaptive(dark: (0.8941, 0.8941, 0.9098, 1.0), light: (0.149, 0.149, 0.1686, 1.0))
+    static let textMono: Color = adaptive(dark: (0.8314, 0.8314, 0.8549, 1.0), light: (0.2, 0.2, 0.2314, 1.0))
+    static let textButton: Color = adaptive(dark: (0.7882, 0.7882, 0.8157, 1.0), light: (0.251, 0.251, 0.2824, 1.0))
+    static let textMuted: Color = adaptive(dark: (0.5569, 0.5569, 0.5961, 1.0), light: (0.4706, 0.4706, 0.5098, 1.0))
+    static let accentText: Color = adaptive(dark: (1.0, 0.6902, 0.4784, 1.0), light: (0.6196, 0.2706, 0.0, 1.0))
+    static let onAccent: Color = adaptive(dark: (0.102, 0.0549, 0.0196, 1.0), light: (1.0, 1.0, 1.0, 1.0))
+    static let addLineText: Color = adaptive(dark: (0.7882, 0.9098, 0.8, 1.0), light: (0.098, 0.349, 0.1176, 1.0))
+    static let removeLineText: Color = adaptive(dark: (0.8941, 0.7765, 0.7647, 1.0), light: (0.502, 0.1176, 0.098, 1.0))
+    static let warningText: Color = adaptive(dark: (0.9569, 0.851, 0.651, 1.0), light: (0.451, 0.302, 0.0, 1.0))
+    static let errorText: Color = adaptive(dark: (0.9608, 0.7686, 0.749, 1.0), light: (0.502, 0.098, 0.098, 1.0))
+
     // MARK: - Helpers
 
     static func adaptive(

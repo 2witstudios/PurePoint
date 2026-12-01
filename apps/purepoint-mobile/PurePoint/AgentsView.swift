@@ -832,9 +832,12 @@ struct AgentScreen: View {
             if siblings.count > 1 || target != nil { tabStrip }
             if let conversation = model.conversation {
                 let token = model.screenToken
+                let root = machine?.worktrees?.first { $0.id == model.agent?.worktreeId }?.path
+                    ?? model.agent?.projectRoot
                 AgentConversationView(
                     conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
                     agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
+                    projectRoot: root,
                     onClose: { model.closeScreen(screen: token) })
                 .id(conversation.scope)
             } else {
