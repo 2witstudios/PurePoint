@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::AcpDriver;
 use crate::conversation::{
     Attachment, Capabilities, CommandKind, Conversation, Cost, Decision, Driver, DriverKind,
-    Effect, Event, FailureKind, FileChangeKind, Hunk, ItemBody, ItemStatus, Mention, NoticeLevel,
+    Effect, Event, FailureKind, FileChangeKind, ItemBody, ItemStatus, Mention, NoticeLevel,
     OpenOptions, OptionKind, SendIds, Snapshot, Thread, TokenCounts, TurnStatus, UserMessage,
 };
 
@@ -483,7 +483,9 @@ fn given_opencode_model_should_change_model_and_mode_through_config_options() {
         Some("opencode-go/glm-5.3-flash")
     );
     assert_eq!(s.thread.model.as_deref(), Some("opencode-go/glm-5.3-flash"));
-    assert_eq!(s.session.current_mode.as_deref(), Some("plan"));
+    // The capture used the legacy RPC here. Its empty response does not
+    // confirm any value for the config-option RPC used in the replay.
+    assert_eq!(s.session.current_mode.as_deref(), Some("build"));
     let usage = s.session.usage.as_ref().unwrap();
     assert_eq!(usage.context_window, Some(1_000_000));
     assert_eq!(usage.cost.as_ref().unwrap().amount, 0.00339064);
@@ -506,7 +508,7 @@ fn given_opencode_controls_should_approve_deny_switch_fail_on_auth_and_compact()
     // OpenCode refused; the driver queues it instead (tested below).
     h.replay(CONTROLS, &[52, 53, 54]);
 
-    // then: the new file's diff has line numbers
+    // then: the new file has a plain diff, as sent by the agent
     let s = h.snapshot();
     let change = s
         .items
@@ -518,16 +520,8 @@ fn given_opencode_controls_should_approve_deny_switch_fail_on_auth_and_compact()
         .unwrap();
     assert_eq!(change.path, "/work/acp.txt");
     assert_eq!(change.kind, FileChangeKind::Add);
-    assert_eq!(
-        change.hunks,
-        [Hunk {
-            old_start: 0,
-            old_lines: 0,
-            new_start: 1,
-            new_lines: 1,
-            lines: vec!["+hello".into()],
-        }]
-    );
+    assert_eq!(change.diff, "+hello\n");
+    assert!(change.hunks.is_empty());
     // the provider that is not signed in failed its turn as auth
     let ended: Vec<(TurnStatus, Option<FailureKind>)> = h
         .events
@@ -775,24 +769,17 @@ fn given_a_configured_model_should_set_it_after_session_new_and_before_the_first
     h.feed(json!({"jsonrpc": "2.0", "id": 2, "result": session}));
 
     // then
-    let methods: Vec<&str> = h
-        .writes
-        .iter()
-        .map(|w| w["method"].as_str().unwrap())
-        .collect();
+    assert_eq!(h.writes.len(), 3, "wait for confirmation before prompting");
+    assert_eq!(h.last_write()["method"], "session/set_config_option");
     assert_eq!(
-        methods,
-        [
-            "initialize",
-            "session/new",
-            "session/set_config_option",
-            "session/prompt"
-        ]
-    );
-    assert_eq!(
-        h.writes[2]["params"],
+        h.last_write()["params"],
         json!({"sessionId": SESSION, "configId": "model", "value": "b/two"})
     );
+    assert_eq!(h.snapshot().session.current_model.as_deref(), Some("a/one"));
+
+    h.answer(config_session("b/two", "build"));
+    assert_eq!(h.snapshot().session.current_model.as_deref(), Some("b/two"));
+    assert_eq!(h.last_write()["method"], "session/prompt");
 }
 
 #[test]

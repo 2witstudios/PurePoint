@@ -17,10 +17,10 @@ use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 const DECLINE: &str = "pu:decline";
 use super::{
     Capabilities, CommandKind, Cost, Decision, Driver, DriverError, DriverKind, Effect, Event,
-    FailureKind, FileChange, FileChangeKind, Hunk, Item, ItemBody, ItemStatus, ModeOption,
-    ModelOption, NoticeLevel, OpenOptions, OptionKind, PlanEntry, PlanStatus, RequestKind,
-    RequestOption, RequestStatus, RuntimeRequest, SendIds, SessionCommand, SessionInfoUpdate,
-    Thread, TokenCounts, ToolCategory, TurnStatus, Usage, UserMessage,
+    FailureKind, FileChange, FileChangeKind, Item, ItemBody, ItemStatus, ModeOption, ModelOption,
+    NoticeLevel, OpenOptions, OptionKind, PlanEntry, PlanStatus, RequestKind, RequestOption,
+    RequestStatus, RuntimeRequest, SendIds, SessionCommand, SessionInfoUpdate, Thread, TokenCounts,
+    ToolCategory, TurnStatus, Usage, UserMessage,
 };
 
 /// The agent's own name for its compaction metadata (OpenCode).
@@ -32,10 +32,9 @@ enum Call {
         loading: bool,
     },
     Prompt,
-    /// A model or mode change; `value` is what was asked for.
     Setting {
         setting: Setting,
-        value: String,
+        legacy_value: Option<String>,
     },
 }
 
@@ -116,7 +115,6 @@ pub struct AcpDriver {
     mode_control: Option<Control>,
     models: Vec<ModelOption>,
     modes: Vec<ModeOption>,
-    current_mode: Option<String>,
     commands: Vec<SessionCommand>,
     usage: Usage,
     /// Model and mode changes asked for before the session was open.
@@ -157,7 +155,6 @@ impl AcpDriver {
             mode_control: None,
             models: Vec::new(),
             modes: Vec::new(),
-            current_mode: None,
             commands: Vec::new(),
             usage: Usage::default(),
             held_settings: Vec::new(),
@@ -253,6 +250,15 @@ impl AcpDriver {
                 }));
             }
             return self.pump(out);
+        }
+        // Wait for any settings requested before this prompt. RPC writes are
+        // ordered, but an agent can handle the requests concurrently.
+        if self
+            .calls
+            .values()
+            .any(|call| matches!(call, Call::Setting { .. }))
+        {
+            return;
         }
         if let Some(message) = self.unsent.take() {
             let prompt = self.prompt(&message, out);
@@ -607,9 +613,6 @@ impl AcpDriver {
                         })
                         .collect();
                     update.modes = Some(self.modes.clone());
-                    if current.is_some() {
-                        self.current_mode.clone_from(&current);
-                    }
                     update.current_mode = current;
                 }
             }
@@ -644,7 +647,6 @@ impl AcpDriver {
             update.modes = Some(self.modes.clone());
             let current = str_at(modes, "currentModeId");
             if !current.is_empty() {
-                self.current_mode = Some(current.to_owned());
                 update.current_mode = Some(current.to_owned());
             }
         }
@@ -684,7 +686,6 @@ impl AcpDriver {
                 self.set_thread_model(value.to_owned(), out);
             }
             Setting::Mode => {
-                self.current_mode = Some(value.to_owned());
                 out.push(session(SessionInfoUpdate {
                     current_mode: Some(value.to_owned()),
                     ..Default::default()
@@ -751,6 +752,7 @@ impl AcpDriver {
         let Some(control) = control else {
             return Vec::new();
         };
+        let legacy_value = (control == Control::Legacy).then(|| value.to_owned());
         let (method, params) = match (control, setting) {
             (Control::Config(config_id), _) => (
                 "session/set_config_option",
@@ -767,7 +769,7 @@ impl AcpDriver {
         };
         let call = Call::Setting {
             setting,
-            value: value.to_owned(),
+            legacy_value,
         };
         vec![self.call(call, method, params)]
     }
@@ -1045,18 +1047,20 @@ impl AcpDriver {
                 }
                 self.pump(out);
             }
-            Call::Setting { setting, value } => {
+            Call::Setting {
+                setting,
+                legacy_value,
+            } => {
                 if let Some(error) = error {
                     let text = format!("The {} was not changed: {error}", setting.noun());
                     out.push(self.warn(text));
-                    return;
-                }
-                if result["configOptions"].is_array() {
-                    self.config_options(&result["configOptions"], out);
-                } else {
-                    // `session/set_model` / `session/set_mode` answer `{}`.
+                } else if let Some(value) = legacy_value {
+                    // The legacy RPC confirms the requested value with an empty result.
                     self.confirm(setting, &value, out);
+                } else {
+                    self.config_options(&result["configOptions"], out);
                 }
+                self.pump(out);
             }
         }
     }
@@ -1430,20 +1434,6 @@ fn is_web_search(tool: &Tool) -> bool {
         && !first(&tool.raw_input, &["query", "q"]).is_empty()
 }
 
-fn new_file_hunks(text: &str) -> Vec<Hunk> {
-    let lines: Vec<String> = text.lines().map(|l| format!("+{l}")).collect();
-    if lines.is_empty() {
-        return Vec::new();
-    }
-    vec![Hunk {
-        old_start: 0,
-        old_lines: 0,
-        new_start: 1,
-        new_lines: lines.len() as u32,
-        lines,
-    }]
-}
-
 fn tool_item(id: &str, tool: &Tool) -> Item {
     let status = match tool.status.as_str() {
         "completed" => ItemStatus::Completed,
@@ -1499,13 +1489,7 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
                             Some(_) => FileChangeKind::Modify,
                         },
                         diff: replace_diff(old.unwrap_or(""), new),
-                        // Only a new file's line numbers are known: every
-                        // line is added from the first. An edit's old and new
-                        // text say nothing of where in the file they sit.
-                        hunks: match old {
-                            None if !deleted => new_file_hunks(new),
-                            _ => Vec::new(),
-                        },
+                        hunks: Vec::new(),
                     }
                 })
                 .collect();
