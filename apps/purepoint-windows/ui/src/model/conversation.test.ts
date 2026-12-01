@@ -71,6 +71,15 @@ describe('applyConversationEvent', () => {
     expect(taken.turn?.status).toBe('running');
   });
 
+  it('given an event type added after this client should change nothing', () => {
+    const before = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
+    const unknown = { type: 'something_new', detail: 1 } as unknown as Event;
+
+    const after = applyConversationEvent(before, unknown);
+
+    expect(after).toBe(before);
+  });
+
   it('given an acknowledgement for another turn should change nothing', () => {
     const started = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
 

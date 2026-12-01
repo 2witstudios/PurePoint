@@ -132,6 +132,9 @@ export function applyConversationEvent(snapshot: Snapshot, event: Event): Snapsh
           : snapshot.requests.filter((_, i) => i !== index),
       };
     }
+    default:
+      // An event type added after this client was built (CONV-006).
+      return snapshot;
   }
 }
 

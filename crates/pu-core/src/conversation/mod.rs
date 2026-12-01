@@ -478,6 +478,11 @@ pub enum Event {
     Request {
         request: RuntimeRequest,
     },
+    /// An event type added after this client was built (CONV-006): read so
+    /// the rest of the stream still decodes, and ignored. Never sent.
+    #[serde(other)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    Unknown,
 }
 
 /// Project a conversation onto the record shape `pu read` already returns.

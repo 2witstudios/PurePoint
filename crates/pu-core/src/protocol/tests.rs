@@ -2757,3 +2757,31 @@ fn given_a_respond_with_no_decision_should_refuse_it_rather_than_dismiss_the_req
         r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1","decision":{}}"#;
     assert!(serde_json::from_str::<Request>(explicit).is_ok());
 }
+
+#[test]
+fn given_an_update_with_an_event_type_this_client_does_not_know_should_read_it_and_change_nothing()
+{
+    // given: a newer daemon on the same protocol sends an event added later
+    let json = r#"{"type":"conversation_update","agent_id":"ag-1","revision":7,"event":{"type":"something_new","detail":1}}"#;
+
+    // when
+    let parsed = serde_json::from_str::<Response>(json);
+
+    // then
+    let Ok(Response::ConversationUpdate { event, .. }) = parsed else {
+        panic!("{parsed:?}");
+    };
+    let mut conversation = crate::conversation::Conversation::new(
+        "ag-1",
+        crate::conversation::Thread {
+            agent_version: Default::default(),
+            driver: crate::conversation::DriverKind::Acp,
+            native_session_id: None,
+            model: None,
+        },
+        Default::default(),
+    );
+    let before = conversation.snapshot().clone();
+    assert!(!conversation.apply(&event, 1));
+    assert_eq!(conversation.snapshot(), &before);
+}

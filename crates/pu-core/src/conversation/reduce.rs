@@ -88,6 +88,7 @@ impl Conversation {
     /// need not publish it.
     pub fn apply(&mut self, event: &Event, now_ms: i64) -> bool {
         let changed = match event {
+            Event::Unknown => false,
             Event::Thread { thread } => {
                 let changed = self.snapshot.thread != *thread;
                 self.snapshot.thread = thread.clone();
