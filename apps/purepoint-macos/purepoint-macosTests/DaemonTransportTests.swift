@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Network
 import SwiftTerm
 import Testing
 
@@ -160,6 +161,45 @@ struct DaemonTransportTests {
         await #expect(throws: DaemonClientError.eof) { try await client.send(.health) }
     }
 
+    @Test func cancellingSendThrowsCancellationWhateverClosingTheStreamFailedWith() async throws {
+        let stream = HangingStream()
+        let client = DaemonClient(transport: SingleStreamTransport(stream: stream))
+        let task = Task { try await client.send(.health) }
+        await waitUntil { stream.isReceiving }
+
+        task.cancel()
+
+        // The pending receive fails with the stream's own error when the cancel closes it;
+        // the caller must see a cancellation, which every refresh ignores, not that error.
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test func sendTrackedReportsAConnectFailureAsNeverReachingTheDaemon() async throws {
+        let client = DaemonClient(transport: FailingConnectTransport())
+        do {
+            _ = try await client.sendTracked(.health)
+            Issue.record("expected a failure")
+        } catch let failure as DaemonSendFailure {
+            #expect(!failure.mayHaveReachedDaemon)
+            #expect(failure.underlying as? DaemonClientError == .notRunning)
+        }
+    }
+
+    @Test func sendTrackedReportsAFailureAfterWritingAsPossiblyReachingTheDaemon() async throws {
+        let closing = InMemoryTransport { server in
+            _ = try await server.receive()
+            server.close()
+        }
+        let client = DaemonClient(transport: closing)
+        do {
+            _ = try await client.sendTracked(.health)
+            Issue.record("expected a failure")
+        } catch let failure as DaemonSendFailure {
+            #expect(failure.mayHaveReachedDaemon)
+            #expect(failure.underlying as? DaemonClientError == .eof)
+        }
+    }
+
     @Test func lineReaderSplitsAndJoinsChunks() async throws {
         let (client, server) = InMemoryByteStream.pair()
         let reader = DaemonLineReader(stream: client)
@@ -178,6 +218,26 @@ struct DaemonTransportTests {
     @Test func defaultTransportIsUnixSocketAtClientPath() {
         let client = DaemonClient(socketPath: "/tmp/pu-test.sock")
         #expect(client.transport as? UnixSocketTransport == UnixSocketTransport(socketPath: "/tmp/pu-test.sock"))
+    }
+
+    @Test func unixTransportMapsLocalCancellationToCancelled() {
+        #expect(UnixSocketTransport.mapped(NWError.posix(.ECANCELED)) as? DaemonClientError == .cancelled)
+    }
+
+    @Test func unixTransportMapsAMissingOrRefusingSocketToNotRunning() {
+        #expect(UnixSocketTransport.mapped(NWError.posix(.ECONNREFUSED)) as? DaemonClientError == .notRunning)
+        #expect(UnixSocketTransport.mapped(NWError.posix(.ENOENT)) as? DaemonClientError == .notRunning)
+    }
+
+    @Test func unixTransportMapsADroppedConnectionToEof() {
+        #expect(UnixSocketTransport.mapped(NWError.posix(.ECONNRESET)) as? DaemonClientError == .eof)
+        #expect(UnixSocketTransport.mapped(NWError.posix(.EPIPE)) as? DaemonClientError == .eof)
+        #expect(UnixSocketTransport.mapped(NWError.posix(.ENOTCONN)) as? DaemonClientError == .eof)
+        #expect(UnixSocketTransport.mapped(NWError.posix(.ETIMEDOUT)) as? DaemonClientError == .eof)
+    }
+
+    @Test func unixTransportLeavesItsOwnErrorsAlone() {
+        #expect(UnixSocketTransport.mapped(DaemonClientError.connectTimeout) as? DaemonClientError == .connectTimeout)
     }
 
     @Test func unixSendBlockingWithoutListenerIsNotRunning() async throws {
@@ -408,4 +468,60 @@ private final class EndpointLog: @unchecked Sendable {
     private var recorded: [DaemonEndpoint] = []
     func append(_ endpoint: DaemonEndpoint) { lock.withLock { recorded.append(endpoint) } }
     var endpoints: [DaemonEndpoint] { lock.withLock { recorded } }
+}
+
+// MARK: - Cancellation fixtures
+
+/// What `HangingStream` fails with once closed: deliberately not a cancellation, the way a
+/// closed `NWConnection` fails with a POSIX error.
+private struct StreamClosedLocally: Error {}
+
+/// A stream that takes any request and never answers: a receive waits until the stream is
+/// closed, then fails with `StreamClosedLocally`.
+private final class HangingStream: DaemonByteStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var closed = false
+    private var receiving = false
+    private var waiter: CheckedContinuation<Data, Error>?
+
+    var isReceiving: Bool { lock.withLock { receiving } }
+
+    func send(_ data: Data) async throws {}
+
+    func receive() async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            let closedAlready = lock.withLock {
+                if !closed {
+                    waiter = cont
+                    receiving = true
+                }
+                return closed
+            }
+            if closedAlready { cont.resume(throwing: StreamClosedLocally()) }
+        }
+    }
+
+    func close() {
+        let waiter = lock.withLock {
+            closed = true
+            let waiter = self.waiter
+            self.waiter = nil
+            return waiter
+        }
+        waiter?.resume(throwing: StreamClosedLocally())
+    }
+}
+
+/// A transport that hands out one given stream.
+private struct SingleStreamTransport: DaemonTransport {
+    let stream: HangingStream
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream { stream }
+}
+
+/// A transport whose daemon is not running.
+private struct FailingConnectTransport: DaemonTransport {
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        throw DaemonClientError.notRunning
+    }
 }
