@@ -660,6 +660,7 @@ async fn given_real_daemon_should_stream_a_shell_and_apply_resizes() {
     let spawn = client
         .request(&Request::Spawn {
             mode: None,
+            prefer_chat: false,
             project_root: repo.to_string_lossy().into_owned(),
             prompt: String::new(),
             agent: "terminal".into(),
