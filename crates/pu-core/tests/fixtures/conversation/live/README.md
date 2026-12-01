@@ -1,0 +1,45 @@
+# Live captures (CHAT-1.1)
+
+Real sessions with signed-in agents on macOS, 2026-12-01, recorded to prove which data the chat redesign can rely on. Findings, per design element: `docs/research/chat-parity-findings.md`.
+
+Same line format as the fixtures one level up: `{"dir":"in","frame":…}` is what the agent sent, `{"dir":"out","frame":…}` is what the client sent, `{"call":…}` is what the person did (send, respond, a control) just before the frames it caused.
+
+## How they were made
+
+A scripted client (not the drivers) ran each agent with exactly the launch the drivers use, in a scratch git repository (`/work`: `README.md`, `src/app.py`, `red.png`, a `shout` skill in `.claude/skills` and `.agents/skills`, a `/hello` command in `.claude/commands`, and for OpenCode an `opencode.json` that sets `edit` and `bash` to `ask`):
+
+| Agent | Version | Launch | Model |
+|---|---|---|---|
+| Claude Code | 2.1.333 | `claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool=stdio --model haiku` (plus `--permission-mode default` in `claude-permissions`, which is what the driver sends for Ask; this machine's own default is `auto`) | claude-haiku-5-5; one turn on sonnet |
+| Codex | codex-cli 0.171.0, ChatGPT login | `codex app-server` | gpt-6.1-sol (low effort); one turn on gpt-5.6-luna |
+| OpenCode | 2.1.3 | `opencode acp` | opencode-go/beam-contributor; turns on glm-5.3-flash and claude-haiku-5-5 |
+
+The client sends requests the drivers do not send yet (`set_model`, `turn/steer`, `session/set_config_option`, …), so these files are not replayed frame for frame. `replay.rs` checks that every line is a frame or a call with nothing scrubbed left in it, and that today's drivers fold each file to a reply. The drivers that add those requests (CHAT-2.2 to 2.4) replay these captures against their own output.
+
+## Scrubbing
+
+- The scratch repository is `/work`; other temporary paths are `/tmp/scrubbed`; the home directory is `/home/user`; the host is `host.local`.
+- Emails are `user@example.com`; organisation names `Example Org`; account, user and installation IDs are zeroed or `user-REDACTED`; the time zone in `/cost` output is `UTC`; thinking signatures are `REDACTED`.
+- Streamed deltas were scrubbed as whole blocks (a path can be split across them) and re-split into the same number of frames, so concatenating them gives valid JSON and the same text.
+- Lists that came from this machine's own plugins and skills were shortened, keeping the first few entries and every entry the session used: Claude's `initialize.commands` / `agents`, `system/init` `tools` / `slash_commands` / `skills` / `plugins` / `mcp_servers`, `mcp_status`, `get_context_usage.gridRows`; Codex `skills/list` and `mcpServerStatus/list`; OpenCode's model `configOptions`. No other frame was changed or dropped.
+
+## What each file covers
+
+| File | Covers |
+|---|---|
+| `claude-startup` | `control_request initialize` → reply with `commands` (name, description, `argumentHint`), `agents`, `models`, `account` (line 10); `list_models` (13); `mcp_status` (16); `file_suggestions` (19); `system/init` with `skills`, `slash_commands`, `mcp_servers`, `permissionMode`, `capabilities` (22); per-message usage (`message_start`, `message_delta`); `rate_limit_event` with `resetsAt` (31); `result` with `usage`, `total_cost_usd`, `modelUsage.contextWindow` (32); `get_context_usage` (35); `get_session_cost` (38) |
+| `claude-commands` | custom command `/hello Ada` (11–23); skill as a command `/shout` (24–45); built-in `/context` (46–50) and `/cost` (51–55) answered locally; a skill asked for in words (56–76); an `@README.md` mention expanded with no tool call (77–88); an image content block (89–108) |
+| `claude-tools` | Write with `tool_use_result.structuredPatch: []` for a new file (48); Read, then Edit with `structuredPatch` hunks (122); Bash (156); a subagent through the Agent tool: `task_started` (226), frames with `parent_tool_use_id` (227–234), `task_progress`, `task_updated`, `task_notification`, the Agent tool result (237) |
+| `claude-permissions` | `can_use_tool` for Write approved (44–46) and for Bash denied (98–102), with `permission_suggestions` |
+| `claude-controls` | `set_model` → local-command echo and reply (24–27, 41–44); a turn on the new model (28–40); `set_permission_mode` acceptEdits / plan / default (45–47, 96–102); a message sent mid-turn with a `uuid`: `command_lifecycle` queued → started → completed, run as the next turn (111–171); a queued message cancelled with `cancel_async_message` (177–184); `/compact` → `compact_boundary` with `pre_tokens`/`post_tokens` (203–219); `get_context_usage` after compaction (242) |
+| `claude-steer` | a message sent mid-turn with `priority: "now"`: the running tool call is cut short, the turn ends, and the message runs at once as the next turn (26–111) |
+| `codex-startup` | `initialize` (1–3); `thread/start` (4–7); `model/list` (15); `skills/list` (17); `account/read` (19); `account/rateLimits/read` with `resetsAt` (23); `mcpServerStatus/list` (27); a turn with `thread/tokenUsage/updated` carrying `modelContextWindow` (39) and `account/rateLimits/updated` |
+| `codex-inputs` | a `skill` input item (7–36); a `mention` input item (37–56); a `localImage` input item (57–70) |
+| `codex-tools` | `untrusted` approval policy: `item/commandExecution/requestApproval` accepted (40–42), declined (74–76) and accepted (120–122); a sub-agent: `subAgentActivity` started (164), the child thread's own `turn/started` with the parent's `rootTurnId` (170), `collabAgentToolCall` wait (175), the child's approval (178) and reply (190), `subAgentActivity` completed (197) |
+| `codex-patch` | `apply_patch` as `fileChange` items with a unified `diff` per change (40, 80); `item/fileChange/requestApproval` accepted (42–44) and declined (82–84); `turn/diff/updated` (48) |
+| `codex-controls` | per-turn `model` + `effort` (36); per-turn `approvalPolicy` + `sandboxPolicy` (50); `turn/steer` mid-turn (80–82), taken into the same turn as a new `userMessage` item (324) with one `turn/completed` (575); `thread/compact/start` → a turn holding a `contextCompaction` item (577–586) |
+| `opencode-startup` | `initialize` with `promptCapabilities.image` (2); `session/new` with `configOptions` model / effort / mode (4); `available_commands_update` (7); `usage_update {used, size, cost}` (10); `PromptResponse.usage` (11) |
+| `opencode-inputs` | a `resource_link` prompt part (5–16); an image part on a model that cannot read images (17–28); `/shout` sent as text (29–37) |
+| `opencode-controls` | `session/request_permission` for an edit with a `diff` (old/new text) approved (12–14) and a shell command rejected (25–27); `session/set_mode` (31–33); `session/set_config_option` for mode and model with `config_option_update` (34–41); a model whose provider is not signed in (42–44); a second prompt while one runs, refused (52–54); `/compact` → `session_info_update` with `_meta["opencode/compaction"]` (59–63) |
+| `opencode-model` | a model switch that works (5–14); `session/set_mode` plan and a turn in it (15–23) |
+| `opencode-image` | an image part read by a vision model (5–13) |
