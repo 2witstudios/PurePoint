@@ -834,7 +834,8 @@ struct AgentScreen: View {
                 let token = model.screenToken
                 AgentConversationView(
                     conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
-                    agentType: model.agent?.agentType ?? "", onClose: { model.closeScreen(screen: token) })
+                    agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
+                    onClose: { model.closeScreen(screen: token) })
                 .id(conversation.scope)
             } else {
                 AgentControlView(model: model, screen: model.screenToken)

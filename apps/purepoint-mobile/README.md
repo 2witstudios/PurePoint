@@ -129,9 +129,11 @@ See [the researched contract and requirements](docs/contract.md) and [validation
 
 ## Chat agents
 
-Chat agents (agents whose `agents` entry has `mode: "chat"`) have no terminal; the phone reads and drives them through the daemon's conversation IPC, relayed by the bridge to the agent's machine (local or a registered remote, like terminals) under the same **Agents and terminals** grant:
+Chat agents (agents whose `agents` entry has `mode: "chat"`) have no terminal; the phone reads and drives them through the daemon's conversation IPC, relayed by the bridge to the agent's machine (local or a registered remote, like terminals) under the same **Agents and terminals** grant.
 
-| Access | Read (`conversation_get`, `conversation_poll`) | Act (send, respond, interrupt, model, mode, steer, unqueue, compact, retry, attach) |
+On the iPhone, tapping a chat agent opens it in the shared chat screen (`apps/shared/AgentChat/AgentChatScreen`), the same one the Mac and iPad use. The screen uses its compact layout: the plan is a header button and usage opens as a sheet. `PurePoint/PhoneConversation.swift` is the client behind it. It reads, sends (text, photos and files, `@` mentions), answers approvals and questions, stops, changes model or mode, sends a queued message now, removes a queued message, compacts and retries. Controls the agent does not report are hidden. With View only the transcript stays live, but the composer and approval buttons are disabled. No access closes the screen, as it does for terminals. The `@` menu lists the agent's files through `conversation_files`; an older bridge without that op shows no `@` menu. The bridge relays no saved prompts, so the iPhone's `/` menu lists only the agent's own commands.
+
+| Access | Read (`conversation_get`, `conversation_poll`, `conversation_files`) | Act (send, respond, interrupt, model, mode, steer, unqueue, compact, retry, attach) |
 |---|---|---|
 | Full access | yes | yes |
 | Terminals only | yes | yes |
@@ -146,6 +148,7 @@ Chat agents (agents whose `agents` entry has `mode: "chat"`) have no terminal; t
 - **Errors** from the daemon arrive unchanged in the receipt's `error`, with its `code` (for example `PARSE_ERROR` from a daemon older than v17 that does not know an op). Hide a control the snapshot's capabilities do not report rather than relying on that error.
 - **Polling** (CONV-016): poll `conversation_poll` with the revision you hold every **1 s** while a turn is starting or working or a request awaits an answer, every **3 s** otherwise while the conversation is on screen, and at once after any action. Stop polling in the background. A `conversation` reply replaces the held snapshot; `conversation_updates` events fold into it with the shared reducer.
 - **Attachments**: upload each file with `conversation_attach {machine, agentId, uploadId, name, offset, data, done}` in canonical base64 chunks of up to 128 KiB (the same chunks as `agent.attach`, stored by the daemon's `attach_file`). The last chunk returns `path`; send it as `{path, name, mime}` in `conversation_send.attachments` (the daemon refuses a send whose upload has no path yet).
+- **Files** for the `@` menu: `conversation_files {machine, agent_id}` returns `{type: "conversation_files", root, files, truncated}`. `files` holds at most 5000 paths relative to the agent's working folder, read with the daemon's `fs_list`, which serves registered projects only. It skips ignored files and `.git`, `node_modules`, `target` and similar folders. This op is a read and is answered by the bridge, not forwarded to the daemon.
 - Request IDs are never replayed: a send whose receipt is lost may have reached the agent; poll before offering to send again.
 
 ## Workspace management authorization and recovery
