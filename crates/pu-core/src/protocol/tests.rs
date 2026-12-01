@@ -2785,3 +2785,34 @@ fn given_an_update_with_an_event_type_this_client_does_not_know_should_read_it_a
     assert!(!conversation.apply(&event, 1));
     assert_eq!(conversation.snapshot(), &before);
 }
+
+#[test]
+fn given_a_conversation_with_an_item_type_this_client_does_not_know_should_read_the_rest() {
+    // given: a snapshot and an update from a newer daemon on the same protocol
+    let snapshot = r#"{"type":"conversation","snapshot":{"schema_version":1,"agent_id":"ag-1","revision":2,
+        "thread":{"driver":"acp"},"capabilities":{},"items":[
+        {"id":"m1","status":"completed","type":"assistant_message","text":"hi"},
+        {"id":"h1","status":"completed","type":"hologram","frames":3}],"requests":[]}}"#;
+    let update = r#"{"type":"conversation_update","agent_id":"ag-1","revision":3,
+        "event":{"type":"item","item":{"id":"h2","status":"running","type":"hologram"}}}"#;
+
+    // when
+    let snapshot = serde_json::from_str::<Response>(snapshot);
+    let update = serde_json::from_str::<Response>(update);
+
+    // then
+    let Ok(Response::Conversation { snapshot }) = snapshot else {
+        panic!("{snapshot:?}");
+    };
+    assert!(
+        matches!(&snapshot.items[0].body, crate::conversation::ItemBody::AssistantMessage { text } if text == "hi")
+    );
+    assert_eq!(
+        snapshot.items[1].body,
+        crate::conversation::ItemBody::Unknown
+    );
+    assert!(
+        matches!(update, Ok(Response::ConversationUpdate { .. })),
+        "{update:?}"
+    );
+}

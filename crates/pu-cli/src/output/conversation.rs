@@ -44,7 +44,7 @@ pub fn format_item(item: &Item) -> Option<String> {
             }
             format!("Agent{status}\n{}", indent(text, usize::MAX))
         }
-        ItemBody::Reasoning { .. } => return None,
+        ItemBody::Reasoning { .. } | ItemBody::Unknown => return None,
         ItemBody::Command {
             command,
             output,

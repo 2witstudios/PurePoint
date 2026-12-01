@@ -100,6 +100,8 @@ struct Process {
     /// Frames for the agent's stdin. A writer task owns the pipe, so a
     /// hung agent can never block the session behind a full pipe.
     stdin: mpsc::UnboundedSender<StdinFrame>,
+    /// The task writing those frames; aborted when what it holds must never arrive.
+    writer: tokio::task::JoinHandle<()>,
     pid: u32,
     /// Prefix for every ID made up while this process runs.
     scope: String,
@@ -113,6 +115,8 @@ struct Process {
 /// How to stop the running process, kept outside the session lock so a stop
 /// never waits behind anything else.
 struct Control {
+    /// The process generation this controls.
+    generation: u64,
     stop: Option<oneshot::Sender<()>>,
     done: watch::Receiver<bool>,
 }
@@ -371,7 +375,17 @@ impl ChatSession {
     /// Wait, at most `within`, until the current conversation is on disk. For
     /// a daemon shutting down: saves are debounced, and exiting first loses the last.
     pub async fn flush(&self, within: Duration) {
-        let revision = self.inner.lock().await.conversation.snapshot().revision;
+        let revision = {
+            let inner = self.inner.lock().await;
+            let snapshot = inner.conversation.snapshot();
+            // Streamed text alone queues no save: queue what there is now.
+            if let Some(store) = &self.store
+                && !store.forgotten.load(Ordering::SeqCst)
+            {
+                let _ = store.latest.send(Some(Arc::new(snapshot.clone())));
+            }
+            snapshot.revision
+        };
         match tokio::time::timeout(within, self.saved(revision)).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::warn!(agent = %self.agent_id, "{e}"),
@@ -463,6 +477,7 @@ impl ChatSession {
 
     pub async fn respond(&self, request_id: &str, decision: &Decision) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        let generation = inner.generation;
         let pending = inner
             .conversation
             .snapshot()
@@ -475,7 +490,7 @@ impl ChatSession {
         };
         if process.stdin.is_closed() {
             drop(inner);
-            return self.undeliverable(request_id, pending).await;
+            return self.undeliverable(request_id, pending, generation).await;
         }
         // Write the answer first; say it was answered only once it was.
         let (writes, events): (Vec<Effect>, Vec<Effect>) = process
@@ -500,19 +515,32 @@ impl ChatSession {
             self.run(&mut inner, events);
             return Ok(());
         }
-        self.undeliverable(request_id, pending).await
+        self.undeliverable(request_id, pending, generation).await
     }
 
     /// An answer the agent cannot be known to have received. The request is
     /// shown cancelled, and the process is stopped: its turn ends, nothing it
     /// was sent can arrive late, and the next message reopens the session.
+    ///
+    /// Only for the process the answer was written to: if it has already
+    /// gone and another has started, the new one is left alone.
     async fn undeliverable(
         &self,
         request_id: &str,
         pending: Option<pu_core::conversation::RuntimeRequest>,
+        generation: u64,
     ) -> Result<(), ChatError> {
         {
             let mut inner = self.inner.lock().await;
+            let Some(process) = inner
+                .process
+                .as_ref()
+                .filter(|_| inner.generation == generation)
+            else {
+                return Err(ChatError::NotDelivered);
+            };
+            // Whatever is still queued for it, the answer included, never goes.
+            process.writer.abort();
             let mut effects = Vec::new();
             if let Some(mut request) = pending {
                 request.status = pu_core::conversation::RequestStatus::Cancelled;
@@ -538,16 +566,24 @@ impl ChatSession {
             }));
             self.run(&mut inner, effects);
         }
-        self.stop().await;
+        self.stop_generation(Some(generation)).await;
         Err(ChatError::NotDelivered)
     }
 
     /// Stop the agent's process and wait for it to go. The conversation and
     /// its resume key are kept.
     pub async fn stop(&self) {
+        self.stop_generation(None).await;
+    }
+
+    /// [`stop`](Self::stop), only if the running process is still `generation`.
+    async fn stop_generation(&self, generation: Option<u64>) {
         let done = {
             let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(control) = control.as_mut() else {
+            let Some(control) = control
+                .as_mut()
+                .filter(|c| generation.is_none_or(|g| g == c.generation))
+            else {
                 return;
             };
             if let Some(stop) = control.stop.take() {
@@ -653,14 +689,15 @@ impl ChatSession {
         let (stop_tx, stop_rx) = oneshot::channel();
         let (done_tx, done_rx) = watch::channel(false);
         let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
-        tokio::spawn(write_stdin(stdin, stdin_rx));
-        *self.control.lock().unwrap_or_else(|e| e.into_inner()) = Some(Control {
-            stop: Some(stop_tx),
-            done: done_rx,
-        });
+        let writer = tokio::spawn(write_stdin(stdin, stdin_rx));
         inner.generation += 1;
         inner.last_activity = Instant::now();
         let generation = inner.generation;
+        *self.control.lock().unwrap_or_else(|e| e.into_inner()) = Some(Control {
+            generation,
+            stop: Some(stop_tx),
+            done: done_rx,
+        });
         inner.conversation.set_capabilities(driver.capabilities());
         let mut effects = driver.start();
         if let Some(note) = &self.launch.version_note {
@@ -680,6 +717,7 @@ impl ChatSession {
         inner.process = Some(Process {
             driver,
             stdin: stdin_tx,
+            writer,
             pid,
             scope,
             plan,
@@ -1926,6 +1964,78 @@ done
     }
 
     #[tokio::test]
+    async fn given_text_still_streaming_at_shutdown_should_flush_it_to_disk() {
+        // given: the last changes are a running message and a text delta,
+        // neither of which queues a save on its own
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.json");
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            None,
+            Some(path.clone()),
+            Arc::new(|| {}),
+        );
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![
+                    Effect::Event(Event::Item {
+                        item: pu_core::conversation::Item {
+                            id: "m1".into(),
+                            turn_id: None,
+                            status: ItemStatus::Running,
+                            body: ItemBody::AssistantMessage {
+                                text: "half".into(),
+                            },
+                        },
+                    }),
+                    Effect::Event(Event::TextDelta {
+                        item_id: "m1".into(),
+                        text: " a sentence".into(),
+                    }),
+                ],
+            );
+        }
+
+        // when
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then
+        let stored: Snapshot =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("a snapshot");
+        assert!(matches!(
+            &stored.items[0].body,
+            ItemBody::AssistantMessage { text } if text == "half a sentence"
+        ));
+    }
+
+    #[tokio::test]
+    async fn given_an_undelivered_answer_for_a_process_since_replaced_should_leave_the_new_one_alone()
+     {
+        // given: a process running a turn, newer than the one an answer was for
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let current = chat.inner.lock().await.generation;
+
+        // when: the failure for the earlier process is handled
+        let result = chat.undeliverable("perm-old", None, current - 1).await;
+
+        // then
+        assert!(result.is_err());
+        assert!(chat.pid().await.is_some(), "the new process was stopped");
+        let s = chat.snapshot().await;
+        assert!(s.is_running());
+        assert!(!s.items.iter().any(|i| i.id == "undelivered:perm-old"));
+        chat.stop().await;
+    }
+
+    #[tokio::test]
     async fn given_a_restored_conversation_should_flush_at_once() {
         // given: a conversation restored from disk, with nothing new to save
         let dir = tempfile::tempdir().unwrap();
@@ -2131,6 +2241,117 @@ done
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    /// A stand-in ACP agent on Node (present on Windows CI runners). On its
+    /// first prompt it starts a long `ping`, writes its pid to `PID_FILE`,
+    /// and then exits, or with `STAY=1` keeps running until stopped.
+    const NODE_AGENT: &str = r#"
+const rl = require('readline').createInterface({ input: process.stdin });
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+  else if (m.method === 'session/new') out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's' } });
+  else if (m.method === 'session/prompt') {
+    const child = require('child_process').spawn('ping', ['-n', '120', '127.0.0.1'], { stdio: 'ignore' });
+    require('fs').writeFileSync(process.env.PID_FILE, String(child.pid));
+    if (process.env.STAY !== '1') process.exit(3);
+  }
+});
+"#;
+
+    fn node_session(dir: &std::path::Path, stay: bool) -> (Arc<ChatSession>, std::path::PathBuf) {
+        let pid_file = dir.join("child.pid");
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        env.push(("PID_FILE".into(), pid_file.display().to_string()));
+        env.push(("STAY".into(), if stay { "1" } else { "0" }.into()));
+        let launch = Launch {
+            kind: DriverKind::Acp,
+            command: "node".into(),
+            args: vec!["-e".into(), NODE_AGENT.into()],
+            cwd: dir.display().to_string(),
+            env,
+            env_remove: vec![],
+            permission: PermissionMode::AgentDefault,
+            model: None,
+            session_id: None,
+            version: None,
+            version_note: None,
+        };
+        let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
+        (chat, pid_file)
+    }
+
+    async fn left_running(pid_file: &std::path::Path) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(pid_file)
+                .ok()
+                .and_then(|p| p.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the agent never started its command"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::win_proc::process_start_time(pid).is_some() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        crate::win_proc::process_start_time(pid).is_some()
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_agent_that_exits_should_end_what_it_left_running() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, pid_file) = node_session(dir.path(), false);
+
+        // when: the agent starts a command and exits on its own
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("hello").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let update = updates.recv().await.expect("update stream open");
+                if matches!(update.event, Event::TurnEnded { .. }) {
+                    break;
+                }
+            }
+            chat.exited().await;
+        })
+        .await
+        .expect("the agent exited");
+
+        // then
+        assert!(
+            !left_running(&pid_file).await,
+            "a command outlived the agent"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_agent_that_is_stopped_should_end_what_it_started() {
+        // given: an agent that starts a command and keeps running
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, pid_file) = node_session(dir.path(), true);
+        chat.send("hello").await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !pid_file.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // when
+        chat.stop().await;
+
+        // then
+        assert!(
+            !left_running(&pid_file).await,
+            "a command outlived the stop"
+        );
+    }
 
     #[tokio::test]
     async fn given_a_spaced_shim_and_operators_in_arguments_should_reach_the_agent_unchanged() {

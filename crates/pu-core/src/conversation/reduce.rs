@@ -240,7 +240,9 @@ impl Conversation {
             | ItemBody::UserMessage { text }
             | ItemBody::Notice { text, .. } => text,
             ItemBody::Command { output, .. } | ItemBody::Tool { output, .. } => output,
-            ItemBody::FileChange { .. } | ItemBody::Plan { .. } => return false,
+            ItemBody::FileChange { .. } | ItemBody::Plan { .. } | ItemBody::Unknown => {
+                return false;
+            }
         };
         if target.len() >= MAX_TEXT_BYTES {
             return false;

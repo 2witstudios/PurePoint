@@ -181,6 +181,12 @@ pub enum ItemBody {
         level: NoticeLevel,
         text: String,
     },
+    /// An item type added after this client was built (CONV-006): read so
+    /// the rest of the conversation still decodes, and shown as nothing.
+    /// Never sent.
+    #[serde(other)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    Unknown,
 }
 
 /// One entry in the conversation. Sent whole; the same `id` replaces the
@@ -521,7 +527,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
             ItemBody::AssistantMessage { text } => {
                 out.push(rec(&item.id, RecordKind::Assistant, text))
             }
-            ItemBody::Reasoning { .. } => {}
+            ItemBody::Reasoning { .. } | ItemBody::Unknown => {}
             ItemBody::Command {
                 command, output, ..
             } => tool("command", command, output),
