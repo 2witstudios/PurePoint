@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A chat agent's pane on macOS and iPad: the shared `AgentChatView`
+/// A chat agent's pane on macOS and iPad: the shared `AgentChatScreenContent`
 /// (`apps/shared/AgentChat/`) filled from this agent's `AgentConversation`. The same pane
 /// serves Claude Code, Codex and any ACP agent, because the daemon delivers them all in one
 /// shape (`ConversationSnapshot`).
@@ -19,27 +19,56 @@ struct AgentChatPane: View {
 
     var body: some View {
         let conversation = self.conversation
-        AgentChatView(
-            isEmpty: conversation.items.isEmpty && conversation.requests.isEmpty,
-            codeHighlighter: .treeSitter
+        let place = self.place
+        AgentChatScreenContent(
+            snapshot: conversation.snapshot,
+            draft: Binding(get: { conversation.draft }, set: { conversation.draft = $0 }),
+            error: conversation.error,
+            answering: conversation.answering,
+            canAct: conversation.canAct,
+            actions: actions(conversation),
+            agentName: agentLabel, project: place.project, branch: place.branch,
+            codeHighlighter: .treeSitter, isFocused: isFocused
         ) {
-            AgentChatHeader(
-                title: agent.displayName,
-                subtitle: conversation.snapshot?.thread.model,
-                isWorking: conversation.isRunning || conversation.isStarting)
-        } transcript: {
             AgentChatTranscript(followKey: conversation.items.count &* 31 &+ conversation.requests.count) {
                 transcriptContent(conversation)
             }
-        } composer: {
-            composer(conversation)
         }
         .simultaneousGesture(TapGesture().onEnded { onFocus() })
         .task(id: clientSocket) {
+            conversation.workspace = place.workspace
             if let client = appState.client(forAgentId: agent.id) {
                 conversation.start(client: client)
             }
         }
+    }
+
+    /// The agent's project, its branch (in a worktree) and where it works.
+    private var place: (project: String?, branch: String?, workspace: AgentChatWorkspace?) {
+        guard let project = appState.projectState(forAgentId: agent.id) else { return (nil, nil, nil) }
+        let worktree = project.worktrees.first { $0.agents.contains { $0.id == agent.id } }
+        let workspace = AgentChatWorkspace(
+            root: worktree?.path ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
+            client: project.client)
+        return (project.projectName, worktree?.branch, workspace)
+    }
+
+    /// The conversation's controls. Until `AgentConversation` conforms to
+    /// `AgentConversationControls` (its CHAT-2.5 requests), the controls those requests serve
+    /// are hidden and a message goes as text alone.
+    private func actions(_ conversation: AgentConversation) -> AgentChatActions {
+        if let controls = (conversation as AnyObject) as? any AgentConversationControls {
+            return AgentChatActions(controls: controls)
+        }
+        return AgentChatActions(
+            send: { [weak conversation] text, _, _ in
+                conversation?.draft = text
+                conversation?.send()
+            },
+            interrupt: { [weak conversation] in conversation?.interrupt() },
+            respond: { [weak conversation] in conversation?.respond(to: $0, decision: $1) },
+            listFiles: { [weak conversation] in await conversation?.listFiles() ?? [] },
+            listSavedPrompts: { [weak conversation] in await conversation?.listSavedPrompts() ?? [] })
     }
 
     // MARK: - Transcript
@@ -53,13 +82,9 @@ struct AgentChatPane: View {
         ForEach(conversation.items) { item in
             ConversationItemView(item: item)
         }
-        ForEach(conversation.requests) { request in
-            ConversationRequestCard(
-                agentName: agent.displayName,
-                request: request,
-                isAnswering: conversation.answering.contains(request.id),
-                onDecide: { conversation.respond(to: request, decision: $0) })
-        }
+        AgentChatRequestList(
+            snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
+            onDecide: { conversation.respond(to: $0, decision: $1) })
         if conversation.isStarting && conversation.requests.isEmpty {
             // Sent, not yet taken: the agent's program is still coming up.
             Text("Starting \(agentLabel)…")
@@ -69,25 +94,6 @@ struct AgentChatPane: View {
         } else if let failure = conversation.snapshot?.turn?.failureText(agentName: agentLabel) {
             Label(failure, systemImage: "xmark.octagon")
                 .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
-        }
-    }
-
-    // MARK: - Composer
-
-    private func composer(_ conversation: AgentConversation) -> some View {
-        VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
-            if let error = conversation.error {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
-            }
-            AgentChatComposer(
-                text: Binding(get: { conversation.draft }, set: { conversation.draft = $0 }),
-                placeholder: "Message \(agentLabel)",
-                isFocused: isFocused,
-                canSend: conversation.canSend,
-                showsStop: conversation.canInterrupt && !conversation.canSend,
-                onSend: { conversation.send() },
-                onStop: { conversation.interrupt() })
         }
     }
 

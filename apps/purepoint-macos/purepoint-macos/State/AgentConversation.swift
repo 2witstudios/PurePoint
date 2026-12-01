@@ -17,6 +17,8 @@ final class AgentConversation {
     @ObservationIgnored private var subscription: DaemonConversationSubscription?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var client: DaemonClient?
+    /// Where the agent works, for the composer's files, saved prompts and uploads.
+    @ObservationIgnored var workspace: AgentChatWorkspace?
 
     /// Newest items asked for; older ones are counted in `omittedItems`.
     static let itemLimit = 400
