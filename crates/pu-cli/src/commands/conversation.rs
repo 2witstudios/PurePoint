@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use pu_core::conversation::{
-    Conversation, Decision, Event, ItemStatus, OptionKind, RequestKind, RuntimeRequest, Snapshot,
-    TurnStatus,
+    Conversation, Decision, Event, ItemStatus, OptionKind, RequestKind, RequestOption,
+    RuntimeRequest, Snapshot, TurnStatus,
 };
 use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -330,6 +330,32 @@ async fn respond(
 
 /// `pu approve` and `pu deny`: choose one of an approval's options.
 #[allow(clippy::too_many_arguments)]
+/// The option kinds `pu approve` may pick, best first. `--session` never
+/// falls back to a permanent approval: with no session option it fails.
+pub fn approval_kinds(session: bool, always: bool) -> &'static [OptionKind] {
+    if always {
+        &[OptionKind::AllowAlways]
+    } else if session {
+        &[OptionKind::AllowSession]
+    } else {
+        &[OptionKind::AllowOnce]
+    }
+}
+
+/// The option to send: the one named, else the first offered of `wanted`.
+fn choose<'a>(
+    request: &'a RuntimeRequest,
+    option: Option<&str>,
+    wanted: &[OptionKind],
+) -> Option<&'a RequestOption> {
+    match option {
+        Some(id) => request.options.iter().find(|o| o.id == id),
+        None => wanted
+            .iter()
+            .find_map(|kind| request.options.iter().find(|o| o.kind == *kind)),
+    }
+}
+
 pub async fn decide(
     socket: &Path,
     agent_id: &str,
@@ -340,13 +366,7 @@ pub async fn decide(
     json: bool,
 ) -> Result<(), CliError> {
     let request = pending(socket, agent_id, request_id.as_deref(), false).await?;
-    let chosen = match option {
-        Some(id) => request.options.iter().find(|o| o.id == id),
-        None => wanted
-            .iter()
-            .find_map(|kind| request.options.iter().find(|o| o.kind == *kind)),
-    };
-    let Some(chosen) = chosen else {
+    let Some(chosen) = choose(&request, option.as_deref(), wanted) else {
         return Err(CliError::Other(format!(
             "request {} does not offer that; its options are: {}",
             request.id,
@@ -405,4 +425,59 @@ pub async fn doctor(socket: &Path, json: bool) -> Result<(), CliError> {
     )
     .await?;
     output::print_response(&response, json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offering(kinds: &[OptionKind]) -> RuntimeRequest {
+        RuntimeRequest {
+            id: "req-1".into(),
+            turn_id: None,
+            item_id: None,
+            kind: RequestKind::Command,
+            title: "Run a command".into(),
+            detail: String::new(),
+            options: kinds
+                .iter()
+                .enumerate()
+                .map(|(i, kind)| RequestOption {
+                    id: format!("opt-{i}"),
+                    label: format!("{kind:?}"),
+                    kind: *kind,
+                })
+                .collect(),
+            questions: vec![],
+            status: pu_core::conversation::RequestStatus::Pending,
+        }
+    }
+
+    #[test]
+    fn given_approve_session_and_no_session_option_should_not_choose_allow_always() {
+        // given
+        let request = offering(&[
+            OptionKind::AllowOnce,
+            OptionKind::AllowAlways,
+            OptionKind::Deny,
+        ]);
+
+        // when
+        let chosen = choose(&request, None, approval_kinds(true, false));
+
+        // then
+        assert!(chosen.is_none(), "{chosen:?}");
+    }
+
+    #[test]
+    fn given_approve_session_and_a_session_option_should_choose_it() {
+        // given
+        let request = offering(&[OptionKind::AllowAlways, OptionKind::AllowSession]);
+
+        // when
+        let chosen = choose(&request, None, approval_kinds(true, false));
+
+        // then
+        assert_eq!(chosen.map(|o| o.kind), Some(OptionKind::AllowSession));
+    }
 }

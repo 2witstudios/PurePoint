@@ -969,6 +969,8 @@ async fn async_main() {
         std::thread::spawn(skill::ensure_plugin_current);
     }
 
+    // A command's own exit status (`pu wait`), applied after the forward closes.
+    let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
         Commands::Spawn {
@@ -1072,11 +1074,9 @@ async fn async_main() {
             agent_id,
             timeout,
             json,
-        } => match commands::conversation::wait(&socket, &agent_id, timeout, json).await {
-            Ok(0) => Ok(()),
-            Ok(code) => std::process::exit(code),
-            Err(e) => Err(e),
-        },
+        } => commands::conversation::wait(&socket, &agent_id, timeout, json)
+            .await
+            .map(|code| exit_code = code),
         Commands::Stop { agent_id, json } => {
             commands::conversation::stop(&socket, &agent_id, json).await
         }
@@ -1088,14 +1088,7 @@ async fn async_main() {
             option,
             json,
         } => {
-            use pu_core::conversation::OptionKind;
-            let wanted: &[OptionKind] = if always {
-                &[OptionKind::AllowAlways]
-            } else if session {
-                &[OptionKind::AllowSession, OptionKind::AllowAlways]
-            } else {
-                &[OptionKind::AllowOnce]
-            };
+            let wanted = commands::conversation::approval_kinds(session, always);
             commands::conversation::decide(&socket, &agent_id, request, option, wanted, None, json)
                 .await
         }
@@ -1348,6 +1341,9 @@ async fn async_main() {
     if let Err(e) = result {
         eprintln!("error: {e}");
         std::process::exit(1);
+    }
+    if exit_code != 0 {
+        std::process::exit(exit_code);
     }
     if proxy {
         // A pending blocking stdin read would hold up runtime shutdown.
