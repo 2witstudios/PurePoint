@@ -102,8 +102,11 @@ extension SidebarOutlineView {
                     let message = "Could not remove \(project.projectName): \(error.localizedDescription)"
                     if project.isRemote, let machine = appState.machine(for: project) {
                         machine.actionError = message
+                    } else if AppState.isUserFacing(error) {
+                        appState.showError(message)
                     } else {
-                        appState.daemonError = message
+                        // The project is still listed, which shows the removal did not happen.
+                        appState.reportBackground(error, context: "removing \(project.projectRoot)")
                     }
                     return
                 }

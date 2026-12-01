@@ -301,6 +301,24 @@ nonisolated struct ScheduleInfoPayload: Decodable {
     }
 }
 
+nonisolated extension DaemonRequest {
+    /// Whether the daemon doing this request twice leaves the same result as doing it once,
+    /// without a second answer being an error, so a request that may already have reached it
+    /// can be sent again. Status reads, renames and kills qualify (killing an agent that is
+    /// already gone succeeds). Anything that creates, spawns or deletes does not.
+    var isIdempotent: Bool {
+        switch self {
+        case .health, .status, .rename, .kill: true
+        default: false
+        }
+    }
+
+    /// The request's case name, for logs: never its payload, which can hold a prompt.
+    var logName: String {
+        Mirror(reflecting: self).children.first?.label ?? String(describing: self)
+    }
+}
+
 nonisolated enum DaemonRequest: Encodable {
     case channelRead(
         projectRoot: String, after: UInt64? = nil, before: UInt64? = nil, limit: Int = 100, query: String? = nil,

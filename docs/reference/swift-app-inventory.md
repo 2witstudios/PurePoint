@@ -187,7 +187,7 @@ Source map of the macOS desktop app (`apps/purepoint-macos/purepoint-macos/`).
 
 | File | Purpose |
 |---|---|
-| DaemonErrorBanner.swift | Error display overlay |
+| ErrorViews.swift | Error toast (failed actions) and inline error banners |
 | MockWorkspaceComponents.swift | Mock surface card component for UI prototyping |
 
 ## Theme
