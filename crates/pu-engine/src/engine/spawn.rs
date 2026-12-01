@@ -63,6 +63,19 @@ impl Engine {
             let what = worktree_id
                 .as_deref()
                 .map_or_else(|| cwd.clone(), |id| format!("worktree {id}"));
+            // A worktree this spawn made, gone already: undo it as any other
+            // failure would, so its branch cannot block a retry. One it did
+            // not make is left alone.
+            if created_worktree {
+                let root_path = Path::new(&project_root);
+                let _ = git::prune_worktrees(root_path).await;
+                self.rollback_worktree(
+                    root_path,
+                    worktree_id.as_deref(),
+                    Some(&format!("pu/{agent_name}")),
+                )
+                .await;
+            }
             return Response::Error {
                 code: "SPAWN_FAILED".into(),
                 message: format!("{what} does not exist"),
@@ -1058,6 +1071,80 @@ mod launch_tests {
                 "--second",
                 "shared"
             ]
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod chat_spawn_tests {
+    use std::path::Path;
+
+    use pu_core::protocol::{Request, Response};
+    use pu_core::types::AgentConfig;
+    use tempfile::TempDir;
+
+    use super::ChatSpawn;
+    use crate::engine::Engine;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[tokio::test]
+    async fn given_a_worktree_this_spawn_made_that_has_gone_should_roll_it_back() {
+        // given: a worktree and branch made for this spawn, whose directory is gone
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let pr = root.to_string_lossy().to_string();
+        let engine = Engine::new();
+        engine
+            .handle_request(Request::Init {
+                project_root: pr.clone(),
+            })
+            .await;
+        let wt_path = pu_core::paths::worktree_path(&root, "wt-ghost");
+        crate::git::create_worktree(&root, &wt_path, "pu/ghost", "HEAD")
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(&wt_path).unwrap();
+
+        // when
+        let response = engine
+            .spawn_chat(ChatSpawn {
+                project_root: pr,
+                agent_cfg: AgentConfig::named("claude"),
+                agent_id: "ag-ghost".into(),
+                agent_name: "ghost".into(),
+                agent_type: "claude".into(),
+                prompt: String::new(),
+                cwd: wt_path.to_string_lossy().to_string(),
+                worktree_id: Some("wt-ghost".into()),
+                created_worktree: true,
+                base_branch: "HEAD".into(),
+                session_id: None,
+                extra_args: vec![],
+                plan_mode: false,
+                bare_launch: false,
+                placement: None,
+            })
+            .await;
+
+        // then: refused, and nothing it made is left to block a retry
+        assert!(matches!(response, Response::Error { .. }), "{response:?}");
+        assert_eq!(git(&root, &["branch", "--list", "pu/ghost"]).trim(), "");
+        assert!(
+            !git(&root, &["worktree", "list", "--porcelain"]).contains("wt-ghost"),
+            "{}",
+            git(&root, &["worktree", "list", "--porcelain"])
         );
     }
 }
