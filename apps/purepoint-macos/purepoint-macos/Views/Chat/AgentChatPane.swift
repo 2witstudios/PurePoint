@@ -8,6 +8,8 @@ struct AgentChatPane: View {
     let agent: AgentModel
     var isFocused = false
     var onFocus: () -> Void = {}
+    /// Opens a file (absolute path) in the app's editor; nil hides "Open" on diff cards.
+    var onOpenFile: ((String) -> Void)? = nil
     @Environment(AppState.self) private var appState
 
     private var conversation: AgentConversation {
@@ -28,7 +30,10 @@ struct AgentChatPane: View {
                 subtitle: conversation.snapshot?.thread.model,
                 isWorking: conversation.isRunning || conversation.isStarting)
         } transcript: {
-            AgentChatTranscript(followKey: conversation.items.count &* 31 &+ conversation.requests.count) {
+            AgentChatTranscript(
+                followKey: AgentChatTranscriptBuilder.followKey(
+                    items: conversation.items, requests: conversation.requests.count)
+            ) {
                 transcriptContent(conversation)
             }
         } composer: {
@@ -46,13 +51,7 @@ struct AgentChatPane: View {
 
     @ViewBuilder
     private func transcriptContent(_ conversation: AgentConversation) -> some View {
-        if conversation.omittedItems > 0 {
-            Text("\(conversation.omittedItems) earlier \(conversation.omittedItems == 1 ? "item" : "items") not shown")
-                .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
-        }
-        ForEach(conversation.items) { item in
-            ConversationItemView(item: item)
-        }
+        AgentChatTranscriptItems(items: conversation.items, context: transcriptContext)
         ForEach(conversation.requests) { request in
             ConversationRequestCard(
                 agentName: agent.displayName,
@@ -60,16 +59,63 @@ struct AgentChatPane: View {
                 isAnswering: conversation.answering.contains(request.id),
                 onDecide: { conversation.respond(to: request, decision: $0) })
         }
-        if conversation.isStarting && conversation.requests.isEmpty {
-            // Sent, not yet taken: the agent's program is still coming up.
-            Text("Starting \(agentLabel)…")
-                .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary).padding(.vertical, 4)
-        } else if conversation.isRunning && conversation.requests.isEmpty {
-            TypingDots().padding(.vertical, 4).accessibilityLabel("\(agent.displayName) is working")
-        } else if let failure = conversation.snapshot?.turn?.failureText(agentName: agentLabel) {
-            Label(failure, systemImage: "xmark.octagon")
-                .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
+        if (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
+            && !AgentChatTranscriptBuilder.showsLiveActivity(conversation.items)
+        {
+            HStack(spacing: AgentChatTheme.space14) {
+                AgentChatAvatar(size: AgentChatTheme.avatarSize)
+                TypingDots()
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(agentLabel) is working")
         }
+        if let banner = banner(conversation) {
+            AgentChatBannerView(
+                banner: banner, agentName: agentLabel,
+                onRetry: (conversation as AnyObject as? AgentConversationControls).map { controls -> () -> Void in { controls.retry() } },
+                onSignIn: signIn)
+        }
+    }
+
+    private var transcriptContext: AgentChatTranscriptContext {
+        let root = agentRoot
+        return AgentChatTranscriptContext(
+            agentName: agentLabel, projectRoot: root,
+            onOpenFile: onOpenFile.map { open -> (String) -> Void in
+                { (path: String) in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
+            })
+    }
+
+    /// Where the agent works: its worktree, else its project.
+    private var agentRoot: String? {
+        guard let project = appState.projectState(forAgentId: agent.id) else { return nil }
+        if let worktreeId = project.worktreeId(forAgentId: agent.id),
+            let path = project.worktrees.first(where: { $0.id == worktreeId })?.path
+        {
+            return path
+        }
+        return project.projectRoot
+    }
+
+    private func banner(_ conversation: AgentConversation) -> AgentChatBanner? {
+        var signedIn: Bool?
+        #if os(macOS)
+        // The health check looks at this Mac's agents; a remote project's agent runs elsewhere.
+        if appState.projectState(forAgentId: agent.id)?.isRemote == false {
+            signedIn = appState.agentConfigState.agentHealth?.first(where: { $0.agent == agent.agentType })?.signedIn
+        }
+        #endif
+        return AgentChatBanner.derive(
+            turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
+            signedIn: signedIn, nowMs: ConversationSnapshot.nowMs())
+    }
+
+    /// "Sign in": a terminal running the agent's own login command, through the usual spawn.
+    private var signIn: (() -> Void)? {
+        guard let command = AgentChatBanner.loginCommand(agentType: agent.agentType),
+            let project = appState.projectState(forAgentId: agent.id)
+        else { return nil }
+        return { project.createAgent(agent: agent.agentType, prompt: "", selection: nil, command: command) }
     }
 
     // MARK: - Composer
