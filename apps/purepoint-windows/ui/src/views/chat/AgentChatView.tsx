@@ -1,4 +1,4 @@
-// Port of apps/purepoint-macos/purepoint-macos/Views/Chat/AgentChatView.swift: a chat agent's
+// Port of apps/shared/AgentChat/AgentChatView.swift (with its Mac host, Views/Chat/AgentChatPane.swift): a chat agent's
 // pane. The daemon delivers Claude Code, Codex and every ACP agent in one shape (`Snapshot`), so
 // this one view serves them all: the conversation, anything it is waiting on, and a composer.
 //

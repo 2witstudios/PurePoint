@@ -52,7 +52,7 @@ struct PaneCellView: View {
             if let agent = appState.agent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
-                    AgentChatView(agent: agent, isFocused: isFocused, onFocus: focus)
+                    AgentChatPane(agent: agent, isFocused: isFocused, onFocus: focus)
                         .id(agent.id)
                 } else {
                     TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)

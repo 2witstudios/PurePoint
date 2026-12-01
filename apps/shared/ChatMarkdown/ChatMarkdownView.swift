@@ -140,10 +140,42 @@ struct ChatMarkdownView: View, Equatable {
     }
 }
 
+/// Colors fenced code for `ChatMarkdownCodeView`. Hosts inject one with
+/// `.environment(\.chatCodeHighlighter, ...)` or pass it to the view: macOS and iPad use
+/// tree-sitter (`SyntaxHighlightManager.highlightRuns`), the iPhone the shared regex highlighter
+/// (`apps/shared/AgentChat/ChatRegexHighlighter.swift`). Returning nil leaves the code plain.
+nonisolated struct ChatCodeHighlighter: Sendable {
+    let highlight: @MainActor @Sendable (_ code: String, _ language: String) -> AttributedString?
+
+    init(_ highlight: @escaping @MainActor @Sendable (_ code: String, _ language: String) -> AttributedString?) {
+        self.highlight = highlight
+    }
+
+    /// No highlighting.
+    static let plain = ChatCodeHighlighter { _, _ in nil }
+}
+
+nonisolated private struct ChatCodeHighlighterKey: EnvironmentKey {
+    static let defaultValue = ChatCodeHighlighter.plain
+}
+
+extension EnvironmentValues {
+    var chatCodeHighlighter: ChatCodeHighlighter {
+        get { self[ChatCodeHighlighterKey.self] }
+        set { self[ChatCodeHighlighterKey.self] = newValue }
+    }
+}
+
 struct ChatMarkdownCodeView: View {
     let language: String
     let code: String
+    /// Overrides the environment's highlighter.
+    var highlighter: ChatCodeHighlighter? = nil
+    @Environment(\.chatCodeHighlighter) private var environmentHighlighter
     @State private var copied = false
+    /// The last highlight, with what it was made from: a streaming block shows plain text until
+    /// its new content is highlighted, never an older highlight.
+    @State private var highlighted: (input: HighlightInput, text: AttributedString)?
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -165,7 +197,7 @@ struct ChatMarkdownCodeView: View {
             }.padding(.horizontal, 14).padding(.vertical, 8)
             Divider().opacity(0.5)
             ScrollView(.horizontal) {
-                Text(code).font(.system(.callout, design: .monospaced)).lineSpacing(4)
+                Text(highlightedText).font(.system(.callout, design: .monospaced)).lineSpacing(4)
                     .textSelection(.enabled).fixedSize(horizontal: true, vertical: true)
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -173,5 +205,19 @@ struct ChatMarkdownCodeView: View {
         .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09), lineWidth: 1) }
         .onChange(of: code) { _, _ in copied = false }
+        .task(id: input) {
+            let input = self.input
+            let highlight = (highlighter ?? environmentHighlighter).highlight
+            highlighted = highlight(code, language).map { (input, $0) }
+        }
     }
+
+    private var input: HighlightInput { HighlightInput(code: code, language: language) }
+
+    private var highlightedText: AttributedString {
+        if let highlighted, highlighted.input == input { return highlighted.text }
+        return AttributedString(code)
+    }
+
+    private struct HighlightInput: Equatable { let code: String; let language: String }
 }

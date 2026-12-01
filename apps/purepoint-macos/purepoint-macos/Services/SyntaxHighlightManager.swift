@@ -457,8 +457,7 @@ final class SyntaxHighlightManager {
     }
 }
 
-#if os(iOS)
-// MARK: - Highlight runs for Core Text views
+// MARK: - Highlight runs for views without a text view
 
 extension SyntaxHighlightManager {
     /// One highlighted token: the attributes the text view highlighter would apply to `range`.
@@ -468,8 +467,9 @@ extension SyntaxHighlightManager {
     }
 
     /// The highlights for `text` as attribute runs, for views that draw their own text (the
-    /// iPad's Core Text code bodies) and so have no text view for `TextViewHighlighter` to
-    /// style. Same queries, injections and token attributes as the text view path.
+    /// iPad's Core Text code bodies, chat code blocks on macOS and iPad) and so have no text
+    /// view for `TextViewHighlighter` to style. Same queries, injections and token attributes
+    /// as the text view path.
     static func highlightRuns(in text: String, language: EditorLanguage, fontSize: CGFloat) -> [HighlightRun] {
         guard text.utf8.count <= maxHighlightSize, let config = languageConfiguration(for: language) else {
             return []
@@ -488,7 +488,11 @@ extension SyntaxHighlightManager {
             for highlight in query.execute(in: tree).resolve(with: context).highlights() {
                 var attributes = attributeProvider(Token(name: highlight.name, range: highlight.range))
                 if let font = attributes[.font] as? NSFont {
+                    #if os(macOS)
+                    attributes[.font] = NSFontManager.shared.convert(font, toSize: fontSize)
+                    #else
                     attributes[.font] = font.withSize(fontSize)
+                    #endif
                 }
                 runs.append(
                     HighlightRun(
@@ -510,4 +514,3 @@ extension SyntaxHighlightManager {
         return runs
     }
 }
-#endif
