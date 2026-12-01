@@ -50,5 +50,5 @@ raise SystemExit(subprocess.call([
     '-sdk', sdk, '-target', f'{arch}-apple-ios17.0-simulator',
     *map(str, SOURCES),
     root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
-    root / 'AgentChatItemViews.swift', markdown / 'ChatBubble.swift', conversation,
+    root / 'AgentChatItemViews.swift', root / 'AgentConversationControls.swift', markdown / 'ChatBubble.swift', conversation,
 ], env=env))
