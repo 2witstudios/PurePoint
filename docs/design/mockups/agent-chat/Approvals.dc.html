@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent chat — approvals</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#141416}
+a{color:#FFB07A}a:hover{color:#FFC89F}
+</style>
+</helmet>
+<div style="min-height: 1160px; background: #141416; color: #EDEDEF; font-family: Inter, system-ui, sans-serif; display: flex; justify-content: center; padding: 40px 24px; box-sizing: border-box">
+  <main style="width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 28px">
+
+    <div style="border-radius: 16px; background: #1B1B1F; border: 1px solid #34343C; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; align-items: center; gap: 10px">
+        <img src="./purepoint-logo.png" alt="" style="width: 22px; height: 22px; object-fit: contain">
+        <span style="font-size: 14px; font-weight: 600">Run this command?</span>
+      </div>
+      <pre style="margin: 0; padding: 12px 14px; border-radius: 10px; background: #101012; font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #D4D4DA; overflow-x: auto">cargo test -p pu-core conversation::</pre>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button type="button" style="height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: {{accent}}; color: #1A0E05; font: inherit; font-size: 13.5px; font-weight: 600">Allow</button>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #3A3A42; background: transparent; color: #D4D4DA; font: inherit; font-size: 13.5px">Always allow cargo test</button>
+        <span style="flex: 1 1 auto"></span>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 10px; border: 0; background: transparent; color: #B4B4BC; font: inherit; font-size: 13.5px">Deny</button>
+      </div>
+    </div>
+
+    <div style="border-radius: 16px; background: #1B1B1F; border: 1px solid #34343C; overflow: hidden">
+      <div style="display: flex; align-items: center; gap: 10px; padding: 14px 16px">
+        <img src="./purepoint-logo.png" alt="" style="width: 22px; height: 22px; object-fit: contain">
+        <span style="font-size: 14px; font-weight: 600">Edit</span>
+        <span style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #D4D4DA; flex: 1 1 auto">Services/CLIInstaller.swift</span>
+        <span style="font-size: 12px; color: #56D364">+15</span>
+        <span style="font-size: 12px; color: #F47067">−1</span>
+      </div>
+      <div style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 1.7; background: #17171A; border-top: 1px solid #26262C; border-bottom: 1px solid #26262C">
+        <div style="display: flex; background: rgba(244,112,103,0.10)"><span style="width: 40px; text-align: right; padding-right: 10px; color: #8E8E98">31</span><span style="color: #F47067; width: 14px">−</span><span style="color: #E4C6C3">static func installIfNeeded() {</span></div>
+        <div style="display: flex; background: rgba(86,211,100,0.10)"><span style="width: 40px; text-align: right; padding-right: 10px; color: #8E8E98">31</span><span style="color: #56D364; width: 14px">+</span><span style="color: #C9E8CC">static func start() { _ = installation }</span></div>
+        <div style="display: flex; background: rgba(86,211,100,0.10)"><span style="width: 40px; text-align: right; padding-right: 10px; color: #8E8E98">32</span><span style="color: #56D364; width: 14px">+</span><span style="color: #C9E8CC">static func waitUntilInstalled() async { await installation.value }</span></div>
+      </div>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px">
+        <button type="button" style="height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: {{accent}}; color: #1A0E05; font: inherit; font-size: 13.5px; font-weight: 600">Apply</button>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #3A3A42; background: transparent; color: #D4D4DA; font: inherit; font-size: 13.5px">Apply all edits this session</button>
+        <span style="flex: 1 1 auto"></span>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 10px; border: 0; background: transparent; color: #B4B4BC; font: inherit; font-size: 13.5px">Deny</button>
+      </div>
+    </div>
+
+    <fieldset style="margin: 0; border-radius: 16px; background: #1B1B1F; border: 1px solid #34343C; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+      <legend style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Which apps first?</legend>
+      <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 2px">
+        <img src="./purepoint-logo.png" alt="" style="width: 22px; height: 22px; object-fit: contain">
+        <span style="font-size: 14px; font-weight: 600">Which apps first?</span>
+      </div>
+      <sc-for list="{{options}}" as="o" hint-placeholder-count="3">
+        <label style="display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; border: 1px solid {{o.border}}; background: {{o.bg}}">
+          <input type="radio" name="apps" checked="{{o.checked}}" style="margin: 3px 0 0; accent-color: {{accent}}">
+          <span style="display: flex; flex-direction: column; gap: 2px">
+            <span style="font-size: 14px">{{o.label}}</span>
+            <span style="font-size: 12.5px; color: #9A9AA3">{{o.detail}}</span>
+          </span>
+        </label>
+      </sc-for>
+      <label for="other" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">Something else</label>
+      <input id="other" placeholder="Something else…" style="height: 40px; border-radius: 12px; border: 1px solid #2E2E35; background: #17171A; color: #EDEDEF; font: inherit; font-size: 14px; padding: 0 12px">
+      <div style="display: flex">
+        <button type="button" style="height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: {{accent}}; color: #1A0E05; font: inherit; font-size: 13.5px; font-weight: 600">Answer</button>
+      </div>
+    </fieldset>
+
+    <div style="border-radius: 16px; background: #1B1B1F; border: 1px solid #34343C; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; align-items: center; gap: 10px">
+        <img src="./purepoint-logo.png" alt="" style="width: 22px; height: 22px; object-fit: contain">
+        <span style="font-size: 14px; font-weight: 600">Plan</span>
+      </div>
+      <ol style="margin: 0; padding-left: 22px; font-size: 14.5px; line-height: 1.65; color: #E4E4E8">
+        <li>Split <code style="font-family: 'JetBrains Mono', monospace; font-size: 13px; background: #26262C; padding: 1px 6px; border-radius: 6px">AgentChatView</code> into transcript, cards and composer</li>
+        <li>Group tool calls into one activity line per burst</li>
+        <li>Highlight code with the existing tree-sitter highlighter</li>
+        <li>Add the / and @ menus to the composer</li>
+      </ol>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button type="button" style="height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: {{accent}}; color: #1A0E05; font: inherit; font-size: 13.5px; font-weight: 600">Start building</button>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 10px; border: 1px solid #3A3A42; background: transparent; color: #D4D4DA; font: inherit; font-size: 13.5px">Keep planning</button>
+      </div>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#FF8A3D","options":["#FF8A3D","#F2B84B","#7CB7FF","#B58CFF"]},"$preview":{"width":1280,"height":1160}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const options = [
+      ['macOS and iPad', 'Windows follows once the design settles', true],
+      ['macOS and Windows together', 'Both in every change', false],
+      ['Every app, iPhone too', 'Largest scope', false]
+    ].map(([label, detail, checked]) => ({ label, detail, checked, border: checked ? '#FF8A3D66' : '#2E2E35', bg: checked ? 'rgba(255,138,61,0.07)' : 'transparent' }));
+    return { accent: this.props.accent ?? '#FF8A3D', options };
+  }
+}
+</script>
+</body>
+</html>

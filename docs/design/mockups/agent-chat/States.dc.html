@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent chat — states</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#141416}
+a{color:#FFB07A}a:hover{color:#FFC89F}
+</style>
+</helmet>
+<div style="min-height: 1000px; background: #141416; color: #EDEDEF; font-family: Inter, system-ui, sans-serif; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 40px; padding: 40px 32px; box-sizing: border-box">
+
+  <main style="flex: 999 1 560px; max-width: 720px; min-width: 0; display: flex; flex-direction: column; gap: 24px">
+
+    <div style="border: 1px solid #26262C; border-radius: 14px; overflow: hidden; background: #17171A">
+      <div style="display: flex; align-items: center; gap: 10px; padding: 12px 14px; background: #1A1A1E">
+        <img src="./purepoint-logo.png" alt="" style="width: 20px; height: 20px; object-fit: contain; opacity: 0.85">
+        <span style="font-size: 13.5px; font-weight: 500; flex: 1 1 auto">Explore agent · Map the chat UI</span>
+        <span style="font-size: 12px; color: #9A9AA3">2m 14s</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#9A9AA3" stroke-width="2.4" aria-hidden="true"><path d="M6 9l6 6 6-6"></path></svg>
+      </div>
+      <div style="border-left: 2px solid #2E2E35; margin: 10px 0 12px 23px; padding-left: 16px; display: flex; flex-direction: column; gap: 6px">
+        <sc-for list="{{sub}}" as="s" hint-placeholder-count="4">
+          <div style="display: flex; gap: 10px; font-size: 13px; color: #A6A6AF">
+            <span style="width: 54px; flex: none; color: #8E8E98">{{s.verb}}</span>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #D4D4DA">{{s.target}}</span>
+          </div>
+        </sc-for>
+        <div style="font-size: 13.5px; line-height: 1.55; color: #E4E4E8; margin-top: 4px">Chat agents render on macOS, iPad and Windows; the richer Point Guard chat already has scroll handling and attachments worth reusing.</div>
+      </div>
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 12px; color: #8E8E98; font-size: 12px">
+      <span style="flex: 1 1 auto; height: 1px; background: #26262C"></span>
+      Earlier messages summarized
+      <span style="flex: 1 1 auto; height: 1px; background: #26262C"></span>
+    </div>
+
+    <div style="border-radius: 14px; background: rgba(242,184,75,0.08); border: 1px solid rgba(242,184,75,0.28); padding: 14px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F2B84B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
+      <span style="flex: 1 1 auto; font-size: 14px; color: #F4D9A6">Usage limit reached · resets at 4:00 PM</span>
+      <button type="button" style="height: 32px; padding: 0 12px; border-radius: 9px; border: 1px solid rgba(242,184,75,0.4); background: transparent; color: #F4D9A6; font: inherit; font-size: 13px">Notify me</button>
+    </div>
+
+    <div style="border-radius: 14px; background: rgba(244,112,103,0.07); border: 1px solid rgba(244,112,103,0.28); padding: 14px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F47067" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5M12 16.5v.01"></path></svg>
+      <span style="flex: 1 1 auto; font-size: 14px; color: #F5C4BF">Lost connection to Claude</span>
+      <button type="button" style="height: 32px; padding: 0 12px; border-radius: 9px; border: 0; background: #2A2A30; color: #EDEDEF; font: inherit; font-size: 13px">Retry</button>
+    </div>
+
+    <div style="border-radius: 14px; background: #1B1B1F; border: 1px solid #34343C; padding: 14px 16px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+      <img src="./purepoint-logo.png" alt="" style="width: 22px; height: 22px; object-fit: contain">
+      <span style="flex: 1 1 auto; font-size: 14px">Codex isn’t signed in</span>
+      <button type="button" style="height: 32px; padding: 0 14px; border-radius: 9px; border: 0; background: {{accent}}; color: #1A0E05; font: inherit; font-size: 13px; font-weight: 600">Sign in</button>
+    </div>
+  </main>
+
+  <aside style="flex: 1 1 280px; max-width: 300px">
+    <div style="border-radius: 16px; background: #1E1E23; border: 1px solid #2E2E35; box-shadow: 0 16px 48px rgba(0,0,0,0.45); padding: 16px; display: flex; flex-direction: column; gap: 14px">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <svg width="40" height="40" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="14" fill="none" stroke="#33333B" stroke-width="4"></circle><circle cx="18" cy="18" r="14" fill="none" stroke="{{accent}}" stroke-width="4" stroke-dasharray="33 88" stroke-linecap="round" transform="rotate(-90 18 18)"></circle></svg>
+        <div>
+          <div style="font-size: 15px; font-weight: 600">76k of 200k</div>
+          <div style="font-size: 12.5px; color: #9A9AA3">context used</div>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px">
+        <sc-for list="{{usage}}" as="u" hint-placeholder-count="4">
+          <div style="display: flex; justify-content: space-between; color: #A6A6AF"><span>{{u.k}}</span><span style="color: #EDEDEF; font-variant-numeric: tabular-nums">{{u.v}}</span></div>
+        </sc-for>
+      </div>
+      <div style="height: 1px; background: #2A2A30"></div>
+      <div style="display: flex; flex-direction: column; gap: 8px; font-size: 13px">
+        <div style="display: flex; justify-content: space-between; color: #A6A6AF"><span>Model</span><span style="color: #EDEDEF">Opus 5.5</span></div>
+        <div style="display: flex; justify-content: space-between; color: #A6A6AF"><span>MCP</span><span style="color: #EDEDEF; display: inline-flex; align-items: center; gap: 6px"><span style="width: 7px; height: 7px; border-radius: 50%; background: #56D364"></span>3 connected</span></div>
+        <div style="display: flex; justify-content: space-between; color: #A6A6AF"><span>Account</span><span style="color: #EDEDEF">Max plan</span></div>
+      </div>
+      <button type="button" style="height: 34px; border-radius: 10px; border: 1px solid #3A3A42; background: transparent; color: #D4D4DA; font: inherit; font-size: 13px">Compact now</button>
+    </div>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#FF8A3D","options":["#FF8A3D","#F2B84B","#7CB7FF","#B58CFF"]},"$preview":{"width":1280,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {
+      accent: this.props.accent ?? '#FF8A3D',
+      sub: [
+        { verb: 'Read', target: 'Views/Chat/AgentChatView.swift' },
+        { verb: 'Read', target: 'shared/ChatMarkdown/ChatMarkdown.swift' },
+        { verb: 'Searched', target: 'ComposerTextView' },
+        { verb: 'Read', target: 'views/chat/AgentChatView.tsx' }
+      ],
+      usage: [
+        { k: 'Input', v: '48.2k' },
+        { k: 'Cached', v: '21.6k' },
+        { k: 'Output', v: '6.1k' },
+        { k: 'Cost this chat', v: '$0.42' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

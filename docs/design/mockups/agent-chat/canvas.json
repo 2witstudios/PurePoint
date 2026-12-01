@@ -1,0 +1,18 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-01T21:30:00Z"},
+  "title": "PurePoint Agent Chat Redesign",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1280, "h": 860, "title": "1 · Welcome — new chat", "expand": "fill"},
+    "Conversation.dc.html": {"x": 1360, "y": 0, "w": 1280, "h": 1240, "title": "2 · Conversation in progress", "expand": "fill"},
+    "Composer.dc.html": {"x": 0, "y": 1360, "w": 1280, "h": 860, "title": "3 · Composer — / commands and @ files", "expand": "fill"},
+    "Approvals.dc.html": {"x": 1360, "y": 1360, "w": 1280, "h": 1160, "title": "4 · Approvals, questions, plan sign-off", "expand": "fill"},
+    "States.dc.html": {"x": 0, "y": 2640, "w": 1280, "h": 1000, "title": "5 · Subagents, limits, usage, errors", "expand": "fill"}
+  },
+  "order": ["Main.dc.html", "Conversation.dc.html", "Composer.dc.html", "Approvals.dc.html", "States.dc.html"],
+  "notes": {
+    "title": {"x": 0, "y": -300, "text": "Agent chat — warm, readable, calm", "kind": "title1", "maxW": 2640}  },
+  "designSystems": []
+}
