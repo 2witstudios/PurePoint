@@ -474,7 +474,8 @@ impl ChatSession {
             return Err(DriverError::UnknownRequest(request_id.to_owned()).into());
         };
         if process.stdin.is_closed() {
-            return Err(ChatError::NotDelivered);
+            drop(inner);
+            return self.undeliverable(request_id, pending).await;
         }
         // Write the answer first; say it was answered only once it was.
         let (writes, events): (Vec<Effect>, Vec<Effect>) = process
@@ -485,23 +486,59 @@ impl ChatSession {
         let mut receipts = Vec::new();
         self.run_with(&mut inner, writes, Some(&mut receipts));
         drop(inner);
-        // A full pipe can hold a frame back; only a write that failed counts.
+        // Only a write the agent's stdin took counts. One still waiting
+        // behind a full pipe is not known to arrive, and could arrive late.
         let mut delivered = true;
         for receipt in receipts {
-            if let Ok(written) = tokio::time::timeout(STOP_GRACE, receipt).await {
-                delivered &= written.unwrap_or(false);
-            }
+            delivered &= matches!(
+                tokio::time::timeout(STOP_GRACE, receipt).await,
+                Ok(Ok(true))
+            );
         }
-        let mut inner = self.inner.lock().await;
         if delivered {
+            let mut inner = self.inner.lock().await;
             self.run(&mut inner, events);
             return Ok(());
         }
-        // The driver has let the request go; show it was never answered.
-        if let Some(mut request) = pending {
-            request.status = pu_core::conversation::RequestStatus::Cancelled;
-            self.run(&mut inner, vec![Effect::Event(Event::Request { request })]);
+        self.undeliverable(request_id, pending).await
+    }
+
+    /// An answer the agent cannot be known to have received. The request is
+    /// shown cancelled, and the process is stopped: its turn ends, nothing it
+    /// was sent can arrive late, and the next message reopens the session.
+    async fn undeliverable(
+        &self,
+        request_id: &str,
+        pending: Option<pu_core::conversation::RuntimeRequest>,
+    ) -> Result<(), ChatError> {
+        {
+            let mut inner = self.inner.lock().await;
+            let mut effects = Vec::new();
+            if let Some(mut request) = pending {
+                request.status = pu_core::conversation::RequestStatus::Cancelled;
+                effects.push(Effect::Event(Event::Request { request }));
+            }
+            effects.push(Effect::Event(Event::Item {
+                item: pu_core::conversation::Item {
+                    id: format!("undelivered:{request_id}"),
+                    turn_id: inner
+                        .conversation
+                        .snapshot()
+                        .turn
+                        .as_ref()
+                        .map(|t| t.id.clone()),
+                    status: ItemStatus::Completed,
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Warning,
+                        text: "The agent stopped reading its input, so your answer could not \
+                               reach it. It was stopped; send a message to carry on."
+                            .into(),
+                    },
+                },
+            }));
+            self.run(&mut inner, effects);
         }
+        self.stop().await;
         Err(ChatError::NotDelivered)
     }
 
@@ -1850,6 +1887,12 @@ done
             !told_resolved,
             "a subscriber saw the undelivered answer as resolved"
         );
+        // and the process that stopped listening is let go, ending the turn
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the process is stopped");
+        assert_eq!(chat.pid().await, None);
+        assert!(!chat.snapshot().await.is_running());
         let s = chat.snapshot().await;
         assert!(
             !s.requests
