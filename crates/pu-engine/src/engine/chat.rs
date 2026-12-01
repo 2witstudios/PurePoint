@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use pu_core::canon::CanonicalPath;
 use pu_core::conversation::{
     Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus, UserMessage,
 };
-use pu_core::canon::CanonicalPath;
 use pu_core::protocol::Response;
 use pu_core::signals::{
     AttentionActionability, AttentionKind, ObservationState, OutcomeKind, PendingAttention,
