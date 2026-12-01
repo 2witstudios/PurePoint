@@ -18,6 +18,8 @@ import {
   conversationOperations,
   conversationPolling,
   conversationReadOperations,
+  conversationReplyBytes,
+  fitConversation,
 } from "./conversations.js";
 
 async function until(fn) {
@@ -41,7 +43,7 @@ const v17 = [
 async function daemon(t, socketPath, label) {
   const sockets = new Set();
   const requests = [];
-  const state = { legacy: false, hold: false, held: [] };
+  const state = { legacy: false, hold: false, held: [], items: null, events: null };
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
@@ -94,7 +96,24 @@ async function daemon(t, socketPath, label) {
         else if (r.type === "conversation_get")
           send({
             type: "conversation",
-            snapshot: { agent_id: r.agent_id, revision: 3, machine: label },
+            snapshot: {
+              agent_id: r.agent_id,
+              revision: 3,
+              machine: label,
+              ...(state.items
+                ? {
+                    items: state.items.slice(-r.limit),
+                    omitted_items: Math.max(0, state.items.length - r.limit),
+                  }
+                : {}),
+            },
+          });
+        else if (r.type === "conversation_poll" && state.events)
+          send({
+            type: "conversation_updates",
+            agent_id: r.agent_id,
+            revision: r.after_revision + state.events.length,
+            events: state.events,
           });
         else if (r.type === "conversation_poll")
           send({
@@ -542,4 +561,92 @@ test("end to end over the paired WebSocket: every op under Full, Terminals only,
   });
   assert.ok(conversationActOperations.length + 2 === conversationOperations.length);
   await trust.close();
+});
+
+const MiB = 1024 * 1024;
+const item = (id, size) => ({
+  id,
+  status: "completed",
+  body: { type: "assistant_message", text: "x".repeat(size) },
+});
+const size = (value) => Buffer.byteLength(JSON.stringify(value));
+
+test("a snapshot too large for the phone drops its oldest items, counted as omitted, and cuts a lone huge item", () => {
+  const reply = {
+    type: "conversation",
+    snapshot: {
+      agent_id: "ag-chat",
+      revision: 9,
+      omitted_items: 5,
+      items: [item("a", 100), item("b", 100), item("c", 100), item("d", 100)],
+    },
+  };
+  assert.equal(fitConversation(reply), reply, "a reply that fits is unchanged");
+  const fitted = fitConversation(reply, size(reply) - 150);
+  assert.ok(fitted.snapshot.items.length < 4, "oldest items dropped");
+  assert.ok(fitted.snapshot.items.at(-1).id === "d", "newest item kept");
+  assert.equal(
+    fitted.snapshot.omitted_items,
+    5 + 4 - fitted.snapshot.items.length,
+  );
+  assert.ok(size(fitted) <= size(reply) - 150);
+  const lone = fitConversation(
+    { type: "conversation", snapshot: { agent_id: "a", items: [item("z", 200000)] } },
+    100000,
+  );
+  assert.ok(size(lone) <= 100000);
+  assert.equal(lone.snapshot.items[0].id, "z");
+  assert.ok(lone.snapshot.items[0].body.text.endsWith("…"));
+  assert.throws(
+    () => fitConversation({ type: "conversation", snapshot: { blob: "x".repeat(500) } }, 100),
+    /message size/,
+  );
+});
+
+test("relays conversations larger than the old 2 MiB daemon frame, trimmed to the phone's message size", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  f.local.state.items = ["a", "b", "c", "d"].map((id) => item(id, 1.5 * MiB));
+  const reply = await c.request(sample("conversation_get"));
+  assert.ok(size(reply) <= conversationReplyBytes);
+  assert.deepEqual(reply.snapshot.items.map((i) => i.id), ["d"]);
+  assert.equal(reply.snapshot.omitted_items, 3);
+});
+
+test("changes too large to send whole come back as a fresh snapshot the phone replaces its copy with", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  f.local.state.items = [item("a", 10), item("b", 10)];
+  f.local.state.events = Array.from({ length: 4 }, (_, i) => ({
+    type: "text_delta",
+    item_id: "b",
+    delta: String(i).repeat(MiB),
+  }));
+  const reply = await c.request(sample("conversation_poll"));
+  assert.equal(reply.type, "conversation");
+  assert.deepEqual(reply.snapshot.items.map((i) => i.id), ["a", "b"]);
+  assert.deepEqual(
+    f.local.requests.map((r) => r.type),
+    ["conversation_poll", "conversation_get"],
+  );
+  // Changes that fit pass through as they are.
+  f.local.state.events = [{ type: "text_delta", item_id: "b", delta: "ok" }];
+  assert.equal((await c.request(sample("conversation_poll"))).type, "conversation_updates");
+});
+
+test("a daemon frame beyond the bridge's read bound asks again for fewer items", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  f.local.state.items = Array.from({ length: 9 }, (_, i) => item(`i${i}`, 2 * MiB));
+  const reply = await c.request({ ...sample("conversation_get"), limit: 9 });
+  assert.ok(size(reply) <= conversationReplyBytes);
+  assert.equal(reply.snapshot.items.at(-1).id, "i8");
+  assert.equal(reply.snapshot.omitted_items, 8);
+  assert.deepEqual(
+    f.local.requests.map((r) => r.limit),
+    [9, 2],
+  );
 });
