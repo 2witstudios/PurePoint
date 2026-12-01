@@ -1046,6 +1046,22 @@ fn is_text_delta(frame: &serde_json::Value) -> bool {
 /// The record of what was said to and by an agent, kept beside its saved
 /// conversation. When a chat misbehaves this is the evidence, and a
 /// recording of a real session is what the drivers' replay tests run on.
+/// Open a file only its owner can read, for appending. A file that already
+/// exists with wider access is refused: what is written here includes the
+/// person's prompts and the agent's tool output.
+fn open_private_append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::io::Seek;
+    let mut file = pu_core::private_fs::open_private_file(path)?;
+    pu_core::private_fs::check_private_file(&file, path)?;
+    file.seek(std::io::SeekFrom::End(0))?;
+    Ok(file)
+}
+
+fn append_private_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    writeln!(open_private_append(path)?, "{line}")
+}
+
 struct FrameLog {
     path: PathBuf,
     file: Option<std::fs::File>,
@@ -1077,7 +1093,7 @@ impl FrameLog {
             if let Some(dir) = self.path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Ok(file) = pu_core::private_fs::open_private_file(&self.path) {
+            if let Ok(file) = open_private_append(&self.path) {
                 self.bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
                 self.file = Some(file);
             }
@@ -1105,14 +1121,9 @@ impl ChatSession {
     fn log_frame(&self, direction: &str, frame: &serde_json::Value) {
         let line = serde_json::json!({"dir": direction, "frame": frame}).to_string();
         if let Some(dir) = std::env::var_os("PU_CONVERSATION_LOG_DIR") {
-            use std::io::Write;
             let path = PathBuf::from(dir).join(format!("{}.ndjson", self.agent_id));
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(file, "{line}");
+            if let Err(e) = append_private_line(&path, &line) {
+                tracing::warn!(path = %path.display(), "conversation capture not written: {e}");
             }
         }
         if !is_text_delta(frame)
@@ -1567,6 +1578,33 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
+    #[cfg(unix)]
+    #[test]
+    fn given_a_capture_should_be_owner_only_and_refuse_a_file_others_can_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+
+        // given / when: a new capture
+        let fresh = dir.path().join("fresh.ndjson");
+        append_private_line(&fresh, "one").unwrap();
+
+        // then
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // given: an existing capture others can read
+        let open = dir.path().join("open.ndjson");
+        std::fs::write(&open, "").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // when
+        let result = append_private_line(&open, "secret");
+
+        // then
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&open).unwrap(), "");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn given_a_conversation_that_cannot_be_written_should_not_report_it_saved() {
