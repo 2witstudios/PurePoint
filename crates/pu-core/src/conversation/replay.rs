@@ -802,7 +802,9 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         }
         events.extend(replay.events);
     }
-    // ...and what no recording holds: a refused turn, and late capabilities.
+    // ...and what no recording holds: a refused turn, a protocol 17 turn
+    // with session info, a queue, nesting, timing and the newer item bodies,
+    // and late capabilities.
     events.push(Event::TurnStarted {
         turn_id: "turn-limit".into(),
     });
@@ -812,9 +814,17 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         error: Some("You've hit your limit".into()),
         failure: Some(FailureKind::UsageLimit),
         retry_at_ms: Some(1_800_000_000_000),
+        usage: None,
     });
+    events.extend(protocol_17_turn());
     let mut capabilities = open(DriverKind::Claude, options()).capabilities();
     capabilities.questions = false;
+    capabilities.set_model = true;
+    capabilities.set_mode = true;
+    capabilities.attachments = true;
+    capabilities.steer = true;
+    capabilities.compact = true;
+    capabilities.cost = true;
     events.push(Event::Capabilities { capabilities });
 
     // when
@@ -831,10 +841,15 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
     );
     let initial = conversation.snapshot().clone();
     let mut updates = Vec::new();
-    for event in &events {
-        if conversation.apply(event, 1_000) {
+    for (n, event) in events.into_iter().enumerate() {
+        // Each event lands at its own time, so started and ended differ.
+        let now_ms = 1_000 + 10 * n as i64;
+        // As the daemon publishes it: with the item times it stamped.
+        let event = conversation.stamp(event, now_ms);
+        if conversation.apply(&event, now_ms) {
             updates.push(json!({
                 "revision": conversation.snapshot().revision,
+                "now_ms": now_ms,
                 "event": event,
             }));
         }
@@ -859,6 +874,254 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         stored, built,
         "the shared fixture is out of date: see this test's comment"
     );
-    assert_eq!(built["final"]["items"].as_array().unwrap().len(), 7);
-    assert_eq!(built["final"]["turn"]["failure"], "usage_limit");
+    let last = &built["final"];
+    assert_eq!(last["items"].as_array().unwrap().len(), 14);
+    assert_eq!(last["turn"]["id"], "turn-v17");
+    assert_eq!(last["turn"]["usage"]["output_tokens"], 400);
+    assert_eq!(last["session"]["current_model"], "claude-sonnet-5-5");
+    assert_eq!(
+        last["session"]["title"], "Parser cleanup",
+        "kept by the partial update"
+    );
+    assert_eq!(
+        last["queued"],
+        json!([{"id": "q2", "text": "then run the linter"}])
+    );
+    let types: Vec<&str> = built["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["event"]["type"].as_str().unwrap())
+        .collect();
+    for wanted in ["session_info", "queued", "unqueued"] {
+        assert!(types.contains(&wanted), "{wanted} is in the stream");
+    }
+}
+
+/// Events for one turn of every protocol 17 kind: session info in full and
+/// in part, a queue, a subagent with a child, a web search, a file change
+/// with hunks and its own start time, a compaction, an item the turn's end
+/// closes, and the turn's usage.
+fn protocol_17_turn() -> Vec<Event> {
+    use super::{
+        Account, CommandKind, FileChange, FileChangeKind, Hunk, Item, McpServer, McpServerStatus,
+        ModeOption, ModelOption, QueuedMessage, RateLimit, RateLimitStatus, SessionCommand,
+        SessionInfoUpdate, Usage, WebResult,
+    };
+    let turn = || Some("turn-v17".to_owned());
+    let item = |id: &str, status, body| Event::Item {
+        item: Item::new(id, turn(), status, body),
+    };
+    let child = |status| {
+        let mut item = Item::new(
+            "v17:read",
+            turn(),
+            status,
+            ItemBody::Tool {
+                name: "Read".into(),
+                category: super::ToolCategory::Read,
+                title: "src/parser.rs".into(),
+                input: "{\"file_path\":\"src/parser.rs\"}".into(),
+                output: String::new(),
+            },
+        );
+        item.parent_item_id = Some("v17:agent".into());
+        Event::Item { item }
+    };
+    let subagent = |status| {
+        item(
+            "v17:agent",
+            status,
+            ItemBody::Subagent {
+                title: "Explore the parser".into(),
+                agent: Some("Explore".into()),
+            },
+        )
+    };
+    let search = |results| {
+        item(
+            "v17:search",
+            if results == 0 {
+                ItemStatus::Running
+            } else {
+                ItemStatus::Completed
+            },
+            ItemBody::WebSearch {
+                query: "tree-sitter incremental parsing".into(),
+                results: (0..results)
+                    .map(|n| WebResult {
+                        title: format!("Result {n}"),
+                        url: format!("https://example.com/{n}"),
+                    })
+                    .collect(),
+            },
+        )
+    };
+    let mut edit = Item::new(
+        "v17:edit",
+        turn(),
+        ItemStatus::Completed,
+        ItemBody::FileChange {
+            changes: vec![FileChange {
+                path: "/work/src/parser.rs".into(),
+                kind: FileChangeKind::Modify,
+                diff: "-let x = 1;\n+let x = 2;\n".into(),
+                hunks: vec![Hunk {
+                    old_start: 12,
+                    new_start: 12,
+                    lines: vec![
+                        " fn parse() {".into(),
+                        "-let x = 1;".into(),
+                        "+let x = 2;".into(),
+                    ],
+                }],
+            }],
+        },
+    );
+    // A driver that knows when the item started says so; the reducer keeps it.
+    edit.started_at_ms = Some(500);
+    let queued = |id: &str, text: &str| Event::Queued {
+        message: QueuedMessage {
+            id: id.into(),
+            text: text.into(),
+        },
+    };
+    let usage = |input, output, used, cost| Usage {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_tokens: 2_000,
+        cache_write_tokens: 300,
+        context_used: used,
+        context_window: Some(200_000),
+        cost_usd: Some(cost),
+    };
+    vec![
+        Event::SessionInfo {
+            session: Box::new(SessionInfoUpdate {
+                title: Some("Parser cleanup".into()),
+                commands: Some(vec![
+                    SessionCommand {
+                        name: "review".into(),
+                        description: "Review the current changes".into(),
+                        argument_hint: Some("<branch>".into()),
+                        kind: CommandKind::Command,
+                    },
+                    SessionCommand {
+                        name: "pdf".into(),
+                        description: String::new(),
+                        argument_hint: None,
+                        kind: CommandKind::Skill,
+                    },
+                    SessionCommand {
+                        name: "Explore".into(),
+                        description: "Fast codebase search".into(),
+                        argument_hint: None,
+                        kind: CommandKind::Agent,
+                    },
+                ]),
+                models: Some(vec![
+                    ModelOption {
+                        id: "claude-opus-5-5".into(),
+                        label: "Opus 5.5".into(),
+                        description: Some("Most capable".into()),
+                    },
+                    ModelOption {
+                        id: "claude-sonnet-5-5".into(),
+                        label: "Sonnet 5.5".into(),
+                        description: None,
+                    },
+                ]),
+                current_model: Some("claude-opus-5-5".into()),
+                modes: Some(vec![
+                    ModeOption {
+                        id: "default".into(),
+                        label: "Ask".into(),
+                        description: None,
+                    },
+                    ModeOption {
+                        id: "acceptEdits".into(),
+                        label: "Auto-edit".into(),
+                        description: Some("Edits without asking".into()),
+                    },
+                ]),
+                current_mode: Some("default".into()),
+                usage: Some(usage(10_000, 500, 12_800, 0.042)),
+                rate_limit: Some(RateLimit {
+                    status: RateLimitStatus::Ok,
+                    resets_at_ms: None,
+                }),
+                mcp_servers: Some(vec![
+                    McpServer {
+                        name: "pagespace".into(),
+                        status: McpServerStatus::Connected,
+                    },
+                    McpServer {
+                        name: "sentry".into(),
+                        status: McpServerStatus::Failed,
+                    },
+                ]),
+                account: Some(Account {
+                    label: "dev@example.com".into(),
+                    plan: Some("Max".into()),
+                }),
+            }),
+        },
+        queued("q1", "also add tests"),
+        Event::TurnStarted {
+            turn_id: "turn-v17".into(),
+        },
+        item(
+            "user-v17",
+            ItemStatus::Completed,
+            ItemBody::UserMessage {
+                text: "Clean up the parser.".into(),
+            },
+        ),
+        Event::TurnAcknowledged {
+            turn_id: "turn-v17".into(),
+        },
+        queued("q2", "then run linter"),
+        subagent(ItemStatus::Running),
+        child(ItemStatus::Running),
+        child(ItemStatus::Completed),
+        search(0),
+        search(2),
+        Event::Item { item: edit },
+        // Only some fields: the rest keep their values.
+        Event::SessionInfo {
+            session: Box::new(SessionInfoUpdate {
+                current_model: Some("claude-sonnet-5-5".into()),
+                usage: Some(usage(14_000, 900, 17_200, 0.061)),
+                rate_limit: Some(RateLimit {
+                    status: RateLimitStatus::Warning,
+                    resets_at_ms: Some(1_800_000_000_000),
+                }),
+                ..SessionInfoUpdate::default()
+            }),
+        },
+        queued("q2", "then run the linter"),
+        Event::Unqueued { id: "q1".into() },
+        item(
+            "v17:compact",
+            ItemStatus::Completed,
+            ItemBody::Compaction {
+                summary: Some("Parser work so far".into()),
+            },
+        ),
+        item(
+            "v17:think",
+            ItemStatus::Running,
+            ItemBody::Reasoning {
+                text: "Checking the tests".into(),
+            },
+        ),
+        Event::TurnEnded {
+            turn_id: "turn-v17".into(),
+            status: TurnStatus::Completed,
+            error: None,
+            failure: None,
+            retry_at_ms: None,
+            usage: Some(usage(4_000, 400, 17_200, 0.019)),
+        },
+    ]
 }

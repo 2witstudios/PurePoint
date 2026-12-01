@@ -9,7 +9,7 @@ The PurePoint daemon communicates with clients (CLI, macOS app, Windows app) via
 | Socket path | `~/.pu/daemon.sock` (Unix: mode 0600; the daemon keeps `~/.pu` at 0700) |
 | Windows endpoint | `\\.\pipe\purepoint-<hash16>-daemon`, where `<hash16>` is the first 8 bytes of SHA-256 of the normalized socket path. The socket path is not created but still names the `.pid`, `.lock` and `.projects.json` siblings. Protected owner-only DACL, remote clients rejected ([windows-app.md](../product/windows-app.md) WINAPP-003/004) |
 | Access | Only processes running as the daemon's user. Unix: every accepted connection's peer uid must equal the daemon's effective uid, or it is closed. Windows: the client token's user SID must equal the daemon's, and clients refuse a server whose SID differs or whose PID is not the live PID in `daemon.sock.pid` |
-| Protocol version | 16 |
+| Protocol version | 17 |
 | Framing | Newline-delimited JSON (one JSON object per line) |
 | Max message size | 1 MB (1,048,576 bytes); a longer line gets one `FRAME_TOO_LARGE` error and the connection is closed |
 | First request | Must arrive within 30 seconds of connecting, or the connection is closed |
@@ -366,7 +366,15 @@ An agent spawned as a chat is driven by the daemon over the agent's structured p
 
 A snapshot holds `agent_id`, `revision`, `thread` (`driver`, `native_session_id`, `model`, `agent_version`), `capabilities`, the current or last `turn`, `items` and the pending `requests`. With `limit`, `items` holds only the newest that many and `omitted_items` counts the older ones.
 
-A turn holds `id`, `status` (`running`, `completed`, `failed`, `interrupted`), `acknowledged` (false until the agent shows it took the message), and for a failed turn `error`, `failure` (`usage_limit`, `auth`, `other`) and `retry_at_ms` when the agent said when a limit resets.
+A turn holds `id`, `status` (`running`, `completed`, `failed`, `interrupted`), `acknowledged` (false until the agent shows it took the message), and for a failed turn `error`, `failure` (`usage_limit`, `auth`, `other`) and `retry_at_ms` when the agent said when a limit resets. From protocol 17 a turn also carries `usage` when the agent reported what it used.
+
+Protocol 17 adds, all optional so a protocol 16 snapshot still decodes:
+
+- `session`: `title`, `commands` (`name`, `description`, `argument_hint`, `kind`: `command`, `skill` or `agent`), `models` and `current_model`, `modes` and `current_mode` (each option `id`, `label`, `description`), `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `context_used`, `context_window`, `cost_usd`), `rate_limit` (`status`: `ok`, `warning`, `limited`; `resets_at_ms`), `mcp_servers` (`name`, `status`: `connected`, `failed`, `pending`, `disabled`, `other`) and `account` (`label`, `plan`). Changed by `{"type": "session_info", "session": {...}}`, which merges field by field: a field left out keeps its value.
+- `queued`: messages (`id`, `text`) waiting for the running turn, changed by `{"type": "queued", "message": {...}}` (append, or replace by `id`) and `{"type": "unqueued", "id": "…"}`.
+- `capabilities` gains `set_model`, `set_mode`, `attachments`, `steer`, `compact` and `cost`, false when absent.
+- Every item may carry `parent_item_id` (the `subagent` item it ran under), `started_at_ms` and `ended_at_ms`. The daemon stamps the times on each `item` event it publishes: first sight, and when the status leaves `running` (or the turn ends and closes it).
+- New item types `web_search` (`query`, `results` of `title` and `url`), `compaction` (`summary`) and `subagent` (`title`, `agent`). A `file_change` change may carry `hunks` (`old_start`, `new_start`, `lines`).
 
 ### ConversationSubscribe
 

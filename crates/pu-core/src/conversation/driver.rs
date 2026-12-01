@@ -142,6 +142,9 @@ impl Turns {
             body: ItemBody::UserMessage {
                 text: text.to_owned(),
             },
+            parent_item_id: None,
+            started_at_ms: None,
+            ended_at_ms: None,
         };
         self.waiting.push_back((ids, text.to_owned()));
         Ok(Effect::Event(Event::Item { item }))

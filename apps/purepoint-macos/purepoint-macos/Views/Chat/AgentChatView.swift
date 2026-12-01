@@ -219,7 +219,8 @@ struct ConversationItemView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(level == "error" ? Color.red : Color.secondary)
                 .textSelection(.enabled)
-        case .unknown:
+        case .webSearch, .compaction, .subagent, .unknown:
+            // Protocol 17 bodies are drawn by the new chat views (CHAT-3.3).
             EmptyView()
         }
     }

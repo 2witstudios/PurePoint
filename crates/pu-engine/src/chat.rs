@@ -615,6 +615,9 @@ impl ChatSession {
                         level: NoticeLevel::Warning,
                         text: text.into(),
                     },
+                    parent_item_id: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
                 },
             }));
             self.run(&mut inner, effects);
@@ -769,6 +772,9 @@ impl ChatSession {
                         level: NoticeLevel::Warning,
                         text: note.clone(),
                     },
+                    parent_item_id: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
                 },
             }));
         }
@@ -833,10 +839,9 @@ impl ChatSession {
                     let _ = process.stdin.send(StdinFrame { bytes, written });
                 }
                 Effect::Event(event) => {
-                    if !inner
-                        .conversation
-                        .apply(&event, chrono::Utc::now().timestamp_millis())
-                    {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let event = inner.conversation.stamp(event, now_ms);
+                    if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
                     match &event {
@@ -1048,6 +1053,9 @@ impl ChatSession {
                             level: NoticeLevel::Error,
                             text: tail.join("\n"),
                         },
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
                     },
                 }));
             }
@@ -1061,6 +1069,9 @@ impl ChatSession {
                             level: NoticeLevel::Warning,
                             text: text.into(),
                         },
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
                     },
                 }));
             }
@@ -1803,6 +1814,9 @@ done
                     body: ItemBody::AssistantMessage {
                         text: "from before".into(),
                     },
+                    parent_item_id: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
                 },
             },
             1,
@@ -2048,6 +2062,9 @@ done
                             body: ItemBody::AssistantMessage {
                                 text: "half".into(),
                             },
+                            parent_item_id: None,
+                            started_at_ms: None,
+                            ended_at_ms: None,
                         },
                     }),
                     Effect::Event(Event::TextDelta {
@@ -2276,6 +2293,9 @@ done
                     body: ItemBody::AssistantMessage {
                         text: "from before".into(),
                     },
+                    parent_item_id: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
                 },
             },
             1,
@@ -2373,6 +2393,9 @@ done
                     body: ItemBody::AssistantMessage {
                         text: "from before".into(),
                     },
+                    parent_item_id: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
                 },
             },
             1,

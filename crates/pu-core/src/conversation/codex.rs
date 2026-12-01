@@ -93,6 +93,7 @@ impl CodexDriver {
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
+                    usage: None,
                 }));
             }
             while let Some((turn_id, _)) = self.turns.next() {
@@ -106,6 +107,7 @@ impl CodexDriver {
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
+                    usage: None,
                 }));
             }
             return;
@@ -159,6 +161,7 @@ impl CodexDriver {
                 turn_id,
                 status,
                 error,
+                usage: None,
             }));
         }
         self.pump(out);
@@ -268,6 +271,9 @@ impl CodexDriver {
                     level: NoticeLevel::Error,
                     text: error.clone(),
                 },
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         }));
         self.open_error = Some(error);
@@ -350,6 +356,9 @@ impl CodexDriver {
                         turn_id: Some(turn_id),
                         status: ItemStatus::Completed,
                         body: ItemBody::Plan { entries },
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
                     },
                 }));
             }
@@ -552,6 +561,12 @@ impl Driver for CodexDriver {
             approvals: true,
             questions: true,
             resume: true,
+            set_model: false,
+            set_mode: false,
+            attachments: false,
+            steer: false,
+            compact: false,
+            cost: false,
         }
     }
 
@@ -853,6 +868,7 @@ fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -
                                 _ => FileChangeKind::Modify,
                             },
                             diff: str_at(c, "diff").to_owned(),
+                            hunks: Vec::new(),
                         })
                         .collect()
                 })
@@ -915,5 +931,8 @@ fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -
         turn_id,
         status: own_status.unwrap_or(lifecycle),
         body,
+        parent_item_id: None,
+        started_at_ms: None,
+        ended_at_ms: None,
     })
 }

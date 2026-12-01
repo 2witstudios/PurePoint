@@ -4,12 +4,29 @@ import type { ItemStatus } from './ItemStatus';
 import type { NoticeLevel } from './NoticeLevel';
 import type { PlanEntry } from './PlanEntry';
 import type { ToolCategory } from './ToolCategory';
+import type { WebResult } from './WebResult';
 
 /**
  * One entry in the conversation. Sent whole; the same `id` replaces the
  * earlier copy.
  */
-export type Item = { id: string; turn_id?: string; status: ItemStatus } & (
+export type Item = {
+  id: string;
+  turn_id?: string;
+  status: ItemStatus;
+  /**
+   * The subagent item this one was done under, if any.
+   */
+  parent_item_id?: string;
+  /**
+   * When the item was first seen. The reducer stamps it if the driver did not.
+   */
+  started_at_ms?: number;
+  /**
+   * When the item stopped running. The reducer stamps it if the driver did not.
+   */
+  ended_at_ms?: number;
+} & (
   | { type: 'user_message'; text: string }
   | { type: 'assistant_message'; text: string }
   | { type: 'reasoning'; text: string }
@@ -28,4 +45,14 @@ export type Item = { id: string; turn_id?: string; status: ItemStatus } & (
     }
   | { type: 'plan'; entries: Array<PlanEntry> }
   | { type: 'notice'; level: NoticeLevel; text: string }
+  | { type: 'web_search'; query: string; results: Array<WebResult> }
+  | { type: 'compaction'; summary?: string }
+  | {
+      type: 'subagent';
+      title: string;
+      /**
+       * Which kind of agent, when the agent says.
+       */
+      agent?: string;
+    }
 );

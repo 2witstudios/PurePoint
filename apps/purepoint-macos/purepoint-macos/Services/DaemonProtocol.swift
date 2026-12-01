@@ -1448,7 +1448,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 16
+    static let version = 17
 }
 
 nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {

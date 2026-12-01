@@ -2,9 +2,12 @@
 import type { Capabilities } from './Capabilities';
 import type { FailureKind } from './FailureKind';
 import type { Item } from './Item';
+import type { QueuedMessage } from './QueuedMessage';
 import type { RuntimeRequest } from './RuntimeRequest';
+import type { SessionInfoUpdate } from './SessionInfoUpdate';
 import type { Thread } from './Thread';
 import type { TurnStatus } from './TurnStatus';
+import type { Usage } from './Usage';
 
 /**
  * One change to a conversation.
@@ -20,8 +23,15 @@ export type Event =
       error?: string;
       failure?: FailureKind;
       retry_at_ms?: number;
+      /**
+       * What the turn used, when the agent said.
+       */
+      usage?: Usage;
     }
   | { type: 'capabilities'; capabilities: Capabilities }
   | { type: 'item'; item: Item }
   | { type: 'text_delta'; item_id: string; text: string }
-  | { type: 'request'; request: RuntimeRequest };
+  | { type: 'request'; request: RuntimeRequest }
+  | { type: 'session_info'; session: SessionInfoUpdate }
+  | { type: 'queued'; message: QueuedMessage }
+  | { type: 'unqueued'; id: string };

@@ -7,6 +7,8 @@ import type {
   Event,
   Item,
   RuntimeRequest,
+  SessionInfo,
+  SessionInfoUpdate,
   Snapshot,
   Turn,
 } from '../protocol';
@@ -49,6 +51,9 @@ function appendText(item: Item, text: string): Item {
       return { ...item, output: item.output + text };
     case 'file_change':
     case 'plan':
+    case 'web_search':
+    case 'compaction':
+    case 'subagent':
       return item;
     default:
       // An item type added after this client was built (CONV-006).
@@ -57,10 +62,63 @@ function appendText(item: Item, text: string): Item {
 }
 
 /**
- * One event applied to a snapshot: the same fold as the daemon's reducer
- * (crates/pu-core/src/conversation/reduce.rs). Returns a new snapshot.
+ * The item with the times it started and ended: its own, else the copy already held, else `now`.
+ * The daemon publishes items already stamped (`Conversation::stamp`), so this only fills what an
+ * older daemon left out.
  */
-export function applyConversationEvent(snapshot: Snapshot, event: Event): Snapshot {
+function stampItem(item: Item, held: Item | undefined, now: number): Item {
+  const started = item.started_at_ms ?? held?.started_at_ms ?? now;
+  const ended =
+    item.status === 'running' ? item.ended_at_ms : (item.ended_at_ms ?? held?.ended_at_ms ?? now);
+  return {
+    ...item,
+    started_at_ms: started,
+    ...(ended === undefined ? {} : { ended_at_ms: ended }),
+  };
+}
+
+/** The session info with every field the update names replaced; the rest kept. */
+export function mergeSessionInfo(
+  session: SessionInfo | undefined,
+  update: SessionInfoUpdate,
+): SessionInfo {
+  const merged: SessionInfo = { ...session };
+  if (update.title !== undefined) merged.title = update.title;
+  if (update.current_model !== undefined) merged.current_model = update.current_model;
+  if (update.current_mode !== undefined) merged.current_mode = update.current_mode;
+  if (update.usage !== undefined) merged.usage = update.usage;
+  if (update.rate_limit !== undefined) merged.rate_limit = update.rate_limit;
+  if (update.account !== undefined) merged.account = update.account;
+  // An emptied list is left out, as the daemon writes it.
+  if (update.commands !== undefined) {
+    if (update.commands.length > 0) merged.commands = update.commands;
+    else delete merged.commands;
+  }
+  if (update.models !== undefined) {
+    if (update.models.length > 0) merged.models = update.models;
+    else delete merged.models;
+  }
+  if (update.modes !== undefined) {
+    if (update.modes.length > 0) merged.modes = update.modes;
+    else delete merged.modes;
+  }
+  if (update.mcp_servers !== undefined) {
+    if (update.mcp_servers.length > 0) merged.mcp_servers = update.mcp_servers;
+    else delete merged.mcp_servers;
+  }
+  return merged;
+}
+
+/**
+ * One event applied to a snapshot: the same fold as the daemon's reducer
+ * (crates/pu-core/src/conversation/reduce.rs). Returns a new snapshot. `now` stamps what the
+ * daemon stamps when it applies the same event (turn times, items a turn's end closes).
+ */
+export function applyConversationEvent(
+  snapshot: Snapshot,
+  event: Event,
+  now: number = Date.now(),
+): Snapshot {
   switch (event.type) {
     case 'thread':
       return { ...snapshot, thread: event.thread };
@@ -73,7 +131,7 @@ export function applyConversationEvent(snapshot: Snapshot, event: Event): Snapsh
           id: event.turn_id,
           status: 'running',
           acknowledged: false,
-          started_at_ms: Date.now(),
+          started_at_ms: now,
         },
       };
     case 'turn_acknowledged': {
@@ -94,24 +152,56 @@ export function applyConversationEvent(snapshot: Snapshot, event: Event): Snapsh
         turn: {
           ...turn,
           status: event.status,
-          ended_at_ms: Date.now(),
+          ended_at_ms: now,
           ...(event.error === undefined ? {} : { error: event.error }),
           ...(event.failure === undefined ? {} : { failure: event.failure }),
           ...(event.retry_at_ms === undefined ? {} : { retry_at_ms: event.retry_at_ms }),
+          ...(event.usage === undefined ? {} : { usage: event.usage }),
         },
         items: snapshot.items.map((item) =>
-          item.status === 'running' ? { ...item, status: closed } : item,
+          item.status === 'running'
+            ? { ...item, status: closed, ended_at_ms: item.ended_at_ms ?? now }
+            : item,
         ),
         requests: [],
       };
     }
     case 'item': {
       const index = snapshot.items.findIndex((item) => item.id === event.item.id);
+      const stamped = stampItem(event.item, snapshot.items[index], now);
       const items =
         index === -1
-          ? [...snapshot.items, event.item]
-          : snapshot.items.map((item, i) => (i === index ? event.item : item));
+          ? [...snapshot.items, stamped]
+          : snapshot.items.map((item, i) => (i === index ? stamped : item));
       return { ...snapshot, items };
+    }
+    case 'session_info': {
+      const next: Snapshot = {
+        ...snapshot,
+        session: mergeSessionInfo(snapshot.session, event.session),
+      };
+      // Empty session info is left out, as the daemon writes it.
+      if (Object.keys(next.session ?? {}).length === 0) delete next.session;
+      return next;
+    }
+    case 'queued': {
+      const queued = snapshot.queued ?? [];
+      const index = queued.findIndex((message) => message.id === event.message.id);
+      return {
+        ...snapshot,
+        queued:
+          index === -1
+            ? [...queued, event.message]
+            : queued.map((message, i) => (i === index ? event.message : message)),
+      };
+    }
+    case 'unqueued': {
+      const queued = (snapshot.queued ?? []).filter((message) => message.id !== event.id);
+      if (queued.length === (snapshot.queued ?? []).length) return snapshot;
+      const next: Snapshot = { ...snapshot, queued };
+      // An empty queue is left out, as the daemon writes it.
+      if (queued.length === 0) delete next.queued;
+      return next;
     }
     case 'text_delta':
       return {
