@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Event, RuntimeRequest, Snapshot } from '../protocol';
+import type { Event, Item, RuntimeRequest, Snapshot } from '../protocol';
 import {
   applyConversationEvent,
   collectAnswers,
@@ -78,6 +78,19 @@ describe('applyConversationEvent', () => {
     const after = applyConversationEvent(before, unknown);
 
     expect(after).toBe(before);
+  });
+
+  it('given text for an item type added after this client should keep the item as it was', () => {
+    const hologram = { id: 'h1', status: 'running', type: 'hologram' } as unknown as Item;
+    const withItem = applyConversationEvent(base, { type: 'item', item: hologram });
+
+    const after = applyConversationEvent(withItem, {
+      type: 'text_delta',
+      item_id: 'h1',
+      text: 'more',
+    });
+
+    expect(after.items).toEqual([hologram]);
   });
 
   it('given an acknowledgement for another turn should change nothing', () => {

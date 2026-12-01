@@ -220,10 +220,18 @@ impl ChatSession {
         on_change: Notify,
     ) -> Arc<Self> {
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
-        // What is restored is already on disk: nothing is owed for it.
-        let restored = stored.as_ref().map_or(0, |snapshot| snapshot.revision);
+        // What is restored as it was on disk is owed no save. Restoring can
+        // change it (a running turn becomes interrupted) at the same revision:
+        // then the change is owed.
+        let mut restored = 0;
         let conversation = match stored {
-            Some(snapshot) => Conversation::from_snapshot(snapshot),
+            Some(snapshot) => {
+                let conversation = Conversation::from_snapshot(snapshot.clone());
+                if *conversation.snapshot() == snapshot {
+                    restored = snapshot.revision;
+                }
+                conversation
+            }
             None => Conversation::new(
                 agent_id,
                 Thread {
@@ -490,7 +498,9 @@ impl ChatSession {
         };
         if process.stdin.is_closed() {
             drop(inner);
-            return self.undeliverable(request_id, pending, generation).await;
+            return self
+                .undeliverable(request_id, pending, generation, Vec::new(), Vec::new())
+                .await;
         }
         // Write the answer first; say it was answered only once it was.
         let (writes, events): (Vec<Effect>, Vec<Effect>) = process
@@ -504,18 +514,24 @@ impl ChatSession {
         // Only a write the agent's stdin took counts. One still waiting
         // behind a full pipe is not known to arrive, and could arrive late.
         let mut delivered = true;
-        for receipt in receipts {
-            delivered &= matches!(
-                tokio::time::timeout(STOP_GRACE, receipt).await,
-                Ok(Ok(true))
-            );
+        let mut undecided = Vec::new();
+        for mut receipt in receipts {
+            match tokio::time::timeout(STOP_GRACE, &mut receipt).await {
+                Ok(Ok(true)) => {}
+                Ok(_) => delivered = false,
+                Err(_) => {
+                    delivered = false;
+                    undecided.push(receipt);
+                }
+            }
         }
         if delivered {
             let mut inner = self.inner.lock().await;
             self.run(&mut inner, events);
             return Ok(());
         }
-        self.undeliverable(request_id, pending, generation).await
+        self.undeliverable(request_id, pending, generation, undecided, events)
+            .await
     }
 
     /// An answer the agent cannot be known to have received. The request is
@@ -524,28 +540,51 @@ impl ChatSession {
     ///
     /// Only for the process the answer was written to: if it has already
     /// gone and another has started, the new one is left alone.
+    ///
+    /// `undecided` are receipts for writes that timed out; `events` are the
+    /// driver's, applied after all if those writes finished as the writer
+    /// was being stopped.
     async fn undeliverable(
         &self,
         request_id: &str,
         pending: Option<pu_core::conversation::RuntimeRequest>,
         generation: u64,
+        mut undecided: Vec<oneshot::Receiver<bool>>,
+        events: Vec<Effect>,
     ) -> Result<(), ChatError> {
         {
             let mut inner = self.inner.lock().await;
-            let Some(process) = inner
-                .process
-                .as_ref()
-                .filter(|_| inner.generation == generation)
-            else {
+            if inner.generation != generation {
+                return Err(ChatError::NotDelivered);
+            }
+            let Some(process) = inner.process.as_mut() else {
                 return Err(ChatError::NotDelivered);
             };
-            // Whatever is still queued for it, the answer included, never goes.
+            // Whatever is still queued for it never goes. Aborting only asks:
+            // wait until the writer has stopped, so no write can finish after
+            // the answer is reported as not given.
             process.writer.abort();
+            let _ = (&mut process.writer).await;
+            // A write that finished just before the writer stopped did reach
+            // the agent: the answer was given after all. Either way the writer
+            // is gone, so this process can take nothing more and is stopped.
+            let given = !undecided.is_empty()
+                && undecided
+                    .iter_mut()
+                    .all(|receipt| matches!(receipt.try_recv(), Ok(true)));
             let mut effects = Vec::new();
-            if let Some(mut request) = pending {
-                request.status = pu_core::conversation::RequestStatus::Cancelled;
-                effects.push(Effect::Event(Event::Request { request }));
-            }
+            let text = if given {
+                effects.extend(events);
+                "The agent took too long to read your answer. It got it, but was stopped; \
+                 send a message to carry on."
+            } else {
+                if let Some(mut request) = pending {
+                    request.status = pu_core::conversation::RequestStatus::Cancelled;
+                    effects.push(Effect::Event(Event::Request { request }));
+                }
+                "The agent stopped reading its input, so your answer could not reach it. \
+                 It was stopped; send a message to carry on."
+            };
             effects.push(Effect::Event(Event::Item {
                 item: pu_core::conversation::Item {
                     id: format!("undelivered:{request_id}"),
@@ -558,13 +597,16 @@ impl ChatSession {
                     status: ItemStatus::Completed,
                     body: ItemBody::Notice {
                         level: NoticeLevel::Warning,
-                        text: "The agent stopped reading its input, so your answer could not \
-                               reach it. It was stopped; send a message to carry on."
-                            .into(),
+                        text: text.into(),
                     },
                 },
             }));
             self.run(&mut inner, effects);
+            if given {
+                drop(inner);
+                self.stop_generation(Some(generation)).await;
+                return Ok(());
+            }
         }
         self.stop_generation(Some(generation)).await;
         Err(ChatError::NotDelivered)
@@ -2024,7 +2066,9 @@ done
         let current = chat.inner.lock().await.generation;
 
         // when: the failure for the earlier process is handled
-        let result = chat.undeliverable("perm-old", None, current - 1).await;
+        let result = chat
+            .undeliverable("perm-old", None, current - 1, Vec::new(), Vec::new())
+            .await;
 
         // then
         assert!(result.is_err());
@@ -2033,6 +2077,107 @@ done
         assert!(s.is_running());
         assert!(!s.items.iter().any(|i| i.id == "undelivered:perm-old"));
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_restored_turn_that_was_running_should_save_it_as_interrupted_on_flush() {
+        // given: a conversation saved mid-turn
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.json");
+        let mut stored = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_old".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        stored.apply(
+            &Event::TurnStarted {
+                turn_id: "t1".into(),
+            },
+            1,
+        );
+        assert!(stored.snapshot().is_running());
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            Some(stored.snapshot().clone()),
+            Some(path.clone()),
+            Arc::new(|| {}),
+        );
+
+        // when
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then
+        let saved: Snapshot =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("a snapshot");
+        assert_eq!(saved.turn.unwrap().status, TurnStatus::Interrupted);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_agent_whose_input_stays_full_should_not_report_the_answer_given() {
+        // given: an agent that asks for approval and then stops reading,
+        // with its input pipe already full
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}'
+      sleep 30 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("hello").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } if request.status == RequestStatus::Pending => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        {
+            let inner = chat.inner.lock().await;
+            let process = inner.process.as_ref().unwrap();
+            let _ = process.stdin.send(StdinFrame {
+                bytes: vec![b' '; 1 << 20],
+                written: None,
+            });
+        }
+
+        // when
+        let decision = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        let result = chat.respond(&request_id, &decision).await;
+
+        // then: not reported given, never shown resolved, and the stuck process let go
+        assert!(matches!(result, Err(ChatError::NotDelivered)), "{result:?}");
+        let mut told_resolved = false;
+        while let Ok(update) = updates.try_recv() {
+            if let Event::Request { request } = &update.event {
+                told_resolved |=
+                    request.id == request_id && request.status == RequestStatus::Resolved;
+            }
+        }
+        assert!(!told_resolved);
+        tokio::time::timeout(Duration::from_secs(15), chat.exited())
+            .await
+            .expect("the process is stopped");
+        assert!(!chat.snapshot().await.is_running());
     }
 
     #[tokio::test]

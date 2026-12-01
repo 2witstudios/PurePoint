@@ -50,6 +50,9 @@ function appendText(item: Item, text: string): Item {
     case 'file_change':
     case 'plan':
       return item;
+    default:
+      // An item type added after this client was built (CONV-006).
+      return item;
   }
 }
 
