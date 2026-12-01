@@ -11,7 +11,13 @@ import type {
   RuntimeRequest,
   Snapshot,
 } from '../protocol';
-import { contextPercent, elapsedSeconds, formatClock, formatCost, formatTokens } from './agentChatFormat.ts';
+import {
+  contextPercent,
+  elapsedSeconds,
+  formatClock,
+  formatCost,
+  formatTokens,
+} from './agentChatFormat.ts';
 
 // MARK: - Names
 
@@ -223,7 +229,10 @@ export function chatBanners(
   } else if (limit?.status === 'limited') {
     banners.push({ kind: 'usageLimit', resetsAtMs: future(limit.resets_at_ms) });
   }
-  if ((failed && turn.failure === 'auth') || (health?.signed_in === false && turn?.status !== 'completed')) {
+  if (
+    (failed && turn.failure === 'auth') ||
+    (health?.signed_in === false && turn?.status !== 'completed')
+  ) {
     banners.push({ kind: 'signIn' });
   } else if (failed && turn.failure !== 'usage_limit') {
     banners.push({ kind: 'lostConnection' });
@@ -297,13 +306,11 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
     ...allows.filter((option) => option !== primary),
     ...options.filter(isDeny),
   ];
-  const buttons = ordered.map(
-    (option): ApprovalButton => ({
-      option,
-      label: buttonLabel(kind, option),
-      role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
-    }),
-  );
+  const buttons = ordered.map((option): ApprovalButton => ({
+    option,
+    label: buttonLabel(kind, option),
+    role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
+  }));
   let title: string;
   switch (kind) {
     case 'command':
@@ -328,7 +335,10 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
 }
 
 /** The file change an edit approval is about, from the item it names. */
-export function approvalFileChange(request: RuntimeRequest, items: readonly Item[]): FileChange | null {
+export function approvalFileChange(
+  request: RuntimeRequest,
+  items: readonly Item[],
+): FileChange | null {
   if (request.item_id !== undefined) {
     const item = items.find((candidate) => candidate.id === request.item_id);
     if (item?.type === 'file_change') return item.changes[0] ?? null;

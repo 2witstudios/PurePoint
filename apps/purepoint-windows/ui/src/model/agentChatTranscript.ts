@@ -508,13 +508,10 @@ export function latestPlan(items: readonly Item[]): PlanProgress | null {
 }
 
 export function planProgress(entries: readonly PlanEntry[]): PlanProgress {
-  const steps = entries.map((entry) => ({
+  const steps = entries.map((entry): { text: string; state: PlanStepState } => ({
     text: entry.text,
-    state: (entry.status === 'completed'
-      ? 'done'
-      : entry.status === 'in_progress'
-        ? 'active'
-        : 'todo') as PlanStepState,
+    state:
+      entry.status === 'completed' ? 'done' : entry.status === 'in_progress' ? 'active' : 'todo',
   }));
   return { done: steps.filter((s) => s.state === 'done').length, total: steps.length, steps };
 }

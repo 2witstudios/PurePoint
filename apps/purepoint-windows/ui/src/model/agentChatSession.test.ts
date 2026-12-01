@@ -22,7 +22,13 @@ const base: Snapshot = {
   agent_id: 'ag',
   revision: 1,
   thread: { driver: 'claude', model: 'claude-opus-5-5' },
-  capabilities: { streaming: true, interrupt: true, approvals: true, questions: true, resume: true },
+  capabilities: {
+    streaming: true,
+    interrupt: true,
+    approvals: true,
+    questions: true,
+    resume: true,
+  },
   items: [],
   requests: [],
 };
@@ -45,13 +51,25 @@ describe('names', () => {
 describe('headerText', () => {
   it('given a new chat should say "New chat · Claude" over the project and branch', () => {
     expect(
-      headerText({ agent: 'Claude', title: undefined, project: 'purepoint', branch: 'pu/x', welcome: true }),
+      headerText({
+        agent: 'Claude',
+        title: undefined,
+        project: 'purepoint',
+        branch: 'pu/x',
+        welcome: true,
+      }),
     ).toEqual({ title: 'New chat · Claude', subtitle: 'purepoint · pu/x' });
   });
 
   it('given a conversation should show its title, or the agent, over agent · project · branch', () => {
     expect(
-      headerText({ agent: 'Claude', title: 'Fix stale daemon', project: 'purepoint', branch: null, welcome: false }),
+      headerText({
+        agent: 'Claude',
+        title: 'Fix stale daemon',
+        project: 'purepoint',
+        branch: null,
+        welcome: false,
+      }),
     ).toEqual({ title: 'Fix stale daemon', subtitle: 'Claude · purepoint' });
     expect(
       headerText({ agent: 'Codex', title: '  ', project: 'p', branch: 'b', welcome: false }).title,
@@ -73,7 +91,10 @@ describe('chatStatus', () => {
   it('given a running turn should tick Working from its start', () => {
     expect(
       chatStatus(
-        { ...base, turn: { id: 't', status: 'running', acknowledged: false, started_at_ms: 1_000 } },
+        {
+          ...base,
+          turn: { id: 't', status: 'running', acknowledged: false, started_at_ms: 1_000 },
+        },
         49_500,
       ),
     ).toEqual({ kind: 'working', label: 'Working · 0:48' });
@@ -96,7 +117,11 @@ describe('usage', () => {
   });
 
   it('given usage with a window and cost should fill the ring, label and rows', () => {
-    const snapshot = { ...base, capabilities: { ...base.capabilities, cost: true }, session: { usage: usage() } };
+    const snapshot = {
+      ...base,
+      capabilities: { ...base.capabilities, cost: true },
+      session: { usage: usage() },
+    };
     expect(usageSummary(snapshot)).toEqual({
       used: 76_000,
       window: 200_000,
@@ -156,20 +181,25 @@ describe('popover rows', () => {
       text: '3 connected',
       health: 'all',
     });
-    expect(mcpSummary(servers(['connected', 'connected', 'failed']))?.text).toBe('2 of 3 connected');
+    expect(mcpSummary(servers(['connected', 'connected', 'failed']))?.text).toBe(
+      '2 of 3 connected',
+    );
     expect(mcpSummary(base)).toBeNull();
   });
 
   it('given an account should show its plan and never its email', () => {
-    expect(accountPlan({ ...base, session: { account: { label: 'a@b.c', plan: 'Max plan' } } })).toBe(
-      'Max plan',
-    );
+    expect(
+      accountPlan({ ...base, session: { account: { label: 'a@b.c', plan: 'Max plan' } } }),
+    ).toBe('Max plan');
     expect(accountPlan({ ...base, session: { account: { label: 'a@b.c' } } })).toBeNull();
   });
 });
 
 describe('chatBanners', () => {
-  const failed = (failure: 'usage_limit' | 'auth' | 'other' | undefined, retry?: number): Snapshot => ({
+  const failed = (
+    failure: 'usage_limit' | 'auth' | 'other' | undefined,
+    retry?: number,
+  ): Snapshot => ({
     ...base,
     turn: {
       id: 't',
@@ -202,7 +232,12 @@ describe('chatBanners', () => {
 
   it('given an auth failure or a signed-out agent should show the sign-in banner', () => {
     expect(chatBanners(failed('auth'), null, 0)).toEqual([{ kind: 'signIn' }]);
-    const health = { agent: 'claude', installed: true, signed_in: false, chat: 'supported' as const };
+    const health = {
+      agent: 'claude',
+      installed: true,
+      signed_in: false,
+      chat: 'supported' as const,
+    };
     expect(chatBanners(base, health, 0)).toEqual([{ kind: 'signIn' }]);
   });
 
@@ -216,7 +251,12 @@ describe('chatBanners', () => {
       ...base,
       turn: { id: 't2', status: 'completed', acknowledged: true, started_at_ms: 0 },
     };
-    const health = { agent: 'claude', installed: true, signed_in: false, chat: 'supported' as const };
+    const health = {
+      agent: 'claude',
+      installed: true,
+      signed_in: false,
+      chat: 'supported' as const,
+    };
     expect(chatBanners(done, health, 0)).toEqual([]);
     expect(chatBanners(base, null, 0)).toEqual([]);
   });
@@ -262,7 +302,11 @@ describe('approvalCard', () => {
       }),
     );
     expect(card.title).toBe('Edit');
-    expect(card.buttons.map((b) => b.label)).toEqual(['Apply', 'Apply all edits this session', 'Deny']);
+    expect(card.buttons.map((b) => b.label)).toEqual([
+      'Apply',
+      'Apply all edits this session',
+      'Deny',
+    ]);
   });
 
   it('given another tool should ask "{Tool}?" with one primary', () => {
@@ -300,7 +344,13 @@ describe('approvalCard', () => {
       request({
         kind: 'question',
         questions: [
-          { id: 'q', question: 'Which apps first?', options: [], multi_select: false, allow_custom: true },
+          {
+            id: 'q',
+            question: 'Which apps first?',
+            options: [],
+            multi_select: false,
+            allow_custom: true,
+          },
         ],
       }),
     );
@@ -310,11 +360,9 @@ describe('approvalCard', () => {
 
 describe('planSteps', () => {
   it('given a numbered or bulleted plan should list its steps', () => {
-    expect(planSteps('Plan:\n1. Split the view\n2. Group tool calls\n   per burst\n- Ship')).toEqual([
-      'Split the view',
-      'Group tool calls per burst',
-      'Ship',
-    ]);
+    expect(
+      planSteps('Plan:\n1. Split the view\n2. Group tool calls\n   per burst\n- Ship'),
+    ).toEqual(['Split the view', 'Group tool calls per burst', 'Ship']);
     expect(planSteps('Just a paragraph.')).toBeNull();
   });
 });

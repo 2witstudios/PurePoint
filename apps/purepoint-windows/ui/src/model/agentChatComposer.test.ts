@@ -49,15 +49,32 @@ describe('chatComposerKeyAction', () => {
   it('given an open menu should take Enter, Tab, the arrows and Esc', () => {
     expect(action('Enter', {}, { menu: true })).toBe('acceptCompletion');
     expect(action('Tab', {}, { menu: true })).toBe('acceptCompletion');
-    expect(chatComposerKeyAction({ key: 'ArrowUp', shiftKey: false, altKey: false, composing: false, completionOpen: true })).toEqual({ kind: 'moveCompletion', by: -1 });
-    expect(chatComposerKeyAction({ key: 'ArrowDown', shiftKey: false, altKey: false, composing: false, completionOpen: true })).toEqual({ kind: 'moveCompletion', by: 1 });
+    expect(
+      chatComposerKeyAction({
+        key: 'ArrowUp',
+        shiftKey: false,
+        altKey: false,
+        composing: false,
+        completionOpen: true,
+      }),
+    ).toEqual({ kind: 'moveCompletion', by: -1 });
+    expect(
+      chatComposerKeyAction({
+        key: 'ArrowDown',
+        shiftKey: false,
+        altKey: false,
+        composing: false,
+        completionOpen: true,
+      }),
+    ).toEqual({ kind: 'moveCompletion', by: 1 });
     expect(action('Escape', {}, { menu: true })).toBe('dismissCompletion');
     expect(action('Enter', { shift: true }, { menu: true })).toBe('insertNewline');
     expect(action('a', {}, { menu: true })).toBe('passThrough');
   });
 
   it('given no menu should pass other keys through', () => {
-    for (const key of ['Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'a']) expect(action(key)).toBe('passThrough');
+    for (const key of ['Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'a'])
+      expect(action(key)).toBe('passThrough');
   });
 
   it('given Esc with Stop on offer should stop the agent', () => {
@@ -111,7 +128,10 @@ describe('findComposerTrigger', () => {
     });
     const command = find('/re');
     if (command === null) throw new Error('no trigger');
-    expect(applyComposerTrigger(command, '/review', '/re')).toEqual({ text: '/review ', cursor: 8 });
+    expect(applyComposerTrigger(command, '/review', '/re')).toEqual({
+      text: '/review ',
+      cursor: 8,
+    });
   });
 });
 
@@ -158,7 +178,10 @@ describe('slashMenu', () => {
   });
 
   it('given hundreds of commands should show the best eight per group', () => {
-    const many = Array.from({ length: 300 }, (_, i): SessionCommand => ({ name: `cmd${String(i)}`, kind: 'command' }));
+    const many = Array.from({ length: 300 }, (_, i): SessionCommand => ({
+      name: `cmd${String(i)}`,
+      kind: 'command',
+    }));
     expect(slashMenu(many, [], 'cmd')[0]?.rows).toHaveLength(8);
   });
 });
@@ -174,7 +197,11 @@ describe('fileMenu', () => {
 
   it('given text after @ should list matching files with the name and its folder', () => {
     const rows = fileMenu(files, 'agentchat');
-    expect(rows.map((r) => r.name)).toEqual(['AgentChatView.swift', 'AgentChatView.tsx', 'agentChat.css']);
+    expect(rows.map((r) => r.name)).toEqual([
+      'AgentChatView.swift',
+      'AgentChatView.tsx',
+      'agentChat.css',
+    ]);
     expect(rows[1]).toEqual({
       id: 'apps/purepoint-windows/ui/src/views/chat/AgentChatView.tsx',
       name: 'AgentChatView.tsx',

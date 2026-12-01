@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   contextPercent,
+  fenceLanguage,
   formatClock,
   formatCost,
   formatDuration,
@@ -70,9 +71,9 @@ describe('truncateMiddle', () => {
     expect(truncateMiddle('apps/purepoint-windows/ui/src/views/chat/AgentChatView.tsx', 21)).toBe(
       'apps/purep…atView.tsx',
     );
-    expect(truncateMiddle('apps/purepoint-windows/ui/src/views/chat/AgentChatView.tsx', 21)).toHaveLength(
-      21,
-    );
+    expect(
+      truncateMiddle('apps/purepoint-windows/ui/src/views/chat/AgentChatView.tsx', 21),
+    ).toHaveLength(21);
   });
 });
 
@@ -87,5 +88,16 @@ describe('formatResetTime', () => {
     const now = new Date(2026, 11, 1, 10, 0).getTime();
     const at = new Date(2026, 11, 2, 16, 0).getTime();
     expect(formatResetTime(at, now, 'en-US')).toMatch(/^Wed.*4:00\sPM$/);
+  });
+});
+
+describe('fenceLanguage', () => {
+  it('given a fence label should pick the highlighter language, plain text when unknown', () => {
+    expect(fenceLanguage('swift')).toBe('swift');
+    expect(fenceLanguage('TS')).toBe('typescript');
+    expect(fenceLanguage('bash')).toBe('shell');
+    expect(fenceLanguage('rust title="x"')).toBe('rust');
+    expect(fenceLanguage('brainfart')).toBe('plaintext');
+    expect(fenceLanguage('')).toBe('plaintext');
   });
 });

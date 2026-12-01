@@ -5,6 +5,7 @@
 //
 // Durations always come from the daemon's item and turn times (CHATUI-006): `now` only advances a
 // span that is still running.
+import { EDITOR_LANGUAGES, type EditorLanguage } from './editorLanguage.ts';
 
 /** Whole seconds between two daemon times, never negative. */
 export function elapsedSeconds(startMs: number, endMs: number): number {
@@ -66,7 +67,7 @@ export function contextPercent(used: number, window: number): number {
 
 /** Shorten `text` to `max` characters by cutting its middle: "apps/…/AgentChatView.tsx". */
 export function truncateMiddle(text: string, max: number): string {
-  const chars = [...text];
+  const chars = Array.from(new Intl.Segmenter().segment(text), (part) => part.segment);
   if (chars.length <= max) return text;
   if (max <= 1) return '…';
   const keep = max - 1;
@@ -91,4 +92,41 @@ export function formatResetTime(atMs: number, now: number, locale?: string): str
   return sameDay
     ? at.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' })
     : at.toLocaleString(locale, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+}
+
+const FENCE_ALIASES: Readonly<Record<string, EditorLanguage>> = {
+  js: 'javascript',
+  jsx: 'javascript',
+  mjs: 'javascript',
+  ts: 'typescript',
+  py: 'python',
+  rb: 'ruby',
+  rs: 'rust',
+  sh: 'shell',
+  bash: 'shell',
+  zsh: 'shell',
+  console: 'shell',
+  shellscript: 'shell',
+  yml: 'yaml',
+  md: 'markdown',
+  'c++': 'cpp',
+  cxx: 'cpp',
+  h: 'c',
+  cs: 'csharp',
+  'c#': 'csharp',
+  hs: 'haskell',
+  htm: 'html',
+  svg: 'xml',
+  text: 'plaintext',
+  txt: 'plaintext',
+};
+
+/** The highlighter language for a code fence's label; plain text for one it does not know. */
+export function fenceLanguage(label: string): EditorLanguage {
+  const key = label.trim().toLowerCase().split(/\s+/)[0] ?? '';
+  const alias = FENCE_ALIASES[key];
+  if (alias !== undefined) return alias;
+  return (EDITOR_LANGUAGES as readonly string[]).includes(key)
+    ? (key as EditorLanguage)
+    : 'plaintext';
 }

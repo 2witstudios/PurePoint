@@ -127,7 +127,13 @@ describe('activityRow', () => {
   });
 
   it('given a web search and another tool should use their verbs', () => {
-    const web: Item = { id: 'w', status: 'completed', type: 'web_search', query: 'tauri', results: [] };
+    const web: Item = {
+      id: 'w',
+      status: 'completed',
+      type: 'web_search',
+      query: 'tauri',
+      results: [],
+    };
     expect(activityRow(web)).toMatchObject({ verb: 'Searched web', target: 'tauri' });
     const tool: Item = {
       id: 't',
@@ -289,10 +295,13 @@ describe('isWelcome', () => {
 
 describe('subagents', () => {
   const sub = (extra: Partial<Item> = {}) =>
-    ({ id: 's', status: 'completed', type: 'subagent', title: 'Map the chat UI', ...extra }) as Extract<
-      Item,
-      { type: 'subagent' }
-    >;
+    ({
+      id: 's',
+      status: 'completed',
+      type: 'subagent',
+      title: 'Map the chat UI',
+      ...extra,
+    }) as Extract<Item, { type: 'subagent' }>;
 
   it('given an agent type should title the card "{Type} agent · {title}"', () => {
     expect(subagentTitle(sub({ agent: 'explore' }))).toBe('Explore agent · Map the chat UI');
@@ -385,7 +394,12 @@ describe('diffs', () => {
 describe('latestPlan', () => {
   it('given plan items should take the newest with steps and count the done ones', () => {
     const plan = latestPlan([
-      { id: 'p1', status: 'completed', type: 'plan', entries: [{ text: 'old', status: 'pending' }] },
+      {
+        id: 'p1',
+        status: 'completed',
+        type: 'plan',
+        entries: [{ text: 'old', status: 'pending' }],
+      },
       {
         id: 'p2',
         status: 'completed',

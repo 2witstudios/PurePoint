@@ -164,23 +164,19 @@ export function slashMenu(
   const of = (kind: 'command' | 'skill') =>
     commands
       .filter((command) => command.kind === kind)
-      .map(
-        (command): SlashRow => ({
-          kind,
-          id: `${kind}:${command.name}`,
-          name: command.name,
-          detail: command.description ?? '',
-        }),
-      );
-  const prompts = templates.map(
-    (template): SlashRow => ({
-      kind: 'prompt',
-      id: `prompt:${template.name}`,
-      name: template.name,
-      detail: savedPromptDetail(template),
-      template,
-    }),
-  );
+      .map((command): SlashRow => ({
+        kind,
+        id: `${kind}:${command.name}`,
+        name: command.name,
+        detail: command.description ?? '',
+      }));
+  const prompts = templates.map((template): SlashRow => ({
+    kind: 'prompt',
+    id: `prompt:${template.name}`,
+    name: template.name,
+    detail: savedPromptDetail(template),
+    template,
+  }));
   const match = (rows: SlashRow[]) => best(rows, query);
   return [
     { label: 'Commands', rows: match(of('command')) },
