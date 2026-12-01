@@ -80,6 +80,8 @@ pub enum ChatError {
     Driver(#[from] DriverError),
     #[error("no turn is running")]
     NotRunning,
+    #[error("the agent is no longer reading its input, so the answer could not be delivered")]
+    NotDelivered,
 }
 
 /// How a process opens the agent's session.
@@ -96,7 +98,7 @@ struct Process {
     driver: Box<dyn Driver>,
     /// Frames for the agent's stdin. A writer task owns the pipe, so a
     /// hung agent can never block the session behind a full pipe.
-    stdin: mpsc::UnboundedSender<Vec<u8>>,
+    stdin: mpsc::UnboundedSender<StdinFrame>,
     pid: u32,
     /// Prefix for every ID made up while this process runs.
     scope: String,
@@ -453,12 +455,40 @@ impl ChatSession {
 
     pub async fn respond(&self, request_id: &str, decision: &Decision) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        let pending = inner
+            .conversation
+            .snapshot()
+            .requests
+            .iter()
+            .find(|r| r.id == request_id)
+            .cloned();
         let Some(process) = inner.process.as_mut() else {
             return Err(DriverError::UnknownRequest(request_id.to_owned()).into());
         };
+        if process.stdin.is_closed() {
+            return Err(ChatError::NotDelivered);
+        }
         let effects = process.driver.respond(request_id, decision)?;
-        self.run(&mut inner, effects);
-        Ok(())
+        let mut receipts = Vec::new();
+        self.run_with(&mut inner, effects, Some(&mut receipts));
+        drop(inner);
+        // A full pipe can hold a frame back; only a write that failed counts.
+        let mut delivered = true;
+        for receipt in receipts {
+            if let Ok(written) = tokio::time::timeout(STOP_GRACE, receipt).await {
+                delivered &= written.unwrap_or(false);
+            }
+        }
+        if delivered {
+            return Ok(());
+        }
+        // The driver has let the request go; show it was never answered.
+        if let Some(mut request) = pending {
+            request.status = pu_core::conversation::RequestStatus::Cancelled;
+            let mut inner = self.inner.lock().await;
+            self.run(&mut inner, vec![Effect::Event(Event::Request { request })]);
+        }
+        Err(ChatError::NotDelivered)
     }
 
     /// Stop the agent's process and wait for it to go. The conversation and
@@ -625,6 +655,17 @@ impl ChatSession {
     /// Queue frames for the agent, apply events, publish what changed.
     /// Never waits: the caller holds the session lock.
     fn run(&self, inner: &mut Inner, effects: Vec<Effect>) {
+        self.run_with(inner, effects, None);
+    }
+
+    /// [`run`](Self::run), collecting a receipt for each frame written, which
+    /// says whether it reached the agent's stdin.
+    fn run_with(
+        &self,
+        inner: &mut Inner,
+        effects: Vec<Effect>,
+        mut receipts: Option<&mut Vec<oneshot::Receiver<bool>>>,
+    ) {
         let mut persist = false;
         let mut notify = false;
         for effect in effects {
@@ -634,9 +675,14 @@ impl ChatSession {
                         continue;
                     };
                     self.log_frame("out", &frame);
-                    let mut line = frame.to_string().into_bytes();
-                    line.push(b'\n');
-                    let _ = process.stdin.send(line);
+                    let mut bytes = frame.to_string().into_bytes();
+                    bytes.push(b'\n');
+                    let written = receipts.as_deref_mut().map(|receipts| {
+                        let (tx, rx) = oneshot::channel();
+                        receipts.push(rx);
+                        tx
+                    });
+                    let _ = process.stdin.send(StdinFrame { bytes, written });
                 }
                 Effect::Event(event) => {
                     if !inner
@@ -880,9 +926,20 @@ impl ChatSession {
 
 /// Owns the agent's stdin. Ends when the session drops its sender or the
 /// agent stops reading.
-async fn write_stdin(mut stdin: ChildStdin, mut frames: mpsc::UnboundedReceiver<Vec<u8>>) {
+/// One line for the agent's stdin, and where to say whether it was written.
+struct StdinFrame {
+    bytes: Vec<u8>,
+    written: Option<oneshot::Sender<bool>>,
+}
+
+async fn write_stdin(mut stdin: ChildStdin, mut frames: mpsc::UnboundedReceiver<StdinFrame>) {
     while let Some(frame) = frames.recv().await {
-        if stdin.write_all(&frame).await.is_err() || stdin.flush().await.is_err() {
+        let ok = stdin.write_all(&frame.bytes).await.is_ok() && stdin.flush().await.is_ok();
+        if let Some(written) = frame.written {
+            let _ = written.send(ok);
+        }
+        if !ok {
+            // Frames still queued are dropped, and their receipts with them.
             break;
         }
     }
@@ -1635,6 +1692,58 @@ done
         // then
         let saved = saved.expect("a failed save is reported, not waited on forever");
         assert!(saved.is_err(), "{saved:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_agent_that_stops_reading_should_refuse_an_answer_it_cannot_deliver() {
+        // given: an agent that asks for approval, then closes its input but
+        // keeps running
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}'
+      exec 0<&-
+      sleep 30 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("hello").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } if request.status == RequestStatus::Pending => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // when
+        let decision = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        let result = chat.respond(&request_id, &decision).await;
+
+        // then
+        assert!(result.is_err(), "{result:?}");
+        let s = chat.snapshot().await;
+        assert!(
+            !s.requests
+                .iter()
+                .any(|r| r.id == request_id && r.status == RequestStatus::Resolved),
+            "{:?}",
+            s.requests
+        );
+        chat.stop().await;
     }
 
     #[tokio::test]

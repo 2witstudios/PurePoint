@@ -29,7 +29,7 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
-        ChatError::NotRunning => "INVALID_STATE",
+        ChatError::NotRunning | ChatError::NotDelivered => "INVALID_STATE",
         ChatError::Driver(pu_core::conversation::DriverError::UnknownRequest(_)) => "NOT_FOUND",
         ChatError::Driver(_) => "INVALID_ARGUMENT",
     };
