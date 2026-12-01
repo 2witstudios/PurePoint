@@ -484,13 +484,7 @@ impl ChatSession {
                     .map(|_| pu_core::id::session_id()),
             ),
         };
-        // Short and unique to this process, so nothing it names can collide
-        // with what an earlier process left in the saved conversation.
-        let scope: String = pu_core::id::session_id()
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(8)
-            .collect();
+        let scope = process_scope();
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
@@ -706,9 +700,11 @@ impl ChatSession {
                 // the pipe can hold it open long after the agent is gone.
                 status = child.wait() => {
                     exit = Some(status.ok().and_then(|s| s.code()));
-                    // Take what the agent wrote before it exited.
+                    // Take what the agent wrote before it exited, within one
+                    // deadline: a command it left holding the pipe may never stop.
+                    let drained = tokio::time::Instant::now() + EXIT_DRAIN;
                     while let Ok(true) =
-                        tokio::time::timeout(EXIT_DRAIN, read_line(&mut stdout, &mut line)).await
+                        tokio::time::timeout_at(drained, read_line(&mut stdout, &mut line)).await
                     {
                         if !self.handle_line(generation, &line, &mut failed_open).await {
                             break;
@@ -894,6 +890,13 @@ async fn collect_stderr(
             tail.push_back(text);
         }
     }
+}
+
+/// Unique to one process of an agent, so nothing it names can collide with
+/// what an earlier process left in the saved conversation: all 128 bits of a
+/// UUID, since a shortened one can repeat across a long conversation.
+fn process_scope() -> String {
+    pu_core::id::session_id().replace('-', "")
 }
 
 /// Signal the agent's process group without waiting, for an agent that has
@@ -1090,6 +1093,27 @@ done
 mod tests {
     use super::*;
     use pu_core::conversation::{RequestStatus, TurnStatus};
+
+    /// Whether `pid` is still running. A zombie answers `kill(pid, 0)` until
+    /// its new parent reaps it, which in a container may be never, but it
+    /// runs nothing: on Linux read its state instead.
+    #[cfg(unix)]
+    fn running(pid: nix::unistd::Pid) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    let state = stat.rsplit_once(") ")?.1.chars().next()?;
+                    Some(!matches!(state, 'Z' | 'X'))
+                })
+                .unwrap_or(false)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            nix::sys::signal::kill(pid, None).is_ok()
+        }
+    }
 
     fn session(dir: &std::path::Path, script: &str) -> Arc<ChatSession> {
         let launch = Launch {
@@ -1314,6 +1338,63 @@ done
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn given_a_command_that_keeps_writing_after_the_agent_exits_should_still_be_stopped() {
+        // given: the agent leaves behind a command that holds its stdout and
+        // writes a line every 50 ms, then exits mid-turn
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("writer.pid");
+        let script = format!(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+    *'"session/prompt"'*) (while :; do echo '{{}}'; sleep 0.05; done) </dev/null & echo $! > '{}'; exit 3 ;;
+  esac
+done
+"#,
+            pid_file.display()
+        );
+        let chat = session(dir.path(), &script);
+
+        // when
+        chat.send("hello").await.unwrap();
+
+        // then: the host lets go of the process and stops what it left
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(pid_file.exists() && chat.pid().await.is_none()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let writer = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|p| p.trim().parse::<i32>().ok())
+            .map(nix::unistd::Pid::from_raw);
+        let stopped = chat.pid().await.is_none();
+        let writer_alive = || writer.is_some_and(running);
+        while writer_alive() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let alive = writer_alive();
+        if let (true, Some(p)) = (alive, writer) {
+            let _ = nix::sys::signal::kill(p, nix::sys::signal::Signal::SIGKILL);
+        }
+        assert!(stopped, "the host still holds the exited agent");
+        assert!(!alive, "the command outlived the agent");
+    }
+
+    #[test]
+    fn given_a_new_process_should_scope_its_ids_with_a_whole_uuid() {
+        // given / when
+        let scope = process_scope();
+
+        // then
+        assert_eq!(scope.len(), 32, "{scope}");
+        assert!(scope.chars().all(|c| c.is_ascii_hexdigit()), "{scope}");
+        assert_ne!(scope, process_scope());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn given_an_agent_that_exits_and_leaves_a_command_running_should_stop_that_command() {
         // given: an agent that starts a long command, then exits mid-turn
         let dir = tempfile::tempdir().unwrap();
@@ -1345,10 +1426,10 @@ done
             .unwrap();
         let pid = nix::unistd::Pid::from_raw(pid);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while nix::sys::signal::kill(pid, None).is_ok() && Instant::now() < deadline {
+        while running(pid) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let alive = nix::sys::signal::kill(pid, None).is_ok();
+        let alive = running(pid);
         if alive {
             let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
         }

@@ -2753,6 +2753,7 @@ fn given_a_respond_with_no_decision_should_refuse_it_rather_than_dismiss_the_req
 
     // then
     assert!(parsed.is_err(), "{parsed:?}");
-    let explicit = r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1","decision":{}}"#;
+    let explicit =
+        r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1","decision":{}}"#;
     assert!(serde_json::from_str::<Request>(explicit).is_ok());
 }
