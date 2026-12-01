@@ -9,6 +9,7 @@ pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod driver;
+pub mod input;
 mod reduce;
 #[cfg(test)]
 mod replay;
@@ -18,6 +19,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use driver::{Driver, DriverError, Effect, OpenOptions, PermissionMode, SendIds};
+pub use input::{Attachment, Mention, UserMessage};
 pub use reduce::Conversation;
 
 pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
