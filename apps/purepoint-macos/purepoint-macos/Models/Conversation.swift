@@ -84,17 +84,22 @@ nonisolated struct ConversationFileChange: Decodable, Equatable, Sendable {
     }
 }
 
-/// One contiguous part of a file change. Lines are prefixed `+`, `-` or a
+/// One contiguous part of a file change, as a `@@ -oldStart,oldLines
+/// +newStart,newLines @@` header says. Lines are prefixed `+`, `-` or a
 /// space; line numbers start at 1.
 nonisolated struct ConversationHunk: Decodable, Equatable, Sendable {
     let oldStart: Int
+    let oldLines: Int
     let newStart: Int
+    let newLines: Int
     let lines: [String]
 
     private enum CodingKeys: String, CodingKey {
         case lines
         case oldStart = "old_start"
+        case oldLines = "old_lines"
         case newStart = "new_start"
+        case newLines = "new_lines"
     }
 }
 
@@ -456,27 +461,21 @@ nonisolated struct ConversationOption: Decodable, Equatable, Identifiable, Senda
     let description: String?
 }
 
-/// Tokens used, and how full the context is.
-nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
+/// Tokens one span of work used.
+nonisolated struct ConversationTokenCounts: Decodable, Equatable, Sendable {
     var inputTokens = 0
     var outputTokens = 0
     var cacheReadTokens = 0
     var cacheWriteTokens = 0
-    /// Tokens now in the context.
-    var contextUsed = 0
-    /// The context's size, when the agent says.
-    var contextWindow: Int?
-    /// Only when the agent reports cost.
-    var costUsd: Double?
+    /// Output spent on reasoning, when the agent counts it apart.
+    var reasoningTokens = 0
 
     private enum CodingKeys: String, CodingKey {
         case inputTokens = "input_tokens"
         case outputTokens = "output_tokens"
         case cacheReadTokens = "cache_read_tokens"
         case cacheWriteTokens = "cache_write_tokens"
-        case contextUsed = "context_used"
-        case contextWindow = "context_window"
-        case costUsd = "cost_usd"
+        case reasoningTokens = "reasoning_tokens"
     }
 
     init() {}
@@ -488,26 +487,63 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
         outputTokens = count(.outputTokens)
         cacheReadTokens = count(.cacheReadTokens)
         cacheWriteTokens = count(.cacheWriteTokens)
-        contextUsed = count(.contextUsed)
+        reasoningTokens = count(.reasoningTokens)
+    }
+}
+
+/// An amount of money in the agent's own currency, such as `USD`.
+nonisolated struct ConversationCost: Decodable, Equatable, Sendable {
+    let amount: Double
+    let currency: String
+}
+
+/// Tokens used, how full the context is, and what it cost.
+nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
+    /// Everything so far in the session.
+    var total: ConversationTokenCounts?
+    /// The most recent model call or turn.
+    var last: ConversationTokenCounts?
+    /// Tokens now in the context.
+    var contextUsed = 0
+    /// The context's size, when the agent says.
+    var contextWindow: Int?
+    /// What the session has cost so far, only when the agent reports cost.
+    var cost: ConversationCost?
+
+    private enum CodingKeys: String, CodingKey {
+        case total, last, cost
+        case contextUsed = "context_used"
+        case contextWindow = "context_window"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .total)
+        last = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .last)
+        contextUsed = (try? c.decodeIfPresent(Int.self, forKey: .contextUsed)) ?? 0
         contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
-        costUsd = try? c.decodeIfPresent(Double.self, forKey: .costUsd)
+        cost = try? c.decodeIfPresent(ConversationCost.self, forKey: .cost)
     }
 }
 
 nonisolated struct ConversationRateLimit: Decodable, Equatable, Sendable {
     /// `ok`, `warning` or `limited`.
     let status: String
+    /// How much of the limit is used, from 0 to 1, when the agent says.
+    let utilization: Double?
     let resetsAtMs: Int64?
 
     private enum CodingKeys: String, CodingKey {
-        case status
+        case status, utilization
         case resetsAtMs = "resets_at_ms"
     }
 }
 
 nonisolated struct ConversationMcpServer: Decodable, Equatable, Sendable {
     let name: String
-    /// `connected`, `failed`, `pending`, `disabled` or `other`.
+    /// `connected`, `failed`, `pending`, `disabled`, `needs_auth` or `other`.
     let status: String
 }
 
@@ -594,6 +630,18 @@ nonisolated struct ConversationSessionInfoUpdate: Decodable, Equatable, Sendable
 nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable, Sendable {
     let id: String
     let text: String
+    /// `held` while the daemon holds it, `handed_over` once the agent queued
+    /// it itself (removing it then asks the agent to cancel it).
+    let state: String
+
+    private enum CodingKeys: String, CodingKey { case id, text, state }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "held"
+    }
 }
 
 nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {

@@ -2900,6 +2900,7 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
             message: QueuedMessage {
                 id: "q1".into(),
                 text: "hi".into(),
+                state: crate::conversation::QueueState::HandedOver,
             },
         })
         .unwrap(),
@@ -2920,13 +2921,19 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
     );
     assert_eq!(
         written[2],
-        serde_json::json!({"type":"queued","message":{"id":"q1","text":"hi"}})
+        serde_json::json!({"type":"queued","message":{"id":"q1","text":"hi","state":"handed_over"}})
     );
     assert_eq!(written[3], serde_json::json!({"type":"unqueued","id":"q1"}));
     assert_eq!(written[4], serde_json::json!({"type":"compaction"}));
     assert_eq!(written[5], "limited");
-    let unknown: McpServerStatus = serde_json::from_str(r#""needs_auth""#).unwrap();
+    let unknown: McpServerStatus = serde_json::from_str(r#""tunnelling""#).unwrap();
     assert_eq!(unknown, McpServerStatus::Other);
+    let held: QueuedMessage = serde_json::from_str(r#"{"id":"q","text":"t"}"#).unwrap();
+    assert_eq!(
+        held.state,
+        crate::conversation::QueueState::Held,
+        "held unless the daemon says"
+    );
 }
 
 // --- Clients that hard-code the version ---

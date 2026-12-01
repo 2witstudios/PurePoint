@@ -370,11 +370,11 @@ A turn holds `id`, `status` (`running`, `completed`, `failed`, `interrupted`), `
 
 Protocol 17 adds, all optional so a protocol 16 snapshot still decodes:
 
-- `session`: `title`, `commands` (`name`, `description`, `argument_hint`, `kind`: `command`, `skill` or `agent`), `models` and `current_model`, `modes` and `current_mode` (each option `id`, `label`, `description`), `usage` (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `context_used`, `context_window`, `cost_usd`), `rate_limit` (`status`: `ok`, `warning`, `limited`; `resets_at_ms`), `mcp_servers` (`name`, `status`: `connected`, `failed`, `pending`, `disabled`, `other`) and `account` (`label`, `plan`). Changed by `{"type": "session_info", "session": {...}}`, which merges field by field: a field left out keeps its value.
-- `queued`: messages (`id`, `text`) waiting for the running turn, changed by `{"type": "queued", "message": {...}}` (append, or replace by `id`) and `{"type": "unqueued", "id": "…"}`.
+- `session`: `title`, `commands` (`name`, `description`, `argument_hint`, `kind`: `command`, `skill` or `agent`), `models` and `current_model`, `modes` and `current_mode` (each option `id`, `label`, `description`), `usage` (`total` for the session so far and `last` for the latest call, each `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`; `context_used`, `context_window`, and `cost` `{amount, currency}` so far), `rate_limit` (`status`: `ok`, `warning`, `limited`; `utilization` 0–1; `resets_at_ms`), `mcp_servers` (`name`, `status`: `connected`, `failed`, `pending`, `disabled`, `needs_auth`, `other`) and `account` (`label`, `plan`). Changed by `{"type": "session_info", "session": {...}}`, which merges field by field: a field left out keeps its value.
+- `queued`: messages (`id`, `text`, `state`: `held` while the daemon holds it, `handed_over` once the agent queued it itself) waiting for the running turn, changed by `{"type": "queued", "message": {...}}` (append, or replace by `id`) and `{"type": "unqueued", "id": "…"}`.
 - `capabilities` gains `set_model`, `set_mode`, `attachments`, `steer`, `compact` and `cost`, false when absent.
 - Every item may carry `parent_item_id` (the `subagent` item it ran under), `started_at_ms` and `ended_at_ms`. The daemon stamps the times on each `item` event it publishes: first sight, and when the status leaves `running` (or the turn ends and closes it).
-- New item types `web_search` (`query`, `results` of `title` and `url`), `compaction` (`summary`) and `subagent` (`title`, `agent`). A `file_change` change may carry `hunks` (`old_start`, `new_start`, `lines`).
+- New item types `web_search` (`query`, `results` of `title` and `url`), `compaction` (`summary`) and `subagent` (`title`, `agent`). A `file_change` change may carry `hunks` (`old_start`, `old_lines`, `new_start`, `new_lines`, `lines`).
 
 ### ConversationSubscribe
 

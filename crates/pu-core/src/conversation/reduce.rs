@@ -744,6 +744,7 @@ mod tests {
             message: QueuedMessage {
                 id: id.into(),
                 text: text.into(),
+                state: Default::default(),
             },
         };
 
@@ -761,7 +762,8 @@ mod tests {
             c.snapshot().queued,
             [QueuedMessage {
                 id: "q1".into(),
-                text: "one, edited".into()
+                text: "one, edited".into(),
+                state: crate::conversation::QueueState::Held,
             }]
         );
     }
@@ -854,8 +856,14 @@ mod tests {
         );
         c.apply(&message("m1", "partial", ItemStatus::Running), 2);
         let usage = Usage {
-            output_tokens: 42,
-            cost_usd: Some(0.5),
+            total: Some(crate::conversation::TokenCounts {
+                output_tokens: 42,
+                ..Default::default()
+            }),
+            cost: Some(crate::conversation::Cost {
+                amount: 0.5,
+                currency: "USD".into(),
+            }),
             ..Default::default()
         };
 

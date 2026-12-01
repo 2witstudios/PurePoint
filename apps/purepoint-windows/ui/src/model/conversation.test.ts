@@ -72,7 +72,11 @@ describe('applyConversationEvent', () => {
     expect(snapshot.items.find((item) => item.parent_item_id !== undefined)?.parent_item_id).toBe(
       'v17:agent',
     );
-    expect(snapshot.turn?.usage?.output_tokens).toBe(400);
+    expect(snapshot.turn?.usage?.total?.output_tokens).toBe(400);
+    expect(snapshot.queued).toEqual([
+      { id: 'q2', text: 'then run the linter', state: 'handed_over' },
+    ]);
+    expect(snapshot.session?.rate_limit?.utilization).toBe(0.93);
   });
 
   it('given a protocol 16 snapshot should fold new events onto it', () => {
@@ -83,10 +87,10 @@ describe('applyConversationEvent', () => {
 
     const next = applyConversationEvent(v16, {
       type: 'queued',
-      message: { id: 'q1', text: 'next' },
+      message: { id: 'q1', text: 'next', state: 'held' },
     });
 
-    expect(next.queued).toEqual([{ id: 'q1', text: 'next' }]);
+    expect(next.queued).toEqual([{ id: 'q1', text: 'next', state: 'held' }]);
     expect(next.capabilities.steer).toBeUndefined();
   });
 
@@ -118,15 +122,15 @@ describe('applyConversationEvent', () => {
   it('given queued messages should keep their order, replace by id and drop unqueued ones', () => {
     let snapshot = base;
     for (const event of [
-      { type: 'queued', message: { id: 'q1', text: 'one' } },
-      { type: 'queued', message: { id: 'q2', text: 'two' } },
-      { type: 'queued', message: { id: 'q1', text: 'one, edited' } },
+      { type: 'queued', message: { id: 'q1', text: 'one', state: 'held' } },
+      { type: 'queued', message: { id: 'q2', text: 'two', state: 'held' } },
+      { type: 'queued', message: { id: 'q1', text: 'one, edited', state: 'handed_over' } },
       { type: 'unqueued', id: 'q2' },
     ] as Event[]) {
       snapshot = applyConversationEvent(snapshot, event);
     }
 
-    expect(snapshot.queued).toEqual([{ id: 'q1', text: 'one, edited' }]);
+    expect(snapshot.queued).toEqual([{ id: 'q1', text: 'one, edited', state: 'handed_over' }]);
     const unknown = applyConversationEvent(snapshot, { type: 'unqueued', id: 'q9' });
     expect(unknown).toBe(snapshot);
     expect(applyConversationEvent(snapshot, { type: 'unqueued', id: 'q1' }).queued).toBeUndefined();
@@ -163,18 +167,25 @@ describe('applyConversationEvent', () => {
         turn_id: 't1',
         status: 'completed',
         usage: {
-          input_tokens: 1,
-          output_tokens: 2,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
+          total: {
+            input_tokens: 1,
+            output_tokens: 2,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+          },
           context_used: 3,
+          cost: { amount: 0.5, currency: 'USD' },
         },
       },
       9,
     );
 
     expect(snapshot.items[0]).toMatchObject({ status: 'completed', ended_at_ms: 9 });
-    expect(snapshot.turn).toMatchObject({ ended_at_ms: 9, usage: { output_tokens: 2 } });
+    expect(snapshot.turn).toMatchObject({
+      ended_at_ms: 9,
+      usage: { total: { output_tokens: 2 }, cost: { currency: 'USD' } },
+    });
   });
 
   it('given a turn that starts should be starting until the agent takes the message', () => {

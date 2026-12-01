@@ -121,13 +121,16 @@ pub struct FileChange {
     pub hunks: Vec<Hunk>,
 }
 
-/// One contiguous part of a file change. `lines` are prefixed `+`, `-` or a
-/// space, like a unified diff's; line numbers start at 1.
+/// One contiguous part of a file change, as a unified diff's `@@ -old_start,old_lines
+/// +new_start,new_lines @@` header says. `lines` are prefixed `+`, `-` or a
+/// space; line numbers start at 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Hunk {
     pub old_start: u32,
+    pub old_lines: u32,
     pub new_start: u32,
+    pub new_lines: u32,
     pub lines: Vec<String>,
 }
 
@@ -542,10 +545,10 @@ pub struct ModeOption {
     pub description: Option<String>,
 }
 
-/// Tokens used, and how full the context is.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Tokens one span of work used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-pub struct Usage {
+pub struct TokenCounts {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub input_tokens: u64,
@@ -558,6 +561,32 @@ pub struct Usage {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cache_write_tokens: u64,
+    /// Output spent on reasoning, when the agent counts it apart (Codex).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub reasoning_tokens: u64,
+}
+
+/// An amount of money in the agent's own currency, such as `USD`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// Tokens used, how full the context is, and what it cost.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Usage {
+    /// Everything so far in the session (Claude's `result`, Codex `total`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub total: Option<TokenCounts>,
+    /// The most recent model call or turn (Codex `last`, Claude per message).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last: Option<TokenCounts>,
     /// Tokens now in the context.
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -566,10 +595,11 @@ pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub context_window: Option<u64>,
-    /// Only when the agent reports cost (`Capabilities::cost`).
+    /// What the session has cost so far, only when the agent reports cost
+    /// (`Capabilities::cost`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub cost_usd: Option<f64>,
+    pub cost: Option<Cost>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -583,10 +613,14 @@ pub enum RateLimitStatus {
     Limited,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RateLimit {
     pub status: RateLimitStatus,
+    /// How much of the limit is used, from 0 to 1, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub utilization: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub resets_at_ms: Option<i64>,
@@ -600,6 +634,8 @@ pub enum McpServerStatus {
     Failed,
     Pending,
     Disabled,
+    /// Waiting for the person to sign the server in.
+    NeedsAuth,
     /// Any status this build does not know.
     #[serde(other)]
     Other,
@@ -726,12 +762,26 @@ impl SessionInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum QueueState {
+    /// The daemon still holds it: removing it just drops it.
+    #[default]
+    Held,
+    /// Given to the agent, which queued it itself (Claude): removing it asks
+    /// the agent to cancel it.
+    HandedOver,
+}
+
 /// A message the person sent while a turn was running, waiting its turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct QueuedMessage {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub state: QueueState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

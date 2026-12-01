@@ -877,7 +877,9 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
     let last = &built["final"];
     assert_eq!(last["items"].as_array().unwrap().len(), 14);
     assert_eq!(last["turn"]["id"], "turn-v17");
-    assert_eq!(last["turn"]["usage"]["output_tokens"], 400);
+    assert_eq!(last["turn"]["usage"]["total"]["output_tokens"], 400);
+    assert_eq!(last["session"]["usage"]["cost"]["currency"], "USD");
+    assert_eq!(last["session"]["rate_limit"]["utilization"], 0.93);
     assert_eq!(last["session"]["current_model"], "claude-sonnet-5-5");
     assert_eq!(
         last["session"]["title"], "Parser cleanup",
@@ -885,7 +887,7 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
     );
     assert_eq!(
         last["queued"],
-        json!([{"id": "q2", "text": "then run the linter"}])
+        json!([{"id": "q2", "text": "then run the linter", "state": "handed_over"}])
     );
     let types: Vec<&str> = built["updates"]
         .as_array()
@@ -904,9 +906,9 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
 /// closes, and the turn's usage.
 fn protocol_17_turn() -> Vec<Event> {
     use super::{
-        Account, CommandKind, FileChange, FileChangeKind, Hunk, Item, McpServer, McpServerStatus,
-        ModeOption, ModelOption, QueuedMessage, RateLimit, RateLimitStatus, SessionCommand,
-        SessionInfoUpdate, Usage, WebResult,
+        Account, CommandKind, Cost, FileChange, FileChangeKind, Hunk, Item, McpServer,
+        McpServerStatus, ModeOption, ModelOption, QueueState, QueuedMessage, RateLimit,
+        RateLimitStatus, SessionCommand, SessionInfoUpdate, TokenCounts, Usage, WebResult,
     };
     let turn = || Some("turn-v17".to_owned());
     let item = |id: &str, status, body| Event::Item {
@@ -968,7 +970,9 @@ fn protocol_17_turn() -> Vec<Event> {
                 diff: "-let x = 1;\n+let x = 2;\n".into(),
                 hunks: vec![Hunk {
                     old_start: 12,
+                    old_lines: 2,
                     new_start: 12,
+                    new_lines: 2,
                     lines: vec![
                         " fn parse() {".into(),
                         "-let x = 1;".into(),
@@ -980,20 +984,30 @@ fn protocol_17_turn() -> Vec<Event> {
     );
     // A driver that knows when the item started says so; the reducer keeps it.
     edit.started_at_ms = Some(500);
-    let queued = |id: &str, text: &str| Event::Queued {
+    let queued = |id: &str, text: &str, state| Event::Queued {
         message: QueuedMessage {
             id: id.into(),
             text: text.into(),
+            state,
         },
     };
-    let usage = |input, output, used, cost| Usage {
+    let counts = |input, output| TokenCounts {
         input_tokens: input,
         output_tokens: output,
         cache_read_tokens: 2_000,
         cache_write_tokens: 300,
+        reasoning_tokens: 0,
+    };
+    // `total` for the session so far, `last` for the latest call, and the cost so far.
+    let usage = |input, output, used, cost| Usage {
+        total: Some(counts(input, output)),
+        last: Some(counts(input / 4, output / 4)),
         context_used: used,
         context_window: Some(200_000),
-        cost_usd: Some(cost),
+        cost: Some(Cost {
+            amount: cost,
+            currency: "USD".into(),
+        }),
     };
     vec![
         Event::SessionInfo {
@@ -1048,6 +1062,7 @@ fn protocol_17_turn() -> Vec<Event> {
                 usage: Some(usage(10_000, 500, 12_800, 0.042)),
                 rate_limit: Some(RateLimit {
                     status: RateLimitStatus::Ok,
+                    utilization: None,
                     resets_at_ms: None,
                 }),
                 mcp_servers: Some(vec![
@@ -1059,6 +1074,10 @@ fn protocol_17_turn() -> Vec<Event> {
                         name: "sentry".into(),
                         status: McpServerStatus::Failed,
                     },
+                    McpServer {
+                        name: "linear".into(),
+                        status: McpServerStatus::NeedsAuth,
+                    },
                 ]),
                 account: Some(Account {
                     label: "dev@example.com".into(),
@@ -1066,7 +1085,7 @@ fn protocol_17_turn() -> Vec<Event> {
                 }),
             }),
         },
-        queued("q1", "also add tests"),
+        queued("q1", "also add tests", QueueState::Held),
         Event::TurnStarted {
             turn_id: "turn-v17".into(),
         },
@@ -1080,7 +1099,7 @@ fn protocol_17_turn() -> Vec<Event> {
         Event::TurnAcknowledged {
             turn_id: "turn-v17".into(),
         },
-        queued("q2", "then run linter"),
+        queued("q2", "then run linter", QueueState::Held),
         subagent(ItemStatus::Running),
         child(ItemStatus::Running),
         child(ItemStatus::Completed),
@@ -1094,12 +1113,14 @@ fn protocol_17_turn() -> Vec<Event> {
                 usage: Some(usage(14_000, 900, 17_200, 0.061)),
                 rate_limit: Some(RateLimit {
                     status: RateLimitStatus::Warning,
+                    utilization: Some(0.93),
                     resets_at_ms: Some(1_800_000_000_000),
                 }),
                 ..SessionInfoUpdate::default()
             }),
         },
-        queued("q2", "then run the linter"),
+        // Edited, and handed to the agent, which queues it itself.
+        queued("q2", "then run the linter", QueueState::HandedOver),
         Event::Unqueued { id: "q1".into() },
         item(
             "v17:compact",

@@ -151,7 +151,9 @@
                   "-let x = 1;",
                   "+let x = 2;"
                 ],
+                "new_lines": 2,
                 "new_start": 12,
+                "old_lines": 2,
                 "old_start": 12
               }
             ],
@@ -188,6 +190,7 @@
     "queued": [
       {
         "id": "q2",
+        "state": "handed_over",
         "text": "then run the linter"
       }
     ],
@@ -226,6 +229,10 @@
         {
           "name": "sentry",
           "status": "failed"
+        },
+        {
+          "name": "linear",
+          "status": "needs_auth"
         }
       ],
       "models": [
@@ -252,17 +259,31 @@
       ],
       "rate_limit": {
         "resets_at_ms": 1800000000000,
-        "status": "warning"
+        "status": "warning",
+        "utilization": 0.93
       },
       "title": "Parser cleanup",
       "usage": {
-        "cache_read_tokens": 2000,
-        "cache_write_tokens": 300,
         "context_used": 17200,
         "context_window": 200000,
-        "cost_usd": 0.061,
-        "input_tokens": 14000,
-        "output_tokens": 900
+        "cost": {
+          "amount": 0.061,
+          "currency": "USD"
+        },
+        "last": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 3500,
+          "output_tokens": 225,
+          "reasoning_tokens": 0
+        },
+        "total": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 14000,
+          "output_tokens": 900,
+          "reasoning_tokens": 0
+        }
       }
     },
     "thread": {
@@ -277,13 +298,26 @@
       "started_at_ms": 1360,
       "status": "completed",
       "usage": {
-        "cache_read_tokens": 2000,
-        "cache_write_tokens": 300,
         "context_used": 17200,
         "context_window": 200000,
-        "cost_usd": 0.019,
-        "input_tokens": 4000,
-        "output_tokens": 400
+        "cost": {
+          "amount": 0.019,
+          "currency": "USD"
+        },
+        "last": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 1000,
+          "output_tokens": 100,
+          "reasoning_tokens": 0
+        },
+        "total": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 4000,
+          "output_tokens": 400,
+          "reasoning_tokens": 0
+        }
       }
     }
   },
@@ -840,6 +874,10 @@
             {
               "name": "sentry",
               "status": "failed"
+            },
+            {
+              "name": "linear",
+              "status": "needs_auth"
             }
           ],
           "models": [
@@ -869,13 +907,26 @@
           },
           "title": "Parser cleanup",
           "usage": {
-            "cache_read_tokens": 2000,
-            "cache_write_tokens": 300,
             "context_used": 12800,
             "context_window": 200000,
-            "cost_usd": 0.042,
-            "input_tokens": 10000,
-            "output_tokens": 500
+            "cost": {
+              "amount": 0.042,
+              "currency": "USD"
+            },
+            "last": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 2500,
+              "output_tokens": 125,
+              "reasoning_tokens": 0
+            },
+            "total": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 10000,
+              "output_tokens": 500,
+              "reasoning_tokens": 0
+            }
           }
         },
         "type": "session_info"
@@ -887,6 +938,7 @@
       "event": {
         "message": {
           "id": "q1",
+          "state": "held",
           "text": "also add tests"
         },
         "type": "queued"
@@ -930,6 +982,7 @@
       "event": {
         "message": {
           "id": "q2",
+          "state": "held",
           "text": "then run linter"
         },
         "type": "queued"
@@ -1049,7 +1102,9 @@
                     "-let x = 1;",
                     "+let x = 2;"
                   ],
+                  "new_lines": 2,
                   "new_start": 12,
+                  "old_lines": 2,
                   "old_start": 12
                 }
               ],
@@ -1075,16 +1130,30 @@
           "current_model": "claude-sonnet-5-5",
           "rate_limit": {
             "resets_at_ms": 1800000000000,
-            "status": "warning"
+            "status": "warning",
+            "utilization": 0.93
           },
           "usage": {
-            "cache_read_tokens": 2000,
-            "cache_write_tokens": 300,
             "context_used": 17200,
             "context_window": 200000,
-            "cost_usd": 0.061,
-            "input_tokens": 14000,
-            "output_tokens": 900
+            "cost": {
+              "amount": 0.061,
+              "currency": "USD"
+            },
+            "last": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 3500,
+              "output_tokens": 225,
+              "reasoning_tokens": 0
+            },
+            "total": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 14000,
+              "output_tokens": 900,
+              "reasoning_tokens": 0
+            }
           }
         },
         "type": "session_info"
@@ -1096,6 +1165,7 @@
       "event": {
         "message": {
           "id": "q2",
+          "state": "handed_over",
           "text": "then run the linter"
         },
         "type": "queued"
@@ -1148,13 +1218,26 @@
         "turn_id": "turn-v17",
         "type": "turn_ended",
         "usage": {
-          "cache_read_tokens": 2000,
-          "cache_write_tokens": 300,
           "context_used": 17200,
           "context_window": 200000,
-          "cost_usd": 0.019,
-          "input_tokens": 4000,
-          "output_tokens": 400
+          "cost": {
+            "amount": 0.019,
+            "currency": "USD"
+          },
+          "last": {
+            "cache_read_tokens": 2000,
+            "cache_write_tokens": 300,
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "reasoning_tokens": 0
+          },
+          "total": {
+            "cache_read_tokens": 2000,
+            "cache_write_tokens": 300,
+            "input_tokens": 4000,
+            "output_tokens": 400,
+            "reasoning_tokens": 0
+          }
         }
       },
       "now_ms": 1510,

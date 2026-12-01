@@ -186,7 +186,7 @@ struct ConversationModelTests {
 
         #expect(snapshot == stream.final)
         #expect(snapshot.turn?.id == "turn-v17")
-        #expect(snapshot.turn?.usage?.outputTokens == 400)
+        #expect(snapshot.turn?.usage?.total?.outputTokens == 400)
         #expect(snapshot.turn?.endedAtMs != nil)
         #expect(!snapshot.capabilities.questions)
         #expect(snapshot.capabilities.setModel && snapshot.capabilities.steer && snapshot.capabilities.cost)
@@ -204,11 +204,14 @@ struct ConversationModelTests {
         #expect(final.session.models.map(\.id) == ["claude-opus-5-5", "claude-sonnet-5-5"])
         #expect(final.session.modes.count == 2)
         #expect(final.session.usage?.contextWindow == 200_000)
-        #expect(final.session.usage?.costUsd == 0.061)
+        #expect(final.session.usage?.cost == ConversationCost(amount: 0.061, currency: "USD"))
+        #expect(final.session.usage?.last?.outputTokens == 225)
         #expect(final.session.rateLimit?.status == "warning")
-        #expect(final.session.mcpServers.map(\.status) == ["connected", "failed"])
+        #expect(final.session.rateLimit?.utilization == 0.93)
+        #expect(final.session.mcpServers.map(\.status) == ["connected", "failed", "needs_auth"])
         #expect(final.session.account?.plan == "Max")
         #expect(final.queued.map(\.text) == ["then run the linter"])
+        #expect(final.queued.map(\.state) == ["handed_over"])
         let child = try #require(final.items.first { $0.parentItemId != nil })
         #expect(child.parentItemId == "v17:agent")
         let edit = try #require(final.items.first { $0.id == "v17:edit" })
@@ -218,6 +221,7 @@ struct ConversationModelTests {
             return
         }
         #expect(changes[0].hunks[0].oldStart == 12)
+        #expect(changes[0].hunks[0].oldLines == 2 && changes[0].hunks[0].newLines == 2)
         let bodies = final.items.map(\.body)
         #expect(bodies.contains(.compaction(summary: "Parser work so far")))
         #expect(bodies.contains(.subagent(title: "Explore the parser", agent: "Explore")))
@@ -259,11 +263,13 @@ struct ConversationModelTests {
 
         snapshot.apply(try event(#"{"type":"queued","message":{"id":"q1","text":"one"}}"#))
         snapshot.apply(try event(#"{"type":"queued","message":{"id":"q2","text":"two"}}"#))
-        snapshot.apply(try event(#"{"type":"queued","message":{"id":"q1","text":"one, edited"}}"#))
+        snapshot.apply(
+            try event(#"{"type":"queued","message":{"id":"q1","text":"one, edited","state":"handed_over"}}"#))
         snapshot.apply(try event(#"{"type":"unqueued","id":"q2"}"#))
 
         #expect(snapshot.queued.map(\.id) == ["q1"])
         #expect(snapshot.queued[0].text == "one, edited")
+        #expect(snapshot.queued[0].state == "handed_over")
     }
 
     @Test func givenAnItemWithoutTimesShouldStampFirstSightAndTheEndOfRunning() throws {
@@ -291,13 +297,15 @@ struct ConversationModelTests {
 
         snapshot.apply(
             try event(
-                #"{"type":"turn_ended","turn_id":"turn-1","status":"completed","usage":{"input_tokens":1,"output_tokens":2,"cache_read_tokens":0,"cache_write_tokens":0,"context_used":3,"cost_usd":0.5}}"#
+                #"{"type":"turn_ended","turn_id":"turn-1","status":"completed","usage":{"total":{"output_tokens":2},"#
+                    + #""context_used":3,"cost":{"amount":0.5,"currency":"USD"}}}"#
             ), nowMs: 9)
 
         #expect(snapshot.items[1].status == .completed)
         #expect(snapshot.items[1].endedAtMs == 9)
         #expect(snapshot.turn?.endedAtMs == 9)
-        #expect(snapshot.turn?.usage?.costUsd == 0.5)
+        #expect(snapshot.turn?.usage?.cost?.amount == 0.5)
+        #expect(snapshot.turn?.usage?.total?.outputTokens == 2)
     }
 
     @Test func givenTheNewerItemBodiesShouldDecodeAndIgnoreText() throws {
