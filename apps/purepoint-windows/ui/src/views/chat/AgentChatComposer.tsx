@@ -1,0 +1,593 @@
+// The agent chat composer (Main.dc.html, Conversation.dc.html, Composer.dc.html; CHAT-4.3): the
+// message field that grows to a third of the window, Enter to send and Shift+Enter for a new line
+// (IME-safe), the `/` menu (Commands, Skills, Saved prompts) and the `@` file menu, attachments as
+// chips, the mode and model chips, queued messages with "Send now" and remove, and Stop. The rules
+// are model/agentChatComposer; every control is drawn only when the agent supports it.
+import {
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import {
+  applyComposerTrigger,
+  chatComposerKeyAction,
+  type ChatComposerTrigger,
+  type FileRow,
+  fileMenu,
+  findComposerTrigger,
+  type MenuGroup,
+  mentionRuns,
+  mentionsInText,
+  type SlashRow,
+  slashMenu,
+} from '../../model/agentChatComposer.ts';
+import { queuedChipText } from '../../model/agentChatSession.ts';
+import type { PlanProgress } from '../../model/agentChatTranscript.ts';
+import { insertCompletion } from '../../model/channelComposer.ts';
+import type { PaletteFileEntry } from '../../model/commandPalette.ts';
+import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
+import type { QueuedMessage, SessionCommand, TemplateInfo } from '../../protocol';
+import { isImageFile } from '../../services/attachmentImport.ts';
+import type {
+  ConversationAttachment,
+  ConversationMention,
+} from '../../state/conversationControls.ts';
+import { PlanChip } from './AgentChatPlan.tsx';
+import { type ChatMenuItem, ChatIcon, ChatMenuButton } from './agentChatParts.tsx';
+import { AttachmentChip } from './PiPointGuardChatView.tsx';
+
+export interface ComposerChip {
+  readonly label: string;
+  readonly items: readonly ChatMenuItem[];
+}
+
+export interface ComposerAttachments {
+  /** Prepare a picked, pasted or dropped image for sending (the Point Guard composer's path). */
+  readonly prepare: (file: File) => Promise<PiComposerAttachment>;
+  /** Upload a prepared image to the agent's daemon (`attach_file`); resolves its path there. */
+  readonly upload: (file: PiComposerAttachment) => Promise<string>;
+}
+
+export interface AgentChatComposerProps {
+  readonly agent: string;
+  readonly welcome: boolean;
+  readonly autoFocus: boolean;
+  /** Stop is offered: a turn runs and the agent can be interrupted. */
+  readonly canStop: boolean;
+  readonly onStop: () => void;
+  readonly onSend: (
+    text: string,
+    attachments: readonly ConversationAttachment[],
+    mentions: readonly ConversationMention[],
+  ) => Promise<boolean>;
+  readonly attachments: ComposerAttachments | null;
+  readonly modeChip: ComposerChip | null;
+  readonly modelChip: ComposerChip | null;
+  readonly queued: readonly QueuedMessage[];
+  readonly onSendNow?: ((id: string) => void) | undefined;
+  readonly onUnqueue?: ((id: string) => void) | undefined;
+  readonly plan: PlanProgress | null;
+  readonly commands: readonly SessionCommand[];
+  readonly loadTemplates: () => Promise<TemplateInfo[]>;
+  readonly templateBody: (name: string) => Promise<string | null>;
+  readonly loadFiles: () => Promise<PaletteFileEntry[]>;
+  /** Called when the person sends, so the transcript follows again. */
+  readonly onSent?: (() => void) | undefined;
+}
+
+interface PendingAttachment {
+  readonly file: PiComposerAttachment;
+  readonly upload: Promise<string | null>;
+  path: string | null;
+  failed: boolean;
+}
+
+type MenuState =
+  | { readonly kind: 'slash'; readonly groups: MenuGroup<SlashRow>[]; readonly rows: SlashRow[] }
+  | { readonly kind: 'files'; readonly rows: FileRow[] };
+
+/** One queued message: its quoted text, "Send now" and remove. */
+function QueueChip({
+  message,
+  onSendNow,
+  onUnqueue,
+}: {
+  message: QueuedMessage;
+  onSendNow?: ((id: string) => void) | undefined;
+  onUnqueue?: ((id: string) => void) | undefined;
+}) {
+  return (
+    <div className="agent-chat-queue-chip" data-testid="agent-chat-queued">
+      <ChatIcon name="clock" size={13} />
+      <span className="agent-chat-ellipsis">{queuedChipText(message.text)}</span>
+      {onSendNow !== undefined && (
+        <button
+          type="button"
+          className="agent-chat-send-now"
+          onClick={() => {
+            onSendNow(message.id);
+          }}
+        >
+          Send now
+        </button>
+      )}
+      {onUnqueue !== undefined && (
+        <button
+          type="button"
+          className="agent-chat-icon-button agent-chat-small-icon"
+          aria-label="Remove queued message"
+          onClick={() => {
+            onUnqueue(message.id);
+          }}
+        >
+          <ChatIcon name="close" size={12} strokeWidth={2.4} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function AgentChatComposer(props: AgentChatComposerProps) {
+  const { agent, welcome, attachments } = props;
+  const [draft, setDraft] = useState('');
+  const [caret, setCaret] = useState(0);
+  const [mentions, setMentions] = useState<string[]>([]);
+  const [pending, setPending] = useState<PendingAttachment[]>([]);
+  const [importing, setImporting] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [templates, setTemplates] = useState<TemplateInfo[] | null>(null);
+  const [files, setFiles] = useState<PaletteFileEntry[] | null>(null);
+  const [selected, setSelected] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const nextCaret = useRef<number | null>(null);
+  const loadingTemplates = useRef(false);
+  const loadingFiles = useRef(false);
+  const listId = useId();
+
+  useEffect(() => {
+    if (props.autoFocus) field.current?.focus();
+  }, [props.autoFocus]);
+
+  // Grow with the text, up to a third of the window.
+  useLayoutEffect(() => {
+    const element = field.current;
+    if (element === null) return;
+    element.style.height = 'auto';
+    const max = Math.max(80, Math.floor(window.innerHeight / 3));
+    element.style.height = `${String(Math.min(element.scrollHeight, max))}px`;
+    if (nextCaret.current !== null) {
+      element.setSelectionRange(nextCaret.current, nextCaret.current);
+      nextCaret.current = null;
+    }
+  }, [draft, welcome]);
+
+  const trigger: ChatComposerTrigger | null = findComposerTrigger(draft, caret);
+  const triggerKey = trigger === null ? null : `${trigger.kind}:${String(trigger.range.start)}`;
+
+  // Load what the menus list the first time each opens.
+  const { loadTemplates, loadFiles } = props;
+  useEffect(() => {
+    if (trigger?.kind === 'command' && templates === null && !loadingTemplates.current) {
+      loadingTemplates.current = true;
+      void loadTemplates()
+        .catch(() => [])
+        .then((list) => {
+          setTemplates(list);
+        });
+    }
+    if (trigger?.kind === 'mention' && files === null && !loadingFiles.current) {
+      loadingFiles.current = true;
+      void loadFiles()
+        .catch(() => [])
+        .then((list) => {
+          setFiles(list);
+        });
+    }
+  }, [trigger?.kind, templates, files, loadTemplates, loadFiles]);
+
+  let menu: MenuState | null = null;
+  if (trigger !== null && triggerKey !== dismissed) {
+    if (trigger.kind === 'command') {
+      const groups = slashMenu(props.commands, templates ?? [], trigger.query);
+      const rows = groups.flatMap((group) => group.rows);
+      if (rows.length > 0) menu = { kind: 'slash', groups, rows };
+    } else if (files !== null) {
+      const rows = fileMenu(files, trigger.query);
+      if (rows.length > 0) menu = { kind: 'files', rows };
+    }
+  }
+  const rowCount = menu === null ? 0 : menu.rows.length;
+  const active = Math.min(selected, Math.max(0, rowCount - 1));
+
+  const edit = (text: string, cursor: number) => {
+    nextCaret.current = cursor;
+    setDraft(text);
+    setCaret(cursor);
+    setSelected(0);
+  };
+
+  const choose = async (index: number) => {
+    if (menu === null || trigger === null) return;
+    if (menu.kind === 'files') {
+      const row = menu.rows[index];
+      if (row === undefined) return;
+      const result = applyComposerTrigger(trigger, `@${row.path}`, draft);
+      setMentions((current) => [...current, row.path]);
+      edit(result.text, result.cursor);
+      return;
+    }
+    const row = menu.rows[index];
+    if (row === undefined) return;
+    if (row.kind === 'prompt') {
+      const body = (await props.templateBody(row.template.name)) ?? '';
+      const result = insertCompletion(draft, trigger.range, body);
+      edit(result.text, result.caret);
+      return;
+    }
+    const result = applyComposerTrigger(trigger, `/${row.name}`, draft);
+    edit(result.text, result.cursor);
+  };
+
+  const attach = async (picked: readonly File[]) => {
+    if (attachments === null) return;
+    const images = picked.filter(isImageFile);
+    for (const image of images) {
+      setImporting((count) => count + 1);
+      try {
+        const file = await attachments.prepare(image);
+        const entry: PendingAttachment = {
+          file,
+          path: null,
+          failed: false,
+          upload: attachments.upload(file).then(
+            (path) => {
+              entry.path = path;
+              return path;
+            },
+            (error: unknown) => {
+              console.error('PurePoint: uploading the attachment failed', error);
+              entry.failed = true;
+              setPending((current) => current.filter((candidate) => candidate !== entry));
+              return null;
+            },
+          ),
+        };
+        setPending((current) => [...current, entry]);
+      } catch (error) {
+        console.error('PurePoint: preparing the attachment failed', error);
+      } finally {
+        setImporting((count) => count - 1);
+      }
+    }
+    field.current?.focus();
+  };
+
+  const hasContent = draft.trim() !== '' || pending.length > 0;
+  const showStop = props.canStop && !hasContent;
+
+  const submit = async () => {
+    const text = draft.trim();
+    if ((text === '' && pending.length === 0) || sending || importing > 0) return;
+    setSending(true);
+    const held = pending;
+    const sentMentions = mentionsInText(text, mentions);
+    setDraft('');
+    setCaret(0);
+    setMentions([]);
+    setPending([]);
+    try {
+      // The message waits for its uploads.
+      const paths = await Promise.all(held.map((entry) => entry.upload));
+      const uploaded = held.flatMap((entry, index): ConversationAttachment[] => {
+        const path = paths[index];
+        return path === null || path === undefined ? [] : [{ path, mime: entry.file.mimeType }];
+      });
+      props.onSent?.();
+      const sent = await props.onSend(
+        text,
+        uploaded,
+        sentMentions.map((path) => ({ path })),
+      );
+      if (!sent) {
+        // Nothing was sent: give the draft back rather than lose it.
+        setDraft((current) => (current === '' ? text : current));
+        setMentions((current) => (current.length === 0 ? sentMentions : current));
+        setPending((current) => (current.length === 0 ? held : current));
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const action = chatComposerKeyAction({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      composing: event.nativeEvent.isComposing,
+      completionOpen: menu !== null,
+      canStop: showStop,
+    });
+    switch (action.kind) {
+      case 'send':
+        event.preventDefault();
+        void submit();
+        break;
+      case 'acceptCompletion':
+        event.preventDefault();
+        void choose(active);
+        break;
+      case 'moveCompletion':
+        event.preventDefault();
+        setSelected(Math.min(rowCount - 1, Math.max(0, active + action.by)));
+        break;
+      case 'dismissCompletion':
+        event.preventDefault();
+        setDismissed(triggerKey);
+        break;
+      case 'stop':
+        event.preventDefault();
+        props.onStop();
+        break;
+      case 'insertNewline':
+      case 'passThrough':
+        break;
+    }
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (attachments === null) return;
+    // An image with no text attaches; anything else pastes as text.
+    const pasted = [...event.clipboardData.files];
+    if (pasted.length > 0 && event.clipboardData.getData('text/plain') === '') {
+      event.preventDefault();
+      void attach(pasted);
+    }
+  };
+
+  const dropProps =
+    attachments === null
+      ? {}
+      : {
+          onDragOver: (event: DragEvent) => {
+            if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+          },
+          onDrop: (event: DragEvent) => {
+            if (event.dataTransfer.files.length === 0) return;
+            event.preventDefault();
+            void attach([...event.dataTransfer.files]);
+          },
+        };
+
+  const runs = mentionRuns(draft, mentions);
+  const groupOffsets =
+    menu?.kind === 'slash'
+      ? menu.groups.map((_, index) =>
+          menu.groups.slice(0, index).reduce((count, group) => count + group.rows.length, 0),
+        )
+      : [];
+  const optionId = (index: number) => `${listId}-${String(index)}`;
+
+  return (
+    <div className="agent-chat-composer-stack" data-welcome={welcome}>
+      {menu !== null && (
+        <div
+          className="agent-chat-completion"
+          id={listId}
+          role="listbox"
+          aria-label={menu.kind === 'slash' ? 'Commands' : 'Files'}
+        >
+          {menu.kind === 'slash'
+            ? menu.groups.map((group, groupIndex) => {
+                const offset = groupOffsets[groupIndex] ?? 0;
+                return (
+                  <div key={group.label} role="group" aria-label={group.label}>
+                    <div className="agent-chat-completion-group" aria-hidden="true">
+                      {group.label}
+                    </div>
+                    {group.rows.map((row, rowIndex) => {
+                      const at = offset + rowIndex;
+                      return (
+                        <div
+                          key={row.id}
+                          id={optionId(at)}
+                          role="option"
+                          aria-selected={at === active}
+                          className="agent-chat-completion-row"
+                          data-active={at === active}
+                          onMouseEnter={() => {
+                            setSelected(at);
+                          }}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                          }}
+                          onClick={() => {
+                            void choose(at);
+                          }}
+                        >
+                          <span className="agent-chat-completion-name">/{row.name}</span>
+                          <span className="agent-chat-completion-detail">{row.detail}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })
+            : menu.rows.map((row, at) => (
+                <div
+                  key={row.id}
+                  id={optionId(at)}
+                  role="option"
+                  aria-selected={at === active}
+                  className="agent-chat-completion-row agent-chat-completion-file"
+                  data-active={at === active}
+                  onMouseEnter={() => {
+                    setSelected(at);
+                  }}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                  }}
+                  onClick={() => {
+                    void choose(at);
+                  }}
+                >
+                  <ChatIcon name="file" size={15} />
+                  <span className="agent-chat-completion-file-name">{row.name}</span>
+                  <span className="agent-chat-completion-detail">{row.folder}</span>
+                </div>
+              ))}
+        </div>
+      )}
+      {(props.queued.length > 0 || props.plan !== null) && (
+        <div className="agent-chat-above-composer">
+          {props.plan !== null && <PlanChip plan={props.plan} />}
+          {props.queued.map((message) => (
+            <QueueChip
+              key={message.id}
+              message={message}
+              onSendNow={props.onSendNow}
+              onUnqueue={props.onUnqueue}
+            />
+          ))}
+        </div>
+      )}
+      <div className="agent-chat-composer" data-testid="agent-chat-composer" {...dropProps}>
+        {pending.length > 0 && (
+          <div className="agent-chat-attachments">
+            {pending.map((entry) => (
+              <AttachmentChip
+                key={entry.file.id}
+                file={entry.file}
+                onRemove={() => {
+                  setPending((current) => current.filter((candidate) => candidate !== entry));
+                }}
+              />
+            ))}
+          </div>
+        )}
+        <div className="agent-chat-field">
+          <div className="agent-chat-field-backdrop" ref={backdrop} aria-hidden="true">
+            {runs.map((run, index) =>
+              run.mention ? (
+                <mark key={index} className="agent-chat-mention">
+                  {run.text}
+                </mark>
+              ) : (
+                <span key={index}>{run.text}</span>
+              ),
+            )}
+            {'\n'}
+          </div>
+          <textarea
+            ref={field}
+            rows={welcome ? 3 : 1}
+            aria-label={`Message ${agent}`}
+            placeholder={`Message ${agent}`}
+            value={draft}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={menu !== null}
+            aria-controls={menu === null ? undefined : listId}
+            aria-activedescendant={menu === null ? undefined : optionId(active)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setCaret(event.target.selectionStart);
+              setSelected(0);
+              setDismissed(null);
+              setMentions((current) => mentionsInText(event.target.value, current));
+            }}
+            onSelect={(event) => {
+              setCaret(event.currentTarget.selectionStart);
+            }}
+            onScroll={(event) => {
+              if (backdrop.current !== null)
+                backdrop.current.scrollTop = event.currentTarget.scrollTop;
+            }}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+          />
+        </div>
+        <div className="agent-chat-toolbar">
+          {attachments !== null && (
+            <>
+              <input
+                ref={picker}
+                type="file"
+                multiple
+                hidden
+                accept="image/*"
+                onChange={(event) => {
+                  const picked = [...(event.target.files ?? [])];
+                  event.target.value = '';
+                  void attach(picked);
+                }}
+              />
+              <button
+                type="button"
+                className="agent-chat-attach"
+                aria-label="Attach files or images"
+                onClick={() => picker.current?.click()}
+              >
+                <ChatIcon name="plus" size={17} />
+              </button>
+            </>
+          )}
+          {props.modeChip !== null && (
+            <ChatMenuButton
+              className="agent-chat-mode-chip"
+              items={props.modeChip.items}
+              placement="above"
+            >
+              <ChatIcon name="shield" size={14} />
+              {props.modeChip.label}
+              <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
+            </ChatMenuButton>
+          )}
+          <span className="agent-chat-spacer" />
+          {props.modelChip !== null && (
+            <ChatMenuButton
+              className="agent-chat-model-chip"
+              items={props.modelChip.items}
+              placement="above"
+              align="end"
+            >
+              {props.modelChip.label}
+              <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
+            </ChatMenuButton>
+          )}
+          {showStop ? (
+            <button
+              type="button"
+              className="agent-chat-send"
+              data-stop="true"
+              aria-label={`Stop ${agent}`}
+              onClick={props.onStop}
+            >
+              <ChatIcon name="stop" size={14} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="agent-chat-send"
+              aria-label="Send message"
+              disabled={!hasContent || importing > 0 || sending}
+              onClick={() => {
+                void submit();
+              }}
+            >
+              <ChatIcon name="arrowUp" size={18} strokeWidth={2.4} />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
