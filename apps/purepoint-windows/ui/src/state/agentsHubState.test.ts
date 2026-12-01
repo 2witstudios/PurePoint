@@ -296,6 +296,7 @@ describe('AgentsHubState (daemon)', () => {
       agent: 'terminal',
       root: true,
       command: null,
+      prefer_chat: true,
     });
   });
 

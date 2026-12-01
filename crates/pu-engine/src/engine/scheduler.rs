@@ -80,6 +80,8 @@ impl Engine {
                         (format!("Scheduled: run agent def '{name}'"), None)
                     };
                     self.handle_request(Request::Spawn {
+                        prefer_chat: Default::default(),
+                        mode: None,
                         project_root: pr,
                         prompt,
                         agent: def.agent_type,
@@ -113,6 +115,8 @@ impl Engine {
             }
             pu_core::schedule_def::ScheduleTrigger::InlinePrompt { prompt, agent } => {
                 self.handle_request(Request::Spawn {
+                    prefer_chat: Default::default(),
+                    mode: None,
                     project_root: schedule.project_root.clone(),
                     prompt: prompt.clone(),
                     agent: agent.clone(),

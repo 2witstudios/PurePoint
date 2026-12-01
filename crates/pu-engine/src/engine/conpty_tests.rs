@@ -192,6 +192,8 @@ async fn given_agent_with_long_running_grandchildren_should_leave_no_survivors_a
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
     let resp = engine
         .handle_request(Request::Spawn {
+            mode: None,
+            prefer_chat: false,
             project_root: pr.clone(),
             prompt: String::new(),
             agent: "terminal".into(),

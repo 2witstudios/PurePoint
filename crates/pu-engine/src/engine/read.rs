@@ -111,6 +111,11 @@ impl Engine {
         if !(1..=200).contains(&limit) {
             return read_error(ReadError::InvalidLimit.into());
         }
+        if !self.sessions.lock().await.contains_key(agent_id)
+            && let Ok(session) = self.chat(agent_id).await
+        {
+            return self.read_chat(&session, since, limit).await;
+        }
         let live = {
             let sessions = self.sessions.lock().await;
             sessions.get(agent_id).map(|h| {

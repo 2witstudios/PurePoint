@@ -20,6 +20,16 @@ pub struct AgentConfig {
     #[serde(default, with = "launch_args_serde")]
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
     pub launch_args: Option<Vec<String>>,
+    /// Whether this agent opens as a chat or a terminal when a spawn does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub mode: Option<super::AgentMode>,
+    /// The protocol to drive this agent with in chat mode. Built-in agents
+    /// have one already; set it for an agent you added, e.g. `acp` with a
+    /// command that starts the agent's ACP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub driver: Option<crate::conversation::DriverKind>,
     /// Machine-level launch args from `~/.pu/agent-settings.yaml`, used only when
     /// the project leaves `launch_args` unset. Filled in at config resolution.
     #[serde(skip)]
@@ -43,6 +53,8 @@ impl AgentConfig {
             prompt_flag: None,
             interactive: true,
             launch_args: None,
+            mode: None,
+            driver: None,
             machine_launch_args: None,
             project_command: None,
             machine_command: None,

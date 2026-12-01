@@ -1,6 +1,7 @@
 pub mod agent_monitor;
 pub mod browser;
 pub mod build_cache;
+pub mod chat;
 pub mod daemon_lifecycle;
 pub mod delivery;
 pub mod engine;

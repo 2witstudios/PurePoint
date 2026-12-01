@@ -1,0 +1,313 @@
+import { describe, expect, it } from 'vitest';
+import type { Event, Item, RuntimeRequest, Snapshot } from '../protocol';
+import {
+  applyConversationEvent,
+  collectAnswers,
+  diffCounts,
+  agentHealthSummary,
+  isConversationStarting,
+  prefersChat,
+  turnFailureText,
+} from './conversation.ts';
+// The one stream every client is tested against. The daemon's own tests build it from recorded
+// agent sessions and fail if this file is out of date (crates/pu-core/src/conversation/replay.rs);
+// the macOS app's ConversationModelTests replays the same file.
+import stream from '../../../../../crates/pu-core/tests/fixtures/conversation/shared-stream.json';
+
+const recorded = stream as unknown as {
+  initial: Snapshot;
+  updates: { revision: number; event: Event }[];
+  final: Snapshot;
+};
+
+const base: Snapshot = {
+  schema_version: 1,
+  agent_id: 'ag-1',
+  revision: 0,
+  thread: { driver: 'claude' },
+  capabilities: {
+    streaming: true,
+    interrupt: true,
+    approvals: true,
+    questions: true,
+    resume: true,
+  },
+  items: [],
+  requests: [],
+};
+
+const pending: RuntimeRequest = {
+  id: 'r1',
+  kind: 'command',
+  title: 'Run a command',
+  status: 'pending',
+};
+
+describe('applyConversationEvent', () => {
+  it('given every update of the shared stream should arrive at the snapshot the daemon holds', () => {
+    let snapshot = recorded.initial;
+    for (const update of recorded.updates) {
+      snapshot = { ...applyConversationEvent(snapshot, update.event), revision: update.revision };
+    }
+
+    // Times are stamped by whoever applies the event.
+    const strip = (s: Snapshot) => ({
+      ...s,
+      turn: { ...s.turn, started_at_ms: 0, ended_at_ms: 0 },
+    });
+    expect(strip(snapshot)).toEqual(strip(recorded.final));
+    expect(recorded.updates.map((u) => u.event.type)).toEqual(
+      expect.arrayContaining(['turn_acknowledged', 'capabilities', 'request', 'text_delta']),
+    );
+  });
+
+  it('given a turn that starts should be starting until the agent takes the message', () => {
+    const started = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
+    expect(isConversationStarting(started)).toBe(true);
+
+    const taken = applyConversationEvent(started, { type: 'turn_acknowledged', turn_id: 't1' });
+
+    expect(isConversationStarting(taken)).toBe(false);
+    expect(taken.turn?.status).toBe('running');
+  });
+
+  it('given an event type added after this client should change nothing', () => {
+    const before = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
+    const unknown = { type: 'something_new', detail: 1 } as unknown as Event;
+
+    const after = applyConversationEvent(before, unknown);
+
+    expect(after).toBe(before);
+  });
+
+  it('given text for an item type added after this client should keep the item as it was', () => {
+    const hologram = { id: 'h1', status: 'running', type: 'hologram' } as unknown as Item;
+    const withItem = applyConversationEvent(base, { type: 'item', item: hologram });
+
+    const after = applyConversationEvent(withItem, {
+      type: 'text_delta',
+      item_id: 'h1',
+      text: 'more',
+    });
+
+    expect(after.items).toEqual([hologram]);
+  });
+
+  it('given an acknowledgement for another turn should change nothing', () => {
+    const started = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
+
+    expect(applyConversationEvent(started, { type: 'turn_acknowledged', turn_id: 't0' })).toBe(
+      started,
+    );
+  });
+
+  it('given a turn refused for a usage limit should keep why and when it resets', () => {
+    const started = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
+
+    const ended = applyConversationEvent(started, {
+      type: 'turn_ended',
+      turn_id: 't1',
+      status: 'failed',
+      error: 'limit reached',
+      failure: 'usage_limit',
+      retry_at_ms: 2_000,
+    });
+
+    expect(ended.turn).toMatchObject({ failure: 'usage_limit', retry_at_ms: 2_000 });
+  });
+
+  it('given capabilities the agent reports later should replace the ones assumed', () => {
+    const next = applyConversationEvent(base, {
+      type: 'capabilities',
+      capabilities: { ...base.capabilities, interrupt: false },
+    });
+
+    expect(next.capabilities.interrupt).toBe(false);
+  });
+
+  it('given an item whose id is already present should replace it, not add a second', () => {
+    const running = applyConversationEvent(base, {
+      type: 'item',
+      item: { id: 'c1', status: 'running', type: 'command', command: 'ls', output: '' },
+    });
+
+    const done = applyConversationEvent(running, {
+      type: 'item',
+      item: { id: 'c1', status: 'completed', type: 'command', command: 'ls', output: 'a.txt' },
+    });
+
+    expect(done.items).toHaveLength(1);
+    expect(done.items[0]).toMatchObject({ status: 'completed', output: 'a.txt' });
+  });
+
+  it('given a delta for a command should append to its output', () => {
+    const running = applyConversationEvent(base, {
+      type: 'item',
+      item: { id: 'c1', status: 'running', type: 'command', command: 'ls', output: 'a' },
+    });
+
+    const next = applyConversationEvent(running, { type: 'text_delta', item_id: 'c1', text: 'b' });
+
+    expect(next.items[0]).toMatchObject({ output: 'ab' });
+  });
+
+  it('given a turn that ends should close running items and clear pending requests', () => {
+    let snapshot = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' });
+    snapshot = applyConversationEvent(snapshot, {
+      type: 'item',
+      item: { id: 'm1', status: 'running', type: 'assistant_message', text: 'partial' },
+    });
+    snapshot = applyConversationEvent(snapshot, { type: 'request', request: pending });
+
+    const ended = applyConversationEvent(snapshot, {
+      type: 'turn_ended',
+      turn_id: 't1',
+      status: 'interrupted',
+    });
+
+    expect(ended.turn?.status).toBe('interrupted');
+    expect(ended.items[0]?.status).toBe('cancelled');
+    expect(ended.requests).toEqual([]);
+  });
+
+  it('given a newer copy of a pending request should replace it where it stands', () => {
+    let snapshot = applyConversationEvent(base, { type: 'request', request: pending });
+    snapshot = applyConversationEvent(snapshot, {
+      type: 'request',
+      request: { ...pending, id: 'r2' },
+    });
+
+    const updated = applyConversationEvent(snapshot, {
+      type: 'request',
+      request: { ...pending, title: 'Run this command' },
+    });
+
+    expect(updated.requests.map((request) => request.id)).toEqual(['r1', 'r2']);
+    expect(updated.requests[0]?.title).toBe('Run this command');
+  });
+
+  it('given a request that is no longer pending should stop showing it', () => {
+    const waiting = applyConversationEvent(base, { type: 'request', request: pending });
+
+    const resolved = applyConversationEvent(waiting, {
+      type: 'request',
+      request: { ...pending, status: 'resolved' },
+    });
+
+    expect(resolved.requests).toEqual([]);
+  });
+});
+
+describe('collectAnswers', () => {
+  const question: RuntimeRequest = {
+    id: 'r2',
+    kind: 'question',
+    title: 'Question',
+    status: 'pending',
+    questions: [
+      {
+        id: 'q0',
+        question: 'Which?',
+        options: [{ label: 'A' }, { label: 'B' }],
+        multi_select: true,
+        allow_custom: true,
+      },
+      { id: 'q1', question: 'Why?', options: [], multi_select: false, allow_custom: true },
+    ],
+  };
+
+  it('given picks out of order and typed text should list picks in the agent’s order then the text', () => {
+    const answers = collectAnswers(question, { q0: ['B', 'A'] }, { q0: ' other ', q1: '' });
+
+    expect(answers).toEqual({ q0: ['A', 'B', 'other'] });
+  });
+});
+
+describe('diffCounts', () => {
+  it('given a diff should count its added and removed lines', () => {
+    expect(diffCounts('-old\n+new\n+more\n same\n')).toEqual({ added: 2, removed: 1 });
+  });
+});
+
+describe('prefersChat', () => {
+  it('given the preference on and no terminal command should ask the daemon for a chat', () => {
+    expect(prefersChat(null, true)).toBe(true);
+    expect(prefersChat('', true)).toBe(true);
+  });
+
+  it('given a terminal command or the preference off should not', () => {
+    expect(prefersChat('npm test', true)).toBe(false);
+    expect(prefersChat(null, false)).toBe(false);
+  });
+});
+
+describe('turnFailureText', () => {
+  const failed = { id: 't1', acknowledged: true, started_at_ms: 0, status: 'failed' as const };
+
+  it('given a usage limit with a reset time should say which agent and that it resets', () => {
+    const text = turnFailureText(
+      { ...failed, error: 'limit reached', failure: 'usage_limit', retry_at_ms: 10_000 },
+      'claude',
+      5_000,
+    );
+
+    expect(text).toContain('Claude Code has reached its usage limit. It resets');
+    expect(text).toContain('limit reached');
+  });
+
+  it('given a reset time already past should not promise a reset', () => {
+    const text = turnFailureText(
+      { ...failed, failure: 'usage_limit', retry_at_ms: 1_000 },
+      'codex',
+      5_000,
+    );
+
+    expect(text).toBe('Codex has reached its usage limit. The turn failed.');
+  });
+
+  it('given a sign-in failure should say to sign in and send again', () => {
+    expect(turnFailureText({ ...failed, error: '401', failure: 'auth' }, 'codex')).toBe(
+      'Codex is not signed in. Sign in from a terminal, then send the message again. 401',
+    );
+  });
+
+  it('given any other failure should give the agent’s own words', () => {
+    expect(turnFailureText({ ...failed, error: 'boom', failure: 'other' }, 'claude')).toBe('boom');
+  });
+
+  it('given a turn that did not fail should say nothing', () => {
+    expect(turnFailureText({ ...failed, status: 'interrupted' }, 'claude')).toBeNull();
+    expect(turnFailureText(undefined, 'claude')).toBeNull();
+  });
+});
+
+describe('agentHealthSummary', () => {
+  it('given an agent that is not installed should say only that', () => {
+    expect(agentHealthSummary({ agent: 'codex', installed: false, chat: 'unknown' })).toBe(
+      'Not installed',
+    );
+  });
+
+  it('given a signed-in agent that can chat should say so', () => {
+    expect(
+      agentHealthSummary({
+        agent: 'claude',
+        installed: true,
+        version: '2.1.333',
+        signed_in: true,
+        chat: 'supported',
+      }),
+    ).toBe('Version 2.1.333 · signed in · opens as a chat');
+  });
+
+  it('given a program too old for chats should say it opens in a terminal', () => {
+    expect(
+      agentHealthSummary({
+        agent: 'claude',
+        installed: true,
+        version: '0.2.9',
+        chat: 'unsupported',
+      }),
+    ).toBe('Version 0.2.9 · too old to open as a chat, so it opens in a terminal');
+  });
+});

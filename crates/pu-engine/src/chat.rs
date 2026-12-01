@@ -1,0 +1,2648 @@
+//! Hosts agents the daemon drives over a structured protocol instead of a
+//! terminal.
+//!
+//! One [`ChatSession`] per chat agent. It owns the conversation state, starts
+//! the agent's process on demand with piped stdio, writes the driver's frames
+//! to its stdin and feeds each stdout line back to the driver. The process is
+//! disposable: it is stopped when idle and reopened from the agent's own
+//! session ID on the next message.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use pu_core::conversation::{
+    Conversation, Decision, Driver, DriverError, DriverKind, Effect, Event, ItemBody, ItemStatus,
+    NoticeLevel, OpenOptions, PermissionMode, SendIds, Snapshot, Thread, driver,
+};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
+
+/// How long a process with nothing to do is kept before it is stopped.
+const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
+const STOP_GRACE: Duration = Duration::from_secs(3);
+const STDERR_TAIL_LINES: usize = 20;
+/// A single frame larger than this is skipped.
+const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// What a daemon shutting down keeps back from stopping a chat agent, so its
+/// conversation can still be saved: the save debounce, then the write.
+pub(crate) const FLUSH_RESERVE: Duration = Duration::from_millis(400);
+/// How long a stop waits for the agent to end the turn before the process is stopped.
+#[cfg(not(test))]
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
+/// Short in tests, which use an agent that never answers a stop.
+#[cfg(test)]
+const STOP_PATIENCE: Duration = Duration::from_millis(150);
+/// How many recent changes are kept for clients that poll.
+const RECENT_UPDATES: usize = 2048;
+/// The frame log starts a new file past this size, keeping one older one.
+const MAX_FRAME_LOG_BYTES: u64 = 8 * 1024 * 1024;
+/// How long to keep reading stdout after the agent has exited.
+const EXIT_DRAIN: Duration = Duration::from_millis(200);
+
+/// Everything needed to start the agent's process.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub kind: DriverKind,
+    pub command: String,
+    /// Args before the driver's own.
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub env: Vec<(String, String)>,
+    pub env_remove: Vec<String>,
+    pub permission: PermissionMode,
+    pub model: Option<String>,
+    /// A session ID chosen at spawn, for agents that accept one.
+    pub session_id: Option<String>,
+    /// The agent program's version, if it was probed.
+    pub version: Option<String>,
+    /// Shown once in the conversation: the installed agent is older than
+    /// the one this chat mode was tested with.
+    pub version_note: Option<String>,
+}
+
+/// One change, with the revision the conversation reached by applying it.
+#[derive(Debug, Clone)]
+pub struct Update {
+    pub revision: u64,
+    pub event: Event,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ChatError {
+    #[error("could not start the agent: {0}")]
+    Spawn(String),
+    #[error(transparent)]
+    Driver(#[from] DriverError),
+    #[error("no turn is running")]
+    NotRunning,
+    #[error("the agent is no longer reading its input, so the answer could not be delivered")]
+    NotDelivered,
+}
+
+/// How a process opens the agent's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenPlan {
+    /// Reopen the session the conversation already has.
+    Resume,
+    /// Start a session. `new_id` drops the ID chosen at spawn, because the
+    /// agent could not reopen the session that ID named.
+    Fresh { new_id: bool },
+}
+
+struct Process {
+    driver: Box<dyn Driver>,
+    /// Frames for the agent's stdin. A writer task owns the pipe, so a
+    /// hung agent can never block the session behind a full pipe.
+    stdin: mpsc::UnboundedSender<StdinFrame>,
+    /// The task writing those frames; aborted when what it holds must never arrive.
+    writer: tokio::task::JoinHandle<()>,
+    pid: u32,
+    /// Prefix for every ID made up while this process runs.
+    scope: String,
+    plan: OpenPlan,
+    /// The agent produced conversation content, so its session is real.
+    opened: bool,
+    /// What keeps everything the agent starts tied to it (see [`Containment`]).
+    _containment: Containment,
+}
+
+/// How to stop the running process, kept outside the session lock so a stop
+/// never waits behind anything else.
+struct Control {
+    /// The process generation this controls.
+    generation: u64,
+    stop: Option<oneshot::Sender<()>>,
+    done: watch::Receiver<bool>,
+}
+
+struct Inner {
+    conversation: Conversation,
+    process: Option<Process>,
+    generation: u64,
+    last_activity: Instant,
+    /// Set when the last process could not open the session, so the next
+    /// one tries the other way instead of failing the same way forever.
+    next_open: Option<OpenPlan>,
+    /// The most recent changes, so a client that polls can be sent only
+    /// what it has not seen.
+    recent: VecDeque<Update>,
+}
+
+type Notify = Arc<dyn Fn() + Send + Sync>;
+
+/// The few facts status reports need, readable without awaiting.
+#[derive(Debug, Clone, Default)]
+pub struct Summary {
+    pub running: bool,
+    /// The agent has shown it took the running turn's message.
+    pub acknowledged: bool,
+    pub turn_id: Option<String>,
+    /// How the last turn ended, when none is running.
+    pub outcome: Option<pu_core::conversation::TurnStatus>,
+    /// Pending requests: ID and whether each is a question.
+    pub requests: Vec<(String, bool)>,
+    pub native_session_id: Option<String>,
+    pub revision: u64,
+}
+
+impl Summary {
+    fn of(snapshot: &Snapshot) -> Self {
+        let turn = snapshot.turn.as_ref();
+        Self {
+            running: snapshot.is_running(),
+            acknowledged: turn.is_some_and(|t| t.acknowledged),
+            turn_id: turn.map(|t| t.id.clone()),
+            outcome: turn
+                .map(|t| t.status)
+                .filter(|s| *s != pu_core::conversation::TurnStatus::Running),
+            requests: snapshot
+                .requests
+                .iter()
+                .map(|r| {
+                    (
+                        r.id.clone(),
+                        r.kind == pu_core::conversation::RequestKind::Question,
+                    )
+                })
+                .collect(),
+            native_session_id: snapshot.thread.native_session_id.clone(),
+            revision: snapshot.revision,
+        }
+    }
+}
+
+/// Where a conversation is saved. One writer task takes the newest snapshot,
+/// so saves never land out of order, and it alone touches the file.
+#[derive(Debug, Clone, Copy, Default)]
+struct Saved {
+    /// The revision of the last snapshot written to disk.
+    revision: u64,
+    /// The newest revision whose write failed, if it is newer than `revision`.
+    failed: Option<u64>,
+}
+
+struct Store {
+    latest: watch::Sender<Option<Arc<Snapshot>>>,
+    /// What reached disk, and the last revision that failed to.
+    saved: watch::Receiver<Saved>,
+    /// Every frame to and from the agent, minus text deltas.
+    frames: StdMutex<FrameLog>,
+    /// The agent was killed: the file is deleted and never written again.
+    forgotten: Arc<AtomicBool>,
+}
+
+pub struct ChatSession {
+    pub agent_id: String,
+    pub project_root: String,
+    summary: StdMutex<Summary>,
+    launch: Launch,
+    store: Option<Store>,
+    control: StdMutex<Option<Control>>,
+    inner: Mutex<Inner>,
+    updates: broadcast::Sender<Update>,
+    /// Called when the turn state or pending requests change.
+    on_change: Notify,
+}
+
+impl ChatSession {
+    pub fn new(
+        agent_id: &str,
+        project_root: &str,
+        launch: Launch,
+        stored: Option<Snapshot>,
+        store: Option<PathBuf>,
+        on_change: Notify,
+    ) -> Arc<Self> {
+        let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
+        // What is restored as it was on disk is owed no save. Restoring can
+        // change it (a running turn becomes interrupted) at the same revision:
+        // then the change is owed.
+        let mut restored = 0;
+        let conversation = match stored {
+            Some(snapshot) => {
+                let conversation = Conversation::from_snapshot(snapshot.clone());
+                if *conversation.snapshot() == snapshot {
+                    restored = snapshot.revision;
+                }
+                conversation
+            }
+            None => Conversation::new(
+                agent_id,
+                Thread {
+                    agent_version: Default::default(),
+                    driver: launch.kind,
+                    native_session_id: None,
+                    model: launch.model.clone(),
+                },
+                capabilities,
+            ),
+        };
+        let (updates, _) = broadcast::channel(1024);
+        let store = store.map(|path| {
+            let (latest, mut rx) = watch::channel(None::<Arc<Snapshot>>);
+            let (saved_tx, saved) = watch::channel(Saved {
+                revision: restored,
+                failed: None,
+            });
+            let frames = StdMutex::new(FrameLog::new(path.with_extension("frames.ndjson")));
+            let forgotten = Arc::new(AtomicBool::new(false));
+            let gone = forgotten.clone();
+            tokio::spawn(async move {
+                while rx.changed().await.is_ok() {
+                    // Let a burst of changes settle into one write.
+                    tokio::time::sleep(SAVE_DEBOUNCE).await;
+                    let snapshot = rx.borrow_and_update().clone();
+                    let path = path.clone();
+                    let gone = gone.clone();
+                    let saved_tx = saved_tx.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let Some(snapshot) = snapshot else { return };
+                        let revision = snapshot.revision;
+                        if gone.load(Ordering::SeqCst) {
+                            let _ = std::fs::remove_file(&path);
+                            // Nothing is kept for a killed agent: no save is owed.
+                            saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
+                            return;
+                        }
+                        let written = serde_json::to_vec(&*snapshot)
+                            .map_err(std::io::Error::other)
+                            .and_then(|bytes| {
+                                if let Some(dir) = path.parent() {
+                                    std::fs::create_dir_all(dir)?;
+                                }
+                                pu_core::private_fs::write_private_file(&path, &bytes)
+                            });
+                        // Forgotten while this write was in flight.
+                        if gone.load(Ordering::SeqCst) {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                        match written {
+                            Ok(()) => saved_tx.send_modify(|s| *s = Saved { revision, failed: None }),
+                            Err(e) => {
+                                tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
+                                saved_tx.send_modify(|s| s.failed = Some(revision));
+                            }
+                        }
+                    })
+                    .await;
+                }
+            });
+            Store {
+                latest,
+                forgotten,
+                saved,
+                frames,
+            }
+        });
+        Arc::new(Self {
+            agent_id: agent_id.to_owned(),
+            project_root: project_root.to_owned(),
+            summary: StdMutex::new(Summary::of(conversation.snapshot())),
+            launch,
+            store,
+            control: StdMutex::new(None),
+            inner: Mutex::new(Inner {
+                conversation,
+                process: None,
+                generation: 0,
+                last_activity: Instant::now(),
+                next_open: None,
+                recent: VecDeque::new(),
+            }),
+            updates,
+            on_change,
+        })
+    }
+
+    /// The protocol family, for status evidence.
+    pub fn tool(&self) -> &'static str {
+        match self.launch.kind {
+            DriverKind::Claude => "claude",
+            DriverKind::Codex => "codex",
+            DriverKind::Acp => "acp",
+        }
+    }
+
+    pub fn summary(&self) -> Summary {
+        self.summary.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub async fn snapshot(&self) -> Snapshot {
+        self.inner.lock().await.conversation.snapshot().clone()
+    }
+
+    /// The changes after `revision`, or `None` when they are no longer held
+    /// and the caller needs a whole snapshot.
+    pub async fn updates_since(&self, revision: u64) -> Option<Vec<Update>> {
+        let inner = self.inner.lock().await;
+        let current = inner.conversation.snapshot().revision;
+        if revision == current {
+            return Some(Vec::new());
+        }
+        let oldest = inner.recent.front()?.revision;
+        if revision > current || revision + 1 < oldest {
+            return None;
+        }
+        Some(
+            inner
+                .recent
+                .iter()
+                .filter(|u| u.revision > revision)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// Resolves once a snapshot at or past `revision` is on disk.
+    /// Resolves once `revision` is on disk, or with an error once a write of
+    /// it (or a later revision) has failed.
+    pub async fn saved(&self, revision: u64) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let mut saved = store.saved.clone();
+        let state = *saved
+            .wait_for(|s| s.revision >= revision || s.failed.is_some_and(|f| f >= revision))
+            .await
+            .map_err(|_| "the conversation store has stopped".to_string())?;
+        if state.revision >= revision {
+            Ok(())
+        } else {
+            Err(format!(
+                "revision {revision} of the conversation could not be saved"
+            ))
+        }
+    }
+
+    /// Wait, at most `within`, until the current conversation is on disk. For
+    /// a daemon shutting down: saves are debounced, and exiting first loses the last.
+    pub async fn flush(&self, within: Duration) {
+        let revision = {
+            let inner = self.inner.lock().await;
+            let snapshot = inner.conversation.snapshot();
+            // Streamed text alone queues no save: queue what there is now.
+            if let Some(store) = &self.store
+                && !store.forgotten.load(Ordering::SeqCst)
+            {
+                let _ = store.latest.send(Some(Arc::new(snapshot.clone())));
+            }
+            snapshot.revision
+        };
+        match tokio::time::timeout(within, self.saved(revision)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!(agent = %self.agent_id, "{e}"),
+            Err(_) => {
+                tracing::warn!(agent = %self.agent_id, "conversation save still pending at shutdown")
+            }
+        }
+    }
+
+    /// Resolves once no process is running for this agent.
+    pub async fn exited(&self) {
+        let done = self
+            .control
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|c| c.done.clone());
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|d| *d).await;
+        }
+    }
+
+    /// The current state and every change after it, with no gap between.
+    pub async fn subscribe(&self) -> (Snapshot, broadcast::Receiver<Update>) {
+        let inner = self.inner.lock().await;
+        (
+            inner.conversation.snapshot().clone(),
+            self.updates.subscribe(),
+        )
+    }
+
+    pub async fn pid(&self) -> Option<u32> {
+        self.inner.lock().await.process.as_ref().map(|p| p.pid)
+    }
+
+    /// Submit a message, starting the agent's process if it is not running.
+    /// Returns the ID of the turn the message will run in.
+    pub async fn send(self: &Arc<Self>, text: &str) -> Result<String, ChatError> {
+        let mut inner = self.inner.lock().await;
+        self.ensure_process(&mut inner).await?;
+        let ids = SendIds {
+            message_id: format!("user-{}", pu_core::id::session_id()),
+            turn_id: format!("turn-{}", pu_core::id::session_id()),
+        };
+        let turn_id = ids.turn_id.clone();
+        let effects = inner
+            .process
+            .as_mut()
+            .expect("ensured above")
+            .driver
+            .send(ids, text)?;
+        self.run(&mut inner, effects);
+        Ok(turn_id)
+    }
+
+    pub async fn interrupt(self: &Arc<Self>) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        if !inner.conversation.snapshot().is_running() {
+            return Err(ChatError::NotRunning);
+        }
+        let Some(process) = inner.process.as_mut() else {
+            return Err(ChatError::NotRunning);
+        };
+        let effects = process.driver.interrupt();
+        self.run(&mut inner, effects);
+        // A stop is a promise. If the agent has not ended the turn by itself
+        // (it never took the message, or it ignores the request), end it by
+        // stopping the process; the session reopens on the next message.
+        let turn = inner
+            .conversation
+            .snapshot()
+            .turn
+            .as_ref()
+            .map(|t| t.id.clone());
+        let session = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(STOP_PATIENCE).await;
+            let still = {
+                let inner = session.inner.lock().await;
+                let snapshot = inner.conversation.snapshot();
+                snapshot.is_running() && snapshot.turn.as_ref().map(|t| t.id.clone()) == turn
+            };
+            if still {
+                session.stop().await;
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn respond(&self, request_id: &str, decision: &Decision) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        let generation = inner.generation;
+        let pending = inner
+            .conversation
+            .snapshot()
+            .requests
+            .iter()
+            .find(|r| r.id == request_id)
+            .cloned();
+        let Some(process) = inner.process.as_mut() else {
+            return Err(DriverError::UnknownRequest(request_id.to_owned()).into());
+        };
+        if process.stdin.is_closed() {
+            drop(inner);
+            return self
+                .undeliverable(request_id, pending, generation, Vec::new(), Vec::new())
+                .await;
+        }
+        // Write the answer first; say it was answered only once it was.
+        let (writes, events): (Vec<Effect>, Vec<Effect>) = process
+            .driver
+            .respond(request_id, decision)?
+            .into_iter()
+            .partition(|effect| matches!(effect, Effect::Write(_)));
+        let mut receipts = Vec::new();
+        self.run_with(&mut inner, writes, Some(&mut receipts));
+        drop(inner);
+        // Only a write the agent's stdin took counts. One still waiting
+        // behind a full pipe is not known to arrive, and could arrive late.
+        let mut delivered = true;
+        let mut undecided = Vec::new();
+        for mut receipt in receipts {
+            match tokio::time::timeout(STOP_GRACE, &mut receipt).await {
+                Ok(Ok(true)) => {}
+                Ok(_) => delivered = false,
+                Err(_) => {
+                    delivered = false;
+                    undecided.push(receipt);
+                }
+            }
+        }
+        if delivered {
+            let mut inner = self.inner.lock().await;
+            self.run(&mut inner, events);
+            return Ok(());
+        }
+        self.undeliverable(request_id, pending, generation, undecided, events)
+            .await
+    }
+
+    /// An answer the agent cannot be known to have received. The request is
+    /// shown cancelled, and the process is stopped: its turn ends, nothing it
+    /// was sent can arrive late, and the next message reopens the session.
+    ///
+    /// Only for the process the answer was written to: if it has already
+    /// gone and another has started, the new one is left alone.
+    ///
+    /// `undecided` are receipts for writes that timed out; `events` are the
+    /// driver's, applied after all if those writes finished as the writer
+    /// was being stopped.
+    async fn undeliverable(
+        &self,
+        request_id: &str,
+        pending: Option<pu_core::conversation::RuntimeRequest>,
+        generation: u64,
+        mut undecided: Vec<oneshot::Receiver<bool>>,
+        events: Vec<Effect>,
+    ) -> Result<(), ChatError> {
+        {
+            let mut inner = self.inner.lock().await;
+            let gone = inner.generation != generation || inner.process.is_none();
+            if gone {
+                // Its process has already gone, and with it the writer; any
+                // replacement is left alone. What remains is whether the
+                // answer got through before it went.
+                drop(inner);
+                let mut given = !undecided.is_empty();
+                for receipt in undecided {
+                    given &= matches!(
+                        tokio::time::timeout(STOP_GRACE, receipt).await,
+                        Ok(Ok(true))
+                    );
+                }
+                return if given {
+                    Ok(())
+                } else {
+                    Err(ChatError::NotDelivered)
+                };
+            }
+            let Some(process) = inner.process.as_mut() else {
+                return Err(ChatError::NotDelivered);
+            };
+            // Whatever is still queued for it never goes. Aborting only asks:
+            // wait until the writer has stopped, so no write can finish after
+            // the answer is reported as not given.
+            process.writer.abort();
+            let _ = (&mut process.writer).await;
+            // A write that finished just before the writer stopped did reach
+            // the agent: the answer was given after all. Either way the writer
+            // is gone, so this process can take nothing more and is stopped.
+            let given = !undecided.is_empty()
+                && undecided
+                    .iter_mut()
+                    .all(|receipt| matches!(receipt.try_recv(), Ok(true)));
+            let mut effects = Vec::new();
+            let text = if given {
+                effects.extend(events);
+                "The agent took too long to read your answer. It got it, but was stopped; \
+                 send a message to carry on."
+            } else {
+                if let Some(mut request) = pending {
+                    request.status = pu_core::conversation::RequestStatus::Cancelled;
+                    effects.push(Effect::Event(Event::Request { request }));
+                }
+                "The agent stopped reading its input, so your answer could not reach it. \
+                 It was stopped; send a message to carry on."
+            };
+            effects.push(Effect::Event(Event::Item {
+                item: pu_core::conversation::Item {
+                    id: format!("undelivered:{request_id}"),
+                    turn_id: inner
+                        .conversation
+                        .snapshot()
+                        .turn
+                        .as_ref()
+                        .map(|t| t.id.clone()),
+                    status: ItemStatus::Completed,
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Warning,
+                        text: text.into(),
+                    },
+                },
+            }));
+            self.run(&mut inner, effects);
+            if given {
+                drop(inner);
+                self.stop_generation(Some(generation)).await;
+                return Ok(());
+            }
+        }
+        self.stop_generation(Some(generation)).await;
+        Err(ChatError::NotDelivered)
+    }
+
+    /// Stop the agent's process and wait for it to go. The conversation and
+    /// its resume key are kept.
+    pub async fn stop(&self) {
+        self.stop_generation(None).await;
+    }
+
+    /// [`stop`](Self::stop), only if the running process is still `generation`.
+    async fn stop_generation(&self, generation: Option<u64>) {
+        let done = {
+            let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(control) = control
+                .as_mut()
+                .filter(|c| generation.is_none_or(|g| g == c.generation))
+            else {
+                return;
+            };
+            if let Some(stop) = control.stop.take() {
+                let _ = stop.send(());
+            }
+            control.done.clone()
+        };
+        let mut done = done;
+        let _ = tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await;
+    }
+
+    /// The agent was killed: delete its saved conversation for good.
+    pub fn forget(&self) {
+        if let Some(store) = &self.store {
+            store.forgotten.store(true, Ordering::SeqCst);
+            if let Ok(mut frames) = store.frames.lock() {
+                frames.remove();
+            }
+            // Wake the writer, which deletes the file.
+            store.latest.send_modify(|_| {});
+        }
+    }
+
+    async fn ensure_process(self: &Arc<Self>, inner: &mut Inner) -> Result<(), ChatError> {
+        if inner.process.is_some() {
+            return Ok(());
+        }
+        let snapshot = inner.conversation.snapshot();
+        let native = snapshot
+            .thread
+            .native_session_id
+            .clone()
+            .or(self.launch.session_id.clone());
+        // A session exists on the agent's side once the agent has said or
+        // done something in it; a turn that failed before that left nothing.
+        let agent_spoke = snapshot.items.iter().any(|item| {
+            !matches!(
+                item.body,
+                ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
+            )
+        });
+        // Kept until a process starts: a start that fails must not lose it.
+        let plan = inner
+            .next_open
+            .unwrap_or(if agent_spoke && native.is_some() {
+                OpenPlan::Resume
+            } else {
+                OpenPlan::Fresh { new_id: false }
+            });
+        let (resume, session_id) = match plan {
+            OpenPlan::Resume => (native, None),
+            OpenPlan::Fresh { new_id: false } => (None, self.launch.session_id.clone()),
+            OpenPlan::Fresh { new_id: true } => (
+                None,
+                self.launch
+                    .session_id
+                    .as_ref()
+                    .map(|_| pu_core::id::session_id()),
+            ),
+        };
+        let scope = process_scope();
+        let mut driver = driver::open(
+            self.launch.kind,
+            OpenOptions {
+                cwd: self.launch.cwd.clone(),
+                session_id,
+                resume,
+                permission: self.launch.permission,
+                model: self.launch.model.clone(),
+                id_scope: scope.clone(),
+                agent_version: self.launch.version.clone(),
+            },
+        );
+        let mut args = self.launch.args.clone();
+        args.extend(driver.launch_args());
+
+        let mut command = agent_command(
+            &self.launch.command,
+            &args,
+            &self.launch.env,
+            Path::new(&self.launch.cwd),
+        )
+        .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
+        command
+            .current_dir(&self.launch.cwd)
+            .env_clear()
+            .envs(self.launch.env.iter().cloned())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        for key in &self.launch.env_remove {
+            command.env_remove(key);
+        }
+        let (mut child, containment) = spawn_contained(&mut command)
+            .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
+        inner.next_open = None;
+        let stdin = child.stdin.take().expect("piped");
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let pid = child.id().unwrap_or(0);
+
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let (done_tx, done_rx) = watch::channel(false);
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_stdin(stdin, stdin_rx));
+        inner.generation += 1;
+        inner.last_activity = Instant::now();
+        let generation = inner.generation;
+        *self.control.lock().unwrap_or_else(|e| e.into_inner()) = Some(Control {
+            generation,
+            stop: Some(stop_tx),
+            done: done_rx,
+        });
+        inner.conversation.set_capabilities(driver.capabilities());
+        let mut effects = driver.start();
+        if let Some(note) = &self.launch.version_note {
+            // One fixed ID: shown once, however often the process restarts.
+            effects.push(Effect::Event(Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "version-note".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Warning,
+                        text: note.clone(),
+                    },
+                },
+            }));
+        }
+        inner.process = Some(Process {
+            driver,
+            stdin: stdin_tx,
+            writer,
+            pid,
+            scope,
+            plan,
+            opened: false,
+            _containment: containment,
+        });
+        self.run(inner, effects);
+
+        let lines = Arc::new(StdMutex::new(VecDeque::new()));
+        let stderr = StderrTail {
+            reader: tokio::spawn(collect_stderr(stderr, lines.clone())),
+            lines,
+        };
+        tokio::spawn(self.clone().supervise(
+            generation,
+            child,
+            BufReader::new(stdout),
+            stop_rx,
+            done_tx,
+            stderr,
+        ));
+        Ok(())
+    }
+
+    /// Queue frames for the agent, apply events, publish what changed.
+    /// Never waits: the caller holds the session lock.
+    fn run(&self, inner: &mut Inner, effects: Vec<Effect>) {
+        self.run_with(inner, effects, None);
+    }
+
+    /// [`run`](Self::run), collecting a receipt for each frame written, which
+    /// says whether it reached the agent's stdin.
+    fn run_with(
+        &self,
+        inner: &mut Inner,
+        effects: Vec<Effect>,
+        mut receipts: Option<&mut Vec<oneshot::Receiver<bool>>>,
+    ) {
+        let mut persist = false;
+        let mut notify = false;
+        for effect in effects {
+            match effect {
+                Effect::Write(frame) => {
+                    let Some(process) = inner.process.as_mut() else {
+                        continue;
+                    };
+                    self.log_frame("out", &frame);
+                    let mut bytes = frame.to_string().into_bytes();
+                    bytes.push(b'\n');
+                    let written = receipts.as_deref_mut().map(|receipts| {
+                        let (tx, rx) = oneshot::channel();
+                        receipts.push(rx);
+                        tx
+                    });
+                    let _ = process.stdin.send(StdinFrame { bytes, written });
+                }
+                Effect::Event(event) => {
+                    if !inner
+                        .conversation
+                        .apply(&event, chrono::Utc::now().timestamp_millis())
+                    {
+                        continue;
+                    }
+                    match &event {
+                        Event::TextDelta { .. } => {}
+                        Event::Item { item } => persist |= item.status != ItemStatus::Running,
+                        _ => {
+                            persist = true;
+                            notify = true;
+                        }
+                    }
+                    let update = Update {
+                        revision: inner.conversation.snapshot().revision,
+                        event,
+                    };
+                    if inner.recent.len() == RECENT_UPDATES {
+                        inner.recent.pop_front();
+                    }
+                    inner.recent.push_back(update.clone());
+                    let _ = self.updates.send(update);
+                }
+            }
+        }
+        inner.last_activity = Instant::now();
+        if let Ok(mut summary) = self.summary.lock() {
+            *summary = Summary::of(inner.conversation.snapshot());
+        }
+        if persist
+            && let Some(store) = &self.store
+            && !store.forgotten.load(Ordering::SeqCst)
+        {
+            let _ = store
+                .latest
+                .send(Some(Arc::new(inner.conversation.snapshot().clone())));
+        }
+        if notify {
+            (self.on_change)();
+        }
+    }
+
+    /// Feed one stdout line to the driver. Returns false when this process
+    /// can do nothing more.
+    async fn handle_line(&self, generation: u64, line: &[u8], failed_open: &mut bool) -> bool {
+        let Ok(frame) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return true;
+        };
+        self.log_frame("in", &frame);
+        let mut inner = self.inner.lock().await;
+        if inner.generation != generation {
+            return false;
+        }
+        let Some(process) = inner.process.as_mut() else {
+            return false;
+        };
+        let effects = process.driver.handle(&frame);
+        process.opened |= effects.iter().any(|effect| match effect {
+            Effect::Event(Event::TextDelta { .. }) => true,
+            // A notice is the driver reporting a problem, not the agent working.
+            Effect::Event(Event::Item { item }) => !matches!(
+                item.body,
+                ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
+            ),
+            _ => false,
+        });
+        let broken = process.driver.broken();
+        self.run(&mut inner, effects);
+        if broken {
+            // The agent refused to open the session.
+            *failed_open = true;
+            return false;
+        }
+        true
+    }
+
+    async fn supervise(
+        self: Arc<Self>,
+        generation: u64,
+        mut child: Child,
+        mut stdout: BufReader<tokio::process::ChildStdout>,
+        mut stop: oneshot::Receiver<()>,
+        done: watch::Sender<bool>,
+        mut stderr: StderrTail,
+    ) {
+        // Read before anything waits on the child: once it is reaped
+        // `Child::id()` is `None`, and its process group may still need a signal.
+        let pid = child.id().unwrap_or(0);
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut stopped = false;
+        let mut failed_open = false;
+        let mut exit: Option<Option<i32>> = None;
+        let mut line = Vec::new();
+        loop {
+            tokio::select! {
+                read = read_line(&mut stdout, &mut line) => {
+                    if !read {
+                        break;
+                    }
+                    if !self.handle_line(generation, &line, &mut failed_open).await {
+                        break;
+                    }
+                }
+                // Watched separately from stdout: a descendant that inherited
+                // the pipe can hold it open long after the agent is gone.
+                status = child.wait() => {
+                    exit = Some(status.ok().and_then(|s| s.code()));
+                    // Take what the agent wrote before it exited, within one
+                    // deadline: a command it left holding the pipe may never stop.
+                    let drained = tokio::time::Instant::now() + EXIT_DRAIN;
+                    while let Ok(true) =
+                        tokio::time::timeout_at(drained, read_line(&mut stdout, &mut line)).await
+                    {
+                        if !self.handle_line(generation, &line, &mut failed_open).await {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                _ = &mut stop => {
+                    stopped = true;
+                    break;
+                }
+                _ = tick.tick() => {
+                    let mut inner = self.inner.lock().await;
+                    let idle = inner.generation == generation
+                        && inner.process.as_ref().is_some_and(|p| {
+                            !p.driver.busy() && p.driver.capabilities().resume
+                        })
+                        && inner.conversation.snapshot().requests.is_empty()
+                        && inner.last_activity.elapsed() >= IDLE_STOP;
+                    if idle {
+                        // Taken under the same lock that decided, so a message
+                        // sent from here on starts a new process instead of
+                        // being written to this one as it dies.
+                        inner.process = None;
+                        drop(inner);
+                        terminate(&mut child, pid).await;
+                        let _ = done.send(true);
+                        return;
+                    }
+                }
+            }
+        }
+        let code = match exit {
+            Some(code) => code,
+            None => {
+                if stopped || failed_open {
+                    terminate(&mut child, pid).await;
+                }
+                match tokio::time::timeout(STOP_GRACE, child.wait()).await {
+                    Ok(status) => status.ok().and_then(|s| s.code()),
+                    Err(_) => {
+                        terminate(&mut child, pid).await;
+                        child.wait().await.ok().and_then(|s| s.code())
+                    }
+                }
+            }
+        };
+        // The agent is gone, whether its exit or the end of its output was
+        // seen first: nothing it started may keep running in the workspace.
+        kill_group(pid);
+        // What the agent wrote just before it exited may not be read yet.
+        // Bounded: a command it left behind can hold stderr open.
+        let _ = tokio::time::timeout(EXIT_DRAIN, &mut stderr.reader).await;
+
+        let mut inner = self.inner.lock().await;
+        if inner.generation == generation
+            && let Some(mut process) = inner.process.take()
+        {
+            let was_running = inner.conversation.snapshot().is_running();
+            let tail: Vec<String> = stderr
+                .lines
+                .lock()
+                .map(|t| t.iter().cloned().collect())
+                .unwrap_or_default();
+            // The session could not be opened this way: try the other way
+            // next time, so one bad session ID cannot fail every message.
+            let unopened = !stopped && !process.opened && (failed_open || code != Some(0));
+            let mut retry_notice = None;
+            if unopened {
+                // Only the agent saying the ID is taken means the session
+                // exists; any other failure (not signed in, a bad flag) would
+                // fail a resume too.
+                let id_taken = tail.iter().any(|l| l.contains("already in use"));
+                inner.next_open = match process.plan {
+                    OpenPlan::Resume => {
+                        retry_notice = Some(
+                            "The earlier session could not be reopened. Your next message starts a new one.",
+                        );
+                        Some(OpenPlan::Fresh { new_id: true })
+                    }
+                    OpenPlan::Fresh { new_id: false } if id_taken => Some(OpenPlan::Resume),
+                    OpenPlan::Fresh { .. } => None,
+                };
+            }
+            let mut effects = if stopped {
+                process.driver.interrupt();
+                process.driver.closed(None)
+            } else {
+                process.driver.closed(code)
+            };
+            // An unexpected exit usually explains itself on stderr: a missing
+            // login, an unknown flag, a version that lacks this mode.
+            if !stopped && (was_running || code != Some(0)) && !tail.is_empty() {
+                effects.push(Effect::Event(Event::Item {
+                    item: pu_core::conversation::Item {
+                        id: format!("{}:stderr", process.scope),
+                        turn_id: None,
+                        status: ItemStatus::Completed,
+                        body: ItemBody::Notice {
+                            level: NoticeLevel::Error,
+                            text: tail.join("\n"),
+                        },
+                    },
+                }));
+            }
+            if let Some(text) = retry_notice {
+                effects.push(Effect::Event(Event::Item {
+                    item: pu_core::conversation::Item {
+                        id: format!("{}:reopen", process.scope),
+                        turn_id: None,
+                        status: ItemStatus::Completed,
+                        body: ItemBody::Notice {
+                            level: NoticeLevel::Warning,
+                            text: text.into(),
+                        },
+                    },
+                }));
+            }
+            self.run(&mut inner, effects);
+            (self.on_change)();
+        }
+        drop(inner);
+        let _ = done.send(true);
+    }
+}
+
+/// Owns the agent's stdin. Ends when the session drops its sender or the
+/// agent stops reading.
+/// One line for the agent's stdin, and where to say whether it was written.
+struct StdinFrame {
+    bytes: Vec<u8>,
+    written: Option<oneshot::Sender<bool>>,
+}
+
+async fn write_stdin(mut stdin: ChildStdin, mut frames: mpsc::UnboundedReceiver<StdinFrame>) {
+    while let Some(frame) = frames.recv().await {
+        let ok = stdin.write_all(&frame.bytes).await.is_ok() && stdin.flush().await.is_ok();
+        if let Some(written) = frame.written {
+            let _ = written.send(ok);
+        }
+        if !ok {
+            // Frames still queued are dropped, and their receipts with them.
+            break;
+        }
+    }
+}
+
+/// Read one line into `line`, without its newline. False at end of stream.
+/// Bytes are taken as they are (a frame need not be valid UTF-8 to be
+/// skipped), and a line past the cap is dropped rather than held in memory.
+async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, line: &mut Vec<u8>) -> bool {
+    line.clear();
+    let mut oversized = false;
+    loop {
+        let chunk = match reader.fill_buf().await {
+            Ok(chunk) if !chunk.is_empty() => chunk,
+            _ => return !line.is_empty() && !oversized,
+        };
+        let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !oversized {
+            line.extend_from_slice(&chunk[..take - usize::from(found)]);
+            if line.len() > MAX_FRAME_BYTES {
+                oversized = true;
+                line.clear();
+            }
+        }
+        reader.consume(take);
+        if found {
+            if oversized {
+                // Skip it and read the next line.
+                oversized = false;
+                continue;
+            }
+            return true;
+        }
+    }
+}
+
+/// The last lines the agent wrote to stderr, and the task reading them.
+struct StderrTail {
+    lines: Arc<StdMutex<VecDeque<String>>>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StderrTail {
+    /// A command the agent left behind can hold stderr open forever; the
+    /// reader must not outlive the supervisor that owns it.
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+async fn collect_stderr(
+    stderr: tokio::process::ChildStderr,
+    tail: Arc<StdMutex<VecDeque<String>>>,
+) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = Vec::new();
+    // Keep draining whatever arrives: a full stderr pipe would block the agent.
+    while read_line(&mut reader, &mut line).await {
+        let text = pu_core::read::clean_text(&String::from_utf8_lossy(&line));
+        if text.trim().is_empty() {
+            continue;
+        }
+        if let Ok(mut tail) = tail.lock() {
+            if tail.len() == STDERR_TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(text);
+        }
+    }
+}
+
+/// Unique to one process of an agent, so nothing it names can collide with
+/// what an earlier process left in the saved conversation: all 128 bits of a
+/// UUID, since a shortened one can repeat across a long conversation.
+fn process_scope() -> String {
+    pu_core::id::session_id().replace('-', "")
+}
+
+/// Signal the agent's process group without waiting, for an agent that has
+/// already exited but may have left descendants.
+fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    if let Some(group) = group_id(pid) {
+        use nix::sys::signal::{Signal, killpg};
+        let _ = killpg(group, Signal::SIGTERM);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// The agent's process group: it was started as its group's leader, so the
+/// group ID is its PID. `None` for a PID that could not be read at spawn.
+#[cfg(unix)]
+fn group_id(pid: u32) -> Option<nix::unistd::Pid> {
+    i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .map(nix::unistd::Pid::from_raw)
+}
+
+/// Ask the agent's whole process group to exit, then force it.
+async fn terminate(child: &mut Child, pid: u32) {
+    #[cfg(unix)]
+    if let Some(group) = group_id(pid) {
+        use nix::sys::signal::{Signal, killpg};
+        let _ = killpg(group, Signal::SIGTERM);
+        if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
+            return;
+        }
+        let _ = killpg(group, Signal::SIGKILL);
+    }
+    // Windows has no process group to signal, and most agent CLIs there are
+    // a `.cmd` shim over a node process: end the root and its descendants.
+    #[cfg(windows)]
+    if child.id().is_some() {
+        let _ =
+            tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
+    }
+    let _ = child.start_kill();
+}
+
+/// On Unix the agent leads its own process group, which is signalled as a
+/// whole. Windows does not end a process's children with it, so there the
+/// agent runs in a kill-on-close job: closing the handle, when the process is
+/// let go, ends everything it started.
+#[cfg(unix)]
+type Containment = ();
+#[cfg(windows)]
+type Containment = std::os::windows::io::OwnedHandle;
+
+/// Start the agent so that nothing it starts can escape [`Containment`]. On
+/// Windows it starts suspended and runs only once it is in its job; if it
+/// cannot be put there it is not run at all.
+#[cfg(unix)]
+fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+    command.process_group(0);
+    Ok((command.spawn()?, ()))
+}
+
+#[cfg(windows)]
+fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = command.spawn()?;
+    let contained = (|| {
+        let missing = || std::io::Error::other("the new process has no handle");
+        let job =
+            crate::pty_manager::kill_on_close_job_for(child.raw_handle().ok_or_else(missing)?)?;
+        crate::pty_manager::resume_suspended(child.id().ok_or_else(missing)?)?;
+        Ok::<_, std::io::Error>(job)
+    })();
+    match contained {
+        Ok(job) => Ok((child, job)),
+        Err(e) => {
+            let _ = child.start_kill();
+            Err(std::io::Error::other(format!(
+                "the agent could not be kept from leaving processes behind: {e}"
+            )))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn agent_command(
+    command: &str,
+    args: &[String],
+    _env: &[(String, String)],
+    _cwd: &Path,
+) -> std::io::Result<Command> {
+    let mut cmd = Command::new(command);
+    cmd.args(args);
+    Ok(cmd)
+}
+
+/// On Windows most agent CLIs are npm `.cmd` shims, which `CreateProcess`
+/// cannot start directly.
+/// On Windows an npm `.cmd` shim is run through `cmd.exe`, which parses its
+/// command line by its own rules, so the line is built exactly as the PTY host
+/// builds it (`/d /v:off /s /c` with cmd quoting, or the shim's target run
+/// directly) and passed as is.
+#[cfg(windows)]
+fn agent_command(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+) -> std::io::Result<Command> {
+    let (program, rest) = crate::pty_manager::windows_launch(command, args, env, cwd)?;
+    let mut cmd = Command::new(program);
+    if !rest.is_empty() {
+        cmd.raw_arg(rest);
+    }
+    Ok(cmd)
+}
+
+/// True for the frames that carry one piece of streamed text. They are most
+/// of a session's volume and add nothing the finished item does not hold.
+fn is_text_delta(frame: &serde_json::Value) -> bool {
+    let method = frame["method"].as_str().unwrap_or("");
+    frame["event"]["type"] == "content_block_delta"
+        || method.ends_with("/delta")
+        || method.ends_with("Delta")
+        || frame["params"]["update"]["sessionUpdate"]
+            .as_str()
+            .is_some_and(|kind| kind.ends_with("_chunk"))
+}
+
+/// The record of what was said to and by an agent, kept beside its saved
+/// conversation. When a chat misbehaves this is the evidence, and a
+/// recording of a real session is what the drivers' replay tests run on.
+/// Open a file only its owner can read, for appending. A file that already
+/// exists with wider access is refused: what is written here includes the
+/// person's prompts and the agent's tool output.
+fn open_private_append(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::io::Seek;
+    let mut file = pu_core::private_fs::open_private_file(path)?;
+    pu_core::private_fs::check_private_file(&file, path)?;
+    file.seek(std::io::SeekFrom::End(0))?;
+    Ok(file)
+}
+
+/// Append one whole line. Frames are captured from the reader and from the
+/// session at once, so appends take turns: each finds the end and writes its
+/// line in one piece before the next starts.
+fn append_private_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    static APPENDS: StdMutex<()> = StdMutex::new(());
+    let _turn = APPENDS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut record = String::with_capacity(line.len() + 1);
+    record.push_str(line);
+    record.push('\n');
+    open_private_append(path)?.write_all(record.as_bytes())
+}
+
+struct FrameLog {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+    bytes: u64,
+    removed: bool,
+}
+
+impl FrameLog {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            file: None,
+            bytes: 0,
+            removed: false,
+        }
+    }
+
+    fn write(&mut self, line: &str) {
+        use std::io::{Seek, Write};
+        if self.removed {
+            return;
+        }
+        if self.bytes > MAX_FRAME_LOG_BYTES {
+            self.file = None;
+            let _ = std::fs::rename(&self.path, self.path.with_extension("1.ndjson"));
+            self.bytes = 0;
+        }
+        if self.file.is_none() {
+            if let Some(dir) = self.path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Ok(file) = open_private_append(&self.path) {
+                self.bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+                self.file = Some(file);
+            }
+        }
+        if let Some(file) = self.file.as_mut() {
+            let _ = file.seek(std::io::SeekFrom::End(0));
+            if writeln!(file, "{line}").is_ok() {
+                self.bytes += line.len() as u64 + 1;
+            }
+        }
+    }
+
+    fn remove(&mut self) {
+        self.removed = true;
+        self.file = None;
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("1.ndjson"));
+    }
+}
+
+impl ChatSession {
+    /// Record one frame. With `PU_CONVERSATION_LOG_DIR` set, every frame
+    /// (text deltas included, so the capture replays exactly) is also
+    /// appended to `<dir>/<agent>.ndjson`.
+    fn log_frame(&self, direction: &str, frame: &serde_json::Value) {
+        let line = serde_json::json!({"dir": direction, "frame": frame}).to_string();
+        if let Some(dir) = std::env::var_os("PU_CONVERSATION_LOG_DIR") {
+            let path = PathBuf::from(dir).join(format!("{}.ndjson", self.agent_id));
+            if let Err(e) = append_private_line(&path, &line) {
+                tracing::warn!(path = %path.display(), "conversation capture not written: {e}");
+            }
+        }
+        if !is_text_delta(frame)
+            && let Some(store) = &self.store
+            && let Ok(mut frames) = store.frames.lock()
+        {
+            frames.write(&line);
+        }
+    }
+}
+
+/// A stand-in ACP agent: a shell script that answers the handshake, asks
+/// permission for a command, and replies once it is allowed.
+#[cfg(all(test, unix))]
+pub(crate) const FAKE_ACP: &str = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_fake"}}' ;;
+    *'"session/prompt"'*)
+      case "$line" in *sleep*) sleep 30 ;; esac
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_fake","update":{"sessionUpdate":"tool_call","toolCallId":"t1","title":"ls","kind":"execute","status":"pending","rawInput":{"command":"ls"}}}}'
+      echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"ses_fake","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}' ;;
+    *'"perm-1"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_fake","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"a.txt"}}]}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_fake","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"all done"}}}}'
+      echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use pu_core::conversation::{RequestStatus, TurnStatus};
+
+    /// Whether `pid` is still running. A zombie answers `kill(pid, 0)` until
+    /// its new parent reaps it, which in a container may be never, but it
+    /// runs nothing: on Linux read its state instead.
+    #[cfg(unix)]
+    fn running(pid: nix::unistd::Pid) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    let state = stat.rsplit_once(") ")?.1.chars().next()?;
+                    Some(!matches!(state, 'Z' | 'X'))
+                })
+                .unwrap_or(false)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            nix::sys::signal::kill(pid, None).is_ok()
+        }
+    }
+
+    fn session(dir: &std::path::Path, script: &str) -> Arc<ChatSession> {
+        let launch = Launch {
+            version: Default::default(),
+            version_note: Default::default(),
+            kind: DriverKind::Acp,
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: dir.display().to_string(),
+            env: std::env::vars().collect(),
+            env_remove: vec![],
+            permission: PermissionMode::AgentDefault,
+            model: None,
+            session_id: None,
+        };
+        ChatSession::new(
+            "ag-test",
+            "/project",
+            launch,
+            None,
+            Some(dir.join("conversation.json")),
+            Arc::new(|| {}),
+        )
+    }
+
+    async fn until(
+        updates: &mut broadcast::Receiver<Update>,
+        mut done: impl FnMut(&Event) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let update = updates.recv().await.expect("update stream open");
+                if done(&update.event) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("expected event arrived");
+    }
+
+    #[tokio::test]
+    async fn given_a_live_agent_should_run_a_turn_through_an_approval_to_completion() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("list the files").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } if request.status == RequestStatus::Pending => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        let decision = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        chat.respond(&request_id, &decision).await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then
+        let s = chat.snapshot().await;
+        assert_eq!(s.turn.unwrap().status, TurnStatus::Completed);
+        assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_fake"));
+        assert!(matches!(
+            &s.items[1].body,
+            ItemBody::Command { command, output, .. } if command == "ls" && output == "a.txt"
+        ));
+        assert!(matches!(
+            &s.items[2].body,
+            ItemBody::AssistantMessage { text } if text == "all done"
+        ));
+        assert!(s.requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_a_finished_turn_should_save_the_conversation_and_reopen_it_from_disk() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        let decision = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        chat.respond(&request_id, &decision).await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        chat.stop().await;
+
+        // when
+        let path = dir.path().join("conversation.json");
+        let revision = chat.snapshot().await.revision;
+        tokio::time::timeout(Duration::from_secs(5), chat.saved(revision))
+            .await
+            .expect("conversation saved")
+            .expect("conversation written");
+        let stored: Snapshot =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("a saved snapshot");
+        assert!(!stored.is_running() && stored.turn.is_some());
+        let reopened = ChatSession::new(
+            "ag-test",
+            "/project",
+            chat.launch.clone(),
+            Some(stored),
+            None,
+            Arc::new(|| {}),
+        );
+
+        // then
+        let s = reopened.snapshot().await;
+        assert_eq!(s.items.len(), 3);
+        assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_fake"));
+    }
+
+    #[tokio::test]
+    async fn given_a_stop_during_a_turn_should_end_the_turn_as_interrupted_and_allow_another() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        chat.send("sleep for a while").await.unwrap();
+        assert!(chat.snapshot().await.is_running());
+
+        // when
+        chat.stop().await;
+
+        // then
+        let s = chat.snapshot().await;
+        assert_eq!(s.turn.unwrap().status, TurnStatus::Interrupted);
+        assert_eq!(chat.pid().await, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_ignores_a_stop_request_should_still_end_the_turn_as_stopped() {
+        // given: an agent that takes the message and then says nothing
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("sleep for a while").await.unwrap();
+
+        // when: the user asks it to stop, the way the Stop button does
+        chat.interrupt().await.unwrap();
+
+        // then: the turn ends as stopped without the agent's cooperation
+        until(
+            &mut updates,
+            |e| matches!(e, Event::TurnEnded { status, .. } if *status == TurnStatus::Interrupted),
+        )
+        .await;
+        let s = chat.snapshot().await;
+        assert!(!s.is_running());
+
+        // and the conversation still works: the next message starts the agent again
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_command_that_does_not_exist_should_report_it_and_start_no_turn() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = session(dir.path(), "").launch.clone();
+        launch.command = "pu-no-such-agent-binary".into();
+        let chat = ChatSession::new("ag-test", "/project", launch, None, None, Arc::new(|| {}));
+
+        // when
+        let result = chat.send("hello").await;
+
+        // then
+        assert!(matches!(result, Err(ChatError::Spawn(_))));
+        assert!(chat.snapshot().await.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_dies_mid_turn_should_fail_the_turn_with_its_stderr() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*) echo 'not logged in' >&2; exit 3 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        until(
+            &mut updates,
+            |e| matches!(e, Event::Item { item } if matches!(item.body, ItemBody::Notice { .. })),
+        )
+        .await;
+
+        // then
+        let s = chat.snapshot().await;
+        let turn = s.turn.unwrap();
+        assert_eq!(turn.status, TurnStatus::Failed);
+        assert!(turn.error.unwrap().contains("code 3"));
+        assert!(s.items.iter().any(
+            |i| matches!(&i.body, ItemBody::Notice { text, .. } if text.contains("not logged in"))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_command_that_keeps_writing_after_the_agent_exits_should_still_be_stopped() {
+        // given: the agent leaves behind a command that holds its stdout and
+        // writes a line every 50 ms, then exits mid-turn
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("writer.pid");
+        let script = format!(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+    *'"session/prompt"'*) (while :; do echo '{{}}'; sleep 0.05; done) </dev/null & echo $! > '{}'; exit 3 ;;
+  esac
+done
+"#,
+            pid_file.display()
+        );
+        let chat = session(dir.path(), &script);
+
+        // when
+        chat.send("hello").await.unwrap();
+
+        // then: the host lets go of the process and stops what it left
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(pid_file.exists() && chat.pid().await.is_none()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let writer = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|p| p.trim().parse::<i32>().ok())
+            .map(nix::unistd::Pid::from_raw);
+        let stopped = chat.pid().await.is_none();
+        let writer_alive = || writer.is_some_and(running);
+        while writer_alive() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let alive = writer_alive();
+        if let (true, Some(p)) = (alive, writer) {
+            let _ = nix::sys::signal::kill(p, nix::sys::signal::Signal::SIGKILL);
+        }
+        assert!(stopped, "the host still holds the exited agent");
+        assert!(!alive, "the command outlived the agent");
+    }
+
+    #[test]
+    fn given_a_new_process_should_scope_its_ids_with_a_whole_uuid() {
+        // given / when
+        let scope = process_scope();
+
+        // then
+        assert_eq!(scope.len(), 32, "{scope}");
+        assert!(scope.chars().all(|c| c.is_ascii_hexdigit()), "{scope}");
+        assert_ne!(scope, process_scope());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_agent_that_exits_and_leaves_a_command_running_should_stop_that_command() {
+        // given: an agent that starts a long command, then exits mid-turn
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("descendant.pid");
+        let script = format!(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+    *'"session/prompt"'*) sleep 300 </dev/null >/dev/null 2>&1 & echo $! > '{}'; exit 3 ;;
+  esac
+done
+"#,
+            pid_file.display()
+        );
+        let chat = session(dir.path(), &script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("the agent started its command")
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = nix::unistd::Pid::from_raw(pid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while running(pid) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let alive = running(pid);
+        if alive {
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+        assert!(!alive, "the agent's command outlived the agent");
+    }
+
+    #[tokio::test]
+    async fn given_a_session_the_agent_cannot_reopen_should_start_a_new_one_on_the_next_message() {
+        // given: a saved conversation whose session the agent no longer has
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"session/load"'*) echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no such session"}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_new"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_new","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello again"}}}}'
+      echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+        let mut earlier = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_gone".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        earlier.apply(
+            &Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "m0".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::AssistantMessage {
+                        text: "from before".into(),
+                    },
+                },
+            },
+            1,
+        );
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), script).launch.clone(),
+            Some(earlier.snapshot().clone()),
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when: the first message meets the refusal, the second is sent after it
+        chat.send("are you there").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the refused process is stopped");
+        chat.send("are you there").await.unwrap();
+        until(
+            &mut updates,
+            |e| matches!(e, Event::TurnEnded { status, .. } if *status == TurnStatus::Completed),
+        )
+        .await;
+
+        // then
+        let s = chat.snapshot().await;
+        assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_new"));
+        assert!(s.items.iter().any(
+            |i| matches!(&i.body, ItemBody::AssistantMessage { text } if text == "hello again")
+        ));
+        assert!(s.items.iter().any(|i| matches!(
+            &i.body,
+            ItemBody::Notice { text, .. } if text.contains("could not be reopened")
+        )));
+    }
+    #[test]
+    fn given_frames_captured_at_once_from_many_places_should_keep_every_line_whole() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.ndjson");
+
+        // when: eight writers append at the same time
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for n in 0..200 {
+                        let line =
+                            serde_json::json!({"writer": writer, "n": n, "pad": "x".repeat(300)});
+                        append_private_line(path, &line.to_string()).unwrap();
+                    }
+                });
+            }
+        });
+
+        // then
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1600);
+        assert!(
+            lines
+                .iter()
+                .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_capture_should_be_owner_only_and_refuse_a_file_others_can_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+
+        // given / when: a new capture
+        let fresh = dir.path().join("fresh.ndjson");
+        append_private_line(&fresh, "one").unwrap();
+
+        // then
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // given: an existing capture others can read
+        let open = dir.path().join("open.ndjson");
+        std::fs::write(&open, "").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        // when
+        let result = append_private_line(&open, "secret");
+
+        // then
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(&open).unwrap(), "");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_conversation_that_cannot_be_written_should_not_report_it_saved() {
+        // given: a store in a directory nobody may write to
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            None,
+            Some(locked.join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let revision = chat.snapshot().await.revision;
+
+        // when
+        let saved = tokio::time::timeout(Duration::from_secs(5), chat.saved(revision)).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        chat.stop().await;
+
+        // then
+        let saved = saved.expect("a failed save is reported, not waited on forever");
+        assert!(saved.is_err(), "{saved:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_agent_that_stops_reading_should_refuse_an_answer_it_cannot_deliver() {
+        // given: an agent that asks for approval, then closes its input but
+        // keeps running
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}'
+      exec 0<&-
+      sleep 30 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("hello").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } if request.status == RequestStatus::Pending => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // when
+        let decision = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        let result = chat.respond(&request_id, &decision).await;
+
+        // then: refused, and no subscriber was ever told it was answered
+        assert!(result.is_err(), "{result:?}");
+        let mut told_resolved = false;
+        while let Ok(update) = updates.try_recv() {
+            if let Event::Request { request } = &update.event {
+                told_resolved |=
+                    request.id == request_id && request.status == RequestStatus::Resolved;
+            }
+        }
+        assert!(
+            !told_resolved,
+            "a subscriber saw the undelivered answer as resolved"
+        );
+        // and the process that stopped listening is let go, ending the turn
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the process is stopped");
+        assert_eq!(chat.pid().await, None);
+        assert!(!chat.snapshot().await.is_running());
+        let s = chat.snapshot().await;
+        assert!(
+            !s.requests
+                .iter()
+                .any(|r| r.id == request_id && r.status == RequestStatus::Resolved),
+            "{:?}",
+            s.requests
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_stderr_reader_still_waiting_should_stop_when_its_owner_lets_go() {
+        // given: a reader that would wait forever, as on a pipe a leftover
+        // command holds open
+        let (alive, gone) = oneshot::channel::<()>();
+        let tail = StderrTail {
+            lines: Arc::default(),
+            reader: tokio::spawn(async move {
+                let _alive = alive;
+                std::future::pending::<()>().await;
+            }),
+        };
+
+        // when
+        drop(tail);
+
+        // then
+        let stopped = tokio::time::timeout(Duration::from_secs(1), gone).await;
+        assert!(stopped.is_ok(), "the reader kept running");
+    }
+
+    #[tokio::test]
+    async fn given_text_still_streaming_at_shutdown_should_flush_it_to_disk() {
+        // given: the last changes are a running message and a text delta,
+        // neither of which queues a save on its own
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.json");
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            None,
+            Some(path.clone()),
+            Arc::new(|| {}),
+        );
+        {
+            let mut inner = chat.inner.lock().await;
+            chat.run(
+                &mut inner,
+                vec![
+                    Effect::Event(Event::Item {
+                        item: pu_core::conversation::Item {
+                            id: "m1".into(),
+                            turn_id: None,
+                            status: ItemStatus::Running,
+                            body: ItemBody::AssistantMessage {
+                                text: "half".into(),
+                            },
+                        },
+                    }),
+                    Effect::Event(Event::TextDelta {
+                        item_id: "m1".into(),
+                        text: " a sentence".into(),
+                    }),
+                ],
+            );
+        }
+
+        // when
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then
+        let stored: Snapshot =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("a snapshot");
+        assert!(matches!(
+            &stored.items[0].body,
+            ItemBody::AssistantMessage { text } if text == "half a sentence"
+        ));
+    }
+
+    #[tokio::test]
+    async fn given_an_undelivered_answer_for_a_process_since_replaced_should_leave_the_new_one_alone()
+     {
+        // given: a process running a turn, newer than the one an answer was for
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let current = chat.inner.lock().await.generation;
+
+        // when: the failure for the earlier process is handled
+        let result = chat
+            .undeliverable("perm-old", None, current - 1, Vec::new(), Vec::new())
+            .await;
+
+        // then
+        assert!(result.is_err());
+        assert!(chat.pid().await.is_some(), "the new process was stopped");
+        let s = chat.snapshot().await;
+        assert!(s.is_running());
+        assert!(!s.items.iter().any(|i| i.id == "undelivered:perm-old"));
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_restored_turn_that_was_running_should_save_it_as_interrupted_on_flush() {
+        // given: a conversation saved mid-turn
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.json");
+        let mut stored = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_old".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        stored.apply(
+            &Event::TurnStarted {
+                turn_id: "t1".into(),
+            },
+            1,
+        );
+        assert!(stored.snapshot().is_running());
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            Some(stored.snapshot().clone()),
+            Some(path.clone()),
+            Arc::new(|| {}),
+        );
+
+        // when
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then
+        let saved: Snapshot =
+            serde_json::from_slice(&std::fs::read(&path).expect("saved")).expect("a snapshot");
+        assert_eq!(saved.turn.unwrap().status, TurnStatus::Interrupted);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_agent_whose_input_stays_full_should_not_report_the_answer_given() {
+        // given: an agent that asks for approval and then stops reading,
+        // with its input pipe already full
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"t1"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}'
+      sleep 30 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("hello").await.unwrap();
+        let mut request_id = String::new();
+        until(&mut updates, |e| match e {
+            Event::Request { request } if request.status == RequestStatus::Pending => {
+                request_id = request.id.clone();
+                true
+            }
+            _ => false,
+        })
+        .await;
+        {
+            let inner = chat.inner.lock().await;
+            let process = inner.process.as_ref().unwrap();
+            let _ = process.stdin.send(StdinFrame {
+                bytes: vec![b' '; 1 << 20],
+                written: None,
+            });
+        }
+
+        // when
+        let decision = Decision {
+            option_id: Some("yes".into()),
+            ..Decision::default()
+        };
+        let result = chat.respond(&request_id, &decision).await;
+
+        // then: not reported given, never shown resolved, and the stuck process let go
+        assert!(matches!(result, Err(ChatError::NotDelivered)), "{result:?}");
+        let mut told_resolved = false;
+        while let Ok(update) = updates.try_recv() {
+            if let Event::Request { request } = &update.event {
+                told_resolved |=
+                    request.id == request_id && request.status == RequestStatus::Resolved;
+            }
+        }
+        assert!(!told_resolved);
+        tokio::time::timeout(Duration::from_secs(15), chat.exited())
+            .await
+            .expect("the process is stopped");
+        assert!(!chat.snapshot().await.is_running());
+    }
+
+    #[tokio::test]
+    async fn given_an_answer_that_got_through_as_the_writer_stopped_should_be_reported_given() {
+        // given: an answer whose write timed out but then finished
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let generation = chat.inner.lock().await.generation;
+        let (written, receipt) = oneshot::channel();
+        written.send(true).unwrap();
+
+        // when
+        let result = chat
+            .undeliverable("perm-1", None, generation, vec![receipt], Vec::new())
+            .await;
+
+        // then: given, said so, and the process that can take no more is stopped
+        assert!(result.is_ok(), "{result:?}");
+        let s = chat.snapshot().await;
+        assert!(s.items.iter().any(|i| matches!(
+            &i.body,
+            ItemBody::Notice { text, .. } if text.contains("It got it")
+        )));
+        assert_eq!(chat.pid().await, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_answer_that_got_through_before_its_process_went_should_be_reported_given() {
+        // given: a live process newer than the one the answer was written to,
+        // and a receipt saying that write went through
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let current = chat.inner.lock().await.generation;
+        let (written, receipt) = oneshot::channel();
+        written.send(true).unwrap();
+        let (_, lost) = oneshot::channel::<bool>();
+
+        // when
+        let given = chat
+            .undeliverable("perm-old", None, current - 1, vec![receipt], Vec::new())
+            .await;
+        let lost = chat
+            .undeliverable("perm-old", None, current - 1, vec![lost], Vec::new())
+            .await;
+
+        // then: each settled by its own receipt; the new process untouched
+        assert!(given.is_ok(), "{given:?}");
+        assert!(matches!(lost, Err(ChatError::NotDelivered)), "{lost:?}");
+        assert!(chat.pid().await.is_some());
+        assert!(chat.snapshot().await.is_running());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_restored_conversation_should_flush_at_once() {
+        // given: a conversation restored from disk, with nothing new to save
+        let dir = tempfile::tempdir().unwrap();
+        let mut stored = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_old".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        stored.apply(
+            &Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "m0".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::AssistantMessage {
+                        text: "from before".into(),
+                    },
+                },
+            },
+            1,
+        );
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            Some(stored.snapshot().clone()),
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+
+        // when
+        let started = Instant::now();
+        chat.flush(Duration::from_secs(2)).await;
+
+        // then
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_floods_stderr_then_exits_should_still_show_its_last_words() {
+        // given: an agent that writes more to stderr than a pipe holds, says
+        // why it is leaving, and exits at once
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      i=0; while [ $i -lt 10000 ]; do echo "noise noise noise $i" >&2; i=$((i+1)); done
+      echo 'not logged in' >&2; exit 3 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the process is gone");
+
+        // then
+        let s = chat.snapshot().await;
+        assert!(
+            s.items.iter().any(
+                |i| matches!(&i.body, ItemBody::Notice { text, .. } if text.contains("not logged in"))
+            ),
+            "{:?}",
+            s.items.iter().map(|i| &i.body).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_refused_session_and_a_failed_start_should_still_open_a_new_session_next() {
+        // given: a saved conversation whose session the agent no longer has
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"session/load"'*) echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no such session"}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_new"}}' ;;
+    *'"session/prompt"'*) echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+        let mut earlier = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_gone".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        earlier.apply(
+            &Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "m0".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::AssistantMessage {
+                        text: "from before".into(),
+                    },
+                },
+            },
+            1,
+        );
+        let mut launch = session(dir.path(), script).launch.clone();
+        launch.cwd = work.display().to_string();
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            launch,
+            Some(earlier.snapshot().clone()),
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("are you there").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the refused process is stopped");
+
+        // when: the next start fails, and the one after succeeds
+        let away = dir.path().join("away");
+        std::fs::rename(&work, &away).unwrap();
+        let _ = chat.send("are you there").await;
+        std::fs::rename(&away, &work).unwrap();
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("are you there").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then: it opened a new session rather than retrying the refused one
+        let s = chat.snapshot().await;
+        assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_new"));
+        assert_eq!(s.turn.unwrap().status, TurnStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_never_reads_or_answers_should_still_stop_promptly() {
+        // given: an agent that ignores its input entirely
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), "sleep 60");
+        let big = "x".repeat(512 * 1024);
+        chat.send(&big).await.unwrap();
+        chat.send(&big).await.unwrap();
+
+        // when
+        let started = Instant::now();
+        chat.stop().await;
+
+        // then
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(chat.pid().await, None);
+        assert!(!chat.snapshot().await.is_running());
+    }
+
+    #[tokio::test]
+    async fn given_output_that_is_not_text_should_skip_it_and_keep_reading() {
+        // given: a junk line of invalid UTF-8 before the real frames
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) printf '\377\376 not json\n'; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*) echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then
+        assert_eq!(
+            chat.snapshot().await.turn.unwrap().status,
+            TurnStatus::Completed
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// A stand-in ACP agent on Node (present on Windows CI runners). On its
+    /// first prompt it starts a long `ping`, writes its pid to `PID_FILE`,
+    /// and then exits, or with `STAY=1` keeps running until stopped.
+    const NODE_AGENT: &str = r#"
+const rl = require('readline').createInterface({ input: process.stdin });
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+rl.on('line', (line) => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+  else if (m.method === 'session/new') out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's' } });
+  else if (m.method === 'session/prompt') {
+    const child = require('child_process').spawn('ping', ['-n', '120', '127.0.0.1'], { stdio: 'ignore' });
+    require('fs').writeFileSync(process.env.PID_FILE, String(child.pid));
+    if (process.env.STAY !== '1') process.exit(3);
+  }
+});
+"#;
+
+    fn node_session(dir: &std::path::Path, stay: bool) -> (Arc<ChatSession>, std::path::PathBuf) {
+        let pid_file = dir.join("child.pid");
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        env.push(("PID_FILE".into(), pid_file.display().to_string()));
+        env.push(("STAY".into(), if stay { "1" } else { "0" }.into()));
+        let launch = Launch {
+            kind: DriverKind::Acp,
+            command: "node".into(),
+            args: vec!["-e".into(), NODE_AGENT.into()],
+            cwd: dir.display().to_string(),
+            env,
+            env_remove: vec![],
+            permission: PermissionMode::AgentDefault,
+            model: None,
+            session_id: None,
+            version: None,
+            version_note: None,
+        };
+        let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
+        (chat, pid_file)
+    }
+
+    async fn left_running(pid_file: &std::path::Path) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(pid_file)
+                .ok()
+                .and_then(|p| p.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the agent never started its command"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while crate::win_proc::process_start_time(pid).is_some() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        crate::win_proc::process_start_time(pid).is_some()
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_agent_that_exits_should_end_what_it_left_running() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, pid_file) = node_session(dir.path(), false);
+
+        // when: the agent starts a command and exits on its own
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("hello").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let update = updates.recv().await.expect("update stream open");
+                if matches!(update.event, Event::TurnEnded { .. }) {
+                    break;
+                }
+            }
+            chat.exited().await;
+        })
+        .await
+        .expect("the agent exited");
+
+        // then
+        assert!(
+            !left_running(&pid_file).await,
+            "a command outlived the agent"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_chat_agent_that_is_stopped_should_end_what_it_started() {
+        // given: an agent that starts a command and keeps running
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, pid_file) = node_session(dir.path(), true);
+        chat.send("hello").await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !pid_file.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // when
+        chat.stop().await;
+
+        // then
+        assert!(
+            !left_running(&pid_file).await,
+            "a command outlived the stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_spaced_shim_and_operators_in_arguments_should_reach_the_agent_unchanged() {
+        // given: an npm-style shim under a folder with a space
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("First Last");
+        std::fs::create_dir(&npm).unwrap();
+        let shim = npm.join("echo args.cmd");
+        std::fs::write(&shim, "@echo shim-ran [%1] [%2]\r\n").unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let args: Vec<String> = vec!["hello world".into(), "a&echo INJECTED".into()];
+
+        // when
+        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
+            .unwrap()
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+
+        // then
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains(r#"shim-ran ["hello world"] ["a&echo INJECTED"]"#),
+            "{text}"
+        );
+        assert!(!text.lines().any(|l| l.trim() == "INJECTED"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn given_a_windows_agent_that_exits_should_end_what_it_started_with_its_job() {
+        // given: an agent that starts a long command and exits
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("leaves a child.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\nstart \"\" /b ping -n 60 127.0.0.1 >nul\r\nping -n 3 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let mut command =
+            agent_command(&shim.display().to_string(), &[], &env, dir.path()).unwrap();
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // The same start the chat host uses: suspended, into its job, then run.
+        let (mut child, job) = spawn_contained(&mut command).unwrap();
+        let pid = child.id().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut started = Vec::new();
+        while started.is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            started = crate::pty_manager::descendant_probes(pid)
+                .into_iter()
+                .filter(|p| p.name.eq_ignore_ascii_case("ping.exe"))
+                .collect();
+        }
+        assert!(!started.is_empty(), "the agent started its command");
+        child.wait().await.unwrap();
+
+        // when: the process is let go
+        drop(job);
+
+        // then
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.iter().any(|p| p.is_alive()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            started.iter().all(|p| !p.is_alive()),
+            "a command outlived the agent: {:?}",
+            started.iter().map(|p| p.pid).collect::<Vec<_>>()
+        );
+    }
+}

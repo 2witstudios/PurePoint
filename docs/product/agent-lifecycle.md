@@ -41,6 +41,8 @@ Alive state (`is_alive()`): Running. Terminal process state: Broken.
 
 **Evidence qualification:** the independently reviewed discovery in [agent state signal research](../research/agent-state-signals/discovery.md) distinguishes source-confirmed contracts from runtime captures. Claude Stop/permission intent alone do not establish final idle/actionable pending input; OpenCode terminal execution events must be distinguished from retryable tool failures; generic pi confirm is question/input, not permission. Adapters retain unsupported capabilities rather than adopting private OpenCode servers, Codex app-server or Cursor ACP ownership. This correction does not advance spec maturity or claim complete adapter qualification.
 
+**Chat agents (2026-11-29):** the paragraph above describes *terminal* agents, whose observation stays passive. An agent spawned in chat mode is different by design: the daemon owns its session over Claude's stream-json, Codex app-server or ACP ([conversation.md](conversation.md)). Its signal snapshot comes from that owned session and is authoritative, and its process exiting does not make it Broken.
+
 **Status from daemon (macOS app):** The desktop app queries status from the daemon via IPC (`status` request → `status_report` response). A manifest file watcher triggers re-queries on file changes (300ms debounce), but the data source is the daemon, not the manifest file directly.
 
 **Terminal connection (macOS app):** The daemon streams output via the IPC `Attach`/`Output` protocol. The desktop app connects via `DaemonWorkspaceService`, which issues an `Attach` request for the agent and receives `Output` messages with live PTY data. Multiple viewers can attach to the same agent simultaneously.

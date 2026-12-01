@@ -9,7 +9,7 @@ The PurePoint daemon communicates with clients (CLI, macOS app, Windows app) via
 | Socket path | `~/.pu/daemon.sock` (Unix: mode 0600; the daemon keeps `~/.pu` at 0700) |
 | Windows endpoint | `\\.\pipe\purepoint-<hash16>-daemon`, where `<hash16>` is the first 8 bytes of SHA-256 of the normalized socket path. The socket path is not created but still names the `.pid`, `.lock` and `.projects.json` siblings. Protected owner-only DACL, remote clients rejected ([windows-app.md](../product/windows-app.md) WINAPP-003/004) |
 | Access | Only processes running as the daemon's user. Unix: every accepted connection's peer uid must equal the daemon's effective uid, or it is closed. Windows: the client token's user SID must equal the daemon's, and clients refuse a server whose SID differs or whose PID is not the live PID in `daemon.sock.pid` |
-| Protocol version | 15 |
+| Protocol version | 16 |
 | Framing | Newline-delimited JSON (one JSON object per line) |
 | Max message size | 1 MB (1,048,576 bytes); a longer line gets one `FRAME_TOO_LARGE` error and the connection is closed |
 | First request | Must arrive within 30 seconds of connecting, or the connection is closed |
@@ -352,6 +352,70 @@ Get a real-time workspace overview.
 
 **Response**: `{"type": "pulse_report", "worktrees": [...], "root_agents": [...]}`
 
+## Chat agents
+
+A client that can show chats sends `"prefer_chat": true` with `spawn`; the daemon opens a chat when the agent can be driven as one on that machine and a terminal otherwise. `"mode": "chat"` asks for a chat outright and fails with `SPAWN_FAILED` when the agent's program lacks the mode.
+
+An agent spawned as a chat is driven by the daemon over the agent's structured protocol and has a conversation instead of a terminal. Model and behaviour: [product/conversation.md](../product/conversation.md). Types: `crates/pu-core/src/conversation/mod.rs`.
+
+### ConversationGet
+
+**Request**: `{"type": "conversation_get", "agent_id": "ag-xyz", "limit": 400}` (`limit` is optional)
+
+**Response**: `{"type": "conversation", "snapshot": {...}}`
+
+A snapshot holds `agent_id`, `revision`, `thread` (`driver`, `native_session_id`, `model`, `agent_version`), `capabilities`, the current or last `turn`, `items` and the pending `requests`. With `limit`, `items` holds only the newest that many and `omitted_items` counts the older ones.
+
+A turn holds `id`, `status` (`running`, `completed`, `failed`, `interrupted`), `acknowledged` (false until the agent shows it took the message), and for a failed turn `error`, `failure` (`usage_limit`, `auth`, `other`) and `retry_at_ms` when the agent said when a limit resets.
+
+### ConversationSubscribe
+
+**Request**: `{"type": "conversation_subscribe", "agent_id": "ag-xyz", "limit": 400}` (`limit` is optional and applies to each snapshot sent)
+
+**Response**: `{"type": "conversation_subscribed", "snapshot": {...}}`, then one `{"type": "conversation_update", "agent_id": "ag-xyz", "revision": 12, "event": {...}}` per change. `revision` is the snapshot's revision after the event. A subscriber that falls behind is sent `conversation_subscribed` again with a full snapshot. When the agent is killed the stream ends with `{"type": "error", "code": "CONVERSATION_CLOSED"}`. Any later request on the connection ends the stream.
+
+Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended` (`status`, and `error`, `failure`, `retry_at_ms` when it failed), `capabilities`, `item` (insert or replace by `id`), `text_delta` (append to an item's text or output) and `request` (insert or replace; one that is no longer `pending` is removed).
+
+### ConversationPoll
+
+For a client with no stream. Asks for what changed after the revision it holds.
+
+**Request**: `{"type": "conversation_poll", "agent_id": "ag-xyz", "after_revision": 12, "limit": 400}` (`limit` is optional)
+
+**Response**: `{"type": "conversation_updates", "agent_id": "ag-xyz", "revision": 15, "events": [...]}`. Apply the events in order and take `revision` as the new one; `events` is empty when nothing changed. When the daemon no longer holds changes that far back (it keeps the last 2048), or the revision is not one it issued, the response is `{"type": "conversation", "snapshot": {...}}` instead.
+
+### ConversationSend
+
+**Request**: `{"type": "conversation_send", "agent_id": "ag-xyz", "text": "fix the test"}`
+
+**Response**: `{"type": "conversation_sent", "agent_id": "ag-xyz", "turn_id": "turn-…"}`
+
+Starts the agent's process if it is not running. A message sent during a turn is queued and runs as its own turn.
+
+### ConversationInterrupt
+
+**Request**: `{"type": "conversation_interrupt", "agent_id": "ag-xyz"}`
+
+**Response**: `{"type": "ok"}`, or `INVALID_STATE` when no turn is running.
+
+The stop is passed to the agent once it has taken the turn's message. If the turn has not ended ten seconds later, the daemon stops the agent's process and ends the turn as `interrupted`; the next message reopens the session.
+
+### ConversationRespond
+
+**Request**: `{"type": "conversation_respond", "agent_id": "ag-xyz", "request_id": "…", "decision": {"option_id": "allow"}}`
+
+For a question: `"decision": {"answers": {"q0": ["Blue"]}}`. `decision.text` carries free text, such as the reason for a denial.
+
+**Response**: `{"type": "ok"}`, or `NOT_FOUND` when that request is not pending.
+
+### AgentHealth
+
+**Request**: `{"type": "agent_health", "project_root": "/path"}`
+
+**Response**: `{"type": "agent_health_report", "agents": [{"agent": "claude", "installed": true, "version": "2.1.333", "signed_in": true, "chat": "supported"}, ...]}`
+
+One entry per configured agent. `signed_in` is absent when the agent has no quick way to tell. `chat` is `supported`, `unsupported` (the installed program lacks the mode), `unknown` (a driver is configured but was not checked) or `none` (no chat driver). `tested_version` is present when the installed program is older than the one chats were tested with. The daemon runs only `--version`, `--help` and the agent's own sign-in status command, each with a five-second limit, and caches the result for five minutes.
+
 ## Shell Spawning
 
 ### SpawnShell
@@ -402,6 +466,8 @@ Send input to an agent's PTY.
 **Request**: `{"type": "input", "agent_id": "ag-xyz", "data": "hex-encoded-bytes", "submit": true}`
 
 **Response**: `{"type": "ok"}`
+
+A chat agent has no PTY. With `submit: true` the text is submitted as a message (the same as `conversation_send`); without it the reply is `NOT_A_TERMINAL`.
 
 ### Resize
 

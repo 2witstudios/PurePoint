@@ -228,6 +228,32 @@ pub(crate) fn stop_process_tree(pid: u32) {
     conpty::stop_process_tree(pid);
 }
 
+/// The program and the rest of the command line for an agent started without
+/// a pseudoconsole, quoted as the PTY host quotes it (`.cmd` shims included).
+#[cfg(windows)]
+pub(crate) fn windows_launch(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &std::path::Path,
+) -> std::io::Result<(std::path::PathBuf, String)> {
+    conpty::launch_parts(command, args, env, cwd)
+}
+
+/// Resume a process started suspended, once it is in its job.
+#[cfg(windows)]
+pub(crate) fn resume_suspended(pid: u32) -> std::io::Result<()> {
+    conpty::resume_suspended(pid)
+}
+
+/// A job that ends `process` and everything it started once the handle closes.
+#[cfg(windows)]
+pub(crate) fn kill_on_close_job_for(
+    process: std::os::windows::io::RawHandle,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    conpty::kill_on_close_job_for(process)
+}
+
 /// A descendant held open, so tests can check it did not survive a kill.
 #[cfg(all(test, windows))]
 pub(crate) struct DescendantProbe {

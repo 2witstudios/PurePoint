@@ -92,7 +92,11 @@ impl Engine {
             return;
         };
         let is_stale = |a: &AgentEntry| {
-            !a.suspended && matches!(a.status, AgentStatus::Running) && !is_live(&a.id)
+            // A chat agent's process is disposable; it reopens on the next message.
+            !a.mode.is_chat()
+                && !a.suspended
+                && matches!(a.status, AgentStatus::Running)
+                && !is_live(&a.id)
         };
         let stale: Vec<&AgentEntry> = m
             .agents

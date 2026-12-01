@@ -24,6 +24,7 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -34,10 +35,10 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessTimes, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenThread,
     PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
@@ -528,6 +529,80 @@ pub(super) fn spawn(
     Ok(pty)
 }
 
+/// The program to start and the rest of its `CreateProcessW` command line, for
+/// an agent run outside a pseudoconsole (a chat agent): resolved and quoted
+/// exactly as [`spawn`] does, so a `.cmd` shim's arguments reach it unchanged.
+pub(super) fn launch_parts(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+) -> io::Result<(PathBuf, String)> {
+    let program = resolve_program(command, env, Some(cwd))?;
+    let line = command_line(&program, args, env)?;
+    split_program(&line).ok_or_else(|| invalid_arg("a command line without a quoted program"))
+}
+
+/// `"program" rest` into its two parts; every line [`command_line`] builds
+/// starts with the quoted program it runs.
+fn split_program(line: &str) -> Option<(PathBuf, String)> {
+    let (program, rest) = line.strip_prefix('"')?.split_once('"')?;
+    Some((
+        PathBuf::from(program),
+        rest.strip_prefix(' ').unwrap_or(rest).to_owned(),
+    ))
+}
+
+/// Put a running process in a new job that ends every process in it when
+/// the returned handle is closed, so nothing the process starts outlives it.
+pub(super) fn kill_on_close_job_for(process: HANDLE) -> io::Result<OwnedHandle> {
+    let job = create_kill_on_close_job()?;
+    // SAFETY: both handles are valid for the duration of the call.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
+/// Resume a process started with `CREATE_SUSPENDED` by someone who no longer
+/// holds its thread handle: a new process has the one thread to resume.
+pub(super) fn resume_suspended(pid: u32) -> io::Result<()> {
+    // SAFETY: a snapshot of every thread; an invalid result is an error.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateToolhelp32Snapshot returned a fresh handle.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut resumed = 0;
+    // SAFETY: `entry` is sized and lives for both calls.
+    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: OpenThread has no pointer arguments; null is an error.
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if !thread.is_null() {
+                // SAFETY: OpenThread returned a fresh handle.
+                let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+                if unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX {
+                    resumed += 1;
+                }
+            }
+        }
+        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+    }
+    if resumed == 0 {
+        return Err(io::Error::other(format!(
+            "no thread of process {pid} could be resumed"
+        )));
+    }
+    Ok(())
+}
+
 fn create_kill_on_close_job() -> io::Result<OwnedHandle> {
     let raw = unsafe { CreateJobObjectW(null(), null()) };
     if raw.is_null() {
@@ -929,6 +1004,38 @@ mod tests {
             )
         );
         assert!(command_line(&shim, &["two\nlines".into()], &e).is_err());
+    }
+
+    #[test]
+    fn given_a_chat_launch_of_a_spaced_shim_should_split_the_same_line_the_pty_host_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("First Last");
+        std::fs::create_dir(&npm).unwrap();
+        let shim = npm.join("agent.cmd");
+        std::fs::write(&shim, "@echo off\r\necho [%1] [%2]\r\n").unwrap();
+        let e = env(&[("COMSPEC", r"C:\Windows\system32\cmd.exe")]);
+        let args: Vec<String> = vec!["hello world".into(), "a&b".into()];
+
+        let (program, rest) =
+            launch_parts(&shim.display().to_string(), &args, &e, dir.path()).unwrap();
+
+        assert_same(
+            program.clone(),
+            PathBuf::from(r"C:\Windows\system32\cmd.exe"),
+        );
+        assert_eq!(
+            format!("\"{}\" {rest}", program.display()),
+            command_line(&shim, &args, &e).unwrap()
+        );
+        assert!(
+            launch_parts(
+                &shim.display().to_string(),
+                &["a\nb".into()],
+                &e,
+                dir.path()
+            )
+            .is_err()
+        );
     }
 
     #[test]

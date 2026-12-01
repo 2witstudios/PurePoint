@@ -1,0 +1,126 @@
+# Chat agents
+
+A chat agent is an agent you talk to in a conversation instead of a terminal. PurePoint runs the agent's own program (`claude`, `codex`, `opencode` and others) in its structured mode and shows what it says and does: replies, commands and their output, file edits as diffs, plans, and anything it needs your approval for.
+
+The agent stays signed in the way you signed it in, so a chat uses the plan you already have. PurePoint never sees the agent's credentials.
+
+## Start one
+
+In the macOS, iPad and Windows apps, a new agent opens as a chat when its program can run as one on that machine, and as a terminal when it cannot (for example, a version too old to have the mode). To always get terminals, turn off **Open new agents as chats** in Settings › Agents.
+
+Settings › Agents also lists each agent with what PurePoint found: whether it is installed, its version, whether it is signed in, and whether it opens as a chat. `pu doctor` prints the same list:
+
+```
+claude       2.1.333        signed in        chat: yes
+codex        not installed  sign-in unknown  chat: untested
+opencode     1.19.6         sign-in unknown  chat: yes
+```
+
+PurePoint finds this out with quick commands such as `--version`. It does not start a session to check. An agent whose command is set in the project's `.pu/config.yaml` is not run to check: the list only says whether its program is there, until you start that agent.
+
+From the command line:
+
+```bash
+pu spawn --chat --root "find the focus bug and fix it"
+pu spawn --chat --agent codex --name fix-auth "fix the auth bug"
+```
+
+To make chat the default for an agent in one project, set its mode in `.pu/config.yaml`:
+
+```yaml
+agents:
+  claude:
+    name: claude
+    mode: chat
+```
+
+`pu spawn --terminal` overrides that for one spawn.
+
+## Work with one from the command line
+
+```bash
+pu chat <agent>              # the conversation, and anything it is waiting on
+pu read <agent> --follow     # keep printing as it works
+pu send <agent> "also update the docs"
+pu wait <agent>              # block until the turn ends or it needs you
+pu stop <agent>              # stop the turn; the agent stays
+pu doctor                    # which agents are installed, signed in and can chat
+```
+
+Right after you send a message the turn shows as **starting** until the agent has taken it, then as working.
+
+Stop always ends the turn. If you stop before the agent has taken your message, PurePoint passes the stop on as soon as it has. If the agent has not stopped ten seconds after you asked, PurePoint stops its program and ends the turn; your next message picks the same session back up.
+
+When an agent asks before doing something:
+
+```bash
+pu approve <agent>             # allow once
+pu approve <agent> --session   # allow for the rest of the session
+pu deny <agent> --reason "use the staging bucket"
+pu answer <agent> "Blue"       # answer a question it asked
+```
+
+`pu wait` exits with a code a script can branch on:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The turn finished |
+| 1 | The turn failed |
+| 2 | The turn was stopped |
+| 3 | The agent is waiting on you |
+| 124 | Timed out; it is still working |
+
+`pu attach` and `pu logs` do not apply to a chat agent, because it has no terminal.
+
+## Which agents work
+
+| Agent | How PurePoint talks to it |
+|---|---|
+| Claude Code | `claude` in its streaming JSON mode |
+| Codex | `codex app-server` |
+| OpenCode | `opencode acp` |
+| Anything else | Any agent that speaks the Agent Client Protocol (ACP) |
+
+Claude Code and OpenCode have been run this way end to end. Codex's sign-in-free handshake has been run; a signed-in Codex chat has not been tested yet.
+
+To add another ACP agent, give it a command that starts its ACP server. For example, Gemini:
+
+```yaml
+agents:
+  gemini:
+    name: gemini
+    command: gemini --experimental-acp
+    driver: acp
+    mode: chat
+```
+
+Agents added this way have not been tested by PurePoint. Check the agent's own documentation for the command that starts its ACP server.
+
+What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. For example, an agent that cannot reopen an earlier session is kept running rather than stopped when idle; if its program does exit, your next message starts a new session.
+
+## Good to know
+
+- A chat agent's program only runs while there is something to do. It starts with your first message and, for agents that can reopen a session, is stopped after 15 idle minutes. Your next message reopens the same session.
+- Conversations are saved in `.pu/conversations/` and survive a daemon restart. Killing the agent deletes its conversation.
+- Messages you send while the agent is working are queued and run one at a time.
+- If the agent says something without being asked (a background task finishing, for example), it appears as a turn of its own.
+- Every approval can be declined, including for agents that only offer ways to allow.
+- A long conversation opens with its newest 400 items in the apps. `pu chat <agent>` prints all of it.
+- Next to each saved conversation is `<agent>.frames.ndjson`, a record of what PurePoint and the agent sent each other (without the streamed text). It is there for diagnosing a turn that went wrong, is capped at 8 MB, and is deleted with the agent.
+- Claude Code keeps the launch args you configured for it (model, permission flags). Codex and ACP agents take their settings from their own config files.
+
+## If a chat does not start
+
+The conversation shows the reason, including what the agent's program printed when it failed.
+
+| You see | Likely cause |
+|---|---|
+| "could not start the agent" | The agent's program is not installed or not on `PATH` |
+| "… is not signed in" | Run the agent once in a terminal and sign in, then send the message again |
+| "… has reached its usage limit" | The plan the agent is signed into is used up for now. When the agent says when it resets, the message includes the time |
+| "cannot run as a chat: it lacks the mode PurePoint drives it through" | The installed program is too old. Update it, or spawn with `--terminal` |
+| A note that the installed version is older than the one chats were tested with | It may still work. Update the agent if a chat misbehaves |
+| "has no chat driver" | The agent type is not one PurePoint can drive. Add `driver: acp` with an ACP command, or spawn it with `--terminal` |
+| "The earlier session could not be reopened" | The agent no longer has that session. Your next message starts a new one |
+
+Codex's chat mode needs a recent Codex (`codex app-server`). `pu doctor` says whether yours has it.

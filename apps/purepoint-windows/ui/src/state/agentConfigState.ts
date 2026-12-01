@@ -9,7 +9,7 @@
 // `addedAgents`, which callers pass to `allVariants`.
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import type { AgentConfigInfo, Request, Response } from '../protocol';
+import type { AgentConfigInfo, AgentHealth, Request, Response } from '../protocol';
 import { addedAgentVariant, type AgentVariant } from '../model/agentVariant';
 import { daemonHealth } from '../services/daemon';
 import { localDaemonClient } from '../services/daemonConnection';
@@ -406,6 +406,20 @@ export class AgentConfigState {
     await this.sendProjectRequest(
       updateAgentConfigRequest({ projectRoot, agentName, launchArgs: null, remove: true }),
     );
+  }
+
+  /**
+   * Whether each of the project's agents is installed, signed in and usable as a chat. The daemon
+   * only runs quick, passive commands for this. Empty when it cannot say.
+   */
+  async agentHealth(projectRoot: string): Promise<readonly AgentHealth[]> {
+    try {
+      await this.ensureDaemon();
+      const response = await this.sendRequest({ type: 'agent_health', project_root: projectRoot });
+      return response.type === 'agent_health_report' ? response.agents : [];
+    } catch {
+      return [];
+    }
   }
 
   private async sendProjectRequest(request: Request): Promise<void> {

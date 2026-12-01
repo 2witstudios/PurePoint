@@ -99,6 +99,8 @@ fn given_spawn_request_without_placement_should_omit_it() {
 #[test]
 fn given_spawn_request_with_all_fields_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode: None,
         project_root: "/test".into(),
         prompt: "fix auth".into(),
         agent: "codex".into(),
@@ -151,6 +153,8 @@ fn given_spawn_request_should_default_plan_mode_to_false() {
 #[test]
 fn given_spawn_request_with_no_auto_true_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode: None,
         project_root: "/test".into(),
         prompt: "fix".into(),
         agent: "claude".into(),
@@ -187,6 +191,8 @@ fn given_spawn_request_without_extra_args_should_default_to_empty() {
 #[test]
 fn given_spawn_request_with_extra_args_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode: None,
         project_root: "/test".into(),
         prompt: "fix".into(),
         agent: "claude".into(),
@@ -215,6 +221,8 @@ fn given_spawn_request_with_extra_args_should_round_trip() {
 #[test]
 fn given_spawn_request_with_plan_mode_should_round_trip() {
     let req = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode: None,
         project_root: "/test".into(),
         prompt: "research auth".into(),
         agent: "claude".into(),
@@ -584,7 +592,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 15);
+    assert_eq!(PROTOCOL_VERSION, 16);
 }
 
 // --- GridCommand round-trips ---
@@ -2732,6 +2740,80 @@ fn given_browser_ops_should_say_which_act_on_the_page_and_default_their_tab() {
             url: "x".into()
         }
         .is_quiet_on_stream()
+    );
+}
+
+#[test]
+fn given_a_respond_with_no_decision_should_refuse_it_rather_than_dismiss_the_request() {
+    // given
+    let json = r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1"}"#;
+
+    // when
+    let parsed = serde_json::from_str::<Request>(json);
+
+    // then
+    assert!(parsed.is_err(), "{parsed:?}");
+    let explicit =
+        r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1","decision":{}}"#;
+    assert!(serde_json::from_str::<Request>(explicit).is_ok());
+}
+
+#[test]
+fn given_an_update_with_an_event_type_this_client_does_not_know_should_read_it_and_change_nothing()
+{
+    // given: a newer daemon on the same protocol sends an event added later
+    let json = r#"{"type":"conversation_update","agent_id":"ag-1","revision":7,"event":{"type":"something_new","detail":1}}"#;
+
+    // when
+    let parsed = serde_json::from_str::<Response>(json);
+
+    // then
+    let Ok(Response::ConversationUpdate { event, .. }) = parsed else {
+        panic!("{parsed:?}");
+    };
+    let mut conversation = crate::conversation::Conversation::new(
+        "ag-1",
+        crate::conversation::Thread {
+            agent_version: Default::default(),
+            driver: crate::conversation::DriverKind::Acp,
+            native_session_id: None,
+            model: None,
+        },
+        Default::default(),
+    );
+    let before = conversation.snapshot().clone();
+    assert!(!conversation.apply(&event, 1));
+    assert_eq!(conversation.snapshot(), &before);
+}
+
+#[test]
+fn given_a_conversation_with_an_item_type_this_client_does_not_know_should_read_the_rest() {
+    // given: a snapshot and an update from a newer daemon on the same protocol
+    let snapshot = r#"{"type":"conversation","snapshot":{"schema_version":1,"agent_id":"ag-1","revision":2,
+        "thread":{"driver":"acp"},"capabilities":{},"items":[
+        {"id":"m1","status":"completed","type":"assistant_message","text":"hi"},
+        {"id":"h1","status":"completed","type":"hologram","frames":3}],"requests":[]}}"#;
+    let update = r#"{"type":"conversation_update","agent_id":"ag-1","revision":3,
+        "event":{"type":"item","item":{"id":"h2","status":"running","type":"hologram"}}}"#;
+
+    // when
+    let snapshot = serde_json::from_str::<Response>(snapshot);
+    let update = serde_json::from_str::<Response>(update);
+
+    // then
+    let Ok(Response::Conversation { snapshot }) = snapshot else {
+        panic!("{snapshot:?}");
+    };
+    assert!(
+        matches!(&snapshot.items[0].body, crate::conversation::ItemBody::AssistantMessage { text } if text == "hi")
+    );
+    assert_eq!(
+        snapshot.items[1].body,
+        crate::conversation::ItemBody::Unknown
+    );
+    assert!(
+        matches!(update, Ok(Response::ConversationUpdate { .. })),
+        "{update:?}"
     );
 }
 

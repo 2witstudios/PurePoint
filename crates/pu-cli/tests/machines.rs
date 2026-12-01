@@ -740,10 +740,108 @@ async fn given_unreachable_machine_doctor_should_exit_nonzero_with_the_cause() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_doctor_without_machine_should_explain_usage() {
+async fn given_wait_that_exits_nonzero_should_still_close_its_private_forward() {
+    // given: a remote chat agent whose program fails on its first message
     let env = Env::new();
-    let error = env.fails(&["doctor"]).await;
-    assert!(error.contains("pu doctor --machine <name>"), "{error}");
+    let _server = serve_remote_daemon(&env);
+    let id = env.add_studio().await;
+    let project_s = remote_project(&env).await;
+    let script = env.root.join("agent.sh");
+    std::fs::write(
+        &script,
+        r#"while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*) echo 'not logged in' >&2; exit 3 ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        Path::new(&project_s).join(".pu/config.yaml"),
+        format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let remote = ["--machine", "studio", "--project", project_s.as_str()];
+    let spawned = env
+        .ok_json(
+            &[
+                &remote[..],
+                &["spawn", "hello", "--agent", "fake", "--root", "--json"],
+            ]
+            .concat(),
+        )
+        .await;
+    let agent_id = spawned["agent_id"].as_str().unwrap().to_string();
+
+    // when: wait reports the failed turn with its own exit code
+    let output = env
+        .pu(
+            &[&remote[..], &["wait", &agent_id, "--timeout", "30"]].concat(),
+            &[],
+        )
+        .await;
+
+    // then
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        env.leftover_cli_sockets(&id).is_empty(),
+        "{:?}",
+        env.leftover_cli_sockets(&id)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_doctor_without_machine_should_check_agents_locally_and_not_use_ssh() {
+    // given: a daemon on a socket of our choosing, so none is started
+    let env = Env::new();
+    let listener = tokio::net::UnixListener::bind(&env.remote_socket).unwrap();
+    let _daemon = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (reader, mut writer) = stream.into_split();
+                let mut line = String::new();
+                let _ = BufReader::new(reader).read_line(&mut line).await;
+                let reply = match serde_json::from_str::<Request>(&line) {
+                    Ok(Request::Health) => serde_json::json!({
+                        "type": "health_report", "pid": 1, "uptime_seconds": 1,
+                        "protocol_version": pu_core::protocol::PROTOCOL_VERSION, "projects": [], "agent_count": 0,
+                    }),
+                    Ok(Request::AgentHealth { .. }) => {
+                        serde_json::json!({"type": "agent_health_report", "agents": []})
+                    }
+                    _ => {
+                        serde_json::json!({"type": "error", "code": "UNEXPECTED", "message": line})
+                    }
+                };
+                let _ = writer.write_all(format!("{reply}\n").as_bytes()).await;
+            });
+        }
+    });
+    let socket = env.remote_socket.display().to_string();
+
+    // when
+    let output = env
+        .pu(&["--socket", &socket, "doctor", "--json"], &[])
+        .await;
+
+    // then: the agent check answered, and no machine was reached over ssh
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["type"], "agent_health_report", "{report}");
+    assert!(env.ssh_log().is_empty(), "{}", env.ssh_log());
+    assert!(!env.engine_marker().exists(), "a local daemon was started");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -62,6 +62,7 @@ import { ChannelState } from './channelState';
 import { RemoteLayoutSaver } from './remoteLayoutSaver';
 import { resolveSpawnTarget } from './spawnTargetResolver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
+import { prefersChat } from '../model/conversation.ts';
 
 // MARK: - Seams
 
@@ -611,6 +612,7 @@ export class ProjectState {
         root: target.root,
         worktree: target.worktree,
         command: options.command ?? null,
+        prefer_chat: prefersChat(options.command),
       },
       (response) => {
         if (response.type !== 'spawn_result') return;
@@ -653,6 +655,7 @@ export class ProjectState {
       worktree: spawnWorktree,
       command: options.command ?? null,
       placement: { workspace: workspaceId, surface: surfaceId },
+      prefer_chat: prefersChat(options.command),
     };
 
     // Another app showing this project must see the new tab before the agent appears, or it has

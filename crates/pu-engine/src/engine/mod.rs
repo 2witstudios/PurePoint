@@ -2,6 +2,7 @@ mod agent_lifecycle;
 mod attach_file;
 mod build_cache;
 mod channel;
+mod chat;
 #[cfg(all(test, windows))]
 mod conpty_tests;
 mod definitions;
@@ -61,6 +62,10 @@ pub(super) struct SpawnParams {
     trigger: Option<String>,
     /// The app tab the agent is for, stored on its manifest entry.
     placement: Option<pu_core::types::SpawnPlacement>,
+    /// Chat or terminal; unset uses the agent's configured mode.
+    mode: Option<pu_core::types::AgentMode>,
+    /// Chat if this agent can be one here, when nothing else says.
+    prefer_chat: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -109,6 +114,11 @@ pub struct Engine {
     /// must stay resumable, so their exits are not recorded as Broken; any
     /// other exit (including one that happened just before teardown) is.
     shutdown_killed: Arc<std::sync::Mutex<HashSet<u32>>>,
+    /// Live chat agents by agent id. Never held across an await.
+    chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
+    chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
+    /// What the last passive look at each agent's program found, by command.
+    agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
 }
@@ -177,7 +187,7 @@ fn agent_origin(name: &str, ac: &pu_core::types::AgentConfig) -> &'static str {
 /// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
 /// A worktree-relative command or its arguments may still fail at launch.
 #[cfg(windows)]
-fn catalog_executable_available(
+pub(super) fn catalog_executable_available(
     ac: &pu_core::types::AgentConfig,
     id: &str,
     cwd: &Path,
@@ -198,7 +208,7 @@ fn catalog_executable_available(
 /// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
 /// A worktree-relative command or its arguments may still fail at launch.
 #[cfg(unix)]
-fn catalog_executable_available(
+pub(super) fn catalog_executable_available(
     ac: &pu_core::types::AgentConfig,
     id: &str,
     cwd: &Path,
@@ -268,6 +278,9 @@ impl Engine {
             registry_ready: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            chats: Arc::default(),
+            chat_heartbeat: Arc::default(),
+            agent_probes: Arc::default(),
             browsers: Arc::default(),
         }
     }
@@ -365,7 +378,12 @@ impl Engine {
     }
 
     pub(super) fn signal_snapshot(&self, id: &str) -> Option<pu_core::signals::SignalSnapshot> {
-        self.signal_states.lock().ok()?.get(id)?.snapshot()
+        let observed = self
+            .signal_states
+            .lock()
+            .ok()
+            .and_then(|states| states.get(id)?.snapshot());
+        observed.or_else(|| self.chat_signal(id))
     }
 
     pub fn registered_projects(&self) -> Vec<String> {
@@ -373,6 +391,19 @@ impl Engine {
             .lock()
             .map(|p| p.clone())
             .unwrap_or_default()
+    }
+
+    /// Everything a daemon does on its way out, within `budget`: chat agents
+    /// are stopped and their conversations saved while terminal agents get
+    /// `pty_grace` to exit. They stay resumable.
+    pub async fn shutdown(&self, budget: Duration, pty_grace: Duration) {
+        let _ = tokio::time::timeout(budget, async {
+            tokio::join!(
+                self.stop_all_chats(budget),
+                self.kill_all_sessions(pty_grace)
+            )
+        })
+        .await;
     }
 
     /// Drain every active session and stop its whole tree with the `kill`
@@ -632,6 +663,8 @@ impl Engine {
                 no_trigger,
                 trigger,
                 placement,
+                mode,
+                prefer_chat,
             } => {
                 self.handle_spawn(SpawnParams {
                     project_root,
@@ -648,6 +681,8 @@ impl Engine {
                     no_trigger,
                     trigger,
                     placement,
+                    mode,
+                    prefer_chat,
                 })
                 .await
             }
@@ -670,6 +705,37 @@ impl Engine {
                 agent_id,
             } => self.handle_resume(&project_root, &agent_id).await,
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
+            Request::ConversationGet { agent_id, limit } => {
+                self.handle_conversation_get(&agent_id, limit).await
+            }
+            Request::ConversationPoll {
+                agent_id,
+                after_revision,
+                limit,
+            } => {
+                self.handle_conversation_poll(&agent_id, after_revision, limit)
+                    .await
+            }
+            Request::AgentHealth { project_root } => self.handle_agent_health(&project_root).await,
+            // The IPC server answers this itself so the snapshot and the
+            // stream that follows it have no gap; here it only validates.
+            Request::ConversationSubscribe { agent_id, limit } => {
+                self.handle_conversation_get(&agent_id, limit).await
+            }
+            Request::ConversationSend { agent_id, text } => {
+                self.handle_conversation_send(&agent_id, &text).await
+            }
+            Request::ConversationInterrupt { agent_id } => {
+                self.handle_conversation_interrupt(&agent_id).await
+            }
+            Request::ConversationRespond {
+                agent_id,
+                request_id,
+                decision,
+            } => {
+                self.handle_conversation_respond(&agent_id, &request_id, &decision)
+                    .await
+            }
             Request::Read {
                 project_root,
                 agent_id,
@@ -1238,6 +1304,8 @@ mod tests {
 
         let resp = engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
+                mode: None,
                 project_root: pr,
                 prompt: "hello world".into(),
                 agent: "terminal".into(),
@@ -1299,6 +1367,8 @@ mod tests {
             .await;
         let resp = engine
             .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
+                mode: None,
                 project_root: pr.clone(),
                 prompt: String::new(),
                 agent: "terminal".into(),
@@ -1383,6 +1453,8 @@ mod tests {
 
     fn agent_cfg(name: &str, launch_args: Option<Vec<String>>) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: Default::default(),
+            mode: Default::default(),
             name: name.into(),
             command: name.into(),
             prompt_flag: None,
@@ -1702,6 +1774,8 @@ mod tests {
 
     fn dummy_agent_cfg(name: &str) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: Default::default(),
+            mode: Default::default(),
             name: name.into(),
             command: name.into(),
             prompt_flag: None,
@@ -1760,6 +1834,8 @@ mod workspace_catalog_tests {
 
     fn agent(command: &str) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: Default::default(),
+            mode: Default::default(),
             name: "Friendly display label".into(),
             command: command.into(),
             prompt_flag: None,
@@ -1957,6 +2033,8 @@ mod windows_catalog_tests {
 
     fn agent(command: &str) -> pu_core::types::AgentConfig {
         pu_core::types::AgentConfig {
+            driver: None,
+            mode: None,
             name: "Agent".into(),
             command: command.into(),
             prompt_flag: None,

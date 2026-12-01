@@ -30,6 +30,11 @@ export interface AgentModel {
   readonly signal: SignalSnapshot | null;
   /** The tab this agent was spawned for, if any. */
   readonly placement: SpawnPlacement | null;
+  /**
+   * The daemon drives this agent over a structured protocol: it has a conversation to render and
+   * no terminal to attach.
+   */
+  readonly isChat: boolean;
 }
 
 export interface WorktreeModel {
@@ -46,7 +51,7 @@ type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 export type AgentModelInit = Defaulted<
   AgentModel,
-  'sessionId' | 'suspended' | 'command' | 'signal' | 'placement'
+  'sessionId' | 'suspended' | 'command' | 'signal' | 'placement' | 'isChat'
 >;
 
 export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch'>;
@@ -65,6 +70,7 @@ export function makeAgentModel(init: AgentModelInit): AgentModel {
     command: init.command ?? null,
     signal: init.signal ?? null,
     placement: init.placement ?? null,
+    isChat: init.isChat ?? false,
   };
 }
 
@@ -95,6 +101,7 @@ export function agentModelFromEntry(entry: AgentEntryInput): AgentModel {
     command: entry.command ?? null,
     signal: entry.signal ?? null,
     placement: entry.placement ?? null,
+    isChat: entry.mode === 'chat',
   });
 }
 

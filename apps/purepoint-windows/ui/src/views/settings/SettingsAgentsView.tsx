@@ -4,7 +4,12 @@
 // (`update_agent_config`, .pu/config.yaml), through state/agentConfigState.ts and the daemon.
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
-import type { AgentConfigInfo } from '../../protocol';
+import {
+  agentHealthSummary,
+  opensAgentsAsChat,
+  setOpensAgentsAsChat,
+} from '../../model/conversation.ts';
+import type { AgentConfigInfo, AgentHealth } from '../../protocol';
 import type { AppState } from '../../state/appState.ts';
 import {
   AgentLaunchDefaults,
@@ -204,6 +209,65 @@ export function AgentLaunchTable({
   );
 }
 
+/**
+ * Whether new agents open as chats, and what the daemon found when it looked at each agent's
+ * program: installed, signed in, able to run as a chat.
+ */
+export function AgentChats({
+  config,
+  projectRoot,
+}: {
+  config: AgentConfigState;
+  projectRoot: string;
+}) {
+  const [enabled, setEnabled] = useState(() => opensAgentsAsChat());
+  const [health, setHealth] = useState<readonly AgentHealth[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void config.agentHealth(projectRoot).then((agents) => {
+      if (!cancelled) setHealth(agents);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [config, projectRoot]);
+
+  return (
+    <SettingsGroup
+      testId="agents-chats"
+      label={
+        <span className="settings-label-icon">
+          <Icon name="bubble.left" size={12} /> Chats
+        </span>
+      }
+    >
+      <SettingsToggle
+        label="Open new agents as chats"
+        checked={enabled}
+        onChange={(next) => {
+          setOpensAgentsAsChat(next);
+          setEnabled(next);
+        }}
+      />
+      <SettingsCaption>
+        A chat shows the agent&apos;s messages, commands and edits as a conversation. It runs the
+        agent&apos;s own program on the account it is signed into. An agent that cannot run as a
+        chat opens in a terminal.
+      </SettingsCaption>
+      {health === null ? (
+        <div className="settings-progress" role="progressbar" aria-label="Checking agents" />
+      ) : (
+        health.map((agent) => (
+          <div className="settings-health-row" key={agent.agent} data-agent={agent.agent}>
+            <span className="settings-health-name">{agent.agent}</span>
+            <span className="settings-secondary">{agentHealthSummary(agent)}</span>
+          </div>
+        ))
+      )}
+    </SettingsGroup>
+  );
+}
+
 function ProjectAgents({ config, projectRoot }: { config: AgentConfigState; projectRoot: string }) {
   const state = useStore(config.store);
   useEffect(() => {
@@ -330,7 +394,10 @@ export function SettingsAgentsView({ app, config }: { app: AppState; config: Age
       </SettingsGroup>
 
       {projectRoot !== null ? (
-        <ProjectAgents config={config} projectRoot={projectRoot} />
+        <>
+          <AgentChats config={config} projectRoot={projectRoot} />
+          <ProjectAgents config={config} projectRoot={projectRoot} />
+        </>
       ) : (
         <div className="settings-unavailable">
           <Icon name="folder.badge.questionmark" size={28} />

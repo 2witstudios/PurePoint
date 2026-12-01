@@ -4,6 +4,7 @@ pub mod bench;
 pub mod browser;
 pub mod channel;
 pub mod clean;
+pub mod conversation;
 pub mod daemon;
 pub mod daemon_proxy;
 pub mod diff;

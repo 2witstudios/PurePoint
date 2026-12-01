@@ -62,6 +62,7 @@ mod tests {
         agents.insert(
             "ag-1".to_string(),
             AgentEntry {
+                mode: Default::default(),
                 id: "ag-1".into(),
                 name: "claude".into(),
                 agent_type: "claude".into(),

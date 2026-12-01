@@ -90,6 +90,12 @@ enum Commands {
         /// Bind an idle trigger to this agent (name of trigger in .pu/triggers/)
         #[arg(long, conflicts_with = "no_trigger")]
         trigger: Option<String>,
+        /// Run the agent as a chat the daemon drives, with no terminal
+        #[arg(long, conflicts_with_all = ["terminal", "command"])]
+        chat: bool,
+        /// Run the agent in a terminal even if its configured mode is chat
+        #[arg(long)]
+        terminal: bool,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -179,6 +185,73 @@ enum Commands {
         /// Bind an existing agent to its exact native session ID
         #[arg(long = "session")]
         session_id: Option<String>,
+        /// Keep printing as the conversation grows (chat agents)
+        #[arg(long, short = 'f', conflicts_with_all = ["since", "session_id"])]
+        follow: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a chat agent's conversation and anything it is waiting on
+    Chat {
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait for a chat agent's turn to end. Exit code: 0 finished, 1 failed,
+    /// 2 stopped, 3 waiting on you, 124 timed out
+    Wait {
+        agent_id: String,
+        /// Give up after this many seconds
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a chat agent's running turn, keeping the agent
+    Stop {
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Allow what a chat agent is asking to do
+    Approve {
+        agent_id: String,
+        /// The request to answer, when more than one is pending
+        #[arg(long)]
+        request: Option<String>,
+        /// Also allow the same thing for the rest of the session
+        #[arg(long, conflicts_with_all = ["always", "option"])]
+        session: bool,
+        /// Always allow the same thing
+        #[arg(long, conflicts_with = "option")]
+        always: bool,
+        /// Choose one of the request's options by ID
+        #[arg(long)]
+        option: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Refuse what a chat agent is asking to do
+    Deny {
+        agent_id: String,
+        /// The request to answer, when more than one is pending
+        #[arg(long)]
+        request: Option<String>,
+        /// Tell the agent why
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer a chat agent's question: one answer per question, in order
+    Answer {
+        agent_id: String,
+        /// A choice's label, or your own text
+        #[arg(required = true)]
+        answers: Vec<String>,
+        /// The request to answer, when more than one is pending
+        #[arg(long)]
+        request: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -302,7 +375,9 @@ enum Commands {
         #[command(subcommand)]
         action: commands::browser::BrowserAction,
     },
-    /// Check a machine (`--machine <name>`) for settings that drop connections; changes nothing
+    /// Check each agent is installed, signed in and usable as a chat; with
+    /// `--machine <name>`, check that machine for settings that drop connections.
+    /// Changes nothing
     Doctor {
         /// Output as JSON
         #[arg(long)]
@@ -839,8 +914,9 @@ async fn async_main() {
     }
     // `pu doctor --machine` checks the ssh path itself, so it needs no daemon
     // endpoint: it must run (and explain) even when the forward cannot open.
-    if let Commands::Doctor { json } = cli.command {
-        if let Err(e) = commands::doctor::run(cli.machine.as_deref(), json).await {
+    // Without `--machine` it asks the local daemon about each agent instead.
+    if let (Commands::Doctor { json }, Some(machine)) = (&cli.command, cli.machine.as_deref()) {
+        if let Err(e) = commands::doctor::run(Some(machine), *json).await {
             eprintln!("error: {e}");
             std::process::exit(1);
         }
@@ -893,6 +969,8 @@ async fn async_main() {
         std::thread::spawn(skill::ensure_plugin_current);
     }
 
+    // A command's own exit status (`pu wait`), applied after the forward closes.
+    let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
         Commands::Spawn {
@@ -911,11 +989,20 @@ async fn async_main() {
             plan,
             no_trigger,
             trigger,
+            chat,
+            terminal,
             json,
         } => {
+            let mode = if chat {
+                Some(pu_core::types::AgentMode::Chat)
+            } else if terminal {
+                Some(pu_core::types::AgentMode::Terminal)
+            } else {
+                None
+            };
             commands::spawn::run(
                 &socket, prompt, agent, name, base, root, worktree, template, file, command, vars,
-                no_auto, agent_args, plan, no_trigger, trigger, json,
+                no_auto, agent_args, plan, no_trigger, trigger, mode, json,
             )
             .await
         }
@@ -970,8 +1057,65 @@ async fn async_main() {
             limit,
             since,
             session_id,
+            follow,
             json,
-        } => commands::read::run(&socket, &agent_id, limit, since, session_id, json).await,
+        } => {
+            if follow {
+                commands::conversation::follow(&socket, &agent_id, limit, json).await
+            } else {
+                commands::read::run(&socket, &agent_id, limit, since, session_id, json).await
+            }
+        }
+        Commands::Doctor { json } => commands::conversation::doctor(&socket, json).await,
+        Commands::Chat { agent_id, json } => {
+            commands::conversation::show(&socket, &agent_id, json).await
+        }
+        Commands::Wait {
+            agent_id,
+            timeout,
+            json,
+        } => commands::conversation::wait(&socket, &agent_id, timeout, json)
+            .await
+            .map(|code| exit_code = code),
+        Commands::Stop { agent_id, json } => {
+            commands::conversation::stop(&socket, &agent_id, json).await
+        }
+        Commands::Approve {
+            agent_id,
+            request,
+            session,
+            always,
+            option,
+            json,
+        } => {
+            let wanted = commands::conversation::approval_kinds(session, always);
+            commands::conversation::decide(&socket, &agent_id, request, option, wanted, None, json)
+                .await
+        }
+        Commands::Deny {
+            agent_id,
+            request,
+            reason,
+            json,
+        } => {
+            use pu_core::conversation::OptionKind;
+            commands::conversation::decide(
+                &socket,
+                &agent_id,
+                request,
+                None,
+                &[OptionKind::Deny, OptionKind::Cancel],
+                reason,
+                json,
+            )
+            .await
+        }
+        Commands::Answer {
+            agent_id,
+            answers,
+            request,
+            json,
+        } => commands::conversation::answer(&socket, &agent_id, request, answers, json).await,
         Commands::Logs {
             agent_id,
             tail,
@@ -1139,7 +1283,6 @@ async fn async_main() {
         Commands::Browser { tab, json, action } => {
             commands::browser::run(&socket, action, tab, json).await
         }
-        Commands::Doctor { .. } => unreachable!("pu doctor returns before connecting"),
         Commands::Clean {
             worktree,
             all,
@@ -1198,6 +1341,9 @@ async fn async_main() {
     if let Err(e) = result {
         eprintln!("error: {e}");
         std::process::exit(1);
+    }
+    if exit_code != 0 {
+        std::process::exit(exit_code);
     }
     if proxy {
         // A pending blocking stdin read would hold up runtime shutdown.
@@ -1349,6 +1495,16 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn given_doctor_without_a_machine_should_parse_as_the_agent_check() {
+        // given / when
+        let cli = Cli::try_parse_from(["pu", "doctor", "--json"]).unwrap();
+
+        // then
+        assert_eq!(cli.machine, None);
+        assert!(matches!(cli.command, Commands::Doctor { json: true }));
     }
 
     #[test]

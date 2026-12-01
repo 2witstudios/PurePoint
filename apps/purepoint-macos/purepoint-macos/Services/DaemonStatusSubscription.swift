@@ -130,7 +130,7 @@ actor DaemonStatusSubscription {
             if case .statusEvent(let worktrees, let agents) = resp {
                 let worktreeModels = DaemonWorkspaceService.parseWorktrees(worktrees)
                 let agentModels = agents.map { report in
-                    AgentModel(
+                    var model = AgentModel(
                         id: report.id,
                         name: report.name,
                         agentType: report.agentType,
@@ -142,6 +142,8 @@ actor DaemonStatusSubscription {
                         signal: report.signal.flatMap { $0.identity.worktree_id == nil ? $0 : nil },
                         placement: report.placement
                     )
+                    model.isChat = report.mode == "chat"
+                    return model
                 }
                 await onEvent(worktreeModels, agentModels)
             }

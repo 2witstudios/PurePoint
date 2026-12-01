@@ -14,6 +14,7 @@
 | [`pu kill`](#kill) | Kill agents |
 | [`pu attach`](#attach) | Attach to an agent's terminal |
 | [`pu read`](#read) | Read native agent conversations |
+| [`pu chat`, `wait`, `stop`, `approve`, `deny`, `answer`](chat-agents.md) | Work with chat agents |
 | [`pu logs`](#logs) | Deprecated raw terminal diagnostics |
 | [`pu send`](#send) | Send text or keys to an agent |
 | [`pu health`](#health) | Check daemon health |
@@ -31,7 +32,7 @@
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
-| [`pu doctor`](#doctor) | Check a machine for settings that drop connections |
+| [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat; or a machine for settings that drop connections |
 
 ## init
 
@@ -146,6 +147,8 @@ pu read <agent_id> [--limit <records>] [--since <cursor>] [--session <exact-id>]
 Default limit: 50 records; range: 1–200. JSON includes source metadata and `next_cursor`; use it with `--since` for incremental reads. On stale cursors, restart without `--since`. Missing identity or unsupported data fails explicitly. `--session` persists an explicitly verified native session binding; never select the newest transcript by timestamp.
 
 Requires CLI and daemon protocol 9 together. Upgrade without restarting active agents. Retained native sources can be read after an agent stops; reaped terminal captures are unavailable.
+
+For a [chat agent](chat-agents.md), `pu read` returns its conversation, and `pu read <agent_id> --follow` keeps printing each item as it finishes.
 
 ## logs
 
@@ -421,7 +424,13 @@ pu --machine studio attach ag-xxx
 
 ## doctor
 
-Check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.
+With no `--machine`, list each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`, and never a command set in the project's own `.pu/config.yaml`, which it only looks up on `PATH`. See [Chat agents](chat-agents.md).
+
+```sh
+pu doctor [--json]
+```
+
+With `--machine`, check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.
 
 ```sh
 pu doctor --machine <name> [--json]

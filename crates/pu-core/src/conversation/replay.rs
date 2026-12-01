@@ -1,0 +1,864 @@
+//! Replays recorded agent sessions through the drivers.
+//!
+//! The fixtures under `tests/fixtures/conversation/` are real sessions
+//! captured through the daemon (claude 2.1.333, codex-cli 0.172.0,
+//! opencode 1.19.6) and sanitized. Each holds both directions, in order:
+//!
+//! - `{"dir":"in","frame":…}`: a frame the agent sent, fed to the driver;
+//! - `{"dir":"out","frame":…}`: a frame PurePoint sent, which the driver must
+//!   produce again, exactly and in the same place;
+//! - `{"call":…}`: what the user did (send, interrupt, respond), which the
+//!   replay does to the driver at that point.
+//!
+//! So a replay fails if a driver sends anything the recorded client did not,
+//! leaves out anything it did, or sends it at a different point.
+
+use std::collections::VecDeque;
+
+use serde_json::{Value, json};
+
+use super::driver::open;
+use super::{
+    Conversation, Decision, Driver, DriverKind, Effect, Event, FailureKind, ItemBody, ItemStatus,
+    OpenOptions, RequestKind, RuntimeRequest, SendIds, Snapshot, TurnStatus,
+};
+
+struct Replay {
+    driver: Box<dyn Driver>,
+    conversation: Conversation,
+    /// Every frame the driver wrote.
+    writes: Vec<Value>,
+    /// Frames written and not yet matched to a recorded one.
+    unmatched: VecDeque<Value>,
+    requests: Vec<RuntimeRequest>,
+    events: Vec<Event>,
+    script: VecDeque<Value>,
+}
+
+impl Replay {
+    fn new(kind: DriverKind, options: OpenOptions, fixture: &str) -> Self {
+        let mut driver = open(kind, options);
+        let thread = super::Thread {
+            agent_version: None,
+            driver: kind,
+            native_session_id: None,
+            model: None,
+        };
+        let conversation = Conversation::new("ag-test", thread, driver.capabilities());
+        let effects = driver.start();
+        let script = fixture
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).expect("fixture line is JSON"))
+            .collect();
+        let mut replay = Self {
+            driver,
+            conversation,
+            writes: Vec::new(),
+            unmatched: VecDeque::new(),
+            requests: Vec::new(),
+            events: Vec::new(),
+            script,
+        };
+        replay.absorb(effects);
+        replay
+    }
+
+    fn absorb(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Write(mut frame) => {
+                    // The client's own version changes with every release.
+                    if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
+                        *version = json!("0.0.0");
+                    }
+                    self.writes.push(frame.clone());
+                    self.unmatched.push_back(frame);
+                }
+                Effect::Event(event) => {
+                    if let Event::Request { request } = &event {
+                        self.requests.push(request.clone());
+                    }
+                    self.conversation.apply(&event, 1_000);
+                    self.events.push(event);
+                }
+            }
+        }
+    }
+
+    fn send(&mut self, text: &str) {
+        let n = self.conversation.snapshot().items.len();
+        let ids = SendIds {
+            message_id: format!("user-{n}"),
+            turn_id: format!("turn-{n}"),
+        };
+        let effects = self.driver.send(ids, text).expect("send accepted");
+        self.absorb(effects);
+    }
+
+    fn interrupt(&mut self) {
+        let effects = self.driver.interrupt();
+        self.absorb(effects);
+    }
+
+    fn feed(&mut self, frame: &Value) {
+        let effects = self.driver.handle(frame);
+        self.absorb(effects);
+    }
+
+    /// Play one recorded line. False when the recording is over.
+    fn step(&mut self) -> bool {
+        let Some(line) = self.script.pop_front() else {
+            return false;
+        };
+        if let Some(call) = line["call"].as_str() {
+            match call {
+                "send" => self.send(line["text"].as_str().expect("text to send")),
+                "interrupt" => self.interrupt(),
+                "respond" => {
+                    let decision: Decision =
+                        serde_json::from_value(line["decision"].clone()).expect("a decision");
+                    let request = self
+                        .conversation
+                        .snapshot()
+                        .requests
+                        .first()
+                        .expect("a request is pending when the recording answers one")
+                        .id
+                        .clone();
+                    let effects = self
+                        .driver
+                        .respond(&request, &decision)
+                        .expect("response accepted");
+                    self.absorb(effects);
+                }
+                other => panic!("unknown call {other}"),
+            }
+        } else if line["dir"] == "out" {
+            let written = self.unmatched.pop_front().unwrap_or_else(|| {
+                panic!(
+                    "the recorded client sent a frame here and the driver sent none: {}",
+                    line["frame"]
+                )
+            });
+            assert_eq!(
+                written, line["frame"],
+                "the driver sent a different frame than the recorded client"
+            );
+        } else {
+            let frame = line["frame"].clone();
+            self.feed(&frame);
+        }
+        true
+    }
+
+    /// Play to the end; the driver must have sent exactly what was recorded.
+    fn play(&mut self) {
+        while self.step() {}
+        assert!(
+            self.unmatched.is_empty(),
+            "the driver sent frames the recorded client did not: {:?}",
+            self.unmatched
+        );
+    }
+
+    /// Play until the first message has been given to the agent.
+    fn play_through_first_send(&mut self) {
+        let mut sent = false;
+        while let Some(line) = self.script.front() {
+            if sent && line["dir"] != "out" {
+                break;
+            }
+            sent |= line["call"] == "send";
+            self.step();
+        }
+        assert!(sent, "the recording sends a message");
+    }
+
+    /// Feed the first `count` frames the agent sent, and nothing else.
+    fn feed_inbound(&mut self, count: usize) {
+        let frames: Vec<Value> = self
+            .script
+            .iter()
+            .filter(|line| line["dir"] == "in")
+            .take(count)
+            .map(|line| line["frame"].clone())
+            .collect();
+        for frame in frames {
+            self.feed(&frame);
+        }
+    }
+
+    fn snapshot(&self) -> &Snapshot {
+        self.conversation.snapshot()
+    }
+
+    fn bodies(&self) -> Vec<&ItemBody> {
+        self.snapshot().items.iter().map(|i| &i.body).collect()
+    }
+
+    fn wrote(&self, matches: impl Fn(&Value) -> bool) -> usize {
+        self.writes.iter().filter(|w| matches(w)).count()
+    }
+}
+
+fn options() -> OpenOptions {
+    OpenOptions {
+        cwd: "/work".into(),
+        ..OpenOptions::default()
+    }
+}
+
+fn scoped_options(scope: &str) -> OpenOptions {
+    OpenOptions {
+        id_scope: scope.into(),
+        ..options()
+    }
+}
+
+const CLAUDE: &str = include_str!("../../tests/fixtures/conversation/claude-tools-approval.ndjson");
+const CLAUDE_QUESTION: &str =
+    include_str!("../../tests/fixtures/conversation/claude-question.ndjson");
+const CLAUDE_STOP: &str = include_str!("../../tests/fixtures/conversation/claude-stop.ndjson");
+const CODEX: &str =
+    include_str!("../../tests/fixtures/conversation/codex-unauthenticated-turn.ndjson");
+const ACP: &str = include_str!("../../tests/fixtures/conversation/acp-opencode-tools.ndjson");
+
+fn fixture(kind: DriverKind) -> &'static str {
+    match kind {
+        DriverKind::Claude => CLAUDE,
+        DriverKind::Codex => CODEX,
+        DriverKind::Acp => ACP,
+    }
+}
+
+const ALL: [DriverKind; 3] = [DriverKind::Claude, DriverKind::Codex, DriverKind::Acp];
+
+#[test]
+fn given_a_recorded_claude_session_should_send_what_the_client_sent_and_show_the_edit_and_reply() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE);
+
+    // when
+    replay.play();
+
+    // then
+    let s = replay.snapshot();
+    assert_eq!(s.turn.as_ref().unwrap().status, TurnStatus::Completed);
+    assert_eq!(
+        s.thread.native_session_id.as_deref(),
+        Some("3e7213fe-4e22-4d8e-923c-ef7b63adf89e")
+    );
+    assert!(s.items.iter().all(|i| i.status == ItemStatus::Completed));
+    let bodies = replay.bodies();
+    assert!(matches!(bodies[0], ItemBody::UserMessage { .. }));
+    assert!(matches!(
+        bodies[1],
+        ItemBody::FileChange { changes }
+            if changes[0].path == "/work/note.txt" && changes[0].diff == "+hello\n"
+    ));
+    assert!(matches!(bodies[2], ItemBody::AssistantMessage { text } if text == "done"));
+    assert_eq!(bodies.len(), 3);
+}
+
+#[test]
+fn given_a_claude_permission_prompt_should_surface_it_until_it_is_answered() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE);
+
+    // when
+    replay.play();
+
+    // then
+    assert_eq!(
+        replay.requests.len(),
+        2,
+        "one pending, then the same one resolved"
+    );
+    let asked = &replay.requests[0];
+    assert_eq!(asked.kind, RequestKind::FileChange);
+    assert_eq!(asked.detail, "/work/note.txt");
+    assert_eq!(
+        asked.item_id.as_deref(),
+        Some("toolu_01WGN4E732jZBLkueGHd5wp5")
+    );
+    assert!(replay.snapshot().requests.is_empty());
+}
+
+#[test]
+fn given_a_recorded_claude_question_should_ask_it_and_send_the_chosen_answer() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE_QUESTION);
+
+    // when
+    replay.play();
+
+    // then
+    let asked = &replay.requests[0];
+    assert_eq!(asked.kind, RequestKind::Question);
+    assert_eq!(asked.questions.len(), 1);
+    assert_eq!(asked.questions[0].question, "Do you prefer tabs or spaces?");
+    let labels: Vec<&str> = asked.questions[0]
+        .options
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Tabs", "Spaces"]);
+    let s = replay.snapshot();
+    assert_eq!(s.turn.as_ref().unwrap().status, TurnStatus::Completed);
+    assert!(matches!(
+        replay.bodies().last().unwrap(),
+        ItemBody::AssistantMessage { text } if text == "Spaces"
+    ));
+}
+
+#[test]
+fn given_a_recorded_claude_stop_should_end_the_turn_as_stopped_not_failed() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE_STOP);
+
+    // when
+    replay.play();
+
+    // then
+    let turn = replay.snapshot().turn.as_ref().unwrap();
+    assert_eq!(turn.status, TurnStatus::Interrupted);
+    assert_eq!(turn.failure, None);
+    assert_eq!(turn.error, None);
+    assert!(!replay.driver.busy());
+}
+
+#[test]
+fn given_a_stop_before_the_agent_took_the_message_should_hold_it_until_it_has() {
+    // given: the message is written but Claude has shown no sign of it
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE_STOP);
+    replay.play_through_first_send();
+    let stops = |r: &Replay| r.wrote(|w| w["request"]["subtype"] == "interrupt");
+
+    // when
+    replay.interrupt();
+
+    // then: nothing is sent yet
+    assert_eq!(stops(&replay), 0);
+    assert!(!replay.snapshot().turn.as_ref().unwrap().acknowledged);
+
+    // when: the rest of the recording plays, where the agent starts the turn
+    // (the user's stop has already been asked for, so it is not asked again)
+    replay.script.retain(|line| line["call"] != "interrupt");
+    replay.play();
+
+    // then: the stop went out once, and the turn ended as stopped
+    assert_eq!(stops(&replay), 1);
+    let turn = replay.snapshot().turn.as_ref().unwrap();
+    assert!(turn.acknowledged);
+    assert_eq!(turn.status, TurnStatus::Interrupted);
+}
+
+#[test]
+fn given_a_recorded_codex_session_without_a_login_should_fail_the_turn_as_not_signed_in() {
+    // given
+    let mut replay = Replay::new(DriverKind::Codex, options(), CODEX);
+
+    // when
+    replay.play();
+
+    // then
+    let s = replay.snapshot();
+    let turn = s.turn.as_ref().unwrap();
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(turn.failure, Some(FailureKind::Auth));
+    assert!(turn.error.as_deref().unwrap().contains("401 Unauthorized"));
+    assert_eq!(
+        s.thread.native_session_id.as_deref(),
+        Some("01a22f9f-abaf-74a3-be0d-4d61cdb8db73")
+    );
+    assert_eq!(
+        s.items.len(),
+        1,
+        "Codex's echo of the user message is not shown twice"
+    );
+}
+
+#[test]
+fn given_a_recorded_acp_session_should_show_the_command_the_edit_and_the_reply() {
+    // given
+    let mut replay = Replay::new(DriverKind::Acp, options(), ACP);
+
+    // when
+    replay.play();
+
+    // then
+    let s = replay.snapshot();
+    assert_eq!(s.turn.as_ref().unwrap().status, TurnStatus::Completed);
+    assert_eq!(s.thread.model.as_deref(), Some("opencode/big-pickle"));
+    assert!(s.items.iter().all(|i| i.status == ItemStatus::Completed));
+    let bodies = replay.bodies();
+    assert!(matches!(bodies[0], ItemBody::UserMessage { .. }));
+    assert!(matches!(
+        bodies[1],
+        ItemBody::AssistantMessage { text } if text == "I'll run the command and create the file."
+    ));
+    assert!(matches!(
+        bodies[2],
+        ItemBody::Command { command, output, exit_code }
+            if command == "echo hi-from-probe" && output == "hi-from-probe\n" && *exit_code == Some(0)
+    ));
+    assert!(matches!(
+        bodies[3],
+        ItemBody::FileChange { changes }
+            if changes[0].path == "/work/note.txt" && changes[0].diff == "+hello\n"
+    ));
+    assert!(matches!(bodies[4], ItemBody::AssistantMessage { text } if text == "done"));
+    assert_eq!(bodies.len(), 5);
+}
+
+#[test]
+fn given_any_recorded_session_should_mark_the_turn_taken_only_after_the_agent_shows_it() {
+    for kind in ALL {
+        // given
+        let mut replay = Replay::new(kind, options(), fixture(kind));
+
+        // when
+        replay.play_through_first_send();
+
+        // then
+        let turn = replay.snapshot().turn.as_ref().unwrap();
+        assert_eq!(turn.status, TurnStatus::Running, "{kind:?}");
+        assert!(!turn.acknowledged, "{kind:?}: sent, not yet taken");
+
+        // when
+        replay.play();
+
+        // then
+        let acknowledged = replay
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::TurnAcknowledged { .. }))
+            .count();
+        assert_eq!(acknowledged, 1, "{kind:?}");
+        assert!(replay.snapshot().turn.as_ref().unwrap().acknowledged);
+    }
+}
+
+#[test]
+fn given_two_processes_of_one_agent_should_never_hand_out_the_same_id() {
+    for kind in ALL {
+        // given: the same recording played by two processes of the agent
+        let mut first = Replay::new(kind, scoped_options("p1"), fixture(kind));
+        let mut second = Replay::new(kind, scoped_options("p2"), fixture(kind));
+
+        // when
+        first.play();
+        second.play();
+
+        // then: only the IDs PurePoint itself assigned (the user's message) match
+        let ids = |r: &Replay| -> Vec<String> {
+            let items = r.snapshot().items.iter();
+            items
+                .filter(|i| !matches!(i.body, ItemBody::UserMessage { .. }))
+                .map(|i| i.id.clone())
+                .chain(r.requests.iter().map(|q| q.id.clone()))
+                .collect()
+        };
+        let (a, b) = (ids(&first), ids(&second));
+        assert!(a.iter().all(|id| id.starts_with("p1:")), "{kind:?}: {a:?}");
+        assert!(a.iter().all(|id| !b.contains(id)), "{kind:?}");
+    }
+}
+
+#[test]
+fn given_a_message_sent_while_a_turn_runs_should_hold_it_until_the_turn_ends() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE);
+    replay.play_through_first_send();
+    replay.send("second");
+    let sent = |r: &Replay| r.wrote(|w| w["type"] == "user");
+    assert_eq!(sent(&replay), 1);
+
+    // when
+    while replay.step() {}
+
+    // then
+    assert_eq!(sent(&replay), 2);
+    assert_eq!(replay.unmatched.len(), 1, "only the held message is new");
+    assert!(
+        replay.snapshot().is_running(),
+        "the second turn is now running"
+    );
+}
+
+#[test]
+fn given_an_agent_that_exits_mid_turn_should_fail_the_turn_rather_than_leave_it_running() {
+    for kind in ALL {
+        // given
+        let mut replay = Replay::new(kind, options(), fixture(kind));
+        replay.play_through_first_send();
+
+        // when
+        let effects = replay.driver.closed(Some(1));
+        replay.absorb(effects);
+
+        // then
+        assert!(!replay.snapshot().is_running(), "{kind:?}");
+        assert!(!replay.driver.busy(), "{kind:?}");
+    }
+}
+
+#[test]
+fn given_an_answer_for_a_request_that_does_not_exist_should_refuse_it() {
+    for kind in ALL {
+        // given
+        let mut driver = open(kind, options());
+
+        // when
+        let result = driver.respond("nope", &Decision::default());
+
+        // then
+        assert!(
+            matches!(result, Err(super::DriverError::UnknownRequest(_))),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn given_messages_still_queued_when_the_agent_exits_should_fail_each_rather_than_drop_it() {
+    for kind in ALL {
+        // given
+        let mut replay = Replay::new(kind, options(), "");
+        replay.send("first");
+        replay.send("second");
+
+        // when
+        let effects = replay.driver.closed(Some(1));
+        let ended = effects
+            .iter()
+            .filter(|e| matches!(e, Effect::Event(Event::TurnEnded { .. })))
+            .count();
+        replay.absorb(effects);
+
+        // then
+        assert_eq!(ended, 2, "{kind:?}: both turns are accounted for");
+        assert!(!replay.driver.busy(), "{kind:?}");
+        assert!(!replay.snapshot().is_running(), "{kind:?}");
+    }
+}
+
+#[test]
+fn given_a_stop_before_the_session_is_open_should_end_the_turn_without_sending_it() {
+    for kind in [DriverKind::Codex, DriverKind::Acp] {
+        // given
+        let mut replay = Replay::new(kind, options(), fixture(kind));
+        replay.send("hello");
+        replay.interrupt();
+
+        // when: the handshake completes (two replies open the session)
+        replay.feed_inbound(2);
+
+        // then
+        let turn = replay.snapshot().turn.as_ref().unwrap();
+        assert_eq!(turn.status, TurnStatus::Interrupted, "{kind:?}");
+        let sent =
+            replay.wrote(|w| matches!(w["method"].as_str(), Some("turn/start" | "session/prompt")));
+        assert_eq!(
+            sent, 0,
+            "{kind:?}: the message was never given to the agent"
+        );
+    }
+}
+
+#[test]
+fn given_agent_output_with_no_message_from_the_user_should_show_it_as_a_turn_of_its_own() {
+    // given: a Claude session whose turn has ended
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE);
+    replay.play();
+    let finished = replay.snapshot().turn.as_ref().unwrap().id.clone();
+
+    // when: a background task reports back and Claude speaks unprompted
+    replay.feed(&json!({
+        "type": "assistant",
+        "parent_tool_use_id": null,
+        "message": {
+            "id": "msg_late",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "The build finished."}],
+        },
+    }));
+
+    // then: it is running work, not text added to a finished turn
+    let s = replay.snapshot();
+    let turn = s.turn.as_ref().unwrap();
+    assert_ne!(turn.id, finished);
+    assert_eq!(turn.status, TurnStatus::Running);
+    assert!(turn.acknowledged);
+    assert!(replay.driver.busy());
+    let last = s.items.last().unwrap();
+    assert_eq!(last.turn_id.as_deref(), Some(turn.id.as_str()));
+
+    // when
+    replay.feed(&json!({"type": "result", "subtype": "success", "is_error": false}));
+
+    // then
+    assert_eq!(
+        replay.snapshot().turn.as_ref().unwrap().status,
+        TurnStatus::Completed
+    );
+    assert!(!replay.driver.busy());
+}
+
+#[test]
+fn given_claude_refused_for_its_usage_limit_should_say_so_and_when_it_resets() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE);
+    replay.play_through_first_send();
+
+    // when
+    replay.feed(&json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": "rejected", "resetsAt": 1_800_000_000},
+    }));
+    replay.feed(&json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": true,
+        "result": "You've hit your limit",
+    }));
+
+    // then
+    let turn = replay.snapshot().turn.as_ref().unwrap();
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(turn.failure, Some(FailureKind::UsageLimit));
+    assert_eq!(turn.retry_at_ms, Some(1_800_000_000_000));
+}
+
+#[test]
+fn given_a_usage_limit_that_did_not_refuse_the_turn_should_not_fail_it() {
+    // given
+    let mut replay = Replay::new(DriverKind::Claude, options(), CLAUDE);
+    replay.play_through_first_send();
+
+    // when: a warning that the limit is near, then a normal end
+    replay.feed(&json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1_800_000_000},
+    }));
+    replay.feed(&json!({"type": "result", "subtype": "success", "is_error": false}));
+
+    // then
+    let turn = replay.snapshot().turn.as_ref().unwrap();
+    assert_eq!(turn.status, TurnStatus::Completed);
+    assert_eq!(turn.failure, None);
+    assert_eq!(turn.retry_at_ms, None);
+}
+
+#[test]
+fn given_an_acp_permission_request_should_always_offer_a_way_to_decline() {
+    // given: an agent that offers only ways to allow
+    let mut replay = Replay::new(DriverKind::Acp, options(), ACP);
+    replay.play_through_first_send();
+    replay.feed(&json!({
+        "jsonrpc": "2.0",
+        "id": 77,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "ses_dd061e780ffecxw8sTkWs0iwg7",
+            "toolCall": {"toolCallId": "call_1", "title": "rm -rf build", "kind": "execute"},
+            "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}],
+        },
+    }));
+    let request = replay.snapshot().requests[0].clone();
+    let decline = request
+        .options
+        .iter()
+        .find(|o| o.id == "pu:decline")
+        .expect("a decline option is added");
+
+    // when
+    let decision = Decision {
+        option_id: Some(decline.id.clone()),
+        ..Decision::default()
+    };
+    let effects = replay.driver.respond(&request.id, &decision).unwrap();
+    replay.absorb(effects);
+
+    // then: the agent is told the request was cancelled, in its own terms
+    let reply = replay.writes.last().unwrap();
+    assert_eq!(reply["id"], 77);
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    assert!(replay.snapshot().requests.is_empty());
+}
+
+#[test]
+fn given_an_acp_agent_that_offers_its_own_refusal_should_not_add_another() {
+    // given
+    let mut replay = Replay::new(DriverKind::Acp, options(), ACP);
+    replay.play_through_first_send();
+
+    // when
+    replay.feed(&json!({
+        "jsonrpc": "2.0",
+        "id": 78,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": "ses_dd061e780ffecxw8sTkWs0iwg7",
+            "toolCall": {"toolCallId": "call_2", "title": "ls", "kind": "execute"},
+            "options": [
+                {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        },
+    }));
+
+    // then
+    let ids: Vec<&str> = replay.snapshot().requests[0]
+        .options
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(ids, ["once", "no"]);
+}
+
+#[test]
+fn given_codex_error_kinds_should_tell_a_usage_limit_from_a_sign_in_failure() {
+    for (info, expected) in [
+        (json!("usageLimitExceeded"), FailureKind::UsageLimit),
+        (json!("unauthorized"), FailureKind::Auth),
+        (
+            json!({"httpConnectionFailed": {"httpStatusCode": 401}}),
+            FailureKind::Auth,
+        ),
+        (json!("sandboxError"), FailureKind::Other),
+    ] {
+        // given
+        let mut replay = Replay::new(DriverKind::Codex, options(), CODEX);
+        replay.play_through_first_send();
+        replay.feed_inbound(6);
+        let thread = "01a22f9f-abaf-74a3-be0d-4d61cdb8db73";
+
+        // when
+        replay.feed(&json!({
+            "method": "error",
+            "params": {
+                "threadId": thread,
+                "willRetry": false,
+                "error": {"message": "refused", "codexErrorInfo": info},
+            },
+        }));
+        replay.feed(&json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": thread,
+                "turn": {"id": "01a22f9f-b0c7-70f2-a9c4-513a763429d7", "status": "failed", "error": {"message": "refused", "codexErrorInfo": info}},
+            },
+        }));
+
+        // then
+        let turn = replay.snapshot().turn.as_ref().unwrap();
+        assert_eq!(turn.status, TurnStatus::Failed, "{info}");
+        assert_eq!(turn.failure, Some(expected), "{info}");
+    }
+}
+
+/// The one event stream every client's fold is tested against: the Swift
+/// model (`ConversationModelTests`) and the TypeScript one
+/// (`conversation.test.ts`) replay this same file and must arrive at `final`.
+/// It is built from the recorded sessions above plus the events no recording
+/// holds, so a change to the reducer or the events shows up here first.
+///
+/// Regenerate with `PU_UPDATE_FIXTURES=1 cargo test -p pu-core shared_stream`.
+#[test]
+fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_recordings() {
+    // given: three recorded sessions, each from its own process of the agent
+    let mut events = Vec::new();
+    for (scope, fixture) in [("p1", CLAUDE), ("p2", CLAUDE_QUESTION), ("p3", CLAUDE_STOP)] {
+        let mut replay = Replay::new(DriverKind::Claude, scoped_options(scope), fixture);
+        // Distinct IDs for each session's message and turn.
+        replay.script = replay
+            .script
+            .into_iter()
+            .map(|mut line| {
+                if line["call"] == "send" {
+                    line["call"] = json!("send_as");
+                    line["scope"] = json!(scope);
+                }
+                line
+            })
+            .collect();
+        while let Some(line) = replay.script.front().cloned() {
+            if line["call"] == "send_as" {
+                replay.script.pop_front();
+                let ids = SendIds {
+                    message_id: format!("user-{scope}"),
+                    turn_id: format!("turn-{scope}"),
+                };
+                let effects = replay
+                    .driver
+                    .send(ids, line["text"].as_str().unwrap())
+                    .unwrap();
+                replay.absorb(effects);
+            } else {
+                replay.step();
+            }
+        }
+        events.extend(replay.events);
+    }
+    // ...and what no recording holds: a refused turn, and late capabilities.
+    events.push(Event::TurnStarted {
+        turn_id: "turn-limit".into(),
+    });
+    events.push(Event::TurnEnded {
+        turn_id: "turn-limit".into(),
+        status: TurnStatus::Failed,
+        error: Some("You've hit your limit".into()),
+        failure: Some(FailureKind::UsageLimit),
+        retry_at_ms: Some(1_800_000_000_000),
+    });
+    let mut capabilities = open(DriverKind::Claude, options()).capabilities();
+    capabilities.questions = false;
+    events.push(Event::Capabilities { capabilities });
+
+    // when
+    let thread = super::Thread {
+        agent_version: None,
+        driver: DriverKind::Claude,
+        native_session_id: None,
+        model: None,
+    };
+    let mut conversation = Conversation::new(
+        "ag-shared",
+        thread,
+        open(DriverKind::Claude, options()).capabilities(),
+    );
+    let initial = conversation.snapshot().clone();
+    let mut updates = Vec::new();
+    for event in &events {
+        if conversation.apply(event, 1_000) {
+            updates.push(json!({
+                "revision": conversation.snapshot().revision,
+                "event": event,
+            }));
+        }
+    }
+    let built = json!({
+        "initial": initial,
+        "updates": updates,
+        "final": conversation.snapshot(),
+    });
+
+    // then
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/conversation/shared-stream.json"
+    );
+    if std::env::var_os("PU_UPDATE_FIXTURES").is_some() {
+        std::fs::write(path, serde_json::to_string_pretty(&built).unwrap() + "\n").unwrap();
+    }
+    let stored: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the shared fixture")).unwrap();
+    assert_eq!(
+        stored, built,
+        "the shared fixture is out of date: see this test's comment"
+    );
+    assert_eq!(built["final"]["items"].as_array().unwrap().len(), 7);
+    assert_eq!(built["final"]["turn"]["failure"], "usage_limit");
+}

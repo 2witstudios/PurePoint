@@ -306,6 +306,78 @@ pub(super) async fn handle_status_stream(
     true
 }
 
+/// Streaming conversation subscription: a full snapshot, then each change.
+/// A subscriber that falls behind is sent a fresh snapshot instead of a gap.
+pub(super) async fn handle_conversation_stream(
+    reader: &mut IpcReader,
+    partial: &mut Vec<u8>,
+    writer: &mut IpcWriter,
+    engine: &Engine,
+    agent_id: &str,
+    limit: Option<usize>,
+) -> bool {
+    let trim = |snapshot: pu_core::conversation::Snapshot| match limit {
+        Some(limit) => snapshot.tail(limit),
+        None => snapshot,
+    };
+    let (snapshot, mut rx) = match engine.subscribe_conversation(agent_id).await {
+        Ok(subscription) => subscription,
+        Err(response) => return write_response(writer, &response).await.is_ok(),
+    };
+    let first = Response::ConversationSubscribed {
+        snapshot: Box::new(trim(snapshot)),
+    };
+    if write_response(writer, &first).await.is_err() {
+        return false;
+    }
+    loop {
+        tokio::select! {
+            update = rx.recv() => {
+                let response = match update {
+                    Ok(update) => Response::ConversationUpdate {
+                        agent_id: agent_id.to_owned(),
+                        revision: update.revision,
+                        event: Box::new(update.event),
+                    },
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        match engine.subscribe_conversation(agent_id).await {
+                            Ok((snapshot, fresh)) => {
+                                rx = fresh;
+                                Response::ConversationSubscribed { snapshot: Box::new(trim(snapshot)) }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        // The agent was killed. Say so, or the client waits forever.
+                        let gone = Response::Error {
+                            code: "CONVERSATION_CLOSED".into(),
+                            message: format!("agent {agent_id} no longer exists"),
+                        };
+                        let _ = write_response(writer, &gone).await;
+                        break;
+                    }
+                };
+                if write_response(writer, &response).await.is_err() {
+                    return false;
+                }
+            }
+            frame = read_frame(reader, partial) => {
+                match frame {
+                    // Any request ends the stream.
+                    Ok(Frame::Line(_)) | Ok(Frame::Eof) => break,
+                    Ok(Frame::TooLarge) => {
+                        reject_frame_too_large(writer).await;
+                        return false;
+                    }
+                    Err(_) => return false,
+                }
+            }
+        }
+    }
+    true
+}
+
 async fn send_projects(writer: &mut IpcWriter, engine: &Engine) -> bool {
     let projects = engine.registered_projects();
     write_response(writer, &Response::ProjectsChanged { projects })

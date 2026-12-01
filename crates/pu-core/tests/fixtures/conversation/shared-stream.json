@@ -1,0 +1,567 @@
+{
+  "final": {
+    "agent_id": "ag-shared",
+    "capabilities": {
+      "approvals": true,
+      "interrupt": true,
+      "questions": false,
+      "resume": true,
+      "streaming": true
+    },
+    "items": [
+      {
+        "id": "user-p1",
+        "status": "completed",
+        "text": "Create the file note.txt containing the single word hello, then reply done.",
+        "turn_id": "turn-p1",
+        "type": "user_message"
+      },
+      {
+        "changes": [
+          {
+            "diff": "+hello\n",
+            "kind": "add",
+            "path": "/work/note.txt"
+          }
+        ],
+        "id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+        "status": "completed",
+        "turn_id": "turn-p1",
+        "type": "file_change"
+      },
+      {
+        "id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+        "status": "completed",
+        "text": "done",
+        "turn_id": "turn-p1",
+        "type": "assistant_message"
+      },
+      {
+        "id": "user-p2",
+        "status": "completed",
+        "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
+        "turn_id": "turn-p2",
+        "type": "user_message"
+      },
+      {
+        "category": "other",
+        "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
+        "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
+        "name": "AskUserQuestion",
+        "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
+        "status": "completed",
+        "title": "",
+        "turn_id": "turn-p2",
+        "type": "tool"
+      },
+      {
+        "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+        "status": "completed",
+        "text": "Spaces",
+        "turn_id": "turn-p2",
+        "type": "assistant_message"
+      },
+      {
+        "id": "user-p3",
+        "status": "completed",
+        "text": "Write a 600 word essay about rivers.",
+        "turn_id": "turn-p3",
+        "type": "user_message"
+      }
+    ],
+    "requests": [],
+    "revision": 34,
+    "schema_version": 1,
+    "thread": {
+      "driver": "claude",
+      "model": "claude-opus-5-5",
+      "native_session_id": "923361d8-7552-4b58-a40a-fc62b1663b37"
+    },
+    "turn": {
+      "acknowledged": false,
+      "ended_at_ms": 1000,
+      "error": "You've hit your limit",
+      "failure": "usage_limit",
+      "id": "turn-limit",
+      "retry_at_ms": 1800000000000,
+      "started_at_ms": 1000,
+      "status": "failed"
+    }
+  },
+  "initial": {
+    "agent_id": "ag-shared",
+    "capabilities": {
+      "approvals": true,
+      "interrupt": true,
+      "questions": true,
+      "resume": true,
+      "streaming": true
+    },
+    "items": [],
+    "requests": [],
+    "revision": 0,
+    "schema_version": 1,
+    "thread": {
+      "driver": "claude"
+    }
+  },
+  "updates": [
+    {
+      "event": {
+        "item": {
+          "id": "user-p1",
+          "status": "completed",
+          "text": "Create the file note.txt containing the single word hello, then reply done.",
+          "turn_id": "turn-p1",
+          "type": "user_message"
+        },
+        "type": "item"
+      },
+      "revision": 1
+    },
+    {
+      "event": {
+        "turn_id": "turn-p1",
+        "type": "turn_started"
+      },
+      "revision": 2
+    },
+    {
+      "event": {
+        "thread": {
+          "driver": "claude",
+          "model": "claude-opus-5-5",
+          "native_session_id": "3e7213fe-4e22-4d8e-923c-ef7b63adf89e"
+        },
+        "type": "thread"
+      },
+      "revision": 3
+    },
+    {
+      "event": {
+        "turn_id": "turn-p1",
+        "type": "turn_acknowledged"
+      },
+      "revision": 4
+    },
+    {
+      "event": {
+        "item": {
+          "changes": [
+            {
+              "diff": "+hello\n",
+              "kind": "add",
+              "path": "/work/note.txt"
+            }
+          ],
+          "id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+          "status": "running",
+          "turn_id": "turn-p1",
+          "type": "file_change"
+        },
+        "type": "item"
+      },
+      "revision": 5
+    },
+    {
+      "event": {
+        "request": {
+          "detail": "/work/note.txt",
+          "id": "p1:b5a9ed7d-18a5-4b83-a531-8de2c8bbf309",
+          "item_id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+          "kind": "file_change",
+          "options": [
+            {
+              "id": "allow",
+              "kind": "allow_once",
+              "label": "Allow once"
+            },
+            {
+              "id": "allow_remember",
+              "kind": "allow_session",
+              "label": "Allow for this session"
+            },
+            {
+              "id": "deny",
+              "kind": "deny",
+              "label": "Deny"
+            }
+          ],
+          "status": "pending",
+          "title": "Edit a file",
+          "turn_id": "turn-p1"
+        },
+        "type": "request"
+      },
+      "revision": 6
+    },
+    {
+      "event": {
+        "request": {
+          "detail": "/work/note.txt",
+          "id": "p1:b5a9ed7d-18a5-4b83-a531-8de2c8bbf309",
+          "item_id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+          "kind": "file_change",
+          "options": [
+            {
+              "id": "allow",
+              "kind": "allow_once",
+              "label": "Allow once"
+            },
+            {
+              "id": "allow_remember",
+              "kind": "allow_session",
+              "label": "Allow for this session"
+            },
+            {
+              "id": "deny",
+              "kind": "deny",
+              "label": "Deny"
+            }
+          ],
+          "status": "resolved",
+          "title": "Edit a file",
+          "turn_id": "turn-p1"
+        },
+        "type": "request"
+      },
+      "revision": 7
+    },
+    {
+      "event": {
+        "item": {
+          "changes": [
+            {
+              "diff": "+hello\n",
+              "kind": "add",
+              "path": "/work/note.txt"
+            }
+          ],
+          "id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+          "status": "completed",
+          "turn_id": "turn-p1",
+          "type": "file_change"
+        },
+        "type": "item"
+      },
+      "revision": 8
+    },
+    {
+      "event": {
+        "item": {
+          "id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+          "status": "running",
+          "text": "",
+          "turn_id": "turn-p1",
+          "type": "assistant_message"
+        },
+        "type": "item"
+      },
+      "revision": 9
+    },
+    {
+      "event": {
+        "item_id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+        "text": "done",
+        "type": "text_delta"
+      },
+      "revision": 10
+    },
+    {
+      "event": {
+        "item": {
+          "id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+          "status": "completed",
+          "text": "done",
+          "turn_id": "turn-p1",
+          "type": "assistant_message"
+        },
+        "type": "item"
+      },
+      "revision": 11
+    },
+    {
+      "event": {
+        "status": "completed",
+        "turn_id": "turn-p1",
+        "type": "turn_ended"
+      },
+      "revision": 12
+    },
+    {
+      "event": {
+        "thread": {
+          "driver": "claude"
+        },
+        "type": "thread"
+      },
+      "revision": 13
+    },
+    {
+      "event": {
+        "item": {
+          "id": "user-p2",
+          "status": "completed",
+          "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
+          "turn_id": "turn-p2",
+          "type": "user_message"
+        },
+        "type": "item"
+      },
+      "revision": 14
+    },
+    {
+      "event": {
+        "turn_id": "turn-p2",
+        "type": "turn_started"
+      },
+      "revision": 15
+    },
+    {
+      "event": {
+        "thread": {
+          "driver": "claude",
+          "model": "claude-opus-5-5",
+          "native_session_id": "93f5d693-cf63-41bc-a6c5-2339f513ce55"
+        },
+        "type": "thread"
+      },
+      "revision": 16
+    },
+    {
+      "event": {
+        "turn_id": "turn-p2",
+        "type": "turn_acknowledged"
+      },
+      "revision": 17
+    },
+    {
+      "event": {
+        "item": {
+          "category": "other",
+          "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
+          "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
+          "name": "AskUserQuestion",
+          "output": "",
+          "status": "running",
+          "title": "",
+          "turn_id": "turn-p2",
+          "type": "tool"
+        },
+        "type": "item"
+      },
+      "revision": 18
+    },
+    {
+      "event": {
+        "request": {
+          "id": "p2:974a8d4b-4565-45ff-82e0-ee22c6161c50",
+          "item_id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
+          "kind": "question",
+          "questions": [
+            {
+              "allow_custom": true,
+              "header": "Indentation",
+              "id": "q0",
+              "multi_select": false,
+              "options": [
+                {
+                  "description": "Indent with tab characters.",
+                  "label": "Tabs"
+                },
+                {
+                  "description": "Indent with space characters.",
+                  "label": "Spaces"
+                }
+              ],
+              "question": "Do you prefer tabs or spaces?"
+            }
+          ],
+          "status": "pending",
+          "title": "Question",
+          "turn_id": "turn-p2"
+        },
+        "type": "request"
+      },
+      "revision": 19
+    },
+    {
+      "event": {
+        "request": {
+          "id": "p2:974a8d4b-4565-45ff-82e0-ee22c6161c50",
+          "item_id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
+          "kind": "question",
+          "questions": [
+            {
+              "allow_custom": true,
+              "header": "Indentation",
+              "id": "q0",
+              "multi_select": false,
+              "options": [
+                {
+                  "description": "Indent with tab characters.",
+                  "label": "Tabs"
+                },
+                {
+                  "description": "Indent with space characters.",
+                  "label": "Spaces"
+                }
+              ],
+              "question": "Do you prefer tabs or spaces?"
+            }
+          ],
+          "status": "resolved",
+          "title": "Question",
+          "turn_id": "turn-p2"
+        },
+        "type": "request"
+      },
+      "revision": 20
+    },
+    {
+      "event": {
+        "item": {
+          "category": "other",
+          "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
+          "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
+          "name": "AskUserQuestion",
+          "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
+          "status": "completed",
+          "title": "",
+          "turn_id": "turn-p2",
+          "type": "tool"
+        },
+        "type": "item"
+      },
+      "revision": 21
+    },
+    {
+      "event": {
+        "item": {
+          "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+          "status": "running",
+          "text": "",
+          "turn_id": "turn-p2",
+          "type": "assistant_message"
+        },
+        "type": "item"
+      },
+      "revision": 22
+    },
+    {
+      "event": {
+        "item_id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+        "text": "Spaces",
+        "type": "text_delta"
+      },
+      "revision": 23
+    },
+    {
+      "event": {
+        "item": {
+          "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+          "status": "completed",
+          "text": "Spaces",
+          "turn_id": "turn-p2",
+          "type": "assistant_message"
+        },
+        "type": "item"
+      },
+      "revision": 24
+    },
+    {
+      "event": {
+        "status": "completed",
+        "turn_id": "turn-p2",
+        "type": "turn_ended"
+      },
+      "revision": 25
+    },
+    {
+      "event": {
+        "thread": {
+          "driver": "claude"
+        },
+        "type": "thread"
+      },
+      "revision": 26
+    },
+    {
+      "event": {
+        "item": {
+          "id": "user-p3",
+          "status": "completed",
+          "text": "Write a 600 word essay about rivers.",
+          "turn_id": "turn-p3",
+          "type": "user_message"
+        },
+        "type": "item"
+      },
+      "revision": 27
+    },
+    {
+      "event": {
+        "turn_id": "turn-p3",
+        "type": "turn_started"
+      },
+      "revision": 28
+    },
+    {
+      "event": {
+        "thread": {
+          "driver": "claude",
+          "model": "claude-opus-5-5",
+          "native_session_id": "923361d8-7552-4b58-a40a-fc62b1663b37"
+        },
+        "type": "thread"
+      },
+      "revision": 29
+    },
+    {
+      "event": {
+        "turn_id": "turn-p3",
+        "type": "turn_acknowledged"
+      },
+      "revision": 30
+    },
+    {
+      "event": {
+        "status": "interrupted",
+        "turn_id": "turn-p3",
+        "type": "turn_ended"
+      },
+      "revision": 31
+    },
+    {
+      "event": {
+        "turn_id": "turn-limit",
+        "type": "turn_started"
+      },
+      "revision": 32
+    },
+    {
+      "event": {
+        "error": "You've hit your limit",
+        "failure": "usage_limit",
+        "retry_at_ms": 1800000000000,
+        "status": "failed",
+        "turn_id": "turn-limit",
+        "type": "turn_ended"
+      },
+      "revision": 33
+    },
+    {
+      "event": {
+        "capabilities": {
+          "approvals": true,
+          "interrupt": true,
+          "questions": false,
+          "resume": true,
+          "streaming": true
+        },
+        "type": "capabilities"
+      },
+      "revision": 34
+    }
+  ]
+}

@@ -43,6 +43,7 @@ enum StreamMode {
     Attach(String, Option<pu_core::protocol::Replay>, Option<String>),
     Grid(String),
     Status(String),
+    Conversation(String, Option<usize>),
     Projects,
     Fs { root: String, recursive: bool },
     Browser(String),
@@ -58,6 +59,9 @@ impl StreamMode {
             } => Self::Attach(agent_id.clone(), *replay, client_id.clone()),
             Request::SubscribeGrid { project_root } => Self::Grid(project_root.clone()),
             Request::SubscribeStatus { project_root } => Self::Status(project_root.clone()),
+            Request::ConversationSubscribe { agent_id, limit } => {
+                Self::Conversation(agent_id.clone(), *limit)
+            }
             Request::SubscribeProjects => Self::Projects,
             Request::SubscribeFs { root, recursive } => Self::Fs {
                 root: root.clone(),
@@ -323,7 +327,10 @@ impl IpcServer {
         // or timeout the tab is closed again. This is best effort: a reply written in
         // full but never read is not detected, and that tab stays open (listed, and
         // closed by the idle stop like any other) until someone closes it.
-        let written = if matches!(stream_mode, StreamMode::Attach(..)) {
+        let written = if matches!(
+            stream_mode,
+            StreamMode::Attach(..) | StreamMode::Conversation(..)
+        ) {
             Ok(())
         } else if opened_browser_in.is_some() {
             match tokio::time::timeout(OPEN_REPLY_TIMEOUT, write_response(writer, &response)).await
@@ -389,6 +396,17 @@ impl IpcServer {
                     )
                     .await;
                 }
+            }
+            StreamMode::Conversation(agent_id, limit) => {
+                // The stream writes its own first frame, taken under the same
+                // lock as its subscription, so no change falls between them.
+                if !matches!(response, Response::Conversation { .. }) {
+                    return write_response(writer, &response).await.is_ok();
+                }
+                return streams::handle_conversation_stream(
+                    reader, pending, writer, engine, &agent_id, limit,
+                )
+                .await;
             }
             StreamMode::Projects => {
                 if matches!(response, Response::ProjectsSubscribed) {

@@ -13,6 +13,8 @@ pub enum Runtime {
     Opencode,
     Pi,
     Terminal,
+    /// A chat agent driven over the Agent Client Protocol.
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
