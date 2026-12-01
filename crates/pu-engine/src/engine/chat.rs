@@ -580,6 +580,19 @@ fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool 
             && !pu_core::types::default_agents().contains_key(agent_type))
 }
 
+/// What a probe's answer is remembered by: the agent, the driver it was
+/// asked about, and the program, which for a relative command depends on the
+/// directory it is run from.
+fn probe_key(agent_type: &str, agent_cfg: &AgentConfig, command: &str, cwd: &str) -> String {
+    let path = Path::new(command);
+    let program = if path.is_relative() && path.components().count() > 1 {
+        Path::new(cwd).join(path).display().to_string()
+    } else {
+        command.to_owned()
+    };
+    format!("{agent_type}\u{0}{:?}\u{0}{program}", agent_cfg.driver)
+}
+
 /// How long one probe command may take before its answer is "unknown".
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a probe's answer is reused.
@@ -645,7 +658,7 @@ impl Engine {
         if command.is_empty() || command == "shell" {
             return unknown;
         }
-        let key = format!("{agent_type}\u{0}{command}");
+        let key = probe_key(agent_type, agent_cfg, &command, cwd);
         if let Some((at, health)) = self
             .agent_probes
             .lock()
@@ -776,7 +789,7 @@ impl Engine {
             .next()
             .unwrap_or_default()
             .to_owned();
-        let key = format!("{agent_type}\u{0}{command}");
+        let key = probe_key(agent_type, agent_cfg, &command, cwd);
         if let Some((at, health)) = self
             .agent_probes
             .lock()
@@ -1454,6 +1467,38 @@ done
         assert_eq!(snapshot.items, done.items[done.items.len() - 1..]);
         assert_eq!(snapshot.omitted_items, done.items.len() as u64 - 1);
         assert_eq!(snapshot.revision, done.revision);
+    }
+
+    #[test]
+    fn given_probe_answers_should_be_kept_apart_by_driver_and_by_where_a_relative_command_points() {
+        use pu_core::conversation::DriverKind;
+        use pu_core::types::AgentConfig;
+        let cfg = |driver| AgentConfig {
+            driver,
+            ..AgentConfig::named("claude")
+        };
+        let key = super::probe_key;
+
+        // same inputs share an answer
+        assert_eq!(
+            key("claude", &cfg(None), "claude", "/a"),
+            key("claude", &cfg(None), "claude", "/b")
+        );
+        // a different driver does not
+        assert_ne!(
+            key("claude", &cfg(None), "claude", "/a"),
+            key("claude", &cfg(Some(DriverKind::Acp)), "claude", "/a")
+        );
+        // a relative command names a different program in another project
+        assert_ne!(
+            key("claude", &cfg(None), "./bin/claude", "/a"),
+            key("claude", &cfg(None), "./bin/claude", "/b")
+        );
+        // an absolute one does not
+        assert_eq!(
+            key("claude", &cfg(None), "/usr/bin/claude", "/a"),
+            key("claude", &cfg(None), "/usr/bin/claude", "/b")
+        );
     }
 
     #[tokio::test]

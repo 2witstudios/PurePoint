@@ -1179,9 +1179,17 @@ fn open_private_append(path: &std::path::Path) -> std::io::Result<std::fs::File>
     Ok(file)
 }
 
+/// Append one whole line. Frames are captured from the reader and from the
+/// session at once, so appends take turns: each finds the end and writes its
+/// line in one piece before the next starts.
 fn append_private_line(path: &std::path::Path, line: &str) -> std::io::Result<()> {
     use std::io::Write;
-    writeln!(open_private_append(path)?, "{line}")
+    static APPENDS: StdMutex<()> = StdMutex::new(());
+    let _turn = APPENDS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut record = String::with_capacity(line.len() + 1);
+    record.push_str(line);
+    record.push('\n');
+    open_private_append(path)?.write_all(record.as_bytes())
 }
 
 struct FrameLog {
@@ -1700,6 +1708,37 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
+    #[test]
+    fn given_frames_captured_at_once_from_many_places_should_keep_every_line_whole() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.ndjson");
+
+        // when: eight writers append at the same time
+        std::thread::scope(|scope| {
+            for writer in 0..8 {
+                let path = &path;
+                scope.spawn(move || {
+                    for n in 0..200 {
+                        let line =
+                            serde_json::json!({"writer": writer, "n": n, "pad": "x".repeat(300)});
+                        append_private_line(path, &line.to_string()).unwrap();
+                    }
+                });
+            }
+        });
+
+        // then
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1600);
+        assert!(
+            lines
+                .iter()
+                .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn given_a_capture_should_be_owner_only_and_refuse_a_file_others_can_read() {
@@ -1884,7 +1923,11 @@ done
         chat.flush(Duration::from_secs(2)).await;
 
         // then
-        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
