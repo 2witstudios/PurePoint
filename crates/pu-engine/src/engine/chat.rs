@@ -1018,6 +1018,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_blank_chat_spawn_into_a_missing_worktree_should_refuse_and_record_nothing() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+
+        // when
+        let response = engine
+            .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
+                mode: Some(AgentMode::Chat),
+                project_root: pr.clone(),
+                prompt: String::new(),
+                agent: "fake".into(),
+                name: None,
+                base: None,
+                root: false,
+                worktree: Some("wt-missing".into()),
+                command: None,
+                no_auto: false,
+                extra_args: vec![],
+                plan_mode: false,
+                no_trigger: false,
+                trigger: None,
+                placement: None,
+            })
+            .await;
+
+        // then
+        assert!(
+            matches!(&response, Response::Error { code, message } if code == "SPAWN_FAILED" && message.contains("wt-missing")),
+            "{response:?}"
+        );
+        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
+        assert!(manifest.agents.is_empty(), "{:?}", manifest.agents.keys());
+    }
+
+    #[tokio::test]
     async fn given_a_killed_chat_agent_should_forget_its_conversation() {
         // given
         let (engine, pr, tmp) = project().await;

@@ -57,6 +57,17 @@ impl Engine {
             bare_launch,
             placement,
         } = spawn;
+        // A blank spawn starts no process yet, so nothing else would notice a
+        // worktree that does not exist until the first message failed.
+        if !Path::new(&cwd).is_dir() {
+            let what = worktree_id
+                .as_deref()
+                .map_or_else(|| cwd.clone(), |id| format!("worktree {id}"));
+            return Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message: format!("{what} does not exist"),
+            };
+        }
         let root_path = Path::new(&project_root);
         let rollback_branch = created_worktree.then(|| format!("pu/{agent_name}"));
         let agent_entry = AgentEntry {
