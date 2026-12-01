@@ -554,8 +554,24 @@ impl ChatSession {
     ) -> Result<(), ChatError> {
         {
             let mut inner = self.inner.lock().await;
-            if inner.generation != generation {
-                return Err(ChatError::NotDelivered);
+            let gone = inner.generation != generation || inner.process.is_none();
+            if gone {
+                // Its process has already gone, and with it the writer; any
+                // replacement is left alone. What remains is whether the
+                // answer got through before it went.
+                drop(inner);
+                let mut given = !undecided.is_empty();
+                for receipt in undecided {
+                    given &= matches!(
+                        tokio::time::timeout(STOP_GRACE, receipt).await,
+                        Ok(Ok(true))
+                    );
+                }
+                return if given {
+                    Ok(())
+                } else {
+                    Err(ChatError::NotDelivered)
+                };
             }
             let Some(process) = inner.process.as_mut() else {
                 return Err(ChatError::NotDelivered);
@@ -2178,6 +2194,63 @@ done
             .await
             .expect("the process is stopped");
         assert!(!chat.snapshot().await.is_running());
+    }
+
+    #[tokio::test]
+    async fn given_an_answer_that_got_through_as_the_writer_stopped_should_be_reported_given() {
+        // given: an answer whose write timed out but then finished
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let generation = chat.inner.lock().await.generation;
+        let (written, receipt) = oneshot::channel();
+        written.send(true).unwrap();
+
+        // when
+        let result = chat
+            .undeliverable("perm-1", None, generation, vec![receipt], Vec::new())
+            .await;
+
+        // then: given, said so, and the process that can take no more is stopped
+        assert!(result.is_ok(), "{result:?}");
+        let s = chat.snapshot().await;
+        assert!(s.items.iter().any(|i| matches!(
+            &i.body,
+            ItemBody::Notice { text, .. } if text.contains("It got it")
+        )));
+        assert_eq!(chat.pid().await, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_answer_that_got_through_before_its_process_went_should_be_reported_given() {
+        // given: a live process newer than the one the answer was written to,
+        // and a receipt saying that write went through
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let current = chat.inner.lock().await.generation;
+        let (written, receipt) = oneshot::channel();
+        written.send(true).unwrap();
+        let (_, lost) = oneshot::channel::<bool>();
+
+        // when
+        let given = chat
+            .undeliverable("perm-old", None, current - 1, vec![receipt], Vec::new())
+            .await;
+        let lost = chat
+            .undeliverable("perm-old", None, current - 1, vec![lost], Vec::new())
+            .await;
+
+        // then: each settled by its own receipt; the new process untouched
+        assert!(given.is_ok(), "{given:?}");
+        assert!(matches!(lost, Err(ChatError::NotDelivered)), "{lost:?}");
+        assert!(chat.pid().await.is_some());
+        assert!(chat.snapshot().await.is_running());
+        chat.stop().await;
     }
 
     #[tokio::test]
