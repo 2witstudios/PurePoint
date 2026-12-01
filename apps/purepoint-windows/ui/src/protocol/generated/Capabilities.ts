@@ -24,4 +24,28 @@ export type Capabilities = {
    * The session can be reopened after the process exits.
    */
   resume: boolean;
+  /**
+   * The model can be changed during the session.
+   */
+  set_model?: boolean;
+  /**
+   * The mode (such as the permission mode) can be changed during the session.
+   */
+  set_mode?: boolean;
+  /**
+   * Images can be sent with a message.
+   */
+  attachments?: boolean;
+  /**
+   * A queued message can be sent into the running turn.
+   */
+  steer?: boolean;
+  /**
+   * The conversation can be compacted on request.
+   */
+  compact?: boolean;
+  /**
+   * The agent reports what the session cost.
+   */
+  cost?: boolean;
 };

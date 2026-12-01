@@ -16,7 +16,7 @@ import stream from '../../../../../crates/pu-core/tests/fixtures/conversation/sh
 
 const recorded = stream as unknown as {
   initial: Snapshot;
-  updates: { revision: number; event: Event }[];
+  updates: { revision: number; now_ms: number; event: Event }[];
   final: Snapshot;
 };
 
@@ -47,18 +47,145 @@ describe('applyConversationEvent', () => {
   it('given every update of the shared stream should arrive at the snapshot the daemon holds', () => {
     let snapshot = recorded.initial;
     for (const update of recorded.updates) {
-      snapshot = { ...applyConversationEvent(snapshot, update.event), revision: update.revision };
+      snapshot = {
+        ...applyConversationEvent(snapshot, update.event, update.now_ms),
+        revision: update.revision,
+      };
     }
 
-    // Times are stamped by whoever applies the event.
-    const strip = (s: Snapshot) => ({
-      ...s,
-      turn: { ...s.turn, started_at_ms: 0, ended_at_ms: 0 },
-    });
-    expect(strip(snapshot)).toEqual(strip(recorded.final));
+    // Applied at the daemon's times, even the times match.
+    expect(snapshot).toEqual(recorded.final);
     expect(recorded.updates.map((u) => u.event.type)).toEqual(
-      expect.arrayContaining(['turn_acknowledged', 'capabilities', 'request', 'text_delta']),
+      expect.arrayContaining([
+        'turn_acknowledged',
+        'capabilities',
+        'request',
+        'text_delta',
+        'session_info',
+        'queued',
+        'unqueued',
+      ]),
     );
+    expect(snapshot.items.map((item) => item.type)).toEqual(
+      expect.arrayContaining(['web_search', 'compaction', 'subagent', 'file_change']),
+    );
+    expect(snapshot.items.find((item) => item.parent_item_id !== undefined)?.parent_item_id).toBe(
+      'v17:agent',
+    );
+    expect(snapshot.turn?.usage?.total?.output_tokens).toBe(400);
+    expect(snapshot.queued).toEqual([
+      { id: 'q2', text: 'then run the linter', state: 'handed_over' },
+    ]);
+    expect(snapshot.session?.rate_limit?.utilization).toBe(0.93);
+  });
+
+  it('given a protocol 16 snapshot should fold new events onto it', () => {
+    // `base` is what a protocol 16 daemon sent: no session, queue or newer capabilities.
+    const v16 = base;
+    expect(v16.session).toBeUndefined();
+    expect(v16.queued).toBeUndefined();
+
+    const next = applyConversationEvent(v16, {
+      type: 'queued',
+      message: { id: 'q1', text: 'next', state: 'held' },
+    });
+
+    expect(next.queued).toEqual([{ id: 'q1', text: 'next', state: 'held' }]);
+    expect(next.capabilities.steer).toBeUndefined();
+  });
+
+  it('given a partial session update should change only the fields it names', () => {
+    const first = applyConversationEvent(base, {
+      type: 'session_info',
+      session: {
+        title: 'Fix the parser',
+        current_model: 'opus',
+        models: [{ id: 'opus', label: 'Opus' }],
+      },
+    });
+
+    const second = applyConversationEvent(first, {
+      type: 'session_info',
+      session: { current_model: 'sonnet' },
+    });
+
+    expect(second.session).toEqual({
+      title: 'Fix the parser',
+      current_model: 'sonnet',
+      models: [{ id: 'opus', label: 'Opus' }],
+    });
+    expect(applyConversationEvent(base, { type: 'session_info', session: {} }).session).toBe(
+      undefined,
+    );
+  });
+
+  it('given queued messages should keep their order, replace by id and drop unqueued ones', () => {
+    let snapshot = base;
+    for (const event of [
+      { type: 'queued', message: { id: 'q1', text: 'one', state: 'held' } },
+      { type: 'queued', message: { id: 'q2', text: 'two', state: 'held' } },
+      { type: 'queued', message: { id: 'q1', text: 'one, edited', state: 'handed_over' } },
+      { type: 'unqueued', id: 'q2' },
+    ] as Event[]) {
+      snapshot = applyConversationEvent(snapshot, event);
+    }
+
+    expect(snapshot.queued).toEqual([{ id: 'q1', text: 'one, edited', state: 'handed_over' }]);
+    const unknown = applyConversationEvent(snapshot, { type: 'unqueued', id: 'q9' });
+    expect(unknown).toBe(snapshot);
+    expect(applyConversationEvent(snapshot, { type: 'unqueued', id: 'q1' }).queued).toBeUndefined();
+  });
+
+  it('given an item without times should stamp first sight and the end of running', () => {
+    const message = (text: string, status: Item['status']): Event => ({
+      type: 'item',
+      item: { id: 'm1', status, type: 'assistant_message', text },
+    });
+
+    let snapshot = applyConversationEvent(base, message('he', 'running'), 10);
+    snapshot = applyConversationEvent(snapshot, message('hel', 'running'), 20);
+    expect(snapshot.items[0]).toMatchObject({ started_at_ms: 10 });
+    expect(snapshot.items[0]).not.toHaveProperty('ended_at_ms');
+    snapshot = applyConversationEvent(snapshot, message('hello', 'completed'), 30);
+    snapshot = applyConversationEvent(snapshot, message('hello!', 'completed'), 40);
+
+    expect(snapshot.items[0]).toMatchObject({ started_at_ms: 10, ended_at_ms: 30 });
+  });
+
+  it('given a turn that ends should stamp the items it closes and keep its usage', () => {
+    let snapshot = applyConversationEvent(base, { type: 'turn_started', turn_id: 't1' }, 1);
+    snapshot = applyConversationEvent(
+      snapshot,
+      { type: 'item', item: { id: 'r1', status: 'running', type: 'reasoning', text: '' } },
+      2,
+    );
+
+    snapshot = applyConversationEvent(
+      snapshot,
+      {
+        type: 'turn_ended',
+        turn_id: 't1',
+        status: 'completed',
+        usage: {
+          total: {
+            input_tokens: 1,
+            output_tokens: 2,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+          },
+          context_used: 3,
+          cost: { amount: 0.5, currency: 'USD' },
+        },
+      },
+      9,
+    );
+
+    expect(snapshot.items[0]).toMatchObject({ status: 'completed', ended_at_ms: 9 });
+    expect(snapshot.turn).toMatchObject({
+      ended_at_ms: 9,
+      usage: { total: { output_tokens: 2 }, cost: { currency: 'USD' } },
+    });
   });
 
   it('given a turn that starts should be starting until the agent takes the message', () => {
@@ -90,7 +217,8 @@ describe('applyConversationEvent', () => {
       text: 'more',
     });
 
-    expect(after.items).toEqual([hologram]);
+    expect(after.items).toEqual(withItem.items);
+    expect(after.items[0]).toMatchObject(hologram);
   });
 
   it('given an acknowledgement for another turn should change nothing', () => {

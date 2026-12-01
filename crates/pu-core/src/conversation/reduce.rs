@@ -30,6 +30,8 @@ impl Conversation {
             turn: None,
             items: Vec::new(),
             requests: Vec::new(),
+            session: Default::default(),
+            queued: Vec::new(),
             omitted_items: 0,
         })
     }
@@ -84,6 +86,30 @@ impl Conversation {
             .collect();
     }
 
+    /// The event as [`apply`](Self::apply) stores it: an item carries the
+    /// times it started and ended, from the driver, the copy already held, or
+    /// `now_ms`, in that order. Publish this, not the driver's event, so
+    /// clients hold the daemon's times.
+    pub fn stamp(&self, event: Event, now_ms: i64) -> Event {
+        match event {
+            Event::Item { item } => Event::Item {
+                item: self.stamped(item, now_ms),
+            },
+            other => other,
+        }
+    }
+
+    fn stamped(&self, mut item: Item, now_ms: i64) -> Item {
+        let held = self.index.get(&item.id).map(|&i| &self.snapshot.items[i]);
+        if item.started_at_ms.is_none() {
+            item.started_at_ms = Some(held.and_then(|h| h.started_at_ms).unwrap_or(now_ms));
+        }
+        if item.status != ItemStatus::Running && item.ended_at_ms.is_none() {
+            item.ended_at_ms = Some(held.and_then(|h| h.ended_at_ms).unwrap_or(now_ms));
+        }
+        item
+    }
+
     /// Apply one event. Returns false when it changed nothing, so callers
     /// need not publish it.
     pub fn apply(&mut self, event: &Event, now_ms: i64) -> bool {
@@ -112,6 +138,7 @@ impl Conversation {
                         error: None,
                         started_at_ms: now_ms,
                         ended_at_ms: None,
+                        usage: None,
                     });
                     true
                 }
@@ -133,11 +160,13 @@ impl Conversation {
                 error,
                 failure,
                 retry_at_ms,
+                usage,
             } => {
                 let ended = self.end_turn(turn_id, *status, error.clone(), now_ms);
                 if ended && let Some(turn) = self.snapshot.turn.as_mut() {
                     turn.failure = *failure;
                     turn.retry_at_ms = *retry_at_ms;
+                    turn.usage.clone_from(usage);
                 }
                 ended
             }
@@ -146,7 +175,29 @@ impl Conversation {
                 self.snapshot.capabilities = *capabilities;
                 changed
             }
-            Event::Item { item } => self.upsert(item),
+            Event::Item { item } => {
+                let item = self.stamped(item.clone(), now_ms);
+                self.upsert(item)
+            }
+            Event::SessionInfo { session } => self.snapshot.session.merge(session),
+            Event::Queued { message } => {
+                match self.snapshot.queued.iter_mut().find(|m| m.id == message.id) {
+                    Some(held) if held == message => false,
+                    Some(held) => {
+                        *held = message.clone();
+                        true
+                    }
+                    None => {
+                        self.snapshot.queued.push(message.clone());
+                        true
+                    }
+                }
+            }
+            Event::Unqueued { id } => {
+                let before = self.snapshot.queued.len();
+                self.snapshot.queued.retain(|m| m.id != *id);
+                self.snapshot.queued.len() != before
+            }
             Event::TextDelta { item_id, text } => self.append(item_id, text),
             Event::Request { request } => {
                 let at = self
@@ -202,23 +253,24 @@ impl Conversation {
         for item in &mut self.snapshot.items {
             if item.status == ItemStatus::Running {
                 item.status = closed;
+                item.ended_at_ms.get_or_insert(now_ms);
             }
         }
         self.snapshot.requests.clear();
         true
     }
 
-    fn upsert(&mut self, item: &Item) -> bool {
+    fn upsert(&mut self, item: Item) -> bool {
         if let Some(&i) = self.index.get(&item.id) {
-            if self.snapshot.items[i] == *item {
+            if self.snapshot.items[i] == item {
                 return false;
             }
-            self.snapshot.items[i] = item.clone();
+            self.snapshot.items[i] = item;
             return true;
         }
-        self.snapshot.items.push(item.clone());
-        self.index
-            .insert(item.id.clone(), self.snapshot.items.len() - 1);
+        let id = item.id.clone();
+        self.snapshot.items.push(item);
+        self.index.insert(id, self.snapshot.items.len() - 1);
         if self.snapshot.items.len() > MAX_ITEMS {
             let excess = self.snapshot.items.len() - MAX_ITEMS;
             self.snapshot.items.drain(..excess);
@@ -240,7 +292,12 @@ impl Conversation {
             | ItemBody::UserMessage { text }
             | ItemBody::Notice { text, .. } => text,
             ItemBody::Command { output, .. } | ItemBody::Tool { output, .. } => output,
-            ItemBody::FileChange { .. } | ItemBody::Plan { .. } | ItemBody::Unknown => {
+            ItemBody::FileChange { .. }
+            | ItemBody::Plan { .. }
+            | ItemBody::WebSearch { .. }
+            | ItemBody::Compaction { .. }
+            | ItemBody::Subagent { .. }
+            | ItemBody::Unknown => {
                 return false;
             }
         };
@@ -277,6 +334,9 @@ mod tests {
                 turn_id: Some("t1".into()),
                 status,
                 body: ItemBody::AssistantMessage { text: text.into() },
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         }
     }
@@ -396,6 +456,7 @@ mod tests {
                 turn_id: "t1".into(),
                 status: TurnStatus::Interrupted,
                 error: None,
+                usage: None,
             },
             20,
         );
@@ -427,6 +488,7 @@ mod tests {
                 turn_id: "t1".into(),
                 status: TurnStatus::Completed,
                 error: None,
+                usage: None,
             },
             20,
         );
@@ -553,6 +615,7 @@ mod tests {
                 error: Some("limit".into()),
                 failure: Some(crate::conversation::FailureKind::UsageLimit),
                 retry_at_ms: Some(9_000),
+                usage: None,
             },
             2,
         );
@@ -602,5 +665,324 @@ mod tests {
         assert_eq!(tail.omitted_items, 3);
         assert_eq!(tail.revision, whole.revision);
         assert_eq!(all, whole);
+    }
+
+    fn session(update: crate::conversation::SessionInfoUpdate) -> Event {
+        Event::SessionInfo {
+            session: Box::new(update),
+        }
+    }
+
+    #[test]
+    fn given_a_partial_session_update_should_change_only_the_fields_it_names() {
+        // given
+        use crate::conversation::{Account, ModelOption, SessionInfoUpdate};
+        let mut c = conversation();
+        c.apply(
+            &session(SessionInfoUpdate {
+                title: Some("Fix the parser".into()),
+                models: Some(vec![ModelOption {
+                    id: "opus".into(),
+                    label: "Opus".into(),
+                    description: None,
+                }]),
+                current_model: Some("opus".into()),
+                account: Some(Account {
+                    label: "me@example.com".into(),
+                    plan: None,
+                }),
+                ..Default::default()
+            }),
+            1,
+        );
+
+        // when
+        let changed = c.apply(
+            &session(SessionInfoUpdate {
+                current_model: Some("sonnet".into()),
+                ..Default::default()
+            }),
+            2,
+        );
+
+        // then
+        let info = &c.snapshot().session;
+        assert!(changed);
+        assert_eq!(info.current_model.as_deref(), Some("sonnet"));
+        assert_eq!(info.title.as_deref(), Some("Fix the parser"));
+        assert_eq!(info.models.len(), 1);
+        assert_eq!(info.account.as_ref().unwrap().label, "me@example.com");
+    }
+
+    #[test]
+    fn given_a_session_update_that_says_nothing_new_should_report_no_change() {
+        // given
+        use crate::conversation::SessionInfoUpdate;
+        let mut c = conversation();
+        let update = session(SessionInfoUpdate {
+            title: Some("t".into()),
+            ..Default::default()
+        });
+        c.apply(&update, 1);
+        let revision = c.snapshot().revision;
+
+        // when
+        let again = c.apply(&update, 2);
+        let empty = c.apply(&session(SessionInfoUpdate::default()), 3);
+
+        // then
+        assert!(!again && !empty);
+        assert_eq!(c.snapshot().revision, revision);
+    }
+
+    #[test]
+    fn given_queued_messages_should_keep_them_in_order_replace_by_id_and_drop_unqueued() {
+        // given
+        use crate::conversation::QueuedMessage;
+        let mut c = conversation();
+        let queued = |id: &str, text: &str| Event::Queued {
+            message: QueuedMessage {
+                id: id.into(),
+                text: text.into(),
+                state: Default::default(),
+            },
+        };
+
+        // when
+        c.apply(&queued("q1", "one"), 1);
+        c.apply(&queued("q2", "two"), 2);
+        c.apply(&queued("q1", "one, edited"), 3);
+        let same = c.apply(&queued("q1", "one, edited"), 4);
+        let removed = c.apply(&Event::Unqueued { id: "q2".into() }, 5);
+        let missing = c.apply(&Event::Unqueued { id: "q9".into() }, 6);
+
+        // then
+        assert!(!same && removed && !missing);
+        assert_eq!(
+            c.snapshot().queued,
+            [QueuedMessage {
+                id: "q1".into(),
+                text: "one, edited".into(),
+                state: crate::conversation::QueueState::Held,
+            }]
+        );
+    }
+
+    #[test]
+    fn given_an_item_should_stamp_when_it_was_first_seen_and_when_it_stopped_running() {
+        // given
+        let mut c = conversation();
+
+        // when
+        c.apply(&message("m1", "he", ItemStatus::Running), 10);
+        c.apply(&message("m1", "hel", ItemStatus::Running), 20);
+        let running = c.snapshot().items[0].clone();
+        c.apply(&message("m1", "hello", ItemStatus::Completed), 30);
+        c.apply(&message("m1", "hello!", ItemStatus::Completed), 40);
+
+        // then
+        let item = &c.snapshot().items[0];
+        assert_eq!(running.started_at_ms, Some(10));
+        assert_eq!(running.ended_at_ms, None);
+        assert_eq!(item.started_at_ms, Some(10));
+        assert_eq!(item.ended_at_ms, Some(30), "the first time it ended");
+    }
+
+    #[test]
+    fn given_an_item_with_its_own_times_should_keep_them() {
+        // given
+        let mut c = conversation();
+        let mut item = Item::new(
+            "m1",
+            None,
+            ItemStatus::Completed,
+            ItemBody::Reasoning { text: "x".into() },
+        );
+        item.started_at_ms = Some(3);
+        item.ended_at_ms = Some(7);
+
+        // when
+        c.apply(&Event::Item { item: item.clone() }, 100);
+
+        // then
+        assert_eq!(c.snapshot().items[0], item);
+    }
+
+    #[test]
+    fn given_an_unchanged_item_resent_without_times_should_report_no_change() {
+        // given
+        let mut c = conversation();
+        c.apply(&message("m1", "hello", ItemStatus::Completed), 10);
+
+        // when
+        let changed = c.apply(&message("m1", "hello", ItemStatus::Completed), 20);
+
+        // then
+        assert!(!changed);
+    }
+
+    #[test]
+    fn given_a_stamped_event_should_carry_exactly_what_apply_stores() {
+        // given
+        let mut c = conversation();
+        c.apply(&message("m1", "he", ItemStatus::Running), 10);
+
+        // when
+        let stamped = c.stamp(message("m1", "hello", ItemStatus::Completed), 25);
+        c.apply(&stamped, 25);
+
+        // then
+        let Event::Item { item } = stamped else {
+            panic!("an item event stays an item event");
+        };
+        assert_eq!(item, c.snapshot().items[0]);
+        assert_eq!((item.started_at_ms, item.ended_at_ms), (Some(10), Some(25)));
+        let other = Event::TurnStarted {
+            turn_id: "t".into(),
+        };
+        assert_eq!(c.stamp(other.clone(), 1), other);
+    }
+
+    #[test]
+    fn given_a_turn_that_ends_should_stamp_the_items_it_closes_and_keep_its_usage() {
+        // given
+        use crate::conversation::Usage;
+        let mut c = conversation();
+        c.apply(
+            &Event::TurnStarted {
+                turn_id: "t1".into(),
+            },
+            1,
+        );
+        c.apply(&message("m1", "partial", ItemStatus::Running), 2);
+        let usage = Usage {
+            total: Some(crate::conversation::TokenCounts {
+                output_tokens: 42,
+                ..Default::default()
+            }),
+            cost: Some(crate::conversation::Cost {
+                amount: 0.5,
+                currency: "USD".into(),
+            }),
+            ..Default::default()
+        };
+
+        // when
+        c.apply(
+            &Event::TurnEnded {
+                turn_id: "t1".into(),
+                status: TurnStatus::Completed,
+                error: None,
+                failure: None,
+                retry_at_ms: None,
+                usage: Some(usage.clone()),
+            },
+            9,
+        );
+
+        // then
+        let s = c.snapshot();
+        assert_eq!(s.items[0].ended_at_ms, Some(9));
+        assert_eq!(s.turn.as_ref().unwrap().usage, Some(usage));
+    }
+
+    #[test]
+    fn given_text_for_an_item_without_text_should_change_nothing() {
+        // given
+        let mut c = conversation();
+        for (id, body) in [
+            (
+                "w",
+                ItemBody::WebSearch {
+                    query: "q".into(),
+                    results: vec![],
+                },
+            ),
+            ("c", ItemBody::Compaction { summary: None }),
+            (
+                "s",
+                ItemBody::Subagent {
+                    title: "t".into(),
+                    agent: None,
+                },
+            ),
+        ] {
+            c.apply(
+                &Event::Item {
+                    item: Item::new(id, None, ItemStatus::Running, body),
+                },
+                1,
+            );
+        }
+
+        // when
+        let changed: Vec<bool> = ["w", "c", "s"]
+            .iter()
+            .map(|id| {
+                c.apply(
+                    &Event::TextDelta {
+                        item_id: (*id).into(),
+                        text: "x".into(),
+                    },
+                    2,
+                )
+            })
+            .collect();
+
+        // then
+        assert_eq!(changed, [false, false, false]);
+    }
+
+    #[test]
+    fn given_the_newer_item_bodies_should_project_onto_read_records() {
+        // given
+        use crate::conversation::{WebResult, to_read_records};
+        use crate::read::RecordKind;
+        let mut c = conversation();
+        for (id, body) in [
+            (
+                "w",
+                ItemBody::WebSearch {
+                    query: "rust serde".into(),
+                    results: vec![WebResult {
+                        title: "Serde".into(),
+                        url: "https://serde.rs".into(),
+                    }],
+                },
+            ),
+            ("c", ItemBody::Compaction { summary: None }),
+            (
+                "s",
+                ItemBody::Subagent {
+                    title: "Explore the parser".into(),
+                    agent: Some("Explore".into()),
+                },
+            ),
+        ] {
+            c.apply(
+                &Event::Item {
+                    item: Item::new(id, None, ItemStatus::Completed, body),
+                },
+                1,
+            );
+        }
+
+        // when
+        let records = to_read_records(c.snapshot());
+
+        // then
+        let summary: Vec<(RecordKind, &str)> =
+            records.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        assert_eq!(
+            summary,
+            [
+                (RecordKind::ToolCall, "rust serde"),
+                (RecordKind::ToolResult, "Serde https://serde.rs"),
+                (RecordKind::Notice, "Conversation compacted"),
+                (RecordKind::ToolCall, "Explore the parser"),
+                (RecordKind::ToolResult, ""),
+            ]
+        );
+        assert_eq!(records[3].tool_name.as_deref(), Some("Explore"));
     }
 }

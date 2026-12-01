@@ -119,6 +119,9 @@ impl ClaudeDriver {
                 turn_id: self.turn(),
                 status,
                 body,
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         })
     }
@@ -274,6 +277,9 @@ impl ClaudeDriver {
                             level: NoticeLevel::Error,
                             text: output,
                         },
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
                     },
                 }));
             }
@@ -443,6 +449,7 @@ impl ClaudeDriver {
             turn_id,
             status,
             error,
+            usage: None,
         }));
         self.pump(out);
     }
@@ -460,6 +467,12 @@ impl Driver for ClaudeDriver {
             approvals: true,
             questions: true,
             resume: true,
+            set_model: false,
+            set_mode: false,
+            attachments: false,
+            steer: false,
+            compact: false,
+            cost: false,
         }
     }
 
@@ -693,6 +706,7 @@ impl Driver for ClaudeDriver {
                     TurnStatus::Failed
                 },
                 error: (!interrupted).then(|| reason.clone()),
+                usage: None,
             }));
         }
         // Messages still waiting were never given to the agent: say so,
@@ -707,6 +721,7 @@ impl Driver for ClaudeDriver {
                 turn_id,
                 status: TurnStatus::Failed,
                 error: Some(format!("{reason} before this message was sent")),
+                usage: None,
             }));
         }
         out
@@ -775,6 +790,7 @@ fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Ite
         path: str_at(input, "file_path").to_owned(),
         kind,
         diff,
+        hunks: Vec::new(),
     };
     let body = match call.name.as_str() {
         "Bash" => ItemBody::Command {
@@ -848,5 +864,8 @@ fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Ite
         turn_id: call.turn_id.clone(),
         status,
         body,
+        parent_item_id: None,
+        started_at_ms: None,
+        ended_at_ms: None,
     }
 }

@@ -115,6 +115,9 @@ impl AcpDriver {
                 turn_id: None,
                 status: ItemStatus::Completed,
                 body: ItemBody::Notice { level, text },
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         })
     }
@@ -129,6 +132,7 @@ impl AcpDriver {
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
+                    usage: None,
                 }));
             }
             while let Some((turn_id, _)) = self.turns.next() {
@@ -142,6 +146,7 @@ impl AcpDriver {
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
+                    usage: None,
                 }));
             }
             return;
@@ -165,6 +170,7 @@ impl AcpDriver {
                     turn_id,
                     status: TurnStatus::Interrupted,
                     error: None,
+                    usage: None,
                 }));
             }
             return self.pump(out);
@@ -210,6 +216,9 @@ impl AcpDriver {
                 turn_id: self.turn(),
                 status,
                 body,
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         })
     }
@@ -335,6 +344,9 @@ impl AcpDriver {
                         turn_id: Some(turn_id),
                         status: ItemStatus::Completed,
                         body: ItemBody::Plan { entries },
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
                     },
                 }));
             }
@@ -475,6 +487,7 @@ impl AcpDriver {
                         turn_id,
                         status,
                         error,
+                        usage: None,
                     }));
                 }
                 self.pump(out);
@@ -566,6 +579,12 @@ impl Driver for AcpDriver {
             approvals: true,
             questions: false,
             resume: self.can_load,
+            set_model: false,
+            set_mode: false,
+            attachments: false,
+            steer: false,
+            compact: false,
+            cost: false,
         }
     }
 
@@ -712,6 +731,7 @@ impl Driver for AcpDriver {
                     TurnStatus::Failed
                 },
                 error: (!interrupted).then(|| error.clone()),
+                usage: None,
             }));
         }
         self.open_error = Some(error);
@@ -792,6 +812,7 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
                             Some(_) => FileChangeKind::Modify,
                         },
                         diff: replace_diff(old.unwrap_or(""), str_at(block, "newText")),
+                        hunks: Vec::new(),
                     }
                 })
                 .collect();
@@ -811,6 +832,7 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
                         FileChangeKind::Modify
                     },
                     diff: replace_diff(old, new),
+                    hunks: Vec::new(),
                 });
             }
             ItemBody::FileChange { changes }
@@ -838,5 +860,8 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
         turn_id: tool.turn_id.clone(),
         status,
         body,
+        parent_item_id: None,
+        started_at_ms: None,
+        ended_at_ms: None,
     }
 }
