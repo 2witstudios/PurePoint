@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use pu_core::conversation::{
     Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus, UserMessage,
 };
+use pu_core::canon::CanonicalPath;
 use pu_core::protocol::Response;
 use pu_core::signals::{
     AttentionActionability, AttentionKind, ObservationState, OutcomeKind, PendingAttention,
@@ -76,19 +77,19 @@ fn check_message_paths(session: &ChatSession, message: &UserMessage) -> Result<(
     ]
     .into_iter()
     .flatten()
-    .filter_map(|root| root.canonicalize().ok())
+    .filter_map(|root| root.canonical().ok())
     .collect();
     let projects = roots.clone();
     if let Some(uploads) = paths::global_pu_dir()
         .ok()
-        .and_then(|dir| dir.join("attachments").canonicalize().ok())
+        .and_then(|dir| dir.join("attachments").canonical().ok())
     {
         roots.push(uploads);
     }
     for attachment in &message.attachments {
         let path = Path::new(&attachment.path);
         let real = path
-            .canonicalize()
+            .canonical()
             .map_err(|e| format!("attachment {}: {e}", attachment.path))?;
         if !real.is_file() || !roots.iter().any(|root| real.starts_with(root)) {
             return Err(format!(
@@ -105,7 +106,7 @@ fn check_message_paths(session: &ChatSession, message: &UserMessage) -> Result<(
         let inside = if path.is_absolute() {
             projects.iter().any(|root| path.starts_with(root))
                 || path
-                    .canonicalize()
+                    .canonical()
                     .is_ok_and(|real| projects.iter().any(|root| real.starts_with(root)))
         } else {
             true
