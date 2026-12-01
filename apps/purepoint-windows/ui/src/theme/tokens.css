@@ -215,6 +215,52 @@
   --pp-agent-chat-warning-background: #fcf2d9; /* AgentChatTheme.warningBackground */
   --pp-agent-chat-error: #941a1a; /* AgentChatTheme.error */
   --pp-agent-chat-error-background: #fcebeb; /* AgentChatTheme.errorBackground */
+  --pp-agent-chat-space6: 6px; /* AgentChatTheme.space6 */
+  --pp-agent-chat-space10: 10px; /* AgentChatTheme.space10 */
+  --pp-agent-chat-space14: 14px; /* AgentChatTheme.space14 */
+  --pp-agent-chat-space28: 28px; /* AgentChatTheme.space28 */
+  --pp-agent-chat-radius6: 6px; /* AgentChatTheme.radius6 */
+  --pp-agent-chat-radius18: 18px; /* AgentChatTheme.radius18 */
+  --pp-agent-chat-transcript-width: 720px; /* AgentChatTheme.transcriptWidth */
+  --pp-agent-chat-avatar-size: 24px; /* AgentChatTheme.avatarSize */
+  --pp-agent-chat-assistant-line-height: 24.75px; /* AgentChatTheme.assistantLineHeight */
+  --pp-agent-chat-mono-font-family: var(
+    --pp-font-mono
+  ); /* AgentChatTheme.monoFont: Font.system(size: 12.5, design: .monospaced) */
+  --pp-agent-chat-mono-font-size: 12.5px;
+  --pp-agent-chat-mono-font-weight: 400;
+  --pp-agent-chat-mono-font: var(--pp-agent-chat-mono-font-weight)
+    var(--pp-agent-chat-mono-font-size) var(--pp-agent-chat-mono-font-family);
+  --pp-agent-chat-card-title-font-family: var(
+    --pp-font-ui
+  ); /* AgentChatTheme.cardTitleFont: Font.system(size: 13.5, weight: .medium) */
+  --pp-agent-chat-card-title-font-size: 13.5px;
+  --pp-agent-chat-card-title-font-weight: 500;
+  --pp-agent-chat-card-title-font: var(--pp-agent-chat-card-title-font-weight)
+    var(--pp-agent-chat-card-title-font-size) var(--pp-agent-chat-card-title-font-family);
+  --pp-agent-chat-banner-font-family: var(
+    --pp-font-ui
+  ); /* AgentChatTheme.bannerFont: Font.system(size: 14) */
+  --pp-agent-chat-banner-font-size: 14px;
+  --pp-agent-chat-banner-font-weight: 400;
+  --pp-agent-chat-banner-font: var(--pp-agent-chat-banner-font-weight)
+    var(--pp-agent-chat-banner-font-size) var(--pp-agent-chat-banner-font-family);
+  --pp-agent-chat-card-header: #f3f3f4; /* AgentChatTheme.cardHeader */
+  --pp-agent-chat-card-body: #fafafb; /* AgentChatTheme.cardBody */
+  --pp-agent-chat-code-background: #f5f5f7; /* AgentChatTheme.codeBackground */
+  --pp-agent-chat-code-border: #e1e1e4; /* AgentChatTheme.codeBorder */
+  --pp-agent-chat-inline-code: #ebebee; /* AgentChatTheme.inlineCode */
+  --pp-agent-chat-border-button: #c7c7cc; /* AgentChatTheme.borderButton */
+  --pp-agent-chat-text-body: #26262b; /* AgentChatTheme.textBody */
+  --pp-agent-chat-text-mono: #33333b; /* AgentChatTheme.textMono */
+  --pp-agent-chat-text-button: #404048; /* AgentChatTheme.textButton */
+  --pp-agent-chat-text-muted: #787882; /* AgentChatTheme.textMuted */
+  --pp-agent-chat-accent-text: #9e4500; /* AgentChatTheme.accentText */
+  --pp-agent-chat-on-accent: #ffffff; /* AgentChatTheme.onAccent */
+  --pp-agent-chat-add-line-text: #19591e; /* AgentChatTheme.addLineText */
+  --pp-agent-chat-remove-line-text: #801e19; /* AgentChatTheme.removeLineText */
+  --pp-agent-chat-warning-text: #734d00; /* AgentChatTheme.warningText */
+  --pp-agent-chat-error-text: #801919; /* AgentChatTheme.errorText */
 
   /* Windows-only tokens */
   /* DEC-9: the editor uses the terminal face (Menlo 13 on the Mac) */
@@ -303,6 +349,22 @@
   --pp-agent-chat-warning-background: rgba(242, 184, 75, 0.08);
   --pp-agent-chat-error: #f47067;
   --pp-agent-chat-error-background: rgba(244, 112, 103, 0.07);
+  --pp-agent-chat-card-header: #1a1a1e;
+  --pp-agent-chat-card-body: #17171a;
+  --pp-agent-chat-code-background: #101012;
+  --pp-agent-chat-code-border: #232328;
+  --pp-agent-chat-inline-code: #222227;
+  --pp-agent-chat-border-button: #33333b;
+  --pp-agent-chat-text-body: #e4e4e8;
+  --pp-agent-chat-text-mono: #d4d4da;
+  --pp-agent-chat-text-button: #c9c9d0;
+  --pp-agent-chat-text-muted: #8e8e98;
+  --pp-agent-chat-accent-text: #ffb07a;
+  --pp-agent-chat-on-accent: #1a0e05;
+  --pp-agent-chat-add-line-text: #c9e8cc;
+  --pp-agent-chat-remove-line-text: #e4c6c3;
+  --pp-agent-chat-warning-text: #f4d9a6;
+  --pp-agent-chat-error-text: #f5c4bf;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -381,5 +443,21 @@
     --pp-agent-chat-warning-background: rgba(242, 184, 75, 0.08);
     --pp-agent-chat-error: #f47067;
     --pp-agent-chat-error-background: rgba(244, 112, 103, 0.07);
+    --pp-agent-chat-card-header: #1a1a1e;
+    --pp-agent-chat-card-body: #17171a;
+    --pp-agent-chat-code-background: #101012;
+    --pp-agent-chat-code-border: #232328;
+    --pp-agent-chat-inline-code: #222227;
+    --pp-agent-chat-border-button: #33333b;
+    --pp-agent-chat-text-body: #e4e4e8;
+    --pp-agent-chat-text-mono: #d4d4da;
+    --pp-agent-chat-text-button: #c9c9d0;
+    --pp-agent-chat-text-muted: #8e8e98;
+    --pp-agent-chat-accent-text: #ffb07a;
+    --pp-agent-chat-on-accent: #1a0e05;
+    --pp-agent-chat-add-line-text: #c9e8cc;
+    --pp-agent-chat-remove-line-text: #e4c6c3;
+    --pp-agent-chat-warning-text: #f4d9a6;
+    --pp-agent-chat-error-text: #f5c4bf;
   }
 }
