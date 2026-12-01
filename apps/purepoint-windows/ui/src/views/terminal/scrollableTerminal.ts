@@ -9,6 +9,9 @@
 // - Selection ownership: a mouse-mode TUI gets clicks, and Shift forces local selection, the
 //   Windows convention (the Mac uses Option). xterm.js sends correct SGR hover reports, so the
 //   Mac's hover filter is not needed; drag autoscroll is built in.
+// - Clipboard: Windows Terminal's gestures (REQ-WINAPP-068). Ctrl+V and Ctrl+Shift+V paste;
+//   right-click copies the selection, or pastes when nothing is selected. A mouse-mode TUI keeps
+//   its right-clicks unless Shift is held (the Mac pastes on Cmd+V and has a context menu).
 // - Links: Ctrl+click opens web URLs and OSC 8 hyperlinks (Cmd-click on the Mac) through the
 //   opener service. The link-under-pointer hit test is xterm.js's link providers.
 // - Remote hosts (`usesRemoteHost`, uploads of pasted images and dropped files) arrive with
@@ -82,9 +85,9 @@ function only(event: KeyChordEvent, ctrl: boolean, shift: boolean): boolean {
 }
 
 /**
- * REQ-WINAPP-068: Ctrl+Shift+C copies, Ctrl+C copies only while text is selected, Ctrl+Shift+V
- * pastes, app chords go to the app, and everything else (plain Ctrl+letter included) is the
- * terminal's.
+ * REQ-WINAPP-068: Ctrl+Shift+C copies, Ctrl+C copies only while text is selected, Ctrl+V and
+ * Ctrl+Shift+V paste, app chords go to the app, and everything else (every other plain
+ * Ctrl+letter included) is the terminal's.
  */
 export function terminalKeyAction(
   event: KeyChordEvent,
@@ -93,7 +96,9 @@ export function terminalKeyAction(
 ): TerminalKeyAction {
   if (event.code === 'KeyC' && only(event, true, true)) return 'copy';
   if (event.code === 'KeyC' && only(event, true, false) && hasSelection) return 'copy';
-  if (event.code === 'KeyV' && only(event, true, true)) return 'paste';
+  if (event.code === 'KeyV' && (only(event, true, false) || only(event, true, true))) {
+    return 'paste';
+  }
   if (isAppChord(event)) return 'app';
   return 'terminal';
 }
@@ -127,6 +132,17 @@ export interface ScrollableTerminalOptions {
   clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
 }
 
+export interface PasteOptions {
+  /**
+   * Send ^V (0x16) when the clipboard has no text (or cannot be read), as plain Ctrl+V did before
+   * it pasted: TUIs that read an image off the clipboard themselves wait for that key.
+   */
+  readonly fallbackToControlV?: boolean;
+}
+
+/** ^V, what a terminal sends for Ctrl+V. */
+const CONTROL_V = '\x16';
+
 /** Which renderer is drawing: WebGL, or xterm.js's DOM renderer after a context loss. */
 export type TerminalRenderer = 'webgl' | 'dom';
 
@@ -142,6 +158,7 @@ export class ScrollableTerminal {
   private readonly openLink: (url: string) => void;
   private readonly onTextareaFocus: () => void;
   private readonly onTextareaBlur: () => void;
+  private readonly onContextMenu: (event: MouseEvent) => void;
 
   constructor(options: ScrollableTerminalOptions) {
     this.options = options;
@@ -181,6 +198,9 @@ export class ScrollableTerminal {
     this.onTextareaBlur = () => {
       options.onBlur();
     };
+    this.onContextMenu = (event) => {
+      this.handleRightClick(event);
+    };
   }
 
   get renderer(): TerminalRenderer {
@@ -199,6 +219,7 @@ export class ScrollableTerminal {
     const textarea = this.term.textarea;
     textarea?.addEventListener('focus', this.onTextareaFocus);
     textarea?.addEventListener('blur', this.onTextareaBlur);
+    this.element.addEventListener('contextmenu', this.onContextMenu);
     this.loadWebgl();
   }
 
@@ -249,9 +270,20 @@ export class ScrollableTerminal {
       case 'paste':
         // Also stops WebView2's own paste, which would paste a second time.
         event.preventDefault();
-        if (event.type === 'keydown') this.pasteClipboard();
+        if (event.type === 'keydown') this.pasteClipboard({ fallbackToControlV: !event.shiftKey });
         return false;
     }
+  }
+
+  /**
+   * Windows Terminal's right-click: copy the selection, or paste when there is none. A mouse-mode
+   * TUI owns the click unless Shift is held, the same rule as selection.
+   */
+  private handleRightClick(event: MouseEvent): void {
+    if (this.term.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
+    event.preventDefault();
+    if (this.term.hasSelection()) this.copySelection();
+    else this.pasteClipboard();
   }
 
   copySelection(): void {
@@ -263,17 +295,26 @@ export class ScrollableTerminal {
     this.term.clearSelection();
   }
 
-  pasteClipboard(): void {
+  pasteClipboard({ fallbackToControlV = false }: PasteOptions = {}): void {
+    const noText = () => {
+      if (fallbackToControlV && !this.disposed) this.options.onData(CONTROL_V);
+    };
     const clipboard = this.clipboard;
-    if (clipboard === null) return;
+    if (clipboard === null) {
+      noText();
+      return;
+    }
     clipboard
       .readText()
       .then((text) => {
+        if (this.disposed) return;
         // `paste` normalizes line endings and adds the bracketed-paste markers when enabled.
-        if (text !== '' && !this.disposed) this.term.paste(text);
+        if (text !== '') this.term.paste(text);
+        else noText();
       })
       .catch((error: unknown) => {
         console.warn('PurePoint: paste failed', error);
+        noText();
       });
   }
 
@@ -389,6 +430,7 @@ export class ScrollableTerminal {
     const textarea = this.term.textarea;
     textarea?.removeEventListener('focus', this.onTextareaFocus);
     textarea?.removeEventListener('blur', this.onTextareaBlur);
+    this.element.removeEventListener('contextmenu', this.onContextMenu);
     this.term.dispose();
     this.element.remove();
   }
