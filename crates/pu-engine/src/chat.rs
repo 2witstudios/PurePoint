@@ -465,9 +465,9 @@ impl ChatSession {
                 ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
             )
         });
+        // Kept until a process starts: a start that fails must not lose it.
         let plan = inner
             .next_open
-            .take()
             .unwrap_or(if agent_spoke && native.is_some() {
                 OpenPlan::Resume
             } else {
@@ -520,6 +520,7 @@ impl ChatSession {
         let mut child = command
             .spawn()
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
+        inner.next_open = None;
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -1509,6 +1510,77 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
+    #[tokio::test]
+    async fn given_a_refused_session_and_a_failed_start_should_still_open_a_new_session_next() {
+        // given: a saved conversation whose session the agent no longer has
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
+    *'"session/load"'*) echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"no such session"}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_new"}}' ;;
+    *'"session/prompt"'*) echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done
+"#;
+        let mut earlier = Conversation::new(
+            "ag-test",
+            Thread {
+                agent_version: Default::default(),
+                driver: DriverKind::Acp,
+                native_session_id: Some("ses_gone".into()),
+                model: None,
+            },
+            Default::default(),
+        );
+        earlier.apply(
+            &Event::Item {
+                item: pu_core::conversation::Item {
+                    id: "m0".into(),
+                    turn_id: None,
+                    status: ItemStatus::Completed,
+                    body: ItemBody::AssistantMessage {
+                        text: "from before".into(),
+                    },
+                },
+            },
+            1,
+        );
+        let mut launch = session(dir.path(), script).launch.clone();
+        launch.cwd = work.display().to_string();
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            launch,
+            Some(earlier.snapshot().clone()),
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("are you there").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the refused process is stopped");
+
+        // when: the next start fails, and the one after succeeds
+        let away = dir.path().join("away");
+        std::fs::rename(&work, &away).unwrap();
+        let _ = chat.send("are you there").await;
+        std::fs::rename(&away, &work).unwrap();
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("are you there").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then: it opened a new session rather than retrying the refused one
+        let s = chat.snapshot().await;
+        assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_new"));
+        assert_eq!(s.turn.unwrap().status, TurnStatus::Completed);
+    }
+
     #[tokio::test]
     async fn given_an_agent_that_never_reads_or_answers_should_still_stop_promptly() {
         // given: an agent that ignores its input entirely
