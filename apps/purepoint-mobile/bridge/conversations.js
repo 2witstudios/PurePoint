@@ -17,6 +17,8 @@ import { relayAttachmentChunk } from "./attachments.js";
 export const conversationReadOperations = Object.freeze([
   "conversation_get",
   "conversation_poll",
+  // The chat agent's files for the composer's `@` menu (bridge-side, daemon `fs_list`).
+  "conversation_files",
 ]);
 /** Ops that act on a conversation: Terminals only and Full. */
 export const conversationActOperations = Object.freeze([
@@ -58,6 +60,14 @@ export const conversationPolling = Object.freeze({
   /** Newest items asked for when a get or poll names no limit. */
   itemLimit: 200,
 });
+
+/** Most files the `@` menu index holds, as the Mac's own index. */
+export const conversationFileLimit = 5000;
+/** Folders the index skips, the same noise the Mac's file index skips. */
+const skippedFolders = new Set([
+  ".git", ".DS_Store", ".build", ".swiftpm", "xcuserdata",
+  "DerivedData", "__pycache__", ".tsbuildinfo", "node_modules", "target",
+]);
 
 /** The daemon's write backlog is 256 KiB; leave room for the newline frame. */
 export const conversationRequestBytes = 192 * 1024;
@@ -126,10 +136,58 @@ export function fitConversation(reply, limit = conversationReplyBytes) {
   return candidate;
 }
 
+/**
+ * The chat agent's files, relative to its working folder, for the `@` menu.
+ * Read-only: the daemon's `fs_list`, which serves registered projects only.
+ */
+async function relayFiles(r, { daemons, signal, check }) {
+  if (typeof r.machine !== "string" || typeof r.agent_id !== "string" || !agentPattern.test(r.agent_id))
+    throw new Error("Conversation requires machine and agent_id");
+  const machine = await daemons.resolve(r.machine);
+  check();
+  const { inventory } = await daemons.inspect(machine, { signal });
+  check();
+  const agent = inventory.agents.find((a) => a.id === r.agent_id);
+  if (!agent) throw new Error("Agent not found");
+  if (agent.mode !== "chat") throw new Error("Agent is not a chat agent");
+  if (typeof agent.cwd !== "string" || !agent.cwd)
+    throw new Error("The agent's folder is unknown");
+  const root = agent.cwd.replace(/\/+$/, "") || "/";
+  const listing = await daemonRequest(
+    machine.socket,
+    {
+      type: "fs_list",
+      path: root,
+      recursive: true,
+      include_hidden: true,
+      // Folders count too; ask for headroom so the file limit is still reached.
+      max_entries: conversationFileLimit * 4,
+    },
+    { signal, timeout: 30000, maxFrameBytes: conversationFrameBytes },
+  );
+  check();
+  if (listing.type !== "fs_list_result" || !Array.isArray(listing.entries))
+    throw new Error("Invalid daemon file listing");
+  const files = [];
+  let truncated = listing.truncated === true;
+  for (const entry of listing.entries) {
+    if (!entry || entry.is_dir || entry.ignored === true || typeof entry.path !== "string") continue;
+    const relative = entry.path.startsWith(`${root}/`) ? entry.path.slice(root.length + 1) : null;
+    if (!relative || relative.split("/").some((part) => skippedFolders.has(part))) continue;
+    if (files.length === conversationFileLimit) {
+      truncated = true;
+      break;
+    }
+    files.push(relative);
+  }
+  return { type: "conversation_files", root, files, truncated };
+}
+
 /** Relay one conversation op. `check` re-reads the grant after every await. */
 export async function relayConversation(r, { daemons, signal, check }) {
   if (r.op === "conversation_attach")
     return relayAttachmentChunk(r, { daemons, daemonRequest, signal, check });
+  if (r.op === "conversation_files") return relayFiles(r, { daemons, signal, check });
   if (typeof r.machine !== "string")
     throw new Error("Conversation requires machine and agent_id");
   const payload = {};

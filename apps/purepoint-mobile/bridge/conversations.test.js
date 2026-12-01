@@ -18,6 +18,7 @@ import {
   conversationOperations,
   conversationPolling,
   conversationReadOperations,
+  conversationFileLimit,
   conversationReplyBytes,
   fitConversation,
 } from "./conversations.js";
@@ -75,6 +76,7 @@ async function daemon(t, socketPath, label) {
                 state: "running",
                 started_at: "2026-12-01T13:00:00Z",
                 mode: "chat",
+                cwd: "/work/app",
               },
               {
                 id: "ag-term",
@@ -84,6 +86,29 @@ async function daemon(t, socketPath, label) {
                 started_at: "2026-12-01T13:00:00Z",
               },
             ],
+          });
+        else if (r.type === "fs_list")
+          send({
+            type: "fs_list_result",
+            path: r.path,
+            truncated: state.filesTruncated === true,
+            entries: (state.files ?? [
+              ["src", true, false],
+              ["src/main.rs", false, false],
+              ["src/lib.rs", false, false],
+              ["node_modules/x/index.js", false, false],
+              ["target/debug/app", false, false],
+              ["dist/out.js", false, true],
+              ["README.md", false, false],
+            ]).map(([rel, dir, ignored]) => ({
+              name: rel.split("/").at(-1),
+              path: `${r.path}/${rel}`,
+              is_dir: dir,
+              is_symlink: false,
+              size: 1,
+              modified_ms: 0,
+              ignored,
+            })),
           });
         else if (r.type === "attach_file")
           send({
@@ -190,7 +215,9 @@ function client(f, initial = "control") {
 }
 
 const conversation = (r) =>
-  r.type.startsWith("conversation_") || r.type === "attach_file";
+  r.type.startsWith("conversation_") ||
+  r.type === "attach_file" ||
+  r.type === "fs_list";
 
 /** A valid phone request for every op. */
 function sample(op) {
@@ -249,6 +276,7 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
     [
       "conversation_attach",
       "conversation_compact",
+      "conversation_files",
       "conversation_get",
       "conversation_interrupt",
       "conversation_poll",
@@ -264,6 +292,7 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
   assert.deepEqual(conversationReadOperations, [
     "conversation_get",
     "conversation_poll",
+    "conversation_files",
   ]);
   assert.ok(conversationPolling.activeMs < conversationPolling.idleMs);
 });
@@ -273,7 +302,7 @@ test("relays each op by name with its payload unchanged and returns the daemon r
     c = client(f);
   t.after(c.connection.dispose);
   for (const op of conversationOperations) {
-    if (op === "conversation_attach") continue;
+    if (op === "conversation_attach" || op === "conversation_files") continue;
     const { op: _, machine, ...payload } = sample(op);
     f.local.requests.length = 0;
     const reply = await c.request({ version: 1, id: op, clientId: "c", ...sample(op) });
@@ -565,7 +594,7 @@ test("end to end over the paired WebSocket: every op under Full, Terminals only,
     type: "conversation",
     snapshot: { agent_id: "ag-chat", revision: 3, machine: "local" },
   });
-  assert.ok(conversationActOperations.length + 2 === conversationOperations.length);
+  assert.ok(conversationActOperations.length + 3 === conversationOperations.length);
   await trust.close();
 });
 
@@ -654,5 +683,46 @@ test("a daemon frame beyond the bridge's read bound asks again for fewer items",
   assert.deepEqual(
     f.local.requests.map((r) => r.limit),
     [9, 2],
+  );
+});
+
+test("lists the chat agent's files for the @ menu, read-only, from its working folder on its machine", async (t) => {
+  const f = await fixture(t),
+    c = client(f, "view");
+  t.after(c.connection.dispose);
+  const reply = await c.request({ op: "conversation_files", machine: "studio", agent_id: "ag-chat" });
+  assert.deepEqual(reply, {
+    type: "conversation_files",
+    root: "/work/app",
+    files: ["src/main.rs", "src/lib.rs", "README.md"],
+    truncated: false,
+  });
+  const listed = f.studio.requests.find((r) => r.type === "fs_list");
+  assert.equal(listed.path, "/work/app");
+  assert.equal(listed.recursive, true);
+  assert.equal(listed.directories_only, undefined);
+  assert.equal(f.local.requests.filter((r) => r.type === "fs_list").length, 0);
+});
+
+test("the file index is bounded, reports truncation and refuses agents it cannot place", async (t) => {
+  const f = await fixture(t),
+    c = client(f, "control");
+  t.after(c.connection.dispose);
+  f.local.state.files = Array.from({ length: conversationFileLimit + 50 }, (_, i) => [`f${i}.txt`, false, false]);
+  const reply = await c.request({ op: "conversation_files", machine: "local", agent_id: "ag-chat" });
+  assert.equal(reply.files.length, conversationFileLimit);
+  assert.equal(reply.truncated, true);
+  await assert.rejects(
+    c.request({ op: "conversation_files", machine: "local", agent_id: "ag-term" }),
+    /not a chat agent/,
+  );
+  await assert.rejects(
+    c.request({ op: "conversation_files", machine: "local", agent_id: "ag-missing" }),
+    /Agent not found/,
+  );
+  c.change("off");
+  await assert.rejects(
+    c.request({ op: "conversation_files", machine: "local", agent_id: "ag-chat" }),
+    /View or Control/,
   );
 });
