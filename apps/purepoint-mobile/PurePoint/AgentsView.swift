@@ -830,7 +830,15 @@ struct AgentScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             if siblings.count > 1 || target != nil { tabStrip }
-            AgentControlView(model: model, screen: model.screenToken)
+            if let conversation = model.conversation {
+                let token = model.screenToken
+                AgentConversationView(
+                    conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
+                    agentType: model.agent?.agentType ?? "", onClose: { model.closeScreen(screen: token) })
+                .id(conversation.scope)
+            } else {
+                AgentControlView(model: model, screen: model.screenToken)
+            }
         }
         .background(Theme.ground)
         .toolbarBackground(Theme.chrome, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -867,10 +875,12 @@ struct AgentScreen: View {
             if let context = model.destinationContext {
                 Section("\(context.projectLabel) · \(context.worktreeLabel)") {
                     Text(context.status)
-                    Text(model.hasSize ? "Terminal \(model.cols) × \(model.rows)" : "Agent size unavailable")
+                    if model.conversation == nil {
+                        Text(model.hasSize ? "Terminal \(model.cols) × \(model.rows)" : "Agent size unavailable")
+                    }
                 }
             }
-            if model.permission == .control {
+            if model.permission == .control && model.conversation == nil {
                 Toggle(isOn: Binding(get: { model.rawTyping }, set: { model.setRawTyping($0, screen: token) })) {
                     Label("Raw typing", systemImage: "keyboard")
                 }.disabled(!model.controlEnabled)
