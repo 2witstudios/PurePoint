@@ -684,6 +684,9 @@ impl ChatSession {
         done: watch::Sender<bool>,
         stderr_tail: Arc<StdMutex<VecDeque<String>>>,
     ) {
+        // Read before anything waits on the child: once it is reaped
+        // `Child::id()` is `None`, and its process group may still need a signal.
+        let pid = child.id().unwrap_or(0);
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut stopped = false;
         let mut failed_open = false;
@@ -731,7 +734,7 @@ impl ChatSession {
                         // being written to this one as it dies.
                         inner.process = None;
                         drop(inner);
-                        terminate(&mut child).await;
+                        terminate(&mut child, pid).await;
                         let _ = done.send(true);
                         return;
                     }
@@ -739,23 +742,23 @@ impl ChatSession {
             }
         }
         let code = match exit {
-            Some(code) => {
-                kill_group(&child);
-                code
-            }
+            Some(code) => code,
             None => {
                 if stopped || failed_open {
-                    terminate(&mut child).await;
+                    terminate(&mut child, pid).await;
                 }
                 match tokio::time::timeout(STOP_GRACE, child.wait()).await {
                     Ok(status) => status.ok().and_then(|s| s.code()),
                     Err(_) => {
-                        terminate(&mut child).await;
+                        terminate(&mut child, pid).await;
                         child.wait().await.ok().and_then(|s| s.code())
                     }
                 }
             }
         };
+        // The agent is gone, whether its exit or the end of its output was
+        // seen first: nothing it started may keep running in the workspace.
+        kill_group(pid);
 
         let mut inner = self.inner.lock().await;
         if inner.generation == generation
@@ -895,32 +898,41 @@ async fn collect_stderr(
 
 /// Signal the agent's process group without waiting, for an agent that has
 /// already exited but may have left descendants.
-fn kill_group(child: &Child) {
+fn kill_group(pid: u32) {
     #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+    if let Some(group) = group_id(pid) {
         use nix::sys::signal::{Signal, killpg};
-        let _ = killpg(nix::unistd::Pid::from_raw(pid), Signal::SIGTERM);
+        let _ = killpg(group, Signal::SIGTERM);
     }
     #[cfg(not(unix))]
-    let _ = child;
+    let _ = pid;
+}
+
+/// The agent's process group: it was started as its group's leader, so the
+/// group ID is its PID. `None` for a PID that could not be read at spawn.
+#[cfg(unix)]
+fn group_id(pid: u32) -> Option<nix::unistd::Pid> {
+    i32::try_from(pid)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .map(nix::unistd::Pid::from_raw)
 }
 
 /// Ask the agent's whole process group to exit, then force it.
-async fn terminate(child: &mut Child) {
+async fn terminate(child: &mut Child, pid: u32) {
     #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+    if let Some(group) = group_id(pid) {
         use nix::sys::signal::{Signal, killpg};
-        use nix::unistd::Pid;
-        let _ = killpg(Pid::from_raw(pid), Signal::SIGTERM);
+        let _ = killpg(group, Signal::SIGTERM);
         if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
             return;
         }
-        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+        let _ = killpg(group, Signal::SIGKILL);
     }
     // Windows has no process group to signal, and most agent CLIs there are
     // a `.cmd` shim over a node process: end the root and its descendants.
     #[cfg(windows)]
-    if let Some(pid) = child.id() {
+    if child.id().is_some() {
         let _ =
             tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
     }
@@ -1299,6 +1311,50 @@ done
             |i| matches!(&i.body, ItemBody::Notice { text, .. } if text.contains("not logged in"))
         ));
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_an_agent_that_exits_and_leaves_a_command_running_should_stop_that_command() {
+        // given: an agent that starts a long command, then exits mid-turn
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("descendant.pid");
+        let script = format!(
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":1}}}}' ;;
+    *'"session/new"'*) echo '{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"s"}}}}' ;;
+    *'"session/prompt"'*) sleep 300 </dev/null >/dev/null 2>&1 & echo $! > '{}'; exit 3 ;;
+  esac
+done
+"#,
+            pid_file.display()
+        );
+        let chat = session(dir.path(), &script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+
+        // then
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("the agent started its command")
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = nix::unistd::Pid::from_raw(pid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while nix::sys::signal::kill(pid, None).is_ok() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let alive = nix::sys::signal::kill(pid, None).is_ok();
+        if alive {
+            let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+        assert!(!alive, "the agent's command outlived the agent");
+    }
+
     #[tokio::test]
     async fn given_a_session_the_agent_cannot_reopen_should_start_a_new_one_on_the_next_message() {
         // given: a saved conversation whose session the agent no longer has
