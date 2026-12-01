@@ -338,7 +338,10 @@ impl Engine {
             .collect();
         let mut stops = tokio::task::JoinSet::new();
         for session in sessions {
-            stops.spawn(async move { session.stop().await });
+            stops.spawn(async move {
+                session.stop().await;
+                session.flush().await;
+            });
         }
         while stops.join_next().await.is_some() {}
     }
@@ -834,7 +837,8 @@ mod tests {
         let chat = engine.chat(agent_id).await.expect("a chat agent");
         tokio::time::timeout(Duration::from_secs(5), chat.saved(snapshot.revision))
             .await
-            .expect("conversation saved");
+            .expect("conversation saved")
+            .expect("conversation written");
     }
 
     async fn allow(engine: &Engine, agent_id: &str) {
@@ -1085,6 +1089,24 @@ mod tests {
             })
             .await;
         assert!(matches!(response, Response::Error { .. }), "{response:?}");
+    }
+
+    #[tokio::test]
+    async fn given_a_shutdown_right_after_a_turn_should_save_its_final_revision() {
+        // given: a turn that has just finished, and no wait for the save
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        allow(&engine, &agent_id).await;
+        until(&engine, &agent_id, finished).await;
+
+        // when
+        engine.stop_all_chats().await;
+
+        // then
+        let live = conversation(&engine, &agent_id).await;
+        let path = Path::new(&pr).join(format!(".pu/conversations/{agent_id}.json"));
+        let stored: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored.revision, live.revision);
     }
 
     #[tokio::test]

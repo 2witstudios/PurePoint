@@ -29,6 +29,8 @@ const STDERR_TAIL_LINES: usize = 20;
 /// A single frame larger than this is skipped.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long a daemon shutting down waits for a conversation's last save.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a stop waits for the agent to end the turn before the process is stopped.
 #[cfg(not(test))]
 const STOP_PATIENCE: Duration = Duration::from_secs(10);
@@ -168,10 +170,18 @@ impl Summary {
 
 /// Where a conversation is saved. One writer task takes the newest snapshot,
 /// so saves never land out of order, and it alone touches the file.
+#[derive(Debug, Clone, Copy, Default)]
+struct Saved {
+    /// The revision of the last snapshot written to disk.
+    revision: u64,
+    /// The newest revision whose write failed, if it is newer than `revision`.
+    failed: Option<u64>,
+}
+
 struct Store {
     latest: watch::Sender<Option<Arc<Snapshot>>>,
-    /// The revision of the last snapshot written to disk.
-    saved: watch::Receiver<u64>,
+    /// What reached disk, and the last revision that failed to.
+    saved: watch::Receiver<Saved>,
     /// Every frame to and from the agent, minus text deltas.
     frames: StdMutex<FrameLog>,
     /// The agent was killed: the file is deleted and never written again.
@@ -217,7 +227,7 @@ impl ChatSession {
         let (updates, _) = broadcast::channel(1024);
         let store = store.map(|path| {
             let (latest, mut rx) = watch::channel(None::<Arc<Snapshot>>);
-            let (saved_tx, saved) = watch::channel(0u64);
+            let (saved_tx, saved) = watch::channel(Saved::default());
             let frames = StdMutex::new(FrameLog::new(path.with_extension("frames.ndjson")));
             let forgotten = Arc::new(AtomicBool::new(false));
             let gone = forgotten.clone();
@@ -230,26 +240,33 @@ impl ChatSession {
                     let gone = gone.clone();
                     let saved_tx = saved_tx.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        if gone.load(Ordering::SeqCst) {
-                            let _ = std::fs::remove_file(&path);
-                            return;
-                        }
                         let Some(snapshot) = snapshot else { return };
                         let revision = snapshot.revision;
-                        let Ok(bytes) = serde_json::to_vec(&*snapshot) else {
+                        if gone.load(Ordering::SeqCst) {
+                            let _ = std::fs::remove_file(&path);
+                            // Nothing is kept for a killed agent: no save is owed.
+                            saved_tx.send_modify(|s| *s = Saved { revision, failed: None });
                             return;
-                        };
-                        if let Some(dir) = path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
                         }
-                        if let Err(e) = pu_core::private_fs::write_private_file(&path, &bytes) {
-                            tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
-                        }
+                        let written = serde_json::to_vec(&*snapshot)
+                            .map_err(std::io::Error::other)
+                            .and_then(|bytes| {
+                                if let Some(dir) = path.parent() {
+                                    std::fs::create_dir_all(dir)?;
+                                }
+                                pu_core::private_fs::write_private_file(&path, &bytes)
+                            });
                         // Forgotten while this write was in flight.
                         if gone.load(Ordering::SeqCst) {
                             let _ = std::fs::remove_file(&path);
                         }
-                        let _ = saved_tx.send(revision);
+                        match written {
+                            Ok(()) => saved_tx.send_modify(|s| *s = Saved { revision, failed: None }),
+                            Err(e) => {
+                                tracing::warn!(path = %path.display(), "conversation could not be saved: {e}");
+                                saved_tx.send_modify(|s| s.failed = Some(revision));
+                            }
+                        }
                     })
                     .await;
                 }
@@ -321,10 +338,36 @@ impl ChatSession {
     }
 
     /// Resolves once a snapshot at or past `revision` is on disk.
-    pub async fn saved(&self, revision: u64) {
-        if let Some(store) = &self.store {
-            let mut saved = store.saved.clone();
-            let _ = saved.wait_for(|r| *r >= revision).await;
+    /// Resolves once `revision` is on disk, or with an error once a write of
+    /// it (or a later revision) has failed.
+    pub async fn saved(&self, revision: u64) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let mut saved = store.saved.clone();
+        let state = *saved
+            .wait_for(|s| s.revision >= revision || s.failed.is_some_and(|f| f >= revision))
+            .await
+            .map_err(|_| "the conversation store has stopped".to_string())?;
+        if state.revision >= revision {
+            Ok(())
+        } else {
+            Err(format!(
+                "revision {revision} of the conversation could not be saved"
+            ))
+        }
+    }
+
+    /// Wait, within a bound, until the current conversation is on disk. For a
+    /// daemon shutting down: saves are debounced, and exiting first loses the last.
+    pub async fn flush(&self) {
+        let revision = self.inner.lock().await.conversation.snapshot().revision;
+        match tokio::time::timeout(FLUSH_TIMEOUT, self.saved(revision)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!(agent = %self.agent_id, "{e}"),
+            Err(_) => {
+                tracing::warn!(agent = %self.agent_id, "conversation save still pending at shutdown")
+            }
         }
     }
 
@@ -1238,7 +1281,8 @@ mod tests {
         let revision = chat.snapshot().await.revision;
         tokio::time::timeout(Duration::from_secs(5), chat.saved(revision))
             .await
-            .expect("conversation saved");
+            .expect("conversation saved")
+            .expect("conversation written");
         let stored: Snapshot =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).expect("a saved snapshot");
         assert!(!stored.is_running() && stored.turn.is_some());
@@ -1523,6 +1567,38 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_conversation_that_cannot_be_written_should_not_report_it_saved() {
+        // given: a store in a directory nobody may write to
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            session(dir.path(), FAKE_ACP).launch.clone(),
+            None,
+            Some(locked.join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("list the files").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::Request { .. })).await;
+        let revision = chat.snapshot().await.revision;
+
+        // when
+        let saved = tokio::time::timeout(Duration::from_secs(5), chat.saved(revision)).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        chat.stop().await;
+
+        // then
+        let saved = saved.expect("a failed save is reported, not waited on forever");
+        assert!(saved.is_err(), "{saved:?}");
+    }
+
     #[tokio::test]
     async fn given_an_agent_that_floods_stderr_then_exits_should_still_show_its_last_words() {
         // given: an agent that writes more to stderr than a pipe holds, says
