@@ -23,6 +23,9 @@ the builds fails in CI.
   iPad); the iPhone opens chat agents here in CHAT-5.2.
 - `AgentChatItemViews.swift`: transcript items and approval/question cards for the v16
   conversation model, until CHAT-3.2–3.4 replace them.
+- `AgentConversationControls.swift`: what the shared views drive (CHAT-2.5's action names plus
+  upload, `@` files and saved prompts): `AgentConversation` on macOS and iPad, `PhoneConversation`
+  on iPhone. `canAct` false (iPhone View only) disables the composer and approval buttons.
 - `ChatComposerInput.swift`: pure rules: Return sends, Shift/Option-Return breaks the line, an
   open `/` or `@` menu takes Return/Tab/arrows/Escape, an input method's composition owns every
   key; where a `/` (message start) or `@` (word start) completion begins and what choosing a row
