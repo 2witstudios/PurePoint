@@ -8,7 +8,7 @@
 //! session ID on the next message.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -105,6 +105,10 @@ struct Process {
     plan: OpenPlan,
     /// The agent produced conversation content, so its session is real.
     opened: bool,
+    /// Windows does not end a process's children with it: everything the
+    /// agent starts runs in this job, which ends them when the process is let go.
+    #[cfg(windows)]
+    _job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 /// How to stop the running process, kept outside the session lock so a stop
@@ -573,7 +577,13 @@ impl ChatSession {
         let mut args = self.launch.args.clone();
         args.extend(driver.launch_args());
 
-        let mut command = agent_command(&self.launch.command, &args, &self.launch.env);
+        let mut command = agent_command(
+            &self.launch.command,
+            &args,
+            &self.launch.env,
+            Path::new(&self.launch.cwd),
+        )
+        .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         command
             .current_dir(&self.launch.cwd)
             .env_clear()
@@ -594,6 +604,12 @@ impl ChatSession {
             .spawn()
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         inner.next_open = None;
+        #[cfg(windows)]
+        let job = child.raw_handle().and_then(|handle| {
+            crate::pty_manager::kill_on_close_job_for(handle)
+                .inspect_err(|e| tracing::warn!("chat agent not placed in a job: {e}"))
+                .ok()
+        });
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -633,6 +649,8 @@ impl ChatSession {
             scope,
             plan,
             opened: false,
+            #[cfg(windows)]
+            _job: job,
         });
         self.run(inner, effects);
 
@@ -1057,35 +1075,36 @@ async fn terminate(child: &mut Child, pid: u32) {
 }
 
 #[cfg(unix)]
-fn agent_command(command: &str, args: &[String], _env: &[(String, String)]) -> Command {
+fn agent_command(
+    command: &str,
+    args: &[String],
+    _env: &[(String, String)],
+    _cwd: &Path,
+) -> std::io::Result<Command> {
     let mut cmd = Command::new(command);
     cmd.args(args);
-    cmd
+    Ok(cmd)
 }
 
 /// On Windows most agent CLIs are npm `.cmd` shims, which `CreateProcess`
 /// cannot start directly.
+/// On Windows an npm `.cmd` shim is run through `cmd.exe`, which parses its
+/// command line by its own rules, so the line is built exactly as the PTY host
+/// builds it (`/d /v:off /s /c` with cmd quoting, or the shim's target run
+/// directly) and passed as is.
 #[cfg(windows)]
-fn agent_command(command: &str, args: &[String], env: &[(String, String)]) -> Command {
-    let path = env
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| v.clone());
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let resolved = which::which_in(command, path, cwd).unwrap_or_else(|_| command.into());
-    let shim = resolved
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-    if shim {
-        let mut cmd = Command::new("cmd.exe");
-        cmd.arg("/D").arg("/C").arg(resolved).args(args);
-        cmd
-    } else {
-        let mut cmd = Command::new(resolved);
-        cmd.args(args);
-        cmd
+fn agent_command(
+    command: &str,
+    args: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+) -> std::io::Result<Command> {
+    let (program, rest) = crate::pty_manager::windows_launch(command, args, env, cwd)?;
+    let mut cmd = Command::new(program);
+    if !rest.is_empty() {
+        cmd.raw_arg(rest);
     }
+    Ok(cmd)
 }
 
 /// True for the frames that carry one piece of streamed text. They are most
@@ -1635,6 +1654,83 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn given_a_spaced_shim_and_operators_in_arguments_should_reach_the_agent_unchanged() {
+        // given: an npm-style shim under a folder with a space
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("First Last");
+        std::fs::create_dir(&npm).unwrap();
+        let shim = npm.join("echo args.cmd");
+        std::fs::write(&shim, "@echo shim-ran [%1] [%2]\r\n").unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let args: Vec<String> = vec!["hello world".into(), "a&echo INJECTED".into()];
+
+        // when
+        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
+            .unwrap()
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+
+        // then
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains(r#"shim-ran ["hello world"] ["a&echo INJECTED"]"#),
+            "{text}"
+        );
+        assert!(!text.lines().any(|l| l.trim() == "INJECTED"), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn given_a_windows_agent_that_exits_should_end_what_it_started_with_its_job() {
+        // given: an agent that starts a long command and exits
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("leaves a child.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\nstart \"\" /b ping -n 60 127.0.0.1 >nul\r\nping -n 3 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let mut child = agent_command(&shim.display().to_string(), &[], &env, dir.path())
+            .unwrap()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let job = crate::pty_manager::kill_on_close_job_for(child.raw_handle().unwrap()).unwrap();
+        let pid = child.id().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut started = Vec::new();
+        while started.is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            started = crate::pty_manager::descendant_probes(pid)
+                .into_iter()
+                .filter(|p| p.name.eq_ignore_ascii_case("ping.exe"))
+                .collect();
+        }
+        assert!(!started.is_empty(), "the agent started its command");
+        child.wait().await.unwrap();
+
+        // when: the process is let go
+        drop(job);
+
+        // then
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.iter().any(|p| p.is_alive()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            started.iter().all(|p| !p.is_alive()),
+            "a command outlived the agent: {:?}",
+            started.iter().map(|p| p.pid).collect::<Vec<_>>()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn given_a_capture_should_be_owner_only_and_refuse_a_file_others_can_read() {
