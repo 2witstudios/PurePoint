@@ -1,6 +1,6 @@
 # Chat Agents and the Conversation Model
 
-**Maturity: DECIDED** | ID Prefix: CONV | Dependencies: `architecture/agent-execution.md`, `architecture/ipc-api.md`, `product/agent-lifecycle.md`, `product/agent-read.md`
+**Maturity: CONVERGING** | ID Prefix: CONV | Dependencies: `architecture/agent-execution.md`, `architecture/ipc-api.md`, `product/agent-lifecycle.md`, `product/agent-read.md`
 
 ## Purpose
 
@@ -19,7 +19,7 @@ chat host  (pu-engine/src/chat.rs): process, pipes, persistence
    →  conversation_get / conversation_subscribe / conversation_poll  →  CLI and apps
 ```
 
-An agent has a **mode**: `terminal` (a PTY, as before) or `chat` (this spec). A chat agent is an ordinary manifest agent with `mode: chat`. It has no PTY. Its process is disposable: it is started on the first message, stopped after 15 idle minutes, and reopened from the agent's own session ID on the next message.
+An agent has a **mode**: `terminal` (a PTY, as before) or `chat` (this spec). A chat agent is an ordinary manifest agent with `mode: chat`. It has no PTY. Its process is disposable: it is started on the first message and reopened from the agent's own session ID on the next message after it stops. The daemon checks once a minute and stops a process that has been idle for 15 minutes, but only when its driver can resume a session and nothing is waiting on the person; any other process runs until the agent exits, is stopped or is killed.
 
 A conversation is a list of **items** (user message, assistant message, reasoning, command, file change, tool, plan, notice), at most one current **turn**, and the **requests** the agent is waiting on (approvals and questions). Each change is one **event**. The same item ID replaces the earlier copy.
 
@@ -32,7 +32,7 @@ A turn is **starting** from the moment its message is submitted until the agent 
 - ! [CONV-003] Drivers are pure state machines with no I/O — a recorded session replays through a driver in tests with no agent installed, and the engine has one process host for all of them because all three protocols are newline-delimited JSON.
 - ! [CONV-004] The agent runs under its own command with its own login — PurePoint never handles the agent's credentials, so subscriptions keep working exactly as they do in the terminal.
 - ! [CONV-005] Capabilities are reported per driver and nothing is emulated — a client shows only what the agent supports, and the agent's own option IDs are sent back unchanged.
-- ! [CONV-006] Unknown native items become a generic tool item; unknown event and item types are ignored by clients — a newer agent or daemon never breaks an older client.
+- ! [CONV-006] Unknown native items become a generic tool item; unknown event and item types are ignored by clients — a newer agent, or a newer daemon on the same protocol version, never breaks an older client. A protocol version change is separate: a client refuses a daemon on another version before it reads any conversation (IPC versioning).
 - ! [CONV-007] Messages are queued one turn at a time in the driver — behaviour is the same whether or not an agent accepts input mid-turn.
 - ! [CONV-008] The daemon saves each conversation to `.pu/conversations/<agent>.json` and reopens the agent's session by its native ID — a daemon restart loses no conversation. If the agent cannot reopen that session, the next message starts a new one and the conversation says so.
 - ! [CONV-009] A chat agent reports its turn state through the existing signal snapshot — clients that already show working, waiting and finished need no change to show them for chat agents.
@@ -48,11 +48,13 @@ A turn is **starting** from the moment its message is submitted until the agent 
 
 ## Open Questions
 
-- ? [CONV-012] When should the daemon's own default become `chat` for an agent type? Blocked on every client rendering conversations and on each driver being proven against a signed-in agent.
-- ? [CONV-013] Should triggers and swarms run on chat agents? Chat agents are spawned with no trigger today. Turn completion is now a real event, which is what idle triggers were approximating.
-- ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)?
-- ? [CONV-015] Images and other attachments in a message. The model carries text only.
-- ? [CONV-016] A conversation stream for the Windows shell. The Windows app asks for the changes since the revision it holds (`conversation_poll`) on a timer.
+The decisions above are firm. These questions are narrowed to the options below and wait on the owner (the epic's checkpoints); the spec reaches DECIDED when each is answered.
+
+- ? [CONV-012] When should the daemon's own default become `chat` for an agent type? (a) Per agent, at the owned-phase checkpoint, once every client renders conversations and that driver is proven against a signed-in agent; the terminal stays a per-agent setting. (b) Never as a daemon default: keep CONV-011 and let each client ask with `prefer_chat`. (a) gives CLI-only users chat without flags; (b) keeps an older client from ever meeting an agent it cannot show.
+- ? [CONV-013] Should triggers and swarms run on chat agents? (a) Yes, firing idle triggers on the real turn-ended event instead of 30 seconds of silence. (b) Not yet: chat agents spawn with no trigger until the observer phase lands. (a) is more accurate; (b) avoids two trigger paths while terminal agents still use the silence rule.
+- ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)? (a) Move it, once the phone trust and device-grant rules are shown to hold under daemon ownership. (b) Keep it app-owned and record that.
+- ? [CONV-015] Images and other attachments in a message. (a) Add attachment parts to the message and pass them to drivers whose protocol carries them (Claude, ACP), reported per capability. (b) Text only, with files referenced by path. (a) matches the terminal experience; (b) keeps the model and every client simpler.
+- ? [CONV-016] A conversation stream for the Windows shell. (a) A Tauri-side subscription, as macOS has. (b) Keep polling `conversation_poll` on a timer. (a) is instant and lighter on the daemon; (b) already works and needs no new transport.
 
 ## Interfaces
 
