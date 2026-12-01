@@ -232,7 +232,7 @@ export type TranscriptBlock =
   | {
       readonly kind: 'subagent';
       readonly item: Extract<Item, { type: 'subagent' }>;
-      readonly children: readonly Item[];
+      readonly childrenByParent: ReadonlyMap<string, readonly Item[]>;
     };
 
 export type TranscriptSection =
@@ -336,7 +336,7 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
         push({ kind: 'fileChange', item });
         break;
       case 'subagent':
-        push({ kind: 'subagent', item, children: children.get(item.id) ?? [] });
+        push({ kind: 'subagent', item, childrenByParent: children });
         break;
       default:
         // An item type added after this client was built (CONV-006): nothing to draw.
@@ -436,32 +436,22 @@ export function diffRowCounts(rows: readonly DiffRow[]): { added: number; remove
   return { added, removed };
 }
 
-/** Lines a collapsed diff card shows, and the most an expanded one shows. */
+/** Changed lines a collapsed diff card shows. */
 export const DIFF_PREVIEW_CHANGED_LINES = 3;
-export const DIFF_EXPANDED_LINES = 400;
 
 /**
  * The rows a diff card shows. Collapsed: up to the third changed line (context before the first
- * change left out, hunk headers kept). Expanded: up to 400 lines. `hidden` counts the lines not
- * shown, for "N more lines".
+ * change left out, hunk headers kept). Expanded: every line. `hidden` counts the lines not shown,
+ * for "N more lines".
  */
 export function visibleDiffRows(
   rows: readonly DiffRow[],
   expanded: boolean,
-): { rows: DiffRow[]; hidden: number } {
+): { rows: readonly DiffRow[]; hidden: number } {
+  if (expanded) return { rows, hidden: 0 };
   const lineCount = rows.filter((row) => row.kind !== 'hunk').length;
   const shown: DiffRow[] = [];
   let lines = 0;
-  if (expanded) {
-    for (const row of rows) {
-      if (row.kind !== 'hunk') {
-        if (lines >= DIFF_EXPANDED_LINES) break;
-        lines += 1;
-      }
-      shown.push(row);
-    }
-    return { rows: shown, hidden: lineCount - lines };
-  }
   let changed = 0;
   let seenChange = false;
   for (const row of rows) {

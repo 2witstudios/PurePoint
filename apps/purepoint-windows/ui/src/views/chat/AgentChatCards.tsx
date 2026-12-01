@@ -103,7 +103,7 @@ export function DiffCounts({ added, removed }: { added: number; removed: number 
 
 /**
  * A file change: "Edited" and the path with its counts and "Open"; three changed lines, then
- * "N more lines" to expand up to 400.
+ * "N more lines" to expand the rest.
  */
 export function DiffCard({
   change,
@@ -168,13 +168,13 @@ function SubagentRow({ row }: { row: ActivityRow }) {
  */
 export function SubagentCard({
   item,
-  children,
+  childrenByParent,
   turn,
   now,
   root,
 }: {
   item: Extract<Item, { type: 'subagent' }>;
-  children: readonly Item[];
+  childrenByParent: ReadonlyMap<string, readonly Item[]>;
   turn: Turn | undefined;
   now: number;
   root: string | null;
@@ -182,9 +182,25 @@ export function SubagentCard({
   const [toggled, setToggled] = useState<boolean | null>(null);
   const running = item.status === 'running' && (turn === undefined || turn.status === 'running');
   const open = toggled ?? running;
-  const rows = children
-    .map((child) => activityRow(child, root))
-    .filter((row): row is ActivityRow => row !== null);
+  const children = childrenByParent.get(item.id) ?? [];
+  const rows = open
+    ? children.flatMap((child) => {
+        if (child.type === 'subagent') {
+          return [
+            <SubagentCard
+              key={child.id}
+              item={child}
+              childrenByParent={childrenByParent}
+              turn={turn}
+              now={now}
+              root={root}
+            />,
+          ];
+        }
+        const row = activityRow(child, root);
+        return row === null ? [] : [<SubagentRow key={row.id} row={row} />];
+      })
+    : [];
   const reply = subagentReply(children);
   const duration = subagentDuration(item, turn, now);
   return (
@@ -204,9 +220,7 @@ export function SubagentCard({
       </button>
       {open && (rows.length > 0 || reply !== null) && (
         <div className="agent-chat-subagent-body">
-          {rows.map((row) => (
-            <SubagentRow key={row.id} row={row} />
-          ))}
+          {rows}
           {reply !== null && <div className="agent-chat-subagent-reply">{reply}</div>}
         </div>
       )}

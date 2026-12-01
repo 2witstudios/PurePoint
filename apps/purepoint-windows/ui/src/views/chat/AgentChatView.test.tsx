@@ -15,6 +15,12 @@ vi.mock('../../state/agentConversation.ts', async (importOriginal) => {
     ...original,
     useAgentConversation: (agentId: string, client: DaemonRequester | null) => ({
       ...original.useAgentConversation(agentId, client),
+      setModel: undefined,
+      setMode: undefined,
+      sendNow: undefined,
+      unqueue: undefined,
+      compact: undefined,
+      retry: undefined,
       ...extraControls,
     }),
   };
@@ -90,7 +96,10 @@ function fresh(): Snapshot {
   return chat;
 }
 
-function daemon(current: () => Snapshot, answer?: (request: Request) => Response | undefined) {
+function daemon(
+  current: () => Snapshot,
+  answer?: (request: Request) => Response | Promise<Response> | undefined,
+) {
   const sent: Request[] = [];
   const client: DaemonRequester = {
     send: vi.fn((request: Request): Promise<Response> => {
@@ -137,6 +146,29 @@ async function typeInto(box: HTMLElement, value: string) {
 }
 
 describe('AgentChatView: transcript', () => {
+  it('given multiple replies in one section should copy them as separate paragraphs', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.assign(navigator, { clipboard: { writeText } });
+    const { client } = daemon(() =>
+      idle({
+        items: ['First reply', 'Second reply'].map((text, index) => ({
+          id: `reply-${String(index)}`,
+          turn_id: 't1',
+          status: 'completed',
+          type: 'assistant_message',
+          text,
+        })),
+      }),
+    );
+    renderChat(client);
+
+    const copy = await screen.findByRole('button', { name: 'Copy' });
+    await act(async () => {
+      fireEvent.click(copy);
+    });
+    expect(writeText).toHaveBeenCalledWith('First reply\n\nSecond reply');
+  });
+
   it('given a conversation should show the bubble, the grouped command and the edit', async () => {
     const { client } = daemon(() => snapshot);
 
@@ -342,12 +374,31 @@ describe('AgentChatView: transcript', () => {
         text: 'Chat agents render everywhere.',
         parent_item_id: 's',
       },
+      {
+        id: 'nested',
+        status: 'running',
+        type: 'subagent',
+        title: 'Inspect scroll handling',
+        parent_item_id: 's',
+      },
+      {
+        id: 'nested-reply',
+        status: 'completed',
+        type: 'assistant_message',
+        text: 'Scrolling follows new output.',
+        parent_item_id: 'nested',
+      },
     ];
     const { client } = daemon(() => ({ ...snapshot, requests: [], items }));
 
     renderChat(client);
 
-    const card = await screen.findByTestId('agent-chat-subagent');
+    await screen.findByRole('button', { name: /Explore agent/ });
+    const [card] = screen.getAllByTestId('agent-chat-subagent');
+    if (card === undefined) throw new Error('Missing parent subagent card');
+    const nested = within(card).getByTestId('agent-chat-subagent');
+    expect(within(nested).getByText('Inspect scroll handling')).toBeInTheDocument();
+    expect(within(nested).getByText('Scrolling follows new output.')).toBeInTheDocument();
     expect(within(card).getByText('Explore agent · Map the chat UI')).toBeInTheDocument();
     expect(within(card).getByText('views/chat/AgentChatView.tsx')).toBeInTheDocument();
     expect(within(card).getByText('Chat agents render everywhere.')).toBeInTheDocument();
@@ -1022,12 +1073,13 @@ describe('AgentChatView: composer', () => {
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
     const send = vi.fn(() => Promise.resolve(true));
     extraControls = { send, retry: vi.fn() };
+    let finishUpload!: (response: Response) => void;
+    const upload = new Promise<Response>((resolve) => {
+      finishUpload = resolve;
+    });
     const { client, sent } = daemon(
       () => idle({ capabilities: { ...snapshot.capabilities, attachments: true } }),
-      (request) =>
-        request.type === 'attach_file'
-          ? { type: 'attach_file_result', received: 3, path: '/home/u/.pu/attachments/shot.jpg' }
-          : undefined,
+      (request) => (request.type === 'attach_file' ? upload : undefined),
     );
     const prepareImage = vi.fn((file: File) =>
       Promise.resolve({ id: 'img1', name: file.name, mimeType: 'image/jpeg', data: 'AAEC' }),
@@ -1045,6 +1097,18 @@ describe('AgentChatView: composer', () => {
     expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument();
 
     await typeInto(box, 'What is this?');
+    const sendButton = screen.getByRole('button', { name: 'Send message' });
+    expect(sendButton).toBeDisabled();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box).toHaveValue('What is this?');
+    expect(send).not.toHaveBeenCalled();
+
+    finishUpload({
+      type: 'attach_file_result',
+      received: 3,
+      path: '/home/u/.pu/attachments/shot.jpg',
+    });
+    await waitFor(() => expect(sendButton).toBeEnabled());
     await act(async () => {
       fireEvent.keyDown(box, { key: 'Enter' });
       await Promise.resolve();

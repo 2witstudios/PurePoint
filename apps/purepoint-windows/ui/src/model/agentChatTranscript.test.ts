@@ -253,7 +253,9 @@ describe('transcriptSections', () => {
     const agent = sections[0];
     const block = agent?.kind === 'agent' ? agent.blocks[0] : undefined;
     expect(block?.kind).toBe('subagent');
-    expect(block?.kind === 'subagent' && block.children.map((c) => c.id)).toEqual(['1', '2']);
+    expect(block?.kind === 'subagent' && block.childrenByParent.get('s')?.map((c) => c.id)).toEqual(
+      ['1', '2'],
+    );
   });
 
   it('given compaction and a notice should give them their own lines and leave plans out', () => {
@@ -372,12 +374,12 @@ describe('diffs', () => {
     expect(hidden).toBe(4);
   });
 
-  it('given an expanded card should show every line up to 400', () => {
+  it('given an expanded card should show every line of a large diff', () => {
     expect(visibleDiffRows(diffRows(hunked), true)).toEqual({ rows: diffRows(hunked), hidden: 0 });
     const lines = Array.from({ length: 450 }, (_, i) => `+${String(i)}`).join('\n');
     const big = visibleDiffRows(diffRows({ path: 'a', kind: 'add', diff: lines }), true);
-    expect(big.rows).toHaveLength(400);
-    expect(big.hidden).toBe(50);
+    expect(big.rows).toHaveLength(450);
+    expect(big.hidden).toBe(0);
   });
 
   it('given rows should count additions and removals', () => {

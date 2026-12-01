@@ -82,9 +82,7 @@ export interface AgentChatComposerProps {
 
 interface PendingAttachment {
   readonly file: PiComposerAttachment;
-  readonly upload: Promise<string | null>;
-  path: string | null;
-  failed: boolean;
+  readonly path: string | null;
 }
 
 type MenuState =
@@ -239,28 +237,22 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const attach = async (picked: readonly File[]) => {
     if (attachments === null) return;
     const images = picked.filter(isImageFile);
+    setImporting((count) => count + images.length);
     for (const image of images) {
-      setImporting((count) => count + 1);
       try {
         const file = await attachments.prepare(image);
-        const entry: PendingAttachment = {
-          file,
-          path: null,
-          failed: false,
-          upload: attachments.upload(file).then(
-            (path) => {
-              entry.path = path;
-              return path;
-            },
-            (error: unknown) => {
-              console.error('PurePoint: uploading the attachment failed', error);
-              entry.failed = true;
-              setPending((current) => current.filter((candidate) => candidate !== entry));
-              return null;
-            },
-          ),
-        };
-        setPending((current) => [...current, entry]);
+        setPending((current) => [...current, { file, path: null }]);
+        void attachments.upload(file).then(
+          (path) => {
+            setPending((current) =>
+              current.map((entry) => (entry.file === file ? { file, path } : entry)),
+            );
+          },
+          (error: unknown) => {
+            console.error('PurePoint: uploading the attachment failed', error);
+            setPending((current) => current.filter((entry) => entry.file !== file));
+          },
+        );
       } catch (error) {
         console.error('PurePoint: preparing the attachment failed', error);
       } finally {
@@ -271,11 +263,13 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   };
 
   const hasContent = draft.trim() !== '' || pending.length > 0;
+  const canSend =
+    hasContent && !sending && importing === 0 && pending.every((entry) => entry.path !== null);
   const showStop = props.canStop && !hasContent;
 
   const submit = async () => {
+    if (!canSend) return;
     const text = draft.trim();
-    if ((text === '' && pending.length === 0) || sending || importing > 0) return;
     setSending(true);
     const held = pending;
     const sentMentions = mentionsInText(text, mentions);
@@ -284,12 +278,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     setMentions([]);
     setPending([]);
     try {
-      // The message waits for its uploads.
-      const paths = await Promise.all(held.map((entry) => entry.upload));
-      const uploaded = held.flatMap((entry, index): ConversationAttachment[] => {
-        const path = paths[index];
-        return path === null || path === undefined ? [] : [{ path, mime: entry.file.mimeType }];
-      });
+      const uploaded = held.flatMap(({ path, file }): ConversationAttachment[] =>
+        path === null ? [] : [{ path, mime: file.mimeType }],
+      );
       props.onSent?.();
       const sent = await props.onSend(
         text,
@@ -578,7 +569,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               type="button"
               className="agent-chat-send"
               aria-label="Send message"
-              disabled={!hasContent || importing > 0 || sending}
+              disabled={!canSend}
               onClick={() => {
                 void submit();
               }}

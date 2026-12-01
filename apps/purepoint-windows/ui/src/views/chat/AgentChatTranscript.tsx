@@ -216,7 +216,7 @@ function Block({ block, context }: { block: TranscriptBlock; context: Transcript
       return (
         <SubagentCard
           item={block.item}
-          children={block.children}
+          childrenByParent={block.childrenByParent}
           turn={context.turn}
           now={context.now}
           root={context.root}
