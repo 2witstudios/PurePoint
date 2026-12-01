@@ -127,6 +127,27 @@ RPC records are limited to 8 MiB; read-only history files to 16 MiB; requests to
 See [the researched contract and requirements](docs/contract.md) and [validation evidence](docs/validation.md).
 
 
+## Chat agents
+
+Chat agents (agents whose `agents` entry has `mode: "chat"`) have no terminal; the phone reads and drives them through the daemon's conversation IPC, relayed by the bridge to the agent's machine (local or a registered remote, like terminals) under the same **Agents and terminals** grant:
+
+| Access | Read (`conversation_get`, `conversation_poll`) | Act (send, respond, interrupt, model, mode, steer, unqueue, compact, retry, attach) |
+|---|---|---|
+| Full access | yes | yes |
+| Terminals only | yes | yes |
+| View only | yes | no |
+| No access | no | no |
+
+`permissions` results and events include `conversations: off|read|act`. A downgrade cancels acts in flight and withholds their results, as for terminals.
+
+### Protocol notes for the iPhone client
+
+- **Ops** are the daemon request types. Send `{version: 1, id, clientId, op, machine, agent_id, ...}` with the rest of the daemon's payload in its own snake_case shape: `conversation_get {limit?}`, `conversation_poll {after_revision, limit?}`, `conversation_send {text, attachments?: [{path, name, mime}], mentions?: [{path}]}`, `conversation_respond {request_id, decision}`, `conversation_interrupt`, and the protocol v17 `conversation_set_model`, `conversation_set_mode`, `conversation_steer`, `conversation_unqueue`, `conversation_compact`, `conversation_retry`. The bridge forwards the payload unchanged as `{type: op, ...}` and the receipt's `data` is the daemon's reply frame unchanged (`conversation`, `conversation_updates`, `conversation_sent`, `ok`). A get or poll with no `limit` asks for the newest 200 items. Replies stay within 3 MiB (the app accepts 4 MiB messages): a snapshot that is larger drops its oldest items, counted in `omitted_items`, and cuts long strings in a single huge item; changes too large to send whole come back as a fresh `conversation` snapshot instead of `conversation_updates`.
+- **Errors** from the daemon arrive unchanged in the receipt's `error`, with its `code` (for example `PARSE_ERROR` from a daemon older than v17 that does not know an op). Hide a control the snapshot's capabilities do not report rather than relying on that error.
+- **Polling** (CONV-016): poll `conversation_poll` with the revision you hold every **1 s** while a turn is starting or working or a request awaits an answer, every **3 s** otherwise while the conversation is on screen, and at once after any action. Stop polling in the background. A `conversation` reply replaces the held snapshot; `conversation_updates` events fold into it with the shared reducer.
+- **Attachments**: upload each file with `conversation_attach {machine, agentId, uploadId, name, offset, data, done}` in canonical base64 chunks of up to 128 KiB (the same chunks as `agent.attach`, stored by the daemon's `attach_file`). The last chunk returns `path`; send it as `{path, name, mime}` in `conversation_send.attachments` (the daemon refuses a send whose upload has no path yet).
+- Request IDs are never replayed: a send whose receipt is lost may have reached the agent; poll before offering to send again.
+
 ## Workspace management authorization and recovery
 
 Workspace management is part of **Full access**, the default for newly paired devices. Devices paired before that default keep their stored grants (Workspace management off unless granted). Mutations also require terminal Control, so **Terminals only** and lower cannot change workspaces. View can browse registered projects, empty workspaces, worktrees and agents; Off denies the phone's direct fleet requests (`agents`, terminals, workspace operations). Registered machine IDs scope all project paths and agent/worktree IDs. No phone command, cwd, environment, SSH or arbitrary IPC passthrough exists. Point Guard chat follows the same grants, because Point Guard can list, message, spawn and stop agents on request.
