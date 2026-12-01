@@ -170,6 +170,34 @@ async function doubleClickAt(point: { x: number; y: number }): Promise<void> {
   await browser.releaseActions();
 }
 
+async function rightClickAt(point: { x: number; y: number }, modifier?: 'Shift'): Promise<void> {
+  // WebDriver key actions name Shift by its code point.
+  const keys = modifier === undefined ? [] : [String.fromCharCode(0xe008)];
+  await browser.performActions([
+    {
+      type: 'key',
+      id: 'keyboard',
+      actions: [
+        ...keys.map((value) => ({ type: 'keyDown', value })),
+        // Held until after the pointer's three actions (one action per source per tick).
+        ...Array.from({ length: 4 }, () => ({ type: 'pause', duration: 0 })),
+        ...keys.map((value) => ({ type: 'keyUp', value })),
+      ],
+    },
+    {
+      type: 'pointer',
+      id: 'mouse',
+      parameters: { pointerType: 'mouse' },
+      actions: [
+        { type: 'pointerMove', duration: 0, origin: 'viewport', x: point.x, y: point.y },
+        { type: 'pointerDown', button: 2 },
+        { type: 'pointerUp', button: 2 },
+      ],
+    },
+  ]);
+  await browser.releaseActions();
+}
+
 async function clipboardText(): Promise<string> {
   return browser.execute(() => navigator.clipboard.readText());
 }
@@ -244,6 +272,42 @@ describe('Terminal pane', () => {
     await waitForReceived(from, hex('\x1b[200~pasted text\x1b[201~'));
   });
 
+  it('wraps a Ctrl+V paste in bracketed-paste markers', async () => {
+    const from = received().length;
+    await browser.execute(() => navigator.clipboard.writeText('ctrl v text'));
+    await browser.keys(['Control', 'v']);
+    await waitForReceived(from, hex('\x1b[200~ctrl v text\x1b[201~'));
+    expect(received(from).join('')).toBe(hex('\x1b[200~ctrl v text\x1b[201~'));
+  });
+
+  it('sends ^V for Ctrl+V when the clipboard has no text', async () => {
+    const from = received().length;
+    await browser.execute(() => navigator.clipboard.writeText(''));
+    await browser.keys(['Control', 'v']);
+    await waitForReceived(from, '16');
+    expect(received(from)).toEqual(['16']);
+  });
+
+  it('pastes on right-click when nothing is selected', async () => {
+    const from = received().length;
+    await browser.execute(() => navigator.clipboard.writeText('right click text'));
+    await rightClickAt(await locate(agentId, 'ECHO READY'));
+    await waitForReceived(from, hex('\x1b[200~right click text\x1b[201~'));
+  });
+
+  it('copies the selection on right-click instead of pasting', async () => {
+    await browser.execute(() => navigator.clipboard.writeText('before'));
+    const from = received().length;
+    const ready = await locate(agentId, 'READY');
+    await doubleClickAt(ready);
+    await rightClickAt(ready);
+    await browser.waitUntil(async () => (await clipboardText()) === 'READY', {
+      timeout: 5000,
+      timeoutMsg: 'right-click with a selection did not copy it',
+    });
+    expect(received(from)).toEqual([]);
+  });
+
   it('copies the selection with Ctrl+Shift+C, and with Ctrl+C only while selected', async () => {
     await browser.execute(() => navigator.clipboard.writeText('before'));
     await doubleClickAt(await locate(agentId, 'READY'));
@@ -310,6 +374,26 @@ describe('Terminal pane', () => {
       timeoutMsg: `no SGR mouse release; the program read ${received(from).join(' ')}`,
     });
     expect(sgr()).toMatch(/^\[<0;\d+;\d+M \[<0;\d+;\d+m$/);
+    await browser.keys(['Control', ']']);
+    await waitForText(agentId, 'MOUSE OFF');
+  });
+
+  it('gives a mouse-mode program its right-clicks, and pastes on Shift+right-click', async () => {
+    await browser.execute(() => navigator.clipboard.writeText('shift right click'));
+    await browser.keys(['Control', ']']);
+    await waitForText(agentId, 'MOUSE ON');
+    const from = received().length;
+    const link = await locate(agentId, 'LINK');
+    await rightClickAt(link);
+    const pressed = hex('\x1b[<2;');
+    await browser.waitUntil(() => received(from).some((line) => line.startsWith(pressed)), {
+      timeout: 10_000,
+      timeoutMsg: `no SGR right-button report; the program read ${received(from).join(' ')}`,
+    });
+    expect(received(from).join('')).not.toContain(hex('shift right click'));
+
+    await rightClickAt(link, 'Shift');
+    await waitForReceived(from, hex('\x1b[200~shift right click\x1b[201~'));
     await browser.keys(['Control', ']']);
     await waitForText(agentId, 'MOUSE OFF');
   });

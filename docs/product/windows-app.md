@@ -237,7 +237,7 @@ The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits o
 ### Hotkeys, fonts, chrome and icons
 
 - REQ-WINAPP-067: Given the 32 `HotkeyAction`s, should ship exactly the default table in Interfaces, matched on `KeyboardEvent.code`, with no duplicate chord and no Ctrl+Alt chord (tests).
-- REQ-WINAPP-068: Given a focused terminal, should pass every chord that is not an app binding through to the PTY. Ctrl+C, Ctrl+D, Ctrl+R, Ctrl+L and Ctrl+Z are never captured. Ctrl+C copies only while text is selected. Ctrl+Shift+C copies, and Ctrl+Shift+V pastes.
+- REQ-WINAPP-068: Given a focused terminal, should pass every chord that is not an app binding through to the PTY. Ctrl+C, Ctrl+D, Ctrl+R, Ctrl+L and Ctrl+Z are never captured. Ctrl+C copies only while text is selected. Ctrl+Shift+C copies. Ctrl+V and Ctrl+Shift+V paste; with no text on the clipboard Ctrl+V is still sent to the PTY as ^V, for programs that read images off the clipboard themselves. Right-click copies the selection, or pastes when nothing is selected, as in Windows Terminal; while a mouse-mode program owns the mouse its right-clicks go to the program and Shift+right-click copies or pastes.
 - REQ-WINAPP-069: Given custom bindings, should persist them per user in app data, reject reserved terminal chords and duplicates in the recorder, and apply changes live.
 - REQ-WINAPP-070: Given terminals and the editor, should use `Cascadia Mono` 13 px with the Interfaces fallback stack. UI text uses Segoe UI Variable. Font size remains configurable as on the Mac.
 - REQ-WINAPP-071: Given the custom title bar, should keep Windows 11 behaviour: Snap Layouts on hovering maximize, resizing from every edge and corner, maximize on a title-bar double-click, Win+Arrow snapping, and the light and dark caption-button states.
@@ -528,7 +528,7 @@ Chords match on `KeyboardEvent.code`. Every binding can be remapped.
 | tabs | breakTab | ⌥⌘D | Alt+Shift+D |
 | chat | toggleChatSidebar | ⇧⌘S | Ctrl+Shift+S |
 
-Terminal clipboard: Ctrl+Shift+C copies and Ctrl+Shift+V pastes. Ctrl+C copies when text is selected, and is otherwise sent to the PTY.
+Terminal clipboard: Ctrl+Shift+C copies, and Ctrl+V and Ctrl+Shift+V paste. Ctrl+C copies when text is selected, and is otherwise sent to the PTY. Ctrl+V with no text on the clipboard is sent to the PTY as ^V. Right-click copies the selection, or pastes when nothing is selected; in a mouse-mode program, Shift+right-click does it.
 
 ### Fonts, chrome and icons
 
