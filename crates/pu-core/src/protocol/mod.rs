@@ -195,10 +195,48 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
-    /// Submit a message. It runs as its own turn, after any turn in progress.
+    /// Submit a message. It runs as its own turn, after any turn in progress;
+    /// while one runs it waits in the snapshot's `queued` list.
     ConversationSend {
         agent_id: String,
         text: String,
+        /// Files uploaded with `attach_file`, sent only to an agent that
+        /// reports `attachments`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        attachments: Vec<crate::conversation::Attachment>,
+        /// Files named with `@`, relative to the agent's working directory.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mentions: Vec<crate::conversation::Mention>,
+    },
+    /// Change the agent's model. Needs `set_model`.
+    ConversationSetModel {
+        agent_id: String,
+        model: String,
+    },
+    /// Change the agent's mode, such as its permission mode. Needs `set_mode`.
+    ConversationSetMode {
+        agent_id: String,
+        mode: String,
+    },
+    /// Send a queued message now instead of after the running turn. Needs `steer`.
+    ConversationSteer {
+        agent_id: String,
+        queued_id: String,
+    },
+    /// Remove a queued message so it is never sent.
+    ConversationUnqueue {
+        agent_id: String,
+        queued_id: String,
+    },
+    /// Compact the conversation, as a turn of its own. Needs `compact`.
+    ConversationCompact {
+        agent_id: String,
+    },
+    /// Send the last failed or stopped turn's message again.
+    ConversationRetry {
+        agent_id: String,
     },
     /// Stop the running turn without ending the session.
     ConversationInterrupt {

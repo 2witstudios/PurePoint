@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use pu_core::conversation::{
     Conversation, Decision, Driver, DriverError, DriverKind, Effect, Event, ItemBody, ItemStatus,
-    NoticeLevel, OpenOptions, PermissionMode, SendIds, Snapshot, Thread, driver,
+    NoticeLevel, OpenOptions, PermissionMode, QueueState, QueuedMessage, SendIds, Snapshot, Thread,
+    TurnStatus, UserMessage, driver,
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -44,6 +45,10 @@ const RECENT_UPDATES: usize = 2048;
 const MAX_FRAME_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// How long to keep reading stdout after the agent has exited.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
+/// How many sent messages are remembered whole (attachments included) for retry.
+const REMEMBERED_SENDS: usize = 16;
+/// What a queued compaction shows as in `queued`.
+const COMPACT_TEXT: &str = "/compact";
 
 /// Everything needed to start the agent's process.
 #[derive(Debug, Clone)]
@@ -83,6 +88,57 @@ pub enum ChatError {
     NotRunning,
     #[error("the agent is no longer reading its input, so the answer could not be delivered")]
     NotDelivered,
+    /// The agent does not report the capability this needs.
+    #[error("this agent does not support {0}")]
+    Unsupported(&'static str),
+    /// The message is no longer queued: it was removed or has started.
+    #[error("no queued message with id {0}")]
+    NotQueued(String),
+    #[error("{0}")]
+    InvalidState(String),
+}
+
+/// Work the daemon holds until the agent is free (CONV-007).
+#[derive(Debug, Clone)]
+struct QueuedEntry {
+    ids: SendIds,
+    work: Work,
+    /// Shown in the snapshot's `queued` list.
+    shown: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Work {
+    Message(UserMessage),
+    Compact,
+}
+
+impl QueuedEntry {
+    fn new(work: Work) -> Self {
+        Self {
+            ids: SendIds {
+                message_id: format!("user-{}", pu_core::id::session_id()),
+                turn_id: format!("turn-{}", pu_core::id::session_id()),
+            },
+            work,
+            shown: false,
+        }
+    }
+
+    fn text(&self) -> &str {
+        match &self.work {
+            Work::Message(message) => &message.text,
+            Work::Compact => COMPACT_TEXT,
+        }
+    }
+
+    fn shown_as(&self, state: QueueState) -> QueuedMessage {
+        QueuedMessage {
+            id: self.ids.message_id.clone(),
+            text: self.text().to_owned(),
+            state,
+        }
+    }
 }
 
 /// How a process opens the agent's session.
@@ -132,6 +188,15 @@ struct Inner {
     /// The most recent changes, so a client that polls can be sent only
     /// what it has not seen.
     recent: VecDeque<Update>,
+    /// Messages sent while a turn runs, handed to the agent one turn at a
+    /// time and mirrored in the snapshot's `queued` list.
+    queue: VecDeque<QueuedEntry>,
+    /// The model and mode last chosen in this session, so a reopened process
+    /// keeps them.
+    model: Option<String>,
+    mode: Option<String>,
+    /// The newest messages sent, by turn ID, for retry.
+    sent: VecDeque<(String, UserMessage)>,
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -224,9 +289,22 @@ impl ChatSession {
         // change it (a running turn becomes interrupted) at the same revision:
         // then the change is owed.
         let mut restored = 0;
+        let mut queue = VecDeque::new();
         let conversation = match stored {
             Some(snapshot) => {
-                let conversation = Conversation::from_snapshot(snapshot.clone());
+                let mut conversation = Conversation::from_snapshot(snapshot.clone());
+                // Messages the daemon held wait again; any the agent's own
+                // queue held went with its process.
+                conversation.retain_queued(|q| q.state == QueueState::Held);
+                for held in &conversation.snapshot().queued {
+                    let mut entry = QueuedEntry::new(Work::Message(UserMessage {
+                        text: held.text.clone(),
+                        ..Default::default()
+                    }));
+                    entry.ids.message_id = held.id.clone();
+                    entry.shown = true;
+                    queue.push_back(entry);
+                }
                 if *conversation.snapshot() == snapshot {
                     restored = snapshot.revision;
                 }
@@ -314,6 +392,10 @@ impl ChatSession {
                 last_activity: Instant::now(),
                 next_open: None,
                 recent: VecDeque::new(),
+                queue,
+                model: None,
+                mode: None,
+                sent: VecDeque::new(),
             }),
             updates,
             on_change,
@@ -327,6 +409,16 @@ impl ChatSession {
             DriverKind::Codex => "codex",
             DriverKind::Acp => "acp",
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn launch(&self) -> &Launch {
+        &self.launch
+    }
+
+    /// The agent's working directory.
+    pub fn cwd(&self) -> &str {
+        &self.launch.cwd
     }
 
     pub fn summary(&self) -> Summary {
@@ -432,21 +524,363 @@ impl ChatSession {
     /// Submit a message, starting the agent's process if it is not running.
     /// Returns the ID of the turn the message will run in.
     pub async fn send(self: &Arc<Self>, text: &str) -> Result<String, ChatError> {
+        self.send_message(UserMessage {
+            text: text.to_owned(),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Submit a message with its attachments and mentions. It goes to the
+    /// agent now if the agent is free, and otherwise waits in `queued` until
+    /// the running turn ends (CONV-007).
+    pub async fn send_message(self: &Arc<Self>, message: UserMessage) -> Result<String, ChatError> {
+        if message.text.trim().is_empty() && message.attachments.is_empty() {
+            return Err(DriverError::EmptyMessage.into());
+        }
         let mut inner = self.inner.lock().await;
-        self.ensure_process(&mut inner).await?;
-        let ids = SendIds {
-            message_id: format!("user-{}", pu_core::id::session_id()),
-            turn_id: format!("turn-{}", pu_core::id::session_id()),
-        };
-        let turn_id = ids.turn_id.clone();
-        let effects = inner
-            .process
-            .as_mut()
-            .expect("ensured above")
-            .driver
-            .send(ids, text)?;
-        self.run(&mut inner, effects);
+        if !message.attachments.is_empty()
+            && !inner.conversation.snapshot().capabilities.attachments
+        {
+            return Err(ChatError::Unsupported("attachments"));
+        }
+        let entry = QueuedEntry::new(Work::Message(message));
+        let turn_id = entry.ids.turn_id.clone();
+        self.enqueue(&mut inner, entry).await?;
         Ok(turn_id)
+    }
+
+    /// Change the model through the agent's own control (CONV-029). The
+    /// snapshot shows the model once the agent confirms it.
+    pub async fn set_model(self: &Arc<Self>, model: &str) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        if !snapshot.capabilities.set_model {
+            return Err(ChatError::Unsupported("changing the model"));
+        }
+        let models = &snapshot.session.models;
+        if !models.is_empty() && !models.iter().any(|m| m.id == model) {
+            return Err(ChatError::InvalidState(format!(
+                "{model} is not one of the agent's models"
+            )));
+        }
+        self.ensure_process(&mut inner).await?;
+        let process = inner.process.as_mut().expect("ensured above");
+        let effects = process.driver.set_model(model)?;
+        inner.model = Some(model.to_owned());
+        self.run(&mut inner, effects);
+        Ok(())
+    }
+
+    /// Change the mode through the agent's own control (CONV-029).
+    pub async fn set_mode(self: &Arc<Self>, mode: &str) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        if !snapshot.capabilities.set_mode {
+            return Err(ChatError::Unsupported("changing the mode"));
+        }
+        let modes = &snapshot.session.modes;
+        if !modes.is_empty() && !modes.iter().any(|m| m.id == mode) {
+            return Err(ChatError::InvalidState(format!(
+                "{mode} is not one of the agent's modes"
+            )));
+        }
+        self.ensure_process(&mut inner).await?;
+        let process = inner.process.as_mut().expect("ensured above");
+        let effects = process.driver.set_mode(mode)?;
+        inner.mode = Some(mode.to_owned());
+        self.run(&mut inner, effects);
+        Ok(())
+    }
+
+    /// Hand a queued message to the agent now (CONV-028): into the running
+    /// turn where the agent takes it, as the next turn where there is none.
+    pub async fn steer(self: &Arc<Self>, queued_id: &str) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        if !inner.conversation.snapshot().capabilities.steer {
+            return Err(ChatError::Unsupported("sending a queued message now"));
+        }
+        let Some(at) = inner
+            .queue
+            .iter()
+            .position(|q| q.ids.message_id == queued_id)
+        else {
+            // One the daemon already handed to the agent's own queue.
+            if Self::handed_over(&inner, queued_id)
+                && let Some(process) = inner.process.as_mut()
+            {
+                let effects = process.driver.send_now(queued_id)?;
+                self.run(&mut inner, effects);
+                return Ok(());
+            }
+            return Err(ChatError::NotQueued(queued_id.to_owned()));
+        };
+        if !Self::busy(&inner) {
+            // No turn to steer into: it simply goes next.
+            let entry = inner.queue.remove(at).expect("found above");
+            inner.queue.push_front(entry);
+            return self.pump(&mut inner).await;
+        }
+        let Work::Message(message) = inner.queue[at].work.clone() else {
+            return Err(ChatError::InvalidState(
+                "a compaction waits for the running turn".into(),
+            ));
+        };
+        let ids = inner.queue[at].ids.clone();
+        let process = inner.process.as_mut().expect("busy implies a process");
+        let mut effects = process.driver.send_message(ids.clone(), &message)?;
+        // Should the agent refuse it now, the driver still holds the
+        // message and sends it next: never lost.
+        match process.driver.send_now(&ids.message_id) {
+            Ok(more) => effects.extend(more),
+            Err(e) => {
+                tracing::warn!(agent = %self.agent_id, "send now fell back to next turn: {e}")
+            }
+        }
+        let entry = inner.queue.remove(at).expect("found above");
+        if entry.shown {
+            self.run(
+                &mut inner,
+                vec![Effect::Event(Event::Unqueued {
+                    id: entry.ids.message_id.clone(),
+                })],
+            );
+        }
+        Self::remember(&mut inner, &ids.turn_id, message);
+        self.run(&mut inner, effects);
+        Ok(())
+    }
+
+    /// Remove a queued message so it is never sent (CONV-028).
+    pub async fn unqueue(&self, queued_id: &str) -> Result<(), ChatError> {
+        let mut inner = self.inner.lock().await;
+        if let Some(at) = inner
+            .queue
+            .iter()
+            .position(|q| q.ids.message_id == queued_id)
+        {
+            let entry = inner.queue.remove(at).expect("found above");
+            if entry.shown {
+                self.run(
+                    &mut inner,
+                    vec![Effect::Event(Event::Unqueued {
+                        id: entry.ids.message_id,
+                    })],
+                );
+            }
+            return Ok(());
+        }
+        if Self::handed_over(&inner, queued_id)
+            && let Some(process) = inner.process.as_mut()
+        {
+            let effects = process.driver.cancel_queued(queued_id)?;
+            self.run(&mut inner, effects);
+            return Ok(());
+        }
+        Err(ChatError::NotQueued(queued_id.to_owned()))
+    }
+
+    /// Compact the conversation as a turn of its own, after any running one.
+    /// Returns the ID of the turn it runs in, when the agent has started it.
+    pub async fn compact(self: &Arc<Self>) -> Result<String, ChatError> {
+        let mut inner = self.inner.lock().await;
+        if !inner.conversation.snapshot().capabilities.compact {
+            return Err(ChatError::Unsupported("compacting"));
+        }
+        let entry = QueuedEntry::new(Work::Compact);
+        let id = entry.ids.message_id.clone();
+        let fallback = entry.ids.turn_id.clone();
+        self.enqueue(&mut inner, entry).await?;
+        let waiting = inner.queue.iter().any(|q| q.ids.message_id == id);
+        Ok(match inner.conversation.snapshot().turn.as_ref() {
+            Some(turn) if !waiting && turn.status == TurnStatus::Running => turn.id.clone(),
+            _ => fallback,
+        })
+    }
+
+    /// Send the last turn's message again, when that turn failed or was
+    /// stopped (CONV-032).
+    pub async fn retry(self: &Arc<Self>) -> Result<String, ChatError> {
+        let mut inner = self.inner.lock().await;
+        let snapshot = inner.conversation.snapshot();
+        let Some(turn) = snapshot.turn.as_ref() else {
+            return Err(ChatError::InvalidState("there is no turn to retry".into()));
+        };
+        if !matches!(turn.status, TurnStatus::Failed | TurnStatus::Interrupted) {
+            return Err(ChatError::InvalidState(
+                "only a failed or stopped turn can be retried".into(),
+            ));
+        }
+        let remembered = inner
+            .sent
+            .iter()
+            .rev()
+            .find(|(turn_id, _)| *turn_id == turn.id)
+            .map(|(_, message)| message.clone());
+        let message = remembered.or_else(|| {
+            snapshot.items.iter().find_map(|item| match &item.body {
+                ItemBody::UserMessage { text } if item.turn_id.as_deref() == Some(&turn.id) => {
+                    Some(UserMessage {
+                        text: text.clone(),
+                        ..Default::default()
+                    })
+                }
+                _ => None,
+            })
+        });
+        let Some(message) = message else {
+            return Err(ChatError::InvalidState(
+                "the last turn has no message to send again".into(),
+            ));
+        };
+        let entry = QueuedEntry::new(Work::Message(message));
+        let turn_id = entry.ids.turn_id.clone();
+        self.enqueue(&mut inner, entry).await?;
+        Ok(turn_id)
+    }
+
+    /// Send whatever a restored conversation still had queued.
+    pub async fn resume_queue(self: &Arc<Self>) {
+        let mut inner = self.inner.lock().await;
+        if let Err(e) = self.pump(&mut inner).await {
+            Self::fail_queue(self, &mut inner, &e.to_string());
+        }
+    }
+
+    /// True while a turn runs or the driver holds a message.
+    fn busy(inner: &Inner) -> bool {
+        inner.conversation.snapshot().is_running()
+            || inner.process.as_ref().is_some_and(|p| p.driver.busy())
+    }
+
+    fn handed_over(inner: &Inner, queued_id: &str) -> bool {
+        inner
+            .conversation
+            .snapshot()
+            .queued
+            .iter()
+            .any(|q| q.id == queued_id && q.state == QueueState::HandedOver)
+    }
+
+    fn remember(inner: &mut Inner, turn_id: &str, message: UserMessage) {
+        if inner.sent.len() == REMEMBERED_SENDS {
+            inner.sent.pop_front();
+        }
+        inner.sent.push_back((turn_id.to_owned(), message));
+    }
+
+    /// Add work behind anything already waiting and send what can go now.
+    /// What cannot go yet is shown in `queued`. If the agent cannot be
+    /// started or refuses this work, it is not kept.
+    async fn enqueue(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        entry: QueuedEntry,
+    ) -> Result<(), ChatError> {
+        let id = entry.ids.message_id.clone();
+        inner.queue.push_back(entry);
+        let pumped = match self.pump_to(inner, Some(&id)).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if let Some(at) = inner.queue.iter().position(|q| q.ids.message_id == id) {
+                    inner.queue.remove(at);
+                }
+                Err(e)
+            }
+        };
+        pumped?;
+        if let Some(entry) = inner.queue.iter_mut().find(|q| q.ids.message_id == id) {
+            entry.shown = true;
+            let message = entry.shown_as(QueueState::Held);
+            self.run(inner, vec![Effect::Event(Event::Queued { message })]);
+        }
+        Ok(())
+    }
+
+    /// Start the agent if work is waiting, and hand it what can go now.
+    async fn pump(self: &Arc<Self>, inner: &mut Inner) -> Result<(), ChatError> {
+        self.pump_to(inner, None).await
+    }
+
+    async fn pump_to(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        mine: Option<&str>,
+    ) -> Result<(), ChatError> {
+        if inner.queue.is_empty() || Self::busy(inner) {
+            return Ok(());
+        }
+        self.ensure_process(inner).await?;
+        self.hand_over(inner, mine)
+    }
+
+    /// Hand waiting work to a running agent, one turn at a time. Work that
+    /// fails is shown as not sent, except `mine`, whose error is returned.
+    fn hand_over(&self, inner: &mut Inner, mine: Option<&str>) -> Result<(), ChatError> {
+        while inner.process.is_some() && !Self::busy(inner) {
+            let Some(entry) = inner.queue.pop_front() else {
+                break;
+            };
+            let process = inner.process.as_mut().expect("checked above");
+            let sent = match &entry.work {
+                Work::Message(message) => process.driver.send_message(entry.ids.clone(), message),
+                Work::Compact => process.driver.compact(),
+            };
+            let mut effects = Vec::new();
+            if entry.shown {
+                effects.push(Effect::Event(Event::Unqueued {
+                    id: entry.ids.message_id.clone(),
+                }));
+            }
+            match sent {
+                Ok(more) => {
+                    effects.extend(more);
+                    if let Work::Message(message) = entry.work {
+                        Self::remember(inner, &entry.ids.turn_id, message);
+                    }
+                    self.run(inner, effects);
+                }
+                Err(e) if mine == Some(entry.ids.message_id.as_str()) => {
+                    self.run(inner, effects);
+                    return Err(e.into());
+                }
+                Err(e) => {
+                    effects.push(Self::unsent_notice(&entry, &e.to_string()));
+                    self.run(inner, effects);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn unsent_notice(entry: &QueuedEntry, reason: &str) -> Effect {
+        Effect::Event(Event::Item {
+            item: pu_core::conversation::Item::new(
+                format!("unsent:{}", entry.ids.message_id),
+                None,
+                ItemStatus::Completed,
+                ItemBody::Notice {
+                    level: NoticeLevel::Warning,
+                    text: format!("Not sent: \u{201c}{}\u{201d}. {reason}", entry.text()),
+                },
+            ),
+        })
+    }
+
+    /// Drop everything waiting, saying why each was not sent.
+    fn fail_queue(&self, inner: &mut Inner, reason: &str) {
+        let mut effects = Vec::new();
+        for entry in std::mem::take(&mut inner.queue) {
+            if entry.shown {
+                effects.push(Effect::Event(Event::Unqueued {
+                    id: entry.ids.message_id.clone(),
+                }));
+            }
+            effects.push(Self::unsent_notice(&entry, reason));
+        }
+        if !effects.is_empty() {
+            self.run(inner, effects);
+        }
     }
 
     pub async fn interrupt(self: &Arc<Self>) -> Result<(), ChatError> {
@@ -478,6 +912,8 @@ impl ChatSession {
             };
             if still {
                 session.stop().await;
+                // The turn is over: what was queued behind it goes now.
+                session.resume_queue().await;
             }
         });
         Ok(())
@@ -713,7 +1149,7 @@ impl ChatSession {
                 session_id,
                 resume,
                 permission: self.launch.permission,
-                model: self.launch.model.clone(),
+                model: inner.model.clone().or(self.launch.model.clone()),
                 id_scope: scope.clone(),
                 agent_version: self.launch.version.clone(),
             },
@@ -761,6 +1197,12 @@ impl ChatSession {
         });
         inner.conversation.set_capabilities(driver.capabilities());
         let mut effects = driver.start();
+        // A mode chosen earlier in this session carries over to the new process.
+        if let Some(mode) = inner.mode.clone()
+            && let Ok(more) = driver.set_mode(&mode)
+        {
+            effects.extend(more);
+        }
         if let Some(note) = &self.launch.version_note {
             // One fixed ID: shown once, however often the process restarts.
             effects.push(Effect::Event(Event::Item {
@@ -822,6 +1264,7 @@ impl ChatSession {
     ) {
         let mut persist = false;
         let mut notify = false;
+        let mut ended = false;
         for effect in effects {
             match effect {
                 Effect::Write(frame) => {
@@ -844,6 +1287,7 @@ impl ChatSession {
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
+                    ended |= matches!(event, Event::TurnEnded { .. });
                     match &event {
                         Event::TextDelta { .. } => {}
                         Event::Item { item } => persist |= item.status != ItemStatus::Running,
@@ -878,6 +1322,10 @@ impl ChatSession {
         }
         if notify {
             (self.on_change)();
+        }
+        // The agent is free: the next queued message goes now.
+        if ended && !inner.queue.is_empty() {
+            let _ = self.hand_over(inner, None);
         }
     }
 
@@ -969,6 +1417,7 @@ impl ChatSession {
                             !p.driver.busy() && p.driver.capabilities().resume
                         })
                         && inner.conversation.snapshot().requests.is_empty()
+                        && inner.queue.is_empty()
                         && inner.last_activity.elapsed() >= IDLE_STOP;
                     if idle {
                         // Taken under the same lock that decided, so a message
@@ -1076,6 +1525,13 @@ impl ChatSession {
                 }));
             }
             self.run(&mut inner, effects);
+            if !inner.queue.is_empty() {
+                // Stopped on purpose, what waits is kept: a stop of the turn
+                // sends it to a new process, a shutdown saves it.
+                if !stopped {
+                    self.fail_queue(&mut inner, "The agent exited before it could be sent.");
+                }
+            }
             (self.on_change)();
         }
         drop(inner);
@@ -1431,6 +1887,30 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A stand-in ACP agent that answers any number of prompts with their own
+/// IDs: "slow" takes a second, "fail" fails, anything else replies "ok".
+#[cfg(all(test, unix))]
+pub(crate) const FAKE_ACP_TURNS: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_turns\"}}" ;;
+    *'"session/prompt"'*)
+      case "$line" in *slow*) sleep 1 ;; esac
+      case "$line" in
+        *fail*)
+          echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"boom\"}}" ;;
+        *)
+          echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_turns","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
+          echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+      esac ;;
+  esac
+done
+"#;
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1495,6 +1975,261 @@ mod tests {
         })
         .await
         .expect("expected event arrived");
+    }
+
+    fn user_texts(snapshot: &Snapshot) -> Vec<String> {
+        snapshot
+            .items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn turns_ended(count: usize) -> impl FnMut(&Event) -> bool {
+        let mut seen = 0;
+        move |e| {
+            seen += usize::from(matches!(e, Event::TurnEnded { .. }));
+            seen == count
+        }
+    }
+
+    #[tokio::test]
+    async fn given_messages_sent_while_a_turn_runs_should_queue_them_and_send_each_in_order() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("slow one").await.unwrap();
+
+        // when
+        chat.send("two").await.unwrap();
+        chat.send("three").await.unwrap();
+
+        // then: both wait, held by the daemon
+        let queued = chat.snapshot().await.queued;
+        assert_eq!(
+            queued
+                .iter()
+                .map(|q| (q.text.as_str(), q.state))
+                .collect::<Vec<_>>(),
+            [("two", QueueState::Held), ("three", QueueState::Held)]
+        );
+        assert_eq!(user_texts(&chat.snapshot().await), ["slow one"]);
+
+        // and each goes as its own turn once the one before it ends
+        until(&mut updates, turns_ended(3)).await;
+        let done = chat.snapshot().await;
+        assert!(done.queued.is_empty());
+        assert_eq!(user_texts(&done), ["slow one", "two", "three"]);
+        assert_eq!(done.turn.unwrap().status, TurnStatus::Completed);
+    }
+
+    #[tokio::test]
+    async fn given_an_unqueue_should_remove_the_message_and_never_send_it() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("slow one").await.unwrap();
+        chat.send("dropped").await.unwrap();
+        chat.send("kept").await.unwrap();
+        let dropped = chat.snapshot().await.queued[0].id.clone();
+
+        // when
+        chat.unqueue(&dropped).await.unwrap();
+        let again = chat.unqueue(&dropped).await;
+
+        // then
+        assert!(matches!(again, Err(ChatError::NotQueued(_))), "{again:?}");
+        until(&mut updates, turns_ended(2)).await;
+        let done = chat.snapshot().await;
+        assert_eq!(user_texts(&done), ["slow one", "kept"]);
+        assert!(done.queued.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_an_unqueue_for_a_message_that_already_started_should_refuse_it() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("slow one").await.unwrap();
+        chat.send("next").await.unwrap();
+        let id = chat.snapshot().await.queued[0].id.clone();
+        until(&mut updates, turns_ended(2)).await;
+
+        // when
+        let result = chat.unqueue(&id).await;
+
+        // then
+        assert!(matches!(result, Err(ChatError::NotQueued(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn given_controls_the_agent_does_not_report_should_refuse_them_and_change_nothing() {
+        // given: the stand-in ACP agent takes no images and cannot steer
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        chat.send("slow one").await.unwrap();
+        chat.send("two").await.unwrap();
+        let queued = chat.snapshot().await.queued[0].id.clone();
+
+        // when
+        let steer = chat.steer(&queued).await;
+        let image = chat
+            .send_message(UserMessage {
+                text: "look".into(),
+                attachments: vec![pu_core::conversation::Attachment {
+                    path: "/tmp/shot.png".into(),
+                    mime: "image/png".into(),
+                }],
+                ..Default::default()
+            })
+            .await;
+        let compact = chat.compact().await;
+
+        // then
+        assert!(matches!(steer, Err(ChatError::Unsupported(_))), "{steer:?}");
+        assert!(matches!(image, Err(ChatError::Unsupported(_))), "{image:?}");
+        assert!(
+            matches!(compact, Err(ChatError::Unsupported(_))),
+            "{compact:?}"
+        );
+        assert_eq!(chat.snapshot().await.queued.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn given_a_failed_turn_should_retry_its_message_as_a_new_turn() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("please fail").await.unwrap();
+        until(&mut updates, turns_ended(1)).await;
+        let failed = chat.snapshot().await.turn.unwrap();
+        assert_eq!(failed.status, TurnStatus::Failed);
+
+        // when
+        let turn_id = chat.retry().await.unwrap();
+        until(&mut updates, turns_ended(1)).await;
+
+        // then: the same message ran again, in a turn of its own
+        let done = chat.snapshot().await;
+        assert_ne!(turn_id, failed.id);
+        assert_eq!(user_texts(&done), ["please fail", "please fail"]);
+    }
+
+    #[tokio::test]
+    async fn given_a_completed_or_missing_turn_should_refuse_a_retry() {
+        // given
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP_TURNS);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        let before = chat.retry().await;
+        chat.send("hello").await.unwrap();
+        until(&mut updates, turns_ended(1)).await;
+        let after = chat.retry().await;
+
+        // then
+        assert!(
+            matches!(before, Err(ChatError::InvalidState(_))),
+            "{before:?}"
+        );
+        assert!(
+            matches!(after, Err(ChatError::InvalidState(_))),
+            "{after:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_saved_queue_should_restore_held_messages_and_send_them_in_order() {
+        // given: a conversation saved with two held messages and one the
+        // agent's own queue held when its process went
+        let dir = tempfile::tempdir().unwrap();
+        let first = session(dir.path(), FAKE_ACP_TURNS);
+        let mut saved = first.snapshot().await;
+        drop(first);
+        saved.queued = vec![
+            QueuedMessage {
+                id: "q1".into(),
+                text: "first".into(),
+                state: QueueState::Held,
+            },
+            QueuedMessage {
+                id: "q2".into(),
+                text: "gone".into(),
+                state: QueueState::HandedOver,
+            },
+            QueuedMessage {
+                id: "q3".into(),
+                text: "second".into(),
+                state: QueueState::Held,
+            },
+        ];
+        let launch = session(dir.path(), FAKE_ACP_TURNS).launch.clone();
+        let chat = ChatSession::new(
+            "ag-test",
+            "/project",
+            launch,
+            Some(saved),
+            None,
+            Arc::new(|| {}),
+        );
+        let (restored, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.resume_queue().await;
+        until(&mut updates, turns_ended(2)).await;
+
+        // then
+        assert_eq!(
+            restored
+                .queued
+                .iter()
+                .map(|q| q.id.as_str())
+                .collect::<Vec<_>>(),
+            ["q1", "q3"]
+        );
+        let done = chat.snapshot().await;
+        assert_eq!(user_texts(&done), ["first", "second"]);
+        assert!(done.queued.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_that_exits_with_messages_queued_should_fail_and_remove_each() {
+        // given: an agent that dies on its first prompt
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}" ;;
+    *'"session/new"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"s\"}}" ;;
+    *'"session/prompt"'*) sleep 1; exit 3 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("doomed").await.unwrap();
+        chat.send("waiting").await.unwrap();
+
+        // when
+        until(&mut updates, |e| matches!(e, Event::Unqueued { .. })).await;
+
+        // then
+        let done = chat.snapshot().await;
+        assert!(done.queued.is_empty());
+        assert!(done.items.iter().any(|item| matches!(
+            &item.body,
+            ItemBody::Notice { text, .. } if text.contains("waiting") && text.contains("exited")
+        )));
+        assert!(!user_texts(&done).contains(&"waiting".to_owned()));
     }
 
     #[tokio::test]

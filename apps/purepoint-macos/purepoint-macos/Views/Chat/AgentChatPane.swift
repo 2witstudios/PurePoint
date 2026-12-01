@@ -26,7 +26,7 @@ struct AgentChatPane: View {
             error: conversation.error,
             answering: conversation.answering,
             canAct: conversation.canAct,
-            actions: actions(conversation),
+            actions: AgentChatActions(controls: conversation),
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused
         ) {
@@ -51,24 +51,6 @@ struct AgentChatPane: View {
             root: worktree?.path ?? project.projectRoot, projectRoot: project.projectRoot, host: project.host,
             client: project.client)
         return (project.projectName, worktree?.branch, workspace)
-    }
-
-    /// The conversation's controls. Until `AgentConversation` conforms to
-    /// `AgentConversationControls` (its CHAT-2.5 requests), the controls those requests serve
-    /// are hidden and a message goes as text alone.
-    private func actions(_ conversation: AgentConversation) -> AgentChatActions {
-        if let controls = (conversation as AnyObject) as? any AgentConversationControls {
-            return AgentChatActions(controls: controls)
-        }
-        return AgentChatActions(
-            send: { [weak conversation] text, _, _ in
-                conversation?.draft = text
-                conversation?.send()
-            },
-            interrupt: { [weak conversation] in conversation?.interrupt() },
-            respond: { [weak conversation] in conversation?.respond(to: $0, decision: $1) },
-            listFiles: { [weak conversation] in await conversation?.listFiles() ?? [] },
-            listSavedPrompts: { [weak conversation] in await conversation?.listSavedPrompts() ?? [] })
     }
 
     // MARK: - Transcript

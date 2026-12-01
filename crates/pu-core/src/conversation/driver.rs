@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use super::{Capabilities, Decision, DriverKind, Event, Item, ItemBody, ItemStatus};
+use super::{Capabilities, Decision, DriverKind, Event, Item, ItemBody, ItemStatus, UserMessage};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PermissionMode {
@@ -65,6 +65,12 @@ pub enum DriverError {
     InvalidDecision(String),
     #[error("message is empty")]
     EmptyMessage,
+    /// The agent has no such control (CONV-005: reported, never emulated).
+    #[error("this agent does not support {0}")]
+    Unsupported(&'static str),
+    /// No message with this ID is waiting in the driver.
+    #[error("no queued message with id {0}")]
+    UnknownQueued(String),
 }
 
 pub trait Driver: Send {
@@ -94,6 +100,47 @@ pub trait Driver: Send {
     /// can do nothing more. The host starts over with a new one.
     fn broken(&self) -> bool {
         false
+    }
+
+    // Conversation controls (protocol 17). Each defaults to "unsupported";
+    // a driver overrides only what its agent was proven to take, and reports
+    // the matching capability.
+
+    /// Submit a message with attachments and mentions. Without either it is
+    /// [`send`](Self::send); a driver that takes them overrides this.
+    fn send_message(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        if !message.attachments.is_empty() {
+            return Err(DriverError::Unsupported("attachments"));
+        }
+        if !message.mentions.is_empty() {
+            return Err(DriverError::Unsupported("mentions"));
+        }
+        self.send(ids, &message.text)
+    }
+    /// Change the model (`Capabilities::set_model`).
+    fn set_model(&mut self, _model: &str) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("changing the model"))
+    }
+    /// Change the mode (`Capabilities::set_mode`).
+    fn set_mode(&mut self, _mode: &str) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("changing the mode"))
+    }
+    /// Hand a message the driver holds (its message ID) to the agent now,
+    /// into or ahead of the running turn (`Capabilities::steer`).
+    fn send_now(&mut self, _queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("sending a queued message now"))
+    }
+    /// Drop a message the driver holds or has handed to the agent's own queue.
+    fn cancel_queued(&mut self, _queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("removing a queued message"))
+    }
+    /// Compact the conversation (`Capabilities::compact`).
+    fn compact(&mut self) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("compacting"))
     }
 }
 
@@ -200,6 +247,17 @@ impl Turns {
         ]
     }
 
+    /// Take back a message still waiting, by its message ID, so a driver can
+    /// send it now or drop it.
+    #[allow(dead_code)] // for drivers' `send_now` and `cancel_queued`
+    pub fn withdraw(&mut self, message_id: &str) -> Option<(SendIds, String)> {
+        let at = self
+            .waiting
+            .iter()
+            .position(|(ids, _)| ids.message_id == message_id)?;
+        self.waiting.remove(at)
+    }
+
     /// Take every message still waiting; returns their turn IDs.
     pub fn drain(&mut self) -> Vec<String> {
         self.waiting.drain(..).map(|(ids, _)| ids.turn_id).collect()
@@ -269,5 +327,145 @@ pub(super) fn content_text(value: &Value) -> String {
             _ => String::new(),
         },
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A driver with only the required methods, to see the defaults.
+    struct Bare {
+        sent: Vec<String>,
+    }
+
+    impl Driver for Bare {
+        fn kind(&self) -> DriverKind {
+            DriverKind::Acp
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        fn launch_args(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn start(&mut self) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn handle(&mut self, _frame: &Value) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn send(&mut self, _ids: SendIds, text: &str) -> Result<Vec<Effect>, DriverError> {
+            self.sent.push(text.to_owned());
+            Ok(Vec::new())
+        }
+        fn interrupt(&mut self) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn respond(&mut self, id: &str, _d: &Decision) -> Result<Vec<Effect>, DriverError> {
+            Err(DriverError::UnknownRequest(id.into()))
+        }
+        fn closed(&mut self, _exit_code: Option<i32>) -> Vec<Effect> {
+            Vec::new()
+        }
+        fn busy(&self) -> bool {
+            false
+        }
+    }
+
+    fn ids() -> SendIds {
+        SendIds {
+            message_id: "m1".into(),
+            turn_id: "t1".into(),
+        }
+    }
+
+    #[test]
+    fn given_a_driver_without_controls_should_report_each_as_unsupported() {
+        // given
+        let mut driver = Bare { sent: Vec::new() };
+
+        // then
+        assert!(matches!(
+            driver.set_model("m"),
+            Err(DriverError::Unsupported(_))
+        ));
+        assert!(matches!(
+            driver.set_mode("ask"),
+            Err(DriverError::Unsupported(_))
+        ));
+        assert!(matches!(
+            driver.send_now("q1"),
+            Err(DriverError::Unsupported(_))
+        ));
+        assert!(matches!(
+            driver.cancel_queued("q1"),
+            Err(DriverError::Unsupported(_))
+        ));
+        assert!(matches!(driver.compact(), Err(DriverError::Unsupported(_))));
+    }
+
+    #[test]
+    fn given_a_text_only_message_should_send_it_as_plain_text_by_default() {
+        // given
+        let mut driver = Bare { sent: Vec::new() };
+        let message = UserMessage {
+            text: "hello".into(),
+            ..Default::default()
+        };
+
+        // when
+        driver.send_message(ids(), &message).unwrap();
+
+        // then
+        assert_eq!(driver.sent, ["hello"]);
+    }
+
+    #[test]
+    fn given_an_attachment_for_a_driver_that_takes_none_should_refuse_it_and_send_nothing() {
+        // given
+        let mut driver = Bare { sent: Vec::new() };
+        let message = UserMessage {
+            text: "look".into(),
+            attachments: vec![super::super::Attachment {
+                path: "/tmp/a.png".into(),
+                mime: "image/png".into(),
+            }],
+            ..Default::default()
+        };
+
+        // when
+        let result = driver.send_message(ids(), &message);
+
+        // then
+        assert_eq!(result, Err(DriverError::Unsupported("attachments")));
+        assert!(driver.sent.is_empty());
+    }
+
+    #[test]
+    fn given_waiting_messages_should_withdraw_one_by_message_id_and_keep_the_rest_in_order() {
+        // given
+        let mut turns = Turns::default();
+        for n in 1..=3 {
+            let ids = SendIds {
+                message_id: format!("m{n}"),
+                turn_id: format!("t{n}"),
+            };
+            turns.submit(ids, &format!("text {n}")).unwrap();
+        }
+
+        // when
+        let taken = turns.withdraw("m2");
+        let missing = turns.withdraw("m9");
+
+        // then
+        assert_eq!(
+            taken.map(|(ids, text)| (ids.turn_id, text)),
+            Some(("t2".into(), "text 2".into()))
+        );
+        assert!(missing.is_none());
+        assert_eq!(turns.next().map(|(turn, _)| turn), Some("t1".into()));
+        assert_eq!(turns.finish(), Some("t1".into()));
+        assert_eq!(turns.next().map(|(turn, _)| turn), Some("t3".into()));
     }
 }

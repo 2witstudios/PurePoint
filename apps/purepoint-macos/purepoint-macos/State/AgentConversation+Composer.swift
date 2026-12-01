@@ -11,6 +11,10 @@ nonisolated struct AgentChatWorkspace: Sendable {
     let client: DaemonClient
 }
 
+/// The shared chat views drive the conversation through this (CHAT-2.5's requests in
+/// `AgentConversation.swift`, the composer's sources below).
+extension AgentConversation: AgentConversationControls {}
+
 // The `AgentConversationControls` members that are not CHAT-2.5's conversation requests.
 extension AgentConversation {
     /// A Mac or iPad app may always act on its own daemon's agents.

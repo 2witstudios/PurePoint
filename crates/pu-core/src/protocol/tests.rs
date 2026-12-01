@@ -2953,3 +2953,67 @@ fn given_macos_app_source_should_speak_this_protocol_version() {
         .collect();
     assert_eq!(declared, vec![PROTOCOL_VERSION], "in {}", path.display());
 }
+
+#[test]
+fn given_a_text_only_send_should_read_with_no_attachments_or_mentions_and_write_none() {
+    // given: a client from before attachments
+    let json = r#"{"type":"conversation_send","agent_id":"ag-1","text":"hi"}"#;
+
+    // when
+    let parsed: Request = serde_json::from_str(json).unwrap();
+
+    // then
+    let Request::ConversationSend {
+        attachments,
+        mentions,
+        ..
+    } = &parsed
+    else {
+        panic!("{parsed:?}");
+    };
+    assert!(attachments.is_empty() && mentions.is_empty());
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+}
+
+#[test]
+fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
+    // given
+    let cases = [
+        (
+            r#"{"type":"conversation_send","agent_id":"ag-1","text":"see","attachments":[{"path":"/u/a.png","mime":"image/png"}],"mentions":[{"path":"src/lib.rs"}]}"#,
+            "conversation_send",
+        ),
+        (
+            r#"{"type":"conversation_set_model","agent_id":"ag-1","model":"opus"}"#,
+            "conversation_set_model",
+        ),
+        (
+            r#"{"type":"conversation_set_mode","agent_id":"ag-1","mode":"acceptEdits"}"#,
+            "conversation_set_mode",
+        ),
+        (
+            r#"{"type":"conversation_steer","agent_id":"ag-1","queued_id":"user-1"}"#,
+            "conversation_steer",
+        ),
+        (
+            r#"{"type":"conversation_unqueue","agent_id":"ag-1","queued_id":"user-1"}"#,
+            "conversation_unqueue",
+        ),
+        (
+            r#"{"type":"conversation_compact","agent_id":"ag-1"}"#,
+            "conversation_compact",
+        ),
+        (
+            r#"{"type":"conversation_retry","agent_id":"ag-1"}"#,
+            "conversation_retry",
+        ),
+    ];
+
+    for (json, name) in cases {
+        // when
+        let parsed: Request = serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}"));
+
+        // then
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json, "{name}");
+    }
+}
