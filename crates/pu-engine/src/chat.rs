@@ -563,15 +563,18 @@ impl ChatSession {
         });
         self.run(inner, effects);
 
-        let tail = Arc::new(StdMutex::new(VecDeque::new()));
-        tokio::spawn(collect_stderr(stderr, tail.clone()));
+        let lines = Arc::new(StdMutex::new(VecDeque::new()));
+        let stderr = StderrTail {
+            reader: tokio::spawn(collect_stderr(stderr, lines.clone())),
+            lines,
+        };
         tokio::spawn(self.clone().supervise(
             generation,
             child,
             BufReader::new(stdout),
             stop_rx,
             done_tx,
-            tail,
+            stderr,
         ));
         Ok(())
     }
@@ -677,7 +680,7 @@ impl ChatSession {
         mut stdout: BufReader<tokio::process::ChildStdout>,
         mut stop: oneshot::Receiver<()>,
         done: watch::Sender<bool>,
-        stderr_tail: Arc<StdMutex<VecDeque<String>>>,
+        mut stderr: StderrTail,
     ) {
         // Read before anything waits on the child: once it is reaped
         // `Child::id()` is `None`, and its process group may still need a signal.
@@ -756,13 +759,17 @@ impl ChatSession {
         // The agent is gone, whether its exit or the end of its output was
         // seen first: nothing it started may keep running in the workspace.
         kill_group(pid);
+        // What the agent wrote just before it exited may not be read yet.
+        // Bounded: a command it left behind can hold stderr open.
+        let _ = tokio::time::timeout(EXIT_DRAIN, &mut stderr.reader).await;
 
         let mut inner = self.inner.lock().await;
         if inner.generation == generation
             && let Some(mut process) = inner.process.take()
         {
             let was_running = inner.conversation.snapshot().is_running();
-            let tail: Vec<String> = stderr_tail
+            let tail: Vec<String> = stderr
+                .lines
                 .lock()
                 .map(|t| t.iter().cloned().collect())
                 .unwrap_or_default();
@@ -870,6 +877,12 @@ async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, line: &mu
             return true;
         }
     }
+}
+
+/// The last lines the agent wrote to stderr, and the task reading them.
+struct StderrTail {
+    lines: Arc<StdMutex<VecDeque<String>>>,
+    reader: tokio::task::JoinHandle<()>,
 }
 
 async fn collect_stderr(
@@ -1510,6 +1523,43 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
+    #[tokio::test]
+    async fn given_an_agent_that_floods_stderr_then_exits_should_still_show_its_last_words() {
+        // given: an agent that writes more to stderr than a pipe holds, says
+        // why it is leaving, and exits at once
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      i=0; while [ $i -lt 10000 ]; do echo "noise noise noise $i" >&2; i=$((i+1)); done
+      echo 'not logged in' >&2; exit 3 ;;
+  esac
+done
+"#;
+        let chat = session(dir.path(), script);
+        let (_, mut updates) = chat.subscribe().await;
+
+        // when
+        chat.send("hello").await.unwrap();
+        until(&mut updates, |e| matches!(e, Event::TurnEnded { .. })).await;
+        tokio::time::timeout(Duration::from_secs(10), chat.exited())
+            .await
+            .expect("the process is gone");
+
+        // then
+        let s = chat.snapshot().await;
+        assert!(
+            s.items.iter().any(
+                |i| matches!(&i.body, ItemBody::Notice { text, .. } if text.contains("not logged in"))
+            ),
+            "{:?}",
+            s.items.iter().map(|i| &i.body).collect::<Vec<_>>()
+        );
+    }
+
     #[tokio::test]
     async fn given_a_refused_session_and_a_failed_start_should_still_open_a_new_session_next() {
         // given: a saved conversation whose session the agent no longer has
