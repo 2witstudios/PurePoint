@@ -113,6 +113,64 @@ struct ConversationModelTests {
         #expect(String(decoding: answer, as: UTF8.self) == #"{"answers":{"q0":["Stay"]}}"#)
     }
 
+    private func wire(_ request: DaemonRequest) throws -> NSDictionary {
+        let data = try JSONEncoder().encode(request)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    @Test func givenATextOnlyMessageShouldSendNoAttachmentsOrMentions() throws {
+        let sent = try wire(.conversationSend(agentId: "ag-1", text: "hi"))
+
+        #expect(sent == ["type": "conversation_send", "agent_id": "ag-1", "text": "hi"] as NSDictionary)
+    }
+
+    @Test func givenAttachmentsAndMentionsShouldSendThemWithoutTheChipName() throws {
+        let sent = try wire(
+            .conversationSend(
+                agentId: "ag-1", text: "see this",
+                attachments: [ConversationAttachment(path: "/u/.pu/attachments/a/shot.png", mime: "image/png", name: "shot.png")],
+                mentions: [ConversationMention(path: "src/lib.rs")]))
+
+        let expected: NSDictionary = [
+            "type": "conversation_send", "agent_id": "ag-1", "text": "see this",
+            "attachments": [["path": "/u/.pu/attachments/a/shot.png", "mime": "image/png"]],
+            "mentions": [["path": "src/lib.rs"]],
+        ]
+        #expect(sent == expected)
+    }
+
+    @Test func givenEachConversationControlShouldEncodeTheDaemonsRequest() throws {
+        let cases: [(DaemonRequest, NSDictionary)] = [
+            (.conversationSetModel(agentId: "ag-1", model: "opus"),
+             ["type": "conversation_set_model", "agent_id": "ag-1", "model": "opus"]),
+            (.conversationSetMode(agentId: "ag-1", mode: "acceptEdits"),
+             ["type": "conversation_set_mode", "agent_id": "ag-1", "mode": "acceptEdits"]),
+            (.conversationSteer(agentId: "ag-1", queuedId: "user-1"),
+             ["type": "conversation_steer", "agent_id": "ag-1", "queued_id": "user-1"]),
+            (.conversationUnqueue(agentId: "ag-1", queuedId: "user-2"),
+             ["type": "conversation_unqueue", "agent_id": "ag-1", "queued_id": "user-2"]),
+            (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),
+            (.conversationRetry(agentId: "ag-1"), ["type": "conversation_retry", "agent_id": "ag-1"]),
+        ]
+
+        for (request, expected) in cases {
+            #expect(try wire(request) == expected)
+        }
+    }
+
+    @MainActor
+    @Test func givenNoDaemonShouldKeepAMessageWithAttachmentsInTheDraftAndSayWhy() {
+        let conversation = AgentConversation(agentId: "ag-1")
+
+        conversation.send(
+            text: "look", attachments: [ConversationAttachment(path: "/u/a.png", mime: "image/png", name: "a.png")],
+            mentions: [])
+        conversation.setModel("opus")
+
+        #expect(conversation.draft == "look")
+        #expect(conversation.error == "Not connected to PurePoint.")
+    }
+
     @Test func givenConversationResponsesShouldParseThroughTheDaemonClient() {
         let subscribed = DaemonClient.parse(Data(#"{"type":"conversation_subscribed","snapshot":\#(Self.snapshot)}"#.utf8))
         let update = DaemonClient.parse(
