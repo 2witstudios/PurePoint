@@ -76,6 +76,7 @@ class TerminalPaneNSView: UIView {
         tv.terminalView.hideCursor(source: tv.terminalView.getTerminal())
         tv.attachmentClient = client
         tv.usesRemoteHost = true
+        tv.openLink = BrowserLinks.handler(agentId: agent.id, isRemote: { true }, fallback: tv.openLink)
         tv.onAttachingChanged = { [weak self] attaching in self?.showAttaching(attaching) }
         tv.onAttachmentError = { [weak self] message in self?.showAttachmentError(message) }
         terminal = tv

@@ -29,6 +29,7 @@ import {
   POINT_GUARD_CONTENT,
   PROJECT_ROOT,
   agentContent,
+  browserContent,
   containerWorktreeId,
   contentAgentId,
   fileContent,
@@ -50,12 +51,16 @@ import {
  */
 export const CURRENT_DOCUMENT_VERSION = 4;
 
-/** Swift `PersistedSurface`. `kind` is `agent`, `file`, `point_guard` or `empty`. */
+/** Swift `PersistedSurface`. `kind` is `agent`, `file`, `browser`, `point_guard` or `empty`. */
 export interface PersistedSurface {
   readonly id: number;
   readonly kind: string;
   readonly agentId?: string;
   readonly path?: string;
+  /** Browser tabs: the daemon's tab id. */
+  readonly browserTab?: string;
+  /** Browser tabs: the last page shown. */
+  readonly url?: string;
 }
 
 /**
@@ -204,6 +209,8 @@ function decodeSurface(value: unknown): PersistedSurface {
     kind: required(object, 'kind', asString),
     ...present('agentId', optional(object, 'agentId', asString)),
     ...present('path', optional(object, 'path', asString)),
+    ...present('browserTab', optional(object, 'browserTab', asString)),
+    ...present('url', optional(object, 'url', asString)),
   };
 }
 
@@ -327,6 +334,13 @@ export function persistedSurface(surface: Surface): PersistedSurface {
       return { id, kind: 'agent', agentId: content.agentId };
     case 'file':
       return { id, kind: 'file', ...present('path', content.path ?? undefined) };
+    case 'browser':
+      return {
+        id,
+        kind: 'browser',
+        ...present('browserTab', content.tabId ?? undefined),
+        ...present('url', content.url ?? undefined),
+      };
   }
 }
 
@@ -342,6 +356,9 @@ export function surfaceFromPersisted(persisted: PersistedSurface): Surface {
       break;
     case 'point_guard':
       content = POINT_GUARD_CONTENT;
+      break;
+    case 'browser':
+      content = browserContent(persisted.browserTab ?? null, persisted.url ?? null);
       break;
     default:
       content = EMPTY_CONTENT;

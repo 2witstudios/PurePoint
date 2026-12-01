@@ -57,6 +57,16 @@ const REQUEST_INPUTS: &[&str] = &[
     r#"{"type":"fs_write","path":"/p/a","data_base64":"aGk="}"#,
     r#"{"type":"attach_file","upload_id":"u1","name":"a.png","data_base64":"aGk="}"#,
     r#"{"type":"git_exec","cwd":"/p","program":"git","args":["status"]}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"open","url":"localhost:3000"}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"click","ref":"e3"}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"type","tab_id":"T1","ref":"e5","text":"hi","submit":true}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"input","event":{"kind":"mouse","action":"down","x":10,"y":20,"button":"left","click_count":1}}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"input","event":{"kind":"key","action":"down","key":"Enter"}}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"resize","width":800,"height":600,"scale":2}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"frame_ack","seq":4}}"#,
+    r#"{"type":"browser","project_root":"/test","op":{"action":"control","driver":"human"}}"#,
+    r#"{"type":"browser_attach","project_root":"/test","tab_id":"T1"}"#,
+    r#"{"type":"grid_command","project_root":"/test","command":{"action":"open_browser","browser_tab":"T1"}}"#,
 ];
 
 const SIGNAL: &str = r#"{"schema_version":1,"identity":{"agent_id":"ag-1","worktree_id":null,"launch_id":"l1","generation":3,"native_session_id":"s1"},"activity":"idle","pending_attention":[{"request_id":"r1","kind":"permission","event_id":"e1","turn_id":null,"confidence":"authoritative"}],"outcome":{"kind":"completed","event_id":"e2","turn_id":"t1","confidence":"heuristic"},"observation":{"state":"current","last_received_at_ms":1000,"expires_at_ms":2000},"evidence":null}"#;
@@ -70,7 +80,7 @@ fn response_inputs() -> Vec<String> {
     vec![
         r#"{"type":"ok"}"#.into(),
         r#"{"type":"error","code":"NOT_FOUND","message":"no such agent"}"#.into(),
-        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":14,"projects":["/a"],"agent_count":2}"#.into(),
+        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":15,"projects":["/a"],"agent_count":2}"#.into(),
         r#"{"type":"project_order","project_roots":["/b","/a"]}"#.into(),
         r#"{"type":"spawn_result","worktree_id":null,"agent_id":"ag-1","status":"running"}"#.into(),
         format!(
@@ -97,6 +107,10 @@ fn response_inputs() -> Vec<String> {
         r#"{"type":"pulse_report","worktrees":[{"worktree_id":"wt-1","worktree_name":"fix","branch":"pu/fix","elapsed_seconds":9,"agents":[],"files_changed":1,"insertions":2,"deletions":3}],"root_agents":[{"id":"ag-1","name":"c","agent_type":"claude","status":"broken","exit_code":1,"runtime_seconds":4,"idle_seconds":null,"prompt_snippet":null}]}"#.into(),
         r#"{"type":"fs_list_result","path":"/a","entries":[{"name":"b","path":"/a/b","is_dir":false,"is_symlink":false,"size":3,"modified_ms":-1,"ignored":false}],"truncated":false}"#.into(),
         r#"{"type":"attach_file_result","received":2}"#.into(),
+        r#"{"type":"browser_tab","tab":{"tab_id":"T1","url":"http://localhost:3000/","title":"App","loading":false,"driver":"agent","can_go_back":false,"can_go_forward":false,"width":1280,"height":800}}"#.into(),
+        r#"{"type":"browser_frame","tab_id":"T1","seq":3,"data":"/9j/","width":1280.0,"height":800.0}"#.into(),
+        r#"{"type":"browser_tab_closed","tab_id":"T1"}"#.into(),
+        r#"{"type":"browser_console","tab_id":"T1","entries":[{"level":"error","text":"boom","timestamp_ms":1}]}"#.into(),
     ]
 }
 

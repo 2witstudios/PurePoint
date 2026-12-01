@@ -44,6 +44,33 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
     }
     match response {
         Response::Resync | Response::PtySize { .. } => {}
+        Response::BrowserTab { tab }
+        | Response::BrowserAttached { tab }
+        | Response::BrowserTabState { tab } => println!("{}", browser_tab_line(tab)),
+        Response::BrowserTabs { tabs } => {
+            if tabs.is_empty() {
+                println!("No open tabs");
+            }
+            for tab in tabs {
+                println!("{}", browser_tab_line(tab));
+            }
+        }
+        Response::BrowserSnapshot { tab, tree } => {
+            println!("{}", browser_tab_line(tab));
+            print!("{tree}");
+        }
+        Response::BrowserScreenshot { path, .. } => println!("{path}"),
+        Response::BrowserConsole { entries, .. } => {
+            for entry in entries {
+                println!("[{}] {}", entry.level, entry.text);
+            }
+        }
+        Response::BrowserEvalResult { value, .. } => match value {
+            serde_json::Value::String(s) => println!("{s}"),
+            other => println!("{}", serde_json::to_string_pretty(other)?),
+        },
+        Response::BrowserFrame { seq, .. } => println!("frame {seq}"),
+        Response::BrowserTabClosed { tab_id } => println!("Tab {tab_id} closed"),
         Response::Inventory(report) => {
             let c = &report.summary;
             println!(
@@ -375,4 +402,19 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         }
     }
     Ok(())
+}
+
+/// `<tab id>  <url>  "<title>"`, with loading and driver noted.
+pub fn browser_tab_line(tab: &pu_core::protocol::BrowserTabInfo) -> String {
+    let mut line = format!("{}  {}", tab.tab_id, tab.url);
+    if !tab.title.is_empty() {
+        line.push_str(&format!("  \"{}\"", tab.title));
+    }
+    if tab.loading {
+        line.push_str("  (loading)");
+    }
+    if tab.driver == pu_core::protocol::BrowserDriver::Human {
+        line.push_str("  (a person is driving)");
+    }
+    line
 }

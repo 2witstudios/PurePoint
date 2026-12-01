@@ -1,6 +1,8 @@
 // The app's terminal cache (WIN-7.3): one `TerminalViewCache` of `TerminalPaneController`s, the
 // hidden element that parks hidden terminals, and live font-size and appearance changes.
 // `configureTerminals` is how the app tells it agents' live status (Swift `agentStatus`).
+import { terminalLinkHandler } from '../../model/browser.ts';
+import { openExternal } from '../../services/opener.ts';
 import { TerminalPaneController, type TerminalPaneOptions } from './terminalPaneView.ts';
 import { terminalFontStore } from './terminalFontStore.ts';
 import { TerminalViewCache } from './terminalViewCache.ts';
@@ -14,12 +16,30 @@ export interface TerminalHost {
 interface TerminalConfig {
   isAgentAlive: (agentId: string) => boolean;
   machineIdFor: (agentId: string) => string | undefined;
+  /**
+   * Opens a remote agent's loopback link in a browser pane of its project (Swift
+   * `BrowserLinks.open`); false when it could not, and the link goes to the system browser.
+   */
+  openBrowserLink: (agentId: string, url: string) => boolean;
 }
 
 const config: TerminalConfig = {
   isAgentAlive: () => false,
   machineIdFor: () => undefined,
+  openBrowserLink: () => false,
 };
+
+/** A terminal's link handler: remote agents' loopback links open in a browser pane. */
+export function terminalLinkOpener(
+  agentId: string,
+  fallback: (url: string) => void = openExternal,
+): (url: string) => void {
+  return terminalLinkHandler(
+    () => config.machineIdFor(agentId) !== undefined,
+    (url) => config.openBrowserLink(agentId, url),
+    fallback,
+  );
+}
 
 /** Live agent status and owning machine, from the app state. */
 export function configureTerminals(next: Partial<TerminalConfig>): void {
@@ -54,6 +74,7 @@ export function createTerminalHost(
         cache.agentGone(agentId);
       },
       ...(machineId === undefined ? {} : { machineId }),
+      openLink: terminalLinkOpener(agentId),
       ...options,
     });
   });

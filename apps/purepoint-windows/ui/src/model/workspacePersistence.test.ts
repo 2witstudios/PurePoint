@@ -18,6 +18,7 @@ import {
   PROJECT_ROOT,
   adoptingWorkspace,
   agentContent,
+  browserContent,
   isPointGuard,
   pointGuardId,
   pointGuardWorkspace,
@@ -153,7 +154,7 @@ describe('WorkspacePersistence', () => {
   });
 
   it('givenUnknownTabKindShouldLoadItAsAnEmptyTabRatherThanFail', () => {
-    const text = v3.replace('"kind" : "file"', '"kind" : "browser"');
+    const text = v3.replace('"kind" : "file"', '"kind" : "hologram"');
     const tabs = workspacesFromText(text, ROOT)[0]?.panes[0]?.tabs;
     expect(tabs?.map((tab) => tab.content.kind)).toEqual(['agent', 'empty']);
   });
@@ -254,6 +255,38 @@ describe('WorkspacePersistence', () => {
 
     expect(workspace?.id).toBe('ws-ag-b');
     expect(io.files.has(legacyGridLayoutPath(ROOT))).toBe(false);
+  });
+
+  it('givenBrowserTabShouldSaveItsTabIdAndUrlAndReadThemBack', async () => {
+    const io = memoryWorkspaceFileIO();
+    const workspace = adoptingWorkspace('ag-a', PROJECT_ROOT);
+    const withBrowser: Workspace = {
+      ...workspace,
+      panes: {
+        ...workspace.panes,
+        [workspace.focusedLeafId]: {
+          tabs: [
+            ...(workspace.panes[workspace.focusedLeafId]?.tabs ?? []),
+            { id: 7, content: browserContent('tab-3', 'http://localhost:3000/') },
+            { id: 8, content: browserContent() },
+          ],
+          activeTabId: 7,
+        },
+      },
+      nextSurfaceId: 9,
+    };
+    await saveWorkspaces(io, ROOT, [withBrowser]);
+    const text = io.files.get(workspaceFilePath(ROOT)) ?? '';
+    // The Mac's field names, so either app reads the other's tabs.
+    expect(text).toContain('"browserTab" : "tab-3"');
+    expect(text).toContain('"kind" : "browser"');
+    expect(text).toContain('"url" : "http:\\/\\/localhost:3000\\/"');
+    const [restored] = await loadWorkspaces(io, ROOT);
+    const tabs = restored?.panes[workspace.focusedLeafId]?.tabs.map((tab) => tab.content);
+    expect(tabs?.slice(1)).toEqual([
+      browserContent('tab-3', 'http://localhost:3000/'),
+      browserContent(null, null),
+    ]);
   });
 
   it('givenPointGuardWorkspaceShouldSaveItsTabAsPointGuard', async () => {

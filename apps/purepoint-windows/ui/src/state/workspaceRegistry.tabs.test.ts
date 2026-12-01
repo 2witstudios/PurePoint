@@ -55,6 +55,8 @@ function labels(workspace: Workspace, leafId: number): string[] {
         return '+';
       case 'pointGuard':
         return 'Point Guard';
+      case 'browser':
+        return surface.content.url ?? 'browser';
     }
   });
 }

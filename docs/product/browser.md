@@ -1,0 +1,121 @@
+# Browser
+
+**Maturity: SPECIFIED** | ID Prefix: BROWSER | Dependencies: `architecture/ipc-api.md`, `architecture/daemon-engine.md`, `product/machines.md`, `product/desktop-app.md`, `product/ipad-app.md`, `product/windows-app.md`, `product/cli.md`
+
+## Purpose
+
+Give agents and the person directing them one shared web browser per project, running on the machine where the project's agents run. Agents use it to check the pages they build (a dev server on `localhost:3000`) and to do web tasks; the person watches the same tab live in a browser pane and can take over at any moment. Because the browser runs on the project's own machine, `localhost` means the same thing to the agent and to the pane, and a pane works the same whether the project is on this computer or on a machine reached over SSH.
+
+## Conceptual Model
+
+- **Project browser** = one headless Chromium per (daemon, project root), started by the daemon on first use and stopped when its last tab closes, after 30 idle minutes, or when the daemon stops. Its profile (cookies, logins, storage) lives in `~/.pu/browser/profiles/<project-name>-<hash>` on that machine and survives restarts.
+- **Tab** = a page in the project browser, identified by its DevTools target id. Tabs are shared: any agent in the project, the CLI and every pane can use any tab. Ops that name no tab use the project's most recently opened or used tab.
+- **Browser pane** = a pane tab (`SurfaceContent.browser(tabId, url)`) showing one tab: a live screencast plus the person's input. The pane remembers the tab id and its last URL, so it reattaches after an app relaunch and reopens the page if the tab is gone.
+- **Driver** = who is in control of a tab: `agent` (default) or `human`. While a person drives, ops that act on the page from anywhere but a viewer stream are refused; reading the page still works.
+- **Viewer stream** = a `browser_attach` connection: frames and tab state out, viewer ops in.
+
+```
+agent in a worktree ── pu browser click e3 ──┐
+                                               ├─► machine's pu-engine ──DevTools pipe (fd 3/4)──► headless Chromium
+browser pane (Mac / iPad / Windows) ──────────┘        ▲                                              (profile per project)
+   └── over the machine's existing daemon connection (local socket, ssh -L forward, or ssh relay)
+```
+
+## Research Notes
+
+**Researched: 2026-11-29.** Chromium's DevTools protocol is available over `--remote-debugging-pipe`: the browser reads NUL-terminated JSON commands on fd 3 and writes replies and events on fd 4. Unlike `--remote-debugging-port`, this opens no TCP port, so no other local user or process can reach DevTools directly: only the daemon holds the pipe ends. That is a boundary on DevTools, not on the browser: any client the daemon accepts (the same user's `pu`, agents and panes, per IPC-004 and MACH-002) can drive the browser through the daemon's browser ops, by design. When the pipe closes (the daemon exits or is killed) Chromium exits. Flat session mode (`Target.attachToTarget {flatten: true}`) multiplexes every tab over the one pipe. `Page.startScreencast` emits JPEG frames only when the page changes, and waits for each `Page.screencastFrameAck` before the next. `Accessibility.getFullAXTree` gives a compact page outline whose nodes carry backend DOM ids, which `DOM.getContentQuads` / `DOM.resolveNode` turn back into click points and elements. Verified end to end against Chromium 1243 (`crates/pu-engine/tests/browser.rs`).
+
+Alternatives considered:
+- *Browser in the app, driven remotely by agents* (a WKWebView or WebView2 per pane, with agent commands relayed to the app): needs the app open for agents to browse, gives each viewer a different browser, and WKWebView has no DevTools protocol. Rejected.
+- *Forward the machine's localhost ports to the viewing device and browse there*: solves viewing, not agent use, and puts dev servers on a second machine's loopback. Rejected for the core; a later port relay can still offer "open in my browser".
+- *VNC / WebRTC streaming of a full browser window*: a second protocol and transport beside the daemon's (MACH-002). Rejected.
+
+## Decisions
+
+! [BROWSER-001] The browser runs on the daemon's machine, one Chromium per project, driven over `--remote-debugging-pipe`. No DevTools port is ever opened.
+! [BROWSER-002] Everything goes through the daemon protocol: agents use `Request::Browser`, panes use `Request::BrowserAttach` on the same connection the app already holds to that machine. Remote projects need no new transport.
+! [BROWSER-003] The browser is found as `PU_BROWSER`, else Chrome, Chromium, Edge or Brave in their usual install locations and on `PATH`, else `~/.pu/browser/chrome/chrome`. PurePoint does not ship a browser.
+! [BROWSER-004] Frames are JPEG (quality 70) at the viewer's pixel density (Chromium is started at `--force-device-scale-factor=2`, because its screencast captures at the browser's own scale, not the emulated one; each viewer's frames are capped at its width × scale), sent with ack-based flow control: at most two frames un-acknowledged per viewer, newer frames replacing undrawn ones, so a slow link drops frames instead of queueing them.
+! [BROWSER-005] The viewport follows the pane: a viewer's `resize` sets the page's CSS viewport and device scale, so pages lay out for the pane and clicks map 1:1. With several viewers the last resize wins.
+! [BROWSER-006] A person can take control of a tab (`driver: human`); agent ops that act on the page are refused with `BROWSER_HUMAN_DRIVING` until they hand it back, or until the last pane watching the tab closes or disconnects: control belongs to a person at a pane, so a closed pane never locks agents out. A `control` to `human` for a tab no pane is watching is refused with `BROWSER_NO_VIEWER`, whoever sends it. Viewer input is always accepted.
+! [BROWSER-007] Agents address elements by `[ref=eN]` from the latest `snapshot`, an indented accessibility outline. Refs are invalidated by the next snapshot and by top-level navigation. Ref numbers continue across a tab's snapshots (a new snapshot never reuses an earlier `eN`), so a stale ref can never name a different element.
+! [BROWSER-008] JavaScript dialogs are accepted automatically and recorded in the console, so neither agents nor viewers can be stuck behind one.
+! [BROWSER-009] Pages opened by another page (`window.open`, `target=_blank`) become tabs of the project browser.
+! [BROWSER-010] Closing the last pane tab that shows a browser tab closes that tab; closing a project's last tab stops its browser.
+! [BROWSER-011] A remote agent's terminal links to loopback addresses (`localhost`, `*.localhost`, `127.0.0.0/8`, `0.0.0.0`, `[::1]`) open in a browser pane of that agent's project, because they name the agent's machine. A local agent's links open in the system browser as before.
+! [BROWSER-013] A project's browser that no op has used and no pane has watched for 30 minutes is stopped. Its panes reopen their last page when shown again, and agents open a new tab (`BROWSER_NO_TAB` tells them to).
+! [BROWSER-012] The browser needs a Unix daemon (macOS or Linux). A Windows daemon answers `BROWSER_UNSUPPORTED`; the Windows app can still show browser panes for projects on Mac and Linux machines.
+! [BROWSER-014] A pane's attach stream acts only on the tab it attached to: an op naming another tab is refused with `BROWSER_OTHER_TAB`, and `open` with `BROWSER_NOT_ON_STREAM` (a pane opens tabs with a plain `browser` request). At most 8 of a stream's replying ops (navigate, snapshot, click, …) may be running or waiting to be written; past that they are refused with `BROWSER_BUSY`. Acks, input and resizes are never refused, and only a stream's newest resize is applied.
+
+## Requirements
+
+### Daemon and agents
+- REQ-BROWSER-001: Given `pu browser open localhost:3000` in a project with no browser running, should start the project's browser, open a tab on `http://localhost:3000`, wait up to 15 s for it to load, and print the tab id, URL and title.
+- REQ-BROWSER-002: Given `pu browser tabs` with no browser running, should print no tabs and not start one.
+- REQ-BROWSER-003: Given `pu browser snapshot`, should print the page as an indented outline with `[ref=eN]` on links, buttons, fields and other interactive elements.
+- REQ-BROWSER-004: Given `pu browser click e3` after a snapshot, should scroll the element into view and click its center.
+- REQ-BROWSER-005: Given `pu browser type e5 "text"`, should focus the element, replace its contents with the text, and with `--submit` press Enter.
+- REQ-BROWSER-006: Given a ref from before the latest snapshot or navigation, should fail with `BROWSER_REF_NOT_FOUND` and ask for a new snapshot, even when the page is unchanged.
+- REQ-BROWSER-007: Given `pu browser wait --text "Saved"`, should succeed once the text is on the page, or fail with `BROWSER_TIMEOUT` after the timeout (default 10 s, max 120 s).
+- REQ-BROWSER-008: Given `pu browser screenshot [path]`, should save a PNG on the daemon's machine (a relative path resolves against the CLI's directory; with `--machine` it must be absolute) and print its path.
+- REQ-BROWSER-009: Given `pu browser console`, should print console messages, uncaught exceptions and dialogs since the tab opened, oldest first.
+- REQ-BROWSER-010: Given `pu browser open URL --show`, should also ask the app to show the tab in a browser pane (`GridCommand::OpenBrowser`).
+- REQ-BROWSER-011: Given an agent in a worktree, should use the project's browser (the CLI resolves the project from `PU_PROJECT_ROOT`).
+- REQ-BROWSER-012: Given no browser found by any of the ways in [BROWSER-003] (no `PU_BROWSER`, no Chrome, Chromium, Edge or Brave in its usual install location or on `PATH`, and no `~/.pu/browser/chrome/chrome`), should fail with `BROWSER_NOT_FOUND` naming `PU_BROWSER`.
+- REQ-BROWSER-013: Given the daemon is killed, should leave no browser processes behind.
+- REQ-BROWSER-014: Given a daemon restart, should start a new browser on the same profile, so logins persist.
+- REQ-BROWSER-015: Given a browser unused and unwatched for 30 minutes, should stop it; the next `open` starts it again.
+
+### Panes
+- REQ-BROWSER-016: Given "Open Browser" in an empty tab, should open a new tab of the project's browser and focus the address field.
+- REQ-BROWSER-017: Given a browser pane on screen, should show the tab live, with back, forward, reload, the address and who is driving.
+- REQ-BROWSER-018: Given a pane resize, should resize the page's viewport to match, at the display's pixel density.
+- REQ-BROWSER-019: Given clicks, drags, scrolling, typing, paste (Cmd/Ctrl+V) and copy (Cmd/Ctrl+C) in the pane, should apply them to the page.
+- REQ-BROWSER-020: Given "Take Control", should refuse agents' page actions until "Hand Back", or until the last pane showing the tab closes or disconnects.
+- REQ-BROWSER-021: Given a pane whose tab was closed elsewhere, should say so and offer to reopen it on its last page.
+- REQ-BROWSER-022: Given an app relaunch, should reattach each browser pane to its tab, or reopen its last page if the tab is gone.
+- REQ-BROWSER-023: Given a project on a remote machine, should behave the same, running the browser on that machine.
+- REQ-BROWSER-024: Given `pu browser open --show` while the tab is already in a pane, should select that pane tab instead of opening another.
+- REQ-BROWSER-025: Given the pane is not on screen (another tab selected), should stop the screencast for it.
+- REQ-BROWSER-026: Given an op on a pane's attach stream that names another tab, or an `open`, should refuse it and leave the other tab untouched.
+
+## Sum Sheet
+
+```
+browser(project) := Chromium(profile(project)) on machine(project), lazily started
+tab ∈ browser(project).tabs; default tab := most recently used
+op(agent, tab) acts_on_page ∧ driver(tab) = human → BROWSER_HUMAN_DRIVING
+op(viewer, tab) → always applied
+viewer: frames with ≤ 2 un-acked; newest replaces undrawn
+pane(surface) := (tabId?, lastUrl?) ; tab gone → open(lastUrl)
+closed(last pane showing tab) → close(tab) ; tabs(project) = ∅ → stop(browser)
+remote terminal link ∧ loopback(link) → open in browser pane of project
+```
+
+## Interfaces
+
+- Protocol 15: `Request::Browser { project_root, op: BrowserOp }`, `Request::BrowserAttach { project_root, tab_id? }`; responses `browser_tab`, `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_eval_result`, `browser_attached`, `browser_frame`, `browser_tab_state`, `browser_tab_closed`; `GridCommand::OpenBrowser`. See [ipc-api.md](../reference/ipc-api.md#browser).
+- CLI: `pu browser open|tabs|close|goto|back|forward|reload|snapshot|click|type|press|scroll|screenshot|console|eval|wait|control`, with `--tab`, `--json` and the global `--machine`/`--project`. See [cli-reference.md](../guide/cli-reference.md#browser).
+- Files on the daemon's machine: `~/.pu/browser/profiles/`, `~/.pu/browser/screenshots/`, `~/.pu/browser/chromium.log`.
+- Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; Windows `apps/purepoint-windows`.
+
+## Edge Cases
+
+- **Stale profile lock.** A daemon killed with `SIGKILL` can leave `SingletonLock` in the profile; the daemon removes it before launching, since a browser it started cannot outlive the pipe.
+- **Running as root** (containers, some servers): Chromium refuses its sandbox, so the daemon adds `--no-sandbox` only when its effective uid is 0.
+- **Slow pages.** Navigation waits up to 15 s for the load event and then reports the page as it is; `wait` is there for anything slower.
+- **Same-document navigation** (`#fragment`): has no load event; navigation returns immediately.
+- **Several viewers** of one tab share one screencast; the last resize sets the viewport for all.
+- **Keyboard shortcuts.** Cmd/Ctrl+C and +V are handled by the pane (clipboard on the viewing device); other chords are sent to the page with their modifiers, so editing shortcuts follow the browser's platform (Ctrl on a Linux machine). AltGr (Ctrl+Alt on Windows layouts) types its character.
+- **IME composition is not supported yet.** No pane is a text-input client (macOS has no `NSTextInputClient`, the iPad canvas is `UIKeyInput` without `UITextInput`, the Windows canvas is a non-editable element), so CJK and other composed input does not reach the page. Paste works as a workaround.
+- **No audio or video capture**, file pickers and downloads are not surfaced in v1.
+
+## Future Work
+
+Deferred from v1 by decision, not open questions: the spec is complete without them.
+
+- IME composition in all three panes: a composition-capable input target that sends committed text as a `text` event and holds key forwarding while composing (see Edge Cases).
+- Per-project site allowlist for agent navigation, with approval in the pane.
+- Gating `eval` behind approval for agents.
+- An "open in my browser" port relay for pages a person wants in their own browser.
+- Surfacing downloads and file choosers.

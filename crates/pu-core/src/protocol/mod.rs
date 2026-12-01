@@ -1,3 +1,4 @@
+mod browser;
 mod encoding;
 mod grid;
 mod inventory;
@@ -8,6 +9,7 @@ mod targets;
 mod tests;
 
 pub use crate::channel::{ChannelAuthor, ChannelMessage, ChannelReaction, ChannelReference};
+pub use browser::*;
 pub use grid::*;
 pub use inventory::*;
 pub use payloads::*;
@@ -19,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -229,6 +231,19 @@ pub enum Request {
     GridCommand {
         project_root: String,
         command: GridCommand,
+    },
+    /// A browser operation on the project's headless browser (`docs/product/browser.md`).
+    Browser {
+        project_root: String,
+        op: BrowserOp,
+    },
+    /// Watch and drive a tab: `BrowserAttached`, then `BrowserFrame` and
+    /// `BrowserTabState` until the tab closes (`BrowserTabClosed`) or the
+    /// client sends a line that is not a `browser` request.
+    BrowserAttach {
+        project_root: String,
+        #[serde(default)]
+        tab_id: Option<String>,
     },
     Rename {
         project_root: String,
@@ -650,6 +665,50 @@ pub enum Response {
         #[cfg_attr(feature = "ts", ts(type = "string"))]
         data: Vec<u8>,
     },
+    BrowserTab {
+        tab: BrowserTabInfo,
+    },
+    BrowserTabs {
+        tabs: Vec<BrowserTabInfo>,
+    },
+    BrowserSnapshot {
+        tab: BrowserTabInfo,
+        /// Indented accessibility outline; interactive elements carry `[ref=eN]`.
+        tree: String,
+    },
+    BrowserScreenshot {
+        tab_id: String,
+        /// A PNG on the daemon's machine.
+        path: String,
+    },
+    BrowserConsole {
+        tab_id: String,
+        entries: Vec<BrowserConsoleEntry>,
+    },
+    BrowserEvalResult {
+        tab_id: String,
+        value: serde_json::Value,
+    },
+    BrowserAttached {
+        tab: BrowserTabInfo,
+    },
+    /// One screencast frame. The viewer acks it with a `frame_ack` op; at most
+    /// two frames are unacknowledged, and older undrawn frames are skipped.
+    BrowserFrame {
+        tab_id: String,
+        seq: u64,
+        /// Base64 JPEG.
+        data: String,
+        /// The CSS viewport the frame shows, for mapping input coordinates.
+        width: f64,
+        height: f64,
+    },
+    BrowserTabState {
+        tab: BrowserTabInfo,
+    },
+    BrowserTabClosed {
+        tab_id: String,
+    },
     GridSubscribed,
     GridLayout {
         layout: serde_json::Value,
@@ -854,6 +913,8 @@ impl Request {
             | Self::SubscribeGrid { project_root, .. }
             | Self::SubscribeStatus { project_root, .. }
             | Self::GridCommand { project_root, .. }
+            | Self::Browser { project_root, .. }
+            | Self::BrowserAttach { project_root, .. }
             | Self::Rename { project_root, .. }
             | Self::AssignTrigger { project_root, .. }
             | Self::CreateWorktree { project_root, .. }

@@ -9,7 +9,7 @@ The PurePoint daemon communicates with clients (CLI, macOS app, Windows app) via
 | Socket path | `~/.pu/daemon.sock` (Unix: mode 0600; the daemon keeps `~/.pu` at 0700) |
 | Windows endpoint | `\\.\pipe\purepoint-<hash16>-daemon`, where `<hash16>` is the first 8 bytes of SHA-256 of the normalized socket path. The socket path is not created but still names the `.pid`, `.lock` and `.projects.json` siblings. Protected owner-only DACL, remote clients rejected ([windows-app.md](../product/windows-app.md) WINAPP-003/004) |
 | Access | Only processes running as the daemon's user. Unix: every accepted connection's peer uid must equal the daemon's effective uid, or it is closed. Windows: the client token's user SID must equal the daemon's, and clients refuse a server whose SID differs or whose PID is not the live PID in `daemon.sock.pid` |
-| Protocol version | 14 |
+| Protocol version | 15 |
 | Framing | Newline-delimited JSON (one JSON object per line) |
 | Max message size | 1 MB (1,048,576 bytes); a longer line gets one `FRAME_TOO_LARGE` error and the connection is closed |
 | First request | Must arrive within 30 seconds of connecting, or the connection is closed |
@@ -461,8 +461,51 @@ GridCommand variants:
 | `close_tab` | `leaf_id`?, `tab_id`? | Close a tab (default: the pane's active tab) |
 | `move_tab` | `tab_id`, `to_leaf`, `index`? | Move a tab to another pane at 1-based `index` (default: append) |
 | `break_tab` | `tab_id`?, `axis` | Move a tab into a new pane split off its pane (default: focused pane's active tab, axis `"v"`) |
+| `open_browser` | `leaf_id`?, `browser_tab` | Open a tab after the pane's active tab showing browser tab `browser_tab` (or select the tab already showing it) |
 
 `?` marks optional fields. Every command except `get_layout` also takes an optional `workspace_id`; when it is omitted, the command applies to the workspace on screen. An omitted `leaf_id` targets the focused pane; `tab_id` is the stable surface id within the workspace (not its position). `set_agent.leaf_id` became optional in protocol v6. The daemon does not model layout: mutation commands return `ok` and are rebroadcast unchanged as `grid_event` to `subscribe_grid` streams, where the macOS app applies them.
+
+## Browser
+
+Each project has a headless Chromium on the daemon's machine (`docs/product/browser.md`), started on first use. Ops are `{"type": "browser", "project_root": "/path", "op": {"action": ..., ...}}`. Every op except `open` and `list` takes an optional `tab_id`; without one it acts on the project's most recently opened or used tab.
+
+| `action` | Fields | Response |
+|---|---|---|
+| `open` | `url`? | `browser_tab` (starts the browser; waits up to 15 s for the page). If the reply cannot be written (the client left, or stopped reading for 20 s), the new tab is closed again. This is best effort: a reply written but never read leaves the tab open |
+| `list` | | `browser_tabs` (never starts the browser) |
+| `close` | | `ok` (the last tab stops the browser) |
+| `navigate` | `url` | `browser_tab` after the page loads (bare hosts get `http://` if local, else `https://`) |
+| `history` | `direction`: `back`/`forward`/`reload` | `browser_tab` |
+| `snapshot` | | `browser_snapshot` `{tab, tree}`: an indented accessibility outline; interactive elements carry `[ref=eN]` |
+| `click` | `ref` | `ok` |
+| `type` | `ref`?, `text`, `submit`? | `ok`; replaces the element's contents (or types into the focused element) |
+| `press` | `key` (DOM name or chord: `Enter`, `Shift+Tab`, `Control+a`) | `ok` |
+| `scroll` | `dx`?, `dy` | `ok` |
+| `screenshot` | `path`? (absolute), `full_page`? | `browser_screenshot` `{tab_id, path}` (PNG on the daemon's machine) |
+| `console` | `clear`? | `browser_console` `{tab_id, entries: [{level, text, timestamp_ms}]}` |
+| `eval` | `expression` | `browser_eval_result` `{tab_id, value}` (promises awaited) |
+| `wait` | `text`?, `timeout_ms`? | `browser_tab`, or `BROWSER_TIMEOUT` |
+| `control` | `driver`: `agent`/`human` | `browser_tab` |
+| `input` | `event` | `ok` (viewer input, see below) |
+| `resize` | `width`, `height`, `scale`? | `ok` (CSS viewport and device scale) |
+| `frame_ack` | `seq` | attach streams only |
+
+A tab is `{tab_id, url, title, loading, driver, can_go_back, can_go_forward, width, height}`. Input events are tagged by `kind`: `mouse` `{action: down|up|move, x, y, button?: none|left|middle|right, click_count?, modifiers?}`, `wheel` `{x, y, dx, dy, modifiers?}`, `key` `{action: down|up, key, code?, text?, modifiers?}` and `text` `{text}`. Coordinates are CSS pixels; modifier bits are Alt=1, Ctrl=2, Meta=4, Shift=8.
+
+Errors: `BROWSER_NOT_FOUND` (no Chrome/Chromium/Edge; set `PU_BROWSER`), `BROWSER_LAUNCH_FAILED`, `BROWSER_UNSUPPORTED` (Windows daemons), `BROWSER_NO_TAB`, `BROWSER_TAB_NOT_FOUND`, `BROWSER_REF_NOT_FOUND`, `BROWSER_NOT_VISIBLE`, `BROWSER_HUMAN_DRIVING` (a person drives the tab), `BROWSER_NAVIGATION_FAILED`, `BROWSER_EVAL_FAILED`, `BROWSER_TIMEOUT`, `BROWSER_INVALID_PATH`, `BROWSER_CLOSED`, `BROWSER_NO_VIEWER` (a `control` to `human` with no pane watching the tab), `BROWSER_PROFILE_IN_USE` (another daemon owns the project's browser profile), `BROWSER_SHUTTING_DOWN`, `BROWSER_ERROR`; on attach streams also `BROWSER_OTHER_TAB`, `BROWSER_NOT_ON_STREAM` and `BROWSER_BUSY`.
+
+### BrowserAttach
+
+Watch and drive a tab, as a browser pane does.
+
+**Request**: `{"type": "browser_attach", "project_root": "/path", "tab_id": "…"}` (`tab_id` optional)
+
+**Response**: `{"type": "browser_attached", "tab": {...}}`, then the stream:
+- `{"type": "browser_frame", "tab_id", "seq", "data", "width", "height"}`: a base64 JPEG of the page at the viewer's pixel density; `width`/`height` are the CSS viewport it shows. Ack each drawn frame with a `frame_ack` op. At most two frames are sent un-acknowledged; newer frames replace undrawn ones.
+- `{"type": "browser_tab_state", "tab": {...}}` whenever the URL, title, loading state, history, driver or viewport changes.
+- `{"type": "browser_tab_closed", "tab_id"}`, after which the connection returns to request mode.
+
+The client sends `browser` requests on the same connection. They act as the person at the pane (never refused for `BROWSER_HUMAN_DRIVING`) and only on the attached tab: an op naming another tab is refused with `BROWSER_OTHER_TAB`, and `open` with `BROWSER_NOT_ON_STREAM`. `input`, `resize` and `frame_ack` are answered only on error, and only the newest waiting `resize` is applied; other ops run alongside the stream and their responses arrive between frames, at most 8 outstanding (running or waiting to be written) before further ones are refused with `BROWSER_BUSY`. Any line that is not a `browser` request ends the stream. Ops sent anywhere but an attach stream act as an agent.
 
 ## Worktree management
 

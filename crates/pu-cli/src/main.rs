@@ -291,6 +291,17 @@ enum Commands {
         #[arg(long)]
         interval: Option<u64>,
     },
+    /// Drive the project's headless browser (shared with browser panes in the app)
+    Browser {
+        /// Tab to act on (an id from `pu browser tabs`; default: the last used)
+        #[arg(long, global = true)]
+        tab: Option<String>,
+        /// Output as JSON
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: commands::browser::BrowserAction,
+    },
     /// Check a machine (`--machine <name>`) for settings that drop connections; changes nothing
     Doctor {
         /// Output as JSON
@@ -1125,6 +1136,9 @@ async fn async_main() {
         } => commands::diff::run(&socket, worktree, stat, json).await,
         Commands::Watch { interval } => commands::watch::run(&socket, interval).await,
         Commands::Machine { action } => commands::machine::run(action).await,
+        Commands::Browser { tab, json, action } => {
+            commands::browser::run(&socket, action, tab, json).await
+        }
         Commands::Doctor { .. } => unreachable!("pu doctor returns before connecting"),
         Commands::Clean {
             worktree,

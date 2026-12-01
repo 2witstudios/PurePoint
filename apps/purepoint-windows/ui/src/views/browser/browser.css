@@ -1,0 +1,163 @@
+/* Browser panes: toolbar over the tab's frames (BrowserPaneView.swift). */
+.browser-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pp-card-background);
+  color: var(--pp-app-text);
+  font-family: var(--pp-font-ui);
+}
+
+.browser-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--pane-separator);
+}
+
+.browser-toolbar-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.browser-toolbar-button:hover:not(:disabled) {
+  background: rgba(127, 127, 127, 0.15);
+}
+
+.browser-toolbar-button:disabled {
+  opacity: 0.35;
+}
+
+.browser-toolbar-button[data-loading='true'] svg {
+  animation: browser-spin 1s linear infinite;
+}
+
+.browser-driver[data-driver='human'] {
+  color: #ff9500;
+}
+
+.browser-address {
+  flex: 1;
+  min-width: 60px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pane-separator);
+  border-radius: 5px;
+  background: rgba(127, 127, 127, 0.12);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.browser-address:focus {
+  outline: 2px solid #0a84ff;
+  outline-offset: -1px;
+}
+
+.browser-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.browser-canvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background: #ffffff;
+  outline: none;
+}
+
+.browser-canvas-surface {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.browser-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  color: var(--secondary-text);
+  font-size: 13px;
+  text-align: center;
+}
+
+.browser-message {
+  background: var(--pp-card-background);
+}
+
+.browser-overlay-text {
+  max-width: 360px;
+}
+
+.browser-message-icon {
+  opacity: 0.4;
+}
+
+.browser-message-button {
+  padding: 4px 12px;
+  border: 1px solid var(--pane-separator);
+  border-radius: 4px;
+  background: rgba(127, 127, 127, 0.12);
+  color: var(--pp-app-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.browser-message-button:hover {
+  background: rgba(127, 127, 127, 0.2);
+}
+
+.browser-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid rgba(127, 127, 127, 0.3);
+  border-top-color: rgba(127, 127, 127, 0.9);
+  border-radius: 50%;
+  animation: browser-spin 0.8s linear infinite;
+}
+
+.browser-notice {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(30, 30, 30, 0.85);
+  color: #ffffff;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+@keyframes browser-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

@@ -597,7 +597,7 @@ struct GridLayoutPersistenceTests {
 
     @Test func unknownSurfaceKindLoadsAsEmptyTab() throws {
         let json = """
-            {"type":"leaf","leafId":0,"activeTabId":4,"tabs":[{"id":4,"kind":"browser"}]}
+            {"type":"leaf","leafId":0,"activeTabId":4,"tabs":[{"id":4,"kind":"hologram"}]}
             """
         let node = try JSONDecoder().decode(GridLayoutNode.self, from: Data(json.utf8))
         var panes: [Int: Pane] = [:]

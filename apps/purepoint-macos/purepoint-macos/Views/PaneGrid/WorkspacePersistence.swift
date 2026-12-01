@@ -40,21 +40,26 @@ nonisolated final class GridLayoutNode: Codable, Sendable {
     }
 }
 
-/// One tab as written to disk. `kind` is `agent`, `file`, `point_guard` or `empty`; an unknown kind
+/// One tab as written to disk. `kind` is `agent`, `file`, `browser`, `point_guard` or `empty`; an unknown kind
 /// (a newer app's file) loads as an empty tab rather than failing the whole document.
 nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
     let id: Int
     let kind: String
     let agentId: String?
     let path: String?
+    /// Browser tabs: the daemon's tab id and the last page shown.
+    let browserTab: String?
+    let url: String?
 
     init(_ surface: Surface) {
         id = surface.id
         switch surface.content {
-        case .empty: (kind, agentId, path) = ("empty", nil, nil)
-        case .pointGuard: (kind, agentId, path) = ("point_guard", nil, nil)
-        case .agent(let agentId): (kind, self.agentId, path) = ("agent", agentId, nil)
-        case .file(let path): (kind, agentId, self.path) = ("file", nil, path)
+        case .empty: (kind, agentId, path, browserTab, url) = ("empty", nil, nil, nil, nil)
+        case .pointGuard: (kind, agentId, path, browserTab, url) = ("point_guard", nil, nil, nil, nil)
+        case .agent(let agentId): (kind, self.agentId, path, browserTab, url) = ("agent", agentId, nil, nil, nil)
+        case .file(let path): (kind, agentId, self.path, browserTab, url) = ("file", nil, path, nil, nil)
+        case .browser(let tabId, let url):
+            (kind, agentId, path, browserTab, self.url) = ("browser", nil, nil, tabId, url)
         }
     }
 
@@ -63,6 +68,7 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
         case "agent": Surface(id: id, content: agentId.map { .agent($0) } ?? .empty)
         case "file": Surface(id: id, content: .file(path: path))
         case "point_guard": Surface(id: id, content: .pointGuard)
+        case "browser": Surface(id: id, content: .browser(tabId: browserTab, url: url))
         default: Surface(id: id, content: .empty)
         }
     }

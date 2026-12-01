@@ -355,7 +355,7 @@ struct HealthProbeTests {
 
 struct DaemonProjectHostRequestTests {
     @Test func givenProtocolShouldBeCurrentVersion() {
-        #expect(DaemonProtocol.version == 14)
+        #expect(DaemonProtocol.version == 15)
     }
 
     @Test func givenReorderProjectsShouldSendTheWholeOrder() throws {

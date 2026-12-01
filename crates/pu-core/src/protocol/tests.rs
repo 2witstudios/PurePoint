@@ -584,7 +584,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 14);
+    assert_eq!(PROTOCOL_VERSION, 15);
 }
 
 // --- GridCommand round-trips ---
@@ -2657,4 +2657,80 @@ fn given_fs_and_git_responses_should_round_trip_with_spec_shapes() {
     ] {
         assert!(entry.get(key).is_some(), "missing {key}");
     }
+}
+
+#[test]
+fn given_browser_ops_should_parse_from_the_wire_and_round_trip() {
+    let cases = [
+        r#"{"type":"browser","project_root":"/p","op":{"action":"open"}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"list"}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"click","ref":"e3"}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"type","text":"hi"}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"history","direction":"back"}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"input","tab_id":"T","event":{"kind":"wheel","x":1,"y":2,"dx":0,"dy":-120}}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"input","event":{"kind":"text","text":"é"}}}"#,
+        r#"{"type":"browser","project_root":"/p","op":{"action":"resize","width":10,"height":20}}"#,
+        r#"{"type":"browser_attach","project_root":"/p"}"#,
+    ];
+    for json in cases {
+        let request: Request = serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+        let again: Request =
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&again).unwrap(),
+            serde_json::to_value(&request).unwrap()
+        );
+    }
+    let mut request: Request = serde_json::from_str(cases[2]).unwrap();
+    assert_eq!(request.project_root_mut().map(|r| r.as_str()), Some("/p"));
+    match serde_json::from_str::<Request>(cases[7]).unwrap() {
+        Request::Browser {
+            op: BrowserOp::Resize { scale, .. },
+            ..
+        } => assert_eq!(scale, 1.0),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn given_browser_ops_should_say_which_act_on_the_page_and_default_their_tab() {
+    let click = BrowserOp::Click {
+        tab_id: None,
+        element: "e1".into(),
+    };
+    assert!(click.acts_on_page());
+    assert!(!BrowserOp::Snapshot { tab_id: None }.acts_on_page());
+    assert!(
+        !BrowserOp::Control {
+            tab_id: None,
+            driver: BrowserDriver::Human
+        }
+        .acts_on_page()
+    );
+    let mut op = BrowserOp::Navigate {
+        tab_id: None,
+        url: "x".into(),
+    };
+    op.default_tab("T1");
+    assert_eq!(op.tab_id(), Some("T1"));
+    let mut named = BrowserOp::Navigate {
+        tab_id: Some("T2".into()),
+        url: "x".into(),
+    };
+    named.default_tab("T1");
+    assert_eq!(named.tab_id(), Some("T2"));
+    assert!(
+        BrowserOp::FrameAck {
+            tab_id: None,
+            seq: 1
+        }
+        .is_quiet_on_stream()
+    );
+    assert!(
+        !BrowserOp::Navigate {
+            tab_id: None,
+            url: "x".into()
+        }
+        .is_quiet_on_stream()
+    );
 }

@@ -74,6 +74,8 @@ class TerminalPaneNSView: NSView {
         tv.terminalView.hideCursor(source: tv.terminalView.getTerminal())
         tv.attachmentClient = client
         tv.usesRemoteHost = !isLocalClient
+        tv.openLink = BrowserLinks.handler(
+            agentId: agent.id, isRemote: { [weak tv] in tv?.usesRemoteHost ?? false }, fallback: tv.openLink)
         terminal = tv
 
         // Show a small spinner while waiting for first output

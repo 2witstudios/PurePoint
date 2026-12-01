@@ -42,6 +42,18 @@ struct purepoint_macosApp: App {
                         viewCache.remove(agentId: agentId)
                         appState.projectState(forId: projectId)?.removeAndKillAgent(agentId)
                     }
+                    BrowserLinks.open = { [weak registry] agentId, url in
+                        guard let registry, let workspaceId = registry.workspaceId(forAgent: agentId),
+                            let workspace = registry.workspace(id: workspaceId)
+                        else { return false }
+                        let content = SurfaceContent.browser(tabId: nil, url: url.absoluteString)
+                        return registry.newTab(workspaceId: workspaceId, leafId: workspace.focusedLeafId, content: content) != nil
+                    }
+                    registry.onCloseBrowserTab = { projectId, tabId in
+                        guard let project = appState.projectState(forId: projectId) else { return }
+                        let (client, root) = (project.client, project.projectRoot)
+                        Task { _ = try? await client.send(.browser(projectRoot: root, op: .close(tabId: tabId))) }
+                    }
                     hotkeyMonitor.keyBindingState = keyBindingState
                     hotkeyMonitor.start()
                     CLIInstaller.installIfNeeded()
