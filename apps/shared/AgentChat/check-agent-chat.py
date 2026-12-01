@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the shared agent chat's XCTests without any app or daemon build phases.
 
-The pure parts of apps/shared/AgentChat (composer keys and triggers, the regex highlighter and
-the token scale) are copied into a temporary Swift package whose module is named `PurePoint`, so
+The pure parts of apps/shared/AgentChat (composer keys and triggers, the regex highlighter, the
+token scale and the transcript model: grouping, summaries, durations, diffs, banners, following)
+with the conversation model they read are copied into a temporary Swift package whose module is named `PurePoint`, so
 AgentChatTests.swift's `@testable import PurePoint` resolves exactly as it does in the app test
 bundles. The same sources are then typechecked for the iOS simulator, as the iPhone compiles them.
 """
@@ -21,7 +22,10 @@ SOURCES = [
     root / 'AgentChatTheme.swift',
     root / 'ChatComposerInput.swift',
     root / 'ChatRegexHighlighter.swift',
+    root / 'AgentChatTranscriptModel.swift',
+    conversation,
 ]
+TESTS = [root / 'AgentChatTests.swift', root / 'AgentChatTranscriptTests.swift']
 env = dict(os.environ)
 env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
 
@@ -38,7 +42,8 @@ with tempfile.TemporaryDirectory(prefix='agent-chat-checks-') as folder:
         'swiftLanguageModes: [.v5])\n')
     for source in SOURCES:
         (package / 'Sources/PurePoint' / source.name).write_text(source.read_text())
-    (package / 'Tests/AgentChatTests/AgentChatTests.swift').write_text((root / 'AgentChatTests.swift').read_text())
+    for test in TESTS:
+        (package / 'Tests/AgentChatTests' / test.name).write_text(test.read_text())
     status = subprocess.call(['swift', 'test', '--package-path', folder], env=env)
     if status:
         raise SystemExit(status)
@@ -50,5 +55,6 @@ raise SystemExit(subprocess.call([
     '-sdk', sdk, '-target', f'{arch}-apple-ios17.0-simulator',
     *map(str, SOURCES),
     root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
-    root / 'AgentChatItemViews.swift', markdown / 'ChatBubble.swift', conversation,
+    root / 'AgentChatItemViews.swift', root / 'AgentChatTranscriptViews.swift', root / 'AgentConversationControls.swift',
+    markdown / 'ChatBubble.swift',
 ], env=env))

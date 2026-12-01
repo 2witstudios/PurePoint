@@ -5,9 +5,9 @@ file here is an explicit file reference in both Xcode projects:
 
 | Target | Project | App sources | Tests |
 |---|---|---|---|
-| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but `AgentChatTests.swift` | `AgentChatTests.swift` in `purepoint-macosTests` |
-| `purepoint-ipad` | same project | same | `AgentChatTests.swift` in `purepoint-ipadTests` |
-| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | `AgentChatTests.swift` in `PurePointTests` |
+| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatTranscriptTests.swift` in `purepoint-macosTests` |
+| `purepoint-ipad` | same project | same | the same two in `purepoint-ipadTests` |
+| `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | the same two in `PurePointTests` |
 
 A new file must be added to all three targets (and the iPhone project's file list), or one of
 the builds fails in CI.
@@ -21,8 +21,19 @@ the builds fails in CI.
   background), the welcome state (logo, "What are we working on?", composer), the transcript
   column and the composer box. Hosts: `purepoint-macos/Views/Chat/AgentChatPane.swift` (macOS,
   iPad); the iPhone opens chat agents here in CHAT-5.2.
-- `AgentChatItemViews.swift`: transcript items and approval/question cards for the v16
-  conversation model, until CHAT-3.2–3.4 replace them.
+- `AgentChatTranscriptModel.swift` (CHAT-3.2, CHAT-3.3): the transcript's pure rules. Items
+  become entries (user bubble, agent section, compaction divider) and blocks (text, "Thought ·
+  12s", activity group, live line, command, diff and subagent cards, notice); activity summaries
+  ("Read 3 files, searched 2, ran 1") and rows (verb · target · meta); durations from the
+  daemon's item times ("12s", "2m 14s", "0:14"); diff rows with line numbers from hunks; banner
+  derivation (usage limit, lost connection, sign-in) and the follow-while-streaming state.
+- `AgentChatTranscriptViews.swift`: the views for those, the scrolling transcript that follows
+  new output unless the reader scrolled up (with "Jump to latest"), the banners and "Notify me".
+  Hosts pass an `AgentChatTranscriptContext` (agent name, project root, "Open" for diff cards on
+  macOS only).
+- `AgentConversationControls.swift`: the actions the views call (`retry()`, `compact()`, ...),
+  adopted by the conversation sources in CHAT-2.5; a control whose action is missing is not drawn.
+- `AgentChatItemViews.swift`: approval/question cards, until CHAT-3.4 replaces them.
 - `ChatComposerInput.swift`: pure rules: Return sends, Shift/Option-Return breaks the line, an
   open `/` or `@` menu takes Return/Tab/arrows/Escape, an input method's composition owns every
   key; where a `/` (message start) or `@` (word start) completion begins and what choosing a row
@@ -41,7 +52,7 @@ the builds fails in CI.
 
 ## Tests
 
-Run the pure tests (composer keys, triggers, highlighter, tokens) and an iOS typecheck of the
+Run the pure tests (composer keys, triggers, highlighter, tokens, transcript model) and an iOS typecheck of the
 whole folder without any app build phase:
 
 ```sh
