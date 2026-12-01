@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Line reader
 
@@ -76,5 +77,29 @@ nonisolated enum DaemonClientError: Error, LocalizedError {
         case .busy: "Daemon is at its connection limit"
         case .requestTimeout: "Timed out waiting for the daemon"
         }
+    }
+}
+
+/// A failed `DaemonClient.sendTracked`, saying whether the daemon could have acted on the request.
+nonisolated struct DaemonSendFailure: Error {
+    let underlying: Error
+    /// False only when the connection failed before any byte of the request was written, so
+    /// the daemon cannot have seen it and sending it again cannot repeat it.
+    let mayHaveReachedDaemon: Bool
+}
+
+/// The app's log for daemon traffic and background failures, which are never shown in the UI.
+nonisolated enum DaemonLog {
+    static let logger = Logger(subsystem: "dev.purepoint.app", category: "daemon")
+
+    /// Log a failure the user is not shown. Cancellation is not a failure and is dropped.
+    static func background(_ error: Error, context: String) {
+        if error is CancellationError { return }
+        logger.error("\(context, privacy: .public): \(String(describing: error), privacy: .public)")
+    }
+
+    /// Log a failure, such as a daemon's `error` response, that arrives as a message.
+    static func background(_ message: String, context: String) {
+        logger.error("\(context, privacy: .public): \(message, privacy: .public)")
     }
 }

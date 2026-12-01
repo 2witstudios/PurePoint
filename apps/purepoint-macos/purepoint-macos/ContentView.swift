@@ -158,14 +158,13 @@ struct ContentView: View {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
-        .overlay(alignment: .top) {
-            if let error = appState.daemonError {
-                DaemonErrorBanner(message: error) {
-                    appState.daemonError = nil
-                }
+        .overlay(alignment: .bottom) {
+            if let toast = appState.toast {
+                ErrorToast(message: toast.text) { appState.dismissToast() }
+                    .id(toast.id)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: appState.daemonError)
+        .animation(.easeInOut(duration: 0.2), value: appState.toast)
         .overlay {
             if appState.showSettings {
                 Color.black.opacity(0.3)

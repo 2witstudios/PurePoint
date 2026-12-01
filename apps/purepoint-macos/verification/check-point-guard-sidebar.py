@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
         str(source / "Services/PiAttachmentImport.swift"),
         str(source / "Theme/PurePointTheme.swift"),
         str(source / "Theme/Theme.swift"),
-        str(source / "Views/DaemonErrorBanner.swift"),
+        str(source / "Views/ErrorViews.swift"),
         str(markdown / "ChatMarkdown.swift"),
         str(markdown / "ChatMarkdownView.swift"),
         str(markdown / "ChatBubble.swift"),

@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import os
 
 /// Per-project state: agents, worktrees, manifest watching, and daemon interaction.
 /// AppState holds an array of these — one per open project.
@@ -60,7 +61,10 @@ final class ProjectState: Identifiable {
     @ObservationIgnored private var gridSubscription: DaemonGridSubscription?
     @ObservationIgnored private var statusSubscription: DaemonStatusSubscription?
     @ObservationIgnored private var statusSubscriptionTask: Task<Void, Never>?
+    /// The one status load in flight, nil when none is.
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// A refresh was asked for while `refreshTask` ran; one more load follows it.
+    @ObservationIgnored private var refreshPending = false
     @ObservationIgnored private var openTask: Task<Void, Never>?
     @ObservationIgnored private var gridSubscriptionTask: Task<Void, Never>?
     @ObservationIgnored private var remoteLayoutTask: Task<Void, Never>?
@@ -139,7 +143,7 @@ final class ProjectState: Identifiable {
         keepsSuspendedAgentsOnNextOpen = false
 
         openTask?.cancel()
-        refreshTask?.cancel()
+        cancelRefresh()
         manifestWatcher?.stop()
         manifestWatcher = nil
         layoutWatcher?.stop()
@@ -162,7 +166,8 @@ final class ProjectState: Identifiable {
                     if case .error(let code, let message) = response {
                         // At its connection limit: transient, so back off and retry.
                         if code == "BUSY" { throw DaemonClientError.busy }
-                        self?.appState?.daemonError = message
+                        // The project stays listed; the next open (a daemon restart) tries again.
+                        DaemonLog.background(message, context: "opening \(root)")
                         return
                     }
                     break
@@ -171,10 +176,14 @@ final class ProjectState: Identifiable {
                 } catch {
                     attempt += 1
                     guard ContinuousClock.now < deadline else {
-                        self?.appState?.daemonError = error.localizedDescription
+                        DaemonLog.background(error, context: "opening \(root), giving up after \(attempt) attempts")
                         return
                     }
-                    print("[Daemon] connect attempt \(attempt) failed: \(error); retrying")
+                    let failedAttempt = attempt
+                    let reason = String(describing: error)
+                    DaemonLog.logger.info(
+                        "opening \(root, privacy: .public): attempt \(failedAttempt) failed: \(reason, privacy: .public); retrying"
+                    )
                     let delay = UInt64(min(attempt, 4)) * 1_000_000_000
                     do { try await Task.sleep(nanoseconds: delay) } catch { return }
                 }
@@ -204,10 +213,9 @@ final class ProjectState: Identifiable {
                 guard !Task.isCancelled else { return }
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
-            } catch is CancellationError {
-                return
             } catch {
-                self.appState?.daemonError = error.localizedDescription
+                // The manifest watcher and the status stream load it again.
+                DaemonLog.background(error, context: "loading \(root) after opening it")
                 return
             }
             if !keepsSuspendedAgents { self.resumeSuspendedAgents() }
@@ -225,7 +233,7 @@ final class ProjectState: Identifiable {
         let projectId = self.projectId
         let svc = service
         openTask?.cancel()
-        refreshTask?.cancel()
+        cancelRefresh()
         resubscribeTask?.cancel()
         #if os(macOS)
         manifestWatcher?.stop()
@@ -247,11 +255,9 @@ final class ProjectState: Identifiable {
                 guard !Task.isCancelled else { return }
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
-            } catch is CancellationError {
-                return
             } catch {
                 // The machine row reports reachability; the status stream retries on its own.
-                print("[Remote \(projectId)] status failed: \(error)")
+                DaemonLog.background(error, context: "loading remote project \(projectId)")
             }
         }
     }
@@ -325,7 +331,7 @@ final class ProjectState: Identifiable {
         remoteLayoutTask = nil
         resubscribeTask?.cancel()
         resubscribeTask = nil
-        refreshTask?.cancel()
+        cancelRefresh()
         gridSubscriptionTask?.cancel()
         statusSubscriptionTask?.cancel()
         let currentGrid = gridSubscription
@@ -367,27 +373,52 @@ final class ProjectState: Identifiable {
         }
     }
 
+    /// Load the project's status and apply it.
+    ///
+    /// The manifest is rewritten many times a second while agents work, and each write asks
+    /// for a refresh. A load already in flight is never cancelled for a newer one, which only
+    /// tore down its daemon connection mid-request: the newer ask is noted, and exactly one
+    /// more load runs when the current one ends, so the last write is always read.
     func refresh() {
-        let root = projectRoot
-        let svc = service
         #if os(macOS)
         layoutWatcher?.retry()  // the layout file may not have existed when watching began
         #endif
+        guard refreshTask == nil else {
+            refreshPending = true
+            return
+        }
+        startRefresh()
+    }
 
-        refreshTask?.cancel()
+    /// Whether a status load is running. For tests.
+    var isRefreshing: Bool { refreshTask != nil }
+
+    private func startRefresh() {
+        let root = projectRoot
+        let svc = service
+        refreshPending = false
         refreshTask = Task { [weak self] in
             do {
                 let snapshot = try await svc.loadWorkspace(projectRoot: root)
                 guard let self, !Task.isCancelled else { return }
-
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
-            } catch is CancellationError {
-                // Task was cancelled (new refresh started) — ignore
             } catch {
-                self?.appState?.daemonError = error.localizedDescription
+                // The next manifest write or status event loads it again.
+                DaemonLog.background(error, context: "refreshing \(root)")
             }
+            // A cancelled load was already replaced by `cancelRefresh`; leave its successor be.
+            guard let self, !Task.isCancelled else { return }
+            self.refreshTask = nil
+            if self.refreshPending { self.startRefresh() }
         }
+    }
+
+    /// Stop the load in flight and drop any queued one: the project is reopening or closing.
+    private func cancelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        refreshPending = false
     }
 
     // MARK: - Queries
@@ -586,9 +617,14 @@ final class ProjectState: Identifiable {
             let name = agent.displayName
             let client = self.client
             Task {
-                let response = try? await client.send(.resume(projectRoot: projectRoot, agentId: agent.id))
-                if case .error(_, let msg) = response {
-                    self.appState?.daemonError = "Resume failed for \(name): \(msg)"
+                do {
+                    let response = try await client.send(.resume(projectRoot: projectRoot, agentId: agent.id))
+                    if case .error(_, let message) = response {
+                        // The agent stays suspended and visibly so; the user can resume it.
+                        DaemonLog.background(message, context: "resuming \(name)")
+                    }
+                } catch {
+                    DaemonLog.background(error, context: "resuming \(name)")
                 }
             }
         }
@@ -643,38 +679,68 @@ final class ProjectState: Identifiable {
 
     // MARK: - Private
 
-    /// Fire-and-forget daemon command with standard error handling.
+    /// A user action whose response nothing waits on. See `sendDaemonRequest`.
     private func sendDaemonCommand(_ request: DaemonRequest) {
-        let client = self.client
-        Task {
-            do {
-                let response = try await client.send(request)
-                if case .error(_, let message) = response { self.appState?.daemonError = message }
-            } catch {
-                self.appState?.daemonError = error.localizedDescription
-            }
-        }
+        sendDaemonRequest(request) { _ in }
     }
 
-    /// Daemon request with response routing and standard error handling.
-    private func sendDaemonRequest(
+    /// Send a request for an action the user asked for and route its outcome.
+    ///
+    /// - The daemon refusing it (an `error` response) is the one failure the user is shown,
+    ///   as a toast with the daemon's message, which says what to change.
+    /// - A transport failure is retried once when that is safe (`sendRetryingOnce`). If it
+    ///   still fails it is logged, not shown: `onFailure` puts the UI back as it was, which
+    ///   is the visible part.
+    /// - Cancellation is neither.
+    @discardableResult
+    func sendDaemonRequest(
         _ request: DaemonRequest,
         onFailure: (() -> Void)? = nil,
         onSuccess: @escaping (DaemonResponse) -> Void
-    ) {
+    ) -> Task<Void, Never> {
         let client = self.client
-        Task {
+        let retryDelay = self.retryDelay
+        return Task {
             do {
-                let response = try await client.send(request)
+                let response = try await Self.sendRetryingOnce(request, client: client, retryDelay: retryDelay)
                 if case .error(_, let message) = response {
-                    self.appState?.daemonError = message
+                    self.appState?.showError(message)
                     onFailure?()
                 } else {
                     onSuccess(response)
                 }
+            } catch is CancellationError {
+                return
             } catch {
-                self.appState?.daemonError = error.localizedDescription
+                DaemonLog.background(error, context: "\(request.logName) request")
                 onFailure?()
+            }
+        }
+    }
+
+    /// How long `sendDaemonRequest` waits before its one retry; tests set it to zero.
+    @ObservationIgnored var retryDelay: Duration = .milliseconds(250)
+
+    /// Send `request`, and send it once more if the first attempt failed in the transport and
+    /// a second cannot make the daemon act twice: either the connection failed before any of
+    /// the request was written, so the daemon never saw it, or the request is idempotent
+    /// (`DaemonRequest.isIdempotent`). A spawn or worktree creation whose connection dropped
+    /// after it was written may have run, so it is never resent.
+    nonisolated static func sendRetryingOnce(
+        _ request: DaemonRequest, client: DaemonClient, retryDelay: Duration
+    ) async throws -> DaemonResponse {
+        do {
+            return try await client.sendTracked(request)
+        } catch let failure as DaemonSendFailure {
+            guard !failure.mayHaveReachedDaemon || request.isIdempotent else { throw failure.underlying }
+            DaemonLog.logger.info(
+                "retrying \(request.logName, privacy: .public) after: \(String(describing: failure.underlying), privacy: .public)"
+            )
+            if retryDelay > .zero { try await Task.sleep(for: retryDelay) }
+            do {
+                return try await client.sendTracked(request)
+            } catch let failure as DaemonSendFailure {
+                throw failure.underlying
             }
         }
     }
