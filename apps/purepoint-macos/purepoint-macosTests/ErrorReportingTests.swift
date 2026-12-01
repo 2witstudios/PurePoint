@@ -287,6 +287,38 @@ struct UserActionErrorTests {
         #expect(outcome.succeeded == 1)
     }
 
+    @Test func killingOneNamedAgentIsIdempotent() {
+        #expect(DaemonRequest.kill(projectRoot: "/tmp/pu-error-reporting", target: .agent("ag-1")).isIdempotent)
+    }
+
+    @Test func broadKillsAreNotIdempotent() {
+        // The daemon resolves these against the manifest on each call: a resend could kill
+        // agents spawned between the two attempts.
+        #expect(!DaemonRequest.kill(projectRoot: "/tmp/pu-error-reporting", target: .all).isIdempotent)
+        #expect(!DaemonRequest.kill(projectRoot: "/tmp/pu-error-reporting", target: .worktree("wt-1")).isIdempotent)
+    }
+
+    @Test func aKillAllThatFailedAfterBeingWrittenIsNotResent() async {
+        let transport = ScriptedTransport([.dropsAfterWrite, .answers(healthReply)])
+        let client = DaemonClient(transport: transport)
+
+        await #expect(throws: DaemonClientError.eof) {
+            _ = try await ProjectState.sendRetryingOnce(
+                .kill(projectRoot: "/tmp/pu-error-reporting", target: .all), client: client, retryDelay: .zero)
+        }
+        #expect(transport.opens == 1)
+    }
+
+    @Test func aKillAllWhoseConnectFailedIsRetried() async throws {
+        let transport = ScriptedTransport([.connectFails, .answers(healthReply)])
+        let client = DaemonClient(transport: transport)
+
+        _ = try await ProjectState.sendRetryingOnce(
+            .kill(projectRoot: "/tmp/pu-error-reporting", target: .all), client: client, retryDelay: .zero)
+
+        #expect(transport.opens == 2)
+    }
+
     @Test func theDaemonRefusingAnActionShowsItsMessage() async {
         let app = makeAppState()
         let transport = ScriptedTransport([.answers(refusal)])

@@ -304,11 +304,14 @@ nonisolated struct ScheduleInfoPayload: Decodable {
 nonisolated extension DaemonRequest {
     /// Whether the daemon doing this request twice leaves the same result as doing it once,
     /// without a second answer being an error, so a request that may already have reached it
-    /// can be sent again. Status reads, renames and kills qualify (killing an agent that is
-    /// already gone succeeds). Anything that creates, spawns or deletes does not.
+    /// can be sent again. Status reads, renames and killing one named agent qualify (killing
+    /// an agent that is already gone succeeds). A broad kill (`.all`, `.worktree`) does not:
+    /// the daemon resolves its targets from the manifest on each call, so a resend could kill
+    /// agents spawned between the two attempts. Nor does anything that creates, spawns or
+    /// deletes.
     var isIdempotent: Bool {
         switch self {
-        case .health, .status, .rename, .kill: true
+        case .health, .status, .rename, .kill(_, .agent): true
         default: false
         }
     }
