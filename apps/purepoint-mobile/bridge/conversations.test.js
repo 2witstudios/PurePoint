@@ -204,8 +204,14 @@ function sample(op) {
       return {
         ...base,
         text: "Look at @src/main.rs",
-        attachments: ["/home/u/.pu/attachments/up-1/shot.png"],
-        mentions: ["src/main.rs"],
+        attachments: [
+          {
+            path: "/home/u/.pu/attachments/up-1/shot.png",
+            name: "shot.png",
+            mime: "image/png",
+          },
+        ],
+        mentions: [{ path: "src/main.rs" }],
       };
     case "conversation_respond":
       return { ...base, request_id: "r1", decision: { option_id: "allow" } };
@@ -400,13 +406,13 @@ test("uploads attachments to the agent's machine and sends their paths with the 
     machine: "studio",
     agent_id: "ag-chat",
     text: "What is this?",
-    attachments: [last.path],
+    attachments: [{ path: last.path, name: "shot.png", mime: "image/png" }],
   });
   assert.deepEqual(f.studio.requests.at(-1), {
     type: "conversation_send",
     agent_id: "ag-chat",
     text: "What is this?",
-    attachments: [last.path],
+    attachments: [{ path: last.path, name: "shot.png", mime: "image/png" }],
   });
   await assert.rejects(c.request(chunk({ agentId: "missing", offset: 0, data: "eA==", done: true })), /Agent not found/);
   await assert.rejects(c.request(chunk({ offset: 0, data: "eA", done: true })), /canonical base64/);
