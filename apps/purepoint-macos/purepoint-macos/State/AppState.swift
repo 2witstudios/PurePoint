@@ -922,14 +922,14 @@ final class AppState {
     private func startBinaryWatcherIfNeeded() {
         guard binaryWatcher == nil, let binPath = DaemonLifecycle.findBinary() else { return }
         binaryWatcher = ManifestWatcher(path: binPath) { [weak self] in
-            self?.restartDaemonAndRefresh()
+            self?.restartDaemonAndRefresh(enginePath: binPath)
         }
     }
 
-    private func restartDaemonAndRefresh() {
+    private func restartDaemonAndRefresh(enginePath: String) {
         Task {
             do {
-                try await DaemonLifecycle.restartDaemon()
+                guard try await DaemonLifecycle.replaceDaemon(ifNotRunning: enginePath) else { return }
                 // Re-run the full open sequence, not just a refresh: init marks the
                 // agents the old daemon stopped as suspended, and they get resumed.
                 for project in localManagedProjects {

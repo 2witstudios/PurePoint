@@ -27,6 +27,6 @@
   },
   "overrides": {
     "undici": "^8.13.1",
-    "cross-spawn": "^7.1.2"
+    "cross-spawn": "^7.1.0"
   }
 }

@@ -17,7 +17,7 @@ subprocess.run(['swiftc', '-typecheck', '-strict-concurrency=complete', '-warnin
                 'Models/AgentSignalPolicy.swift', 'Models/AgentSignalSnapshot.swift',
                 'Models/AgentSignalRouting.swift', 'Models/AgentSignalPendingTaps.swift',
                 'Services/AgentSignalNotifications.swift',
-                'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift', 'Services/PointGuardApplicationDelegate.swift',
+                'State/PiChatModel.swift', 'State/PointGuardServiceModel.swift', 'Services/PointGuardApplicationDelegate.swift', 'Services/CLIInstaller.swift',
                 'Views/Chat/PointGuardSetupView.swift']]], check=True)
 
 with tempfile.TemporaryDirectory(prefix='pointguard-service-', dir='/tmp') as folder:

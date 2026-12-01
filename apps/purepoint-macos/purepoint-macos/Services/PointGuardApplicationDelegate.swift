@@ -8,6 +8,9 @@ import AppKit
     func applicationWillFinishLaunching(_ notification: Notification) {
         // Install before launch-time notification responses, independently of window restoration.
         _ = AgentSignalNotifications.shared
+        // Before any window or project can ask for the daemon; every daemon start
+        // or check awaits this install.
+        CLIInstaller.start()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let service = pointGuardService else { return .terminateNow }
