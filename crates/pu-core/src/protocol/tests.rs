@@ -2742,3 +2742,17 @@ fn given_browser_ops_should_say_which_act_on_the_page_and_default_their_tab() {
         .is_quiet_on_stream()
     );
 }
+
+#[test]
+fn given_a_respond_with_no_decision_should_refuse_it_rather_than_dismiss_the_request() {
+    // given
+    let json = r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1"}"#;
+
+    // when
+    let parsed = serde_json::from_str::<Request>(json);
+
+    // then
+    assert!(parsed.is_err(), "{parsed:?}");
+    let explicit = r#"{"type":"conversation_respond","agent_id":"ag-1","request_id":"r1","decision":{}}"#;
+    assert!(serde_json::from_str::<Request>(explicit).is_ok());
+}

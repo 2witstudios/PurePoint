@@ -208,7 +208,7 @@ pub enum Request {
     ConversationRespond {
         agent_id: String,
         request_id: String,
-        #[serde(default)]
+        /// Required: a missing decision must not read as a dismissal.
         decision: crate::conversation::Decision,
     },
     Status {

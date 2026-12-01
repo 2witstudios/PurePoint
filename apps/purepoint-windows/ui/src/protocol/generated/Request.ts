@@ -133,7 +133,15 @@ export type Request =
     }
   | { type: 'conversation_send'; agent_id: string; text: string }
   | { type: 'conversation_interrupt'; agent_id: string }
-  | { type: 'conversation_respond'; agent_id: string; request_id: string; decision: Decision }
+  | {
+      type: 'conversation_respond';
+      agent_id: string;
+      request_id: string;
+      /**
+       * Required: a missing decision must not read as a dismissal.
+       */
+      decision: Decision;
+    }
   | { type: 'status'; project_root: string; agent_id?: string | null }
   | { type: 'kill'; project_root: string; target: KillTarget; exclude?: Array<string> }
   | { type: 'suspend'; project_root: string; target: SuspendTarget }
