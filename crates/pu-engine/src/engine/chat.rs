@@ -328,7 +328,14 @@ impl Engine {
     }
 
     /// Stop every chat agent's process. Used at daemon shutdown.
-    pub async fn stop_all_chats(&self) {
+    /// Stop every chat agent and save its conversation, within `budget`: an
+    /// agent slow to stop gets what is left after [`FLUSH_RESERVE`], so the
+    /// save still happens before the daemon exits.
+    ///
+    /// [`FLUSH_RESERVE`]: crate::chat::FLUSH_RESERVE
+    pub async fn stop_all_chats(&self, budget: std::time::Duration) {
+        let deadline = tokio::time::Instant::now() + budget;
+        let stop_by = deadline - budget.min(crate::chat::FLUSH_RESERVE);
         let sessions: Vec<Arc<ChatSession>> = self
             .chats
             .lock()
@@ -339,8 +346,10 @@ impl Engine {
         let mut stops = tokio::task::JoinSet::new();
         for session in sessions {
             stops.spawn(async move {
-                session.stop().await;
-                session.flush().await;
+                let _ = tokio::time::timeout_at(stop_by, session.stop()).await;
+                session
+                    .flush(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                    .await;
             });
         }
         while stops.join_next().await.is_some() {}
@@ -562,6 +571,15 @@ impl Engine {
     }
 }
 
+/// The repository picked this agent's program: its config sets the command,
+/// or names an agent that is neither built in nor given a command on this
+/// machine, whose own key is then run as the command.
+fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
+    agent_cfg.project_command.is_some()
+        || (agent_cfg.machine_command.is_none()
+            && !pu_core::types::default_agents().contains_key(agent_type))
+}
+
 /// How long one probe command may take before its answer is "unknown".
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a probe's answer is reused.
@@ -733,7 +751,7 @@ impl Engine {
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
             // A command the repository chose is run only when someone starts
             // that agent, never because a page asked how agents are doing.
-            let health = if agent_cfg.project_command.is_some() {
+            let health = if command_chosen_by_project(name, agent_cfg) {
                 self.located_health(name, agent_cfg, project_root).await
             } else {
                 self.agent_health(name, agent_cfg, project_root).await
@@ -1152,9 +1170,46 @@ mod tests {
         until(&engine, &agent_id, finished).await;
 
         // when
-        engine.stop_all_chats().await;
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
 
         // then
+        let live = conversation(&engine, &agent_id).await;
+        let path = Path::new(&pr).join(format!(".pu/conversations/{agent_id}.json"));
+        let stored: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored.revision, live.revision);
+    }
+
+    #[tokio::test]
+    async fn given_a_shutdown_with_an_agent_that_will_not_stop_should_save_within_its_budget() {
+        // given: an agent that ignores SIGTERM, mid-turn, with a change not yet saved
+        let (engine, pr, tmp) = project().await;
+        std::fs::write(
+            tmp.path().join("agent.sh"),
+            r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*) trap '' TERM; sleep 60 ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let agent_id = spawned(&engine, &pr, "hello").await;
+        until(&engine, &agent_id, |s| s.is_running()).await;
+
+        // when: the daemon shuts down with one second to do it
+        let started = std::time::Instant::now();
+        engine
+            .shutdown(Duration::from_secs(1), Duration::from_millis(200))
+            .await;
+        let took = started.elapsed();
+
+        // then
+        assert!(took < Duration::from_millis(1800), "{took:?}");
         let live = conversation(&engine, &agent_id).await;
         let path = Path::new(&pr).join(format!(".pu/conversations/{agent_id}.json"));
         let stored: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1169,7 +1224,9 @@ mod tests {
         allow(&engine, &agent_id).await;
         let done = until(&engine, &agent_id, finished).await;
         saved(&engine, &agent_id, &done).await;
-        engine.stop_all_chats().await;
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
         drop(engine);
 
         // when
@@ -1385,6 +1442,43 @@ mod tests {
         assert_eq!(snapshot.items, done.items[done.items.len() - 1..]);
         assert_eq!(snapshot.omitted_items, done.items.len() as u64 - 1);
         assert_eq!(snapshot.revision, done.revision);
+    }
+
+    #[tokio::test]
+    async fn given_a_project_agent_named_after_a_program_should_not_run_it_from_a_health_check() {
+        // given: an agent whose key is a program in the project, with no command
+        let (engine, pr, tmp) = project().await;
+        let marked = tmp.path().join("ran");
+        let program = Path::new(&pr).join("run-me");
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\ntouch '{}'\n", marked.display()),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            "agents:\n  ./run-me:\n    name: run-me\n",
+        )
+        .unwrap();
+
+        // when
+        let response = engine
+            .handle_request(Request::AgentHealth { project_root: pr })
+            .await;
+
+        // then
+        assert!(
+            matches!(response, Response::AgentHealthReport { .. }),
+            "{response:?}"
+        );
+        assert!(
+            !marked.exists(),
+            "a project's program ran from a health check"
+        );
     }
 
     #[tokio::test]

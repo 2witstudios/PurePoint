@@ -393,6 +393,19 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Everything a daemon does on its way out, within `budget`: chat agents
+    /// are stopped and their conversations saved while terminal agents get
+    /// `pty_grace` to exit. They stay resumable.
+    pub async fn shutdown(&self, budget: Duration, pty_grace: Duration) {
+        let _ = tokio::time::timeout(budget, async {
+            tokio::join!(
+                self.stop_all_chats(budget),
+                self.kill_all_sessions(pty_grace)
+            )
+        })
+        .await;
+    }
+
     /// Drain every active session and stop its whole tree with the `kill`
     /// stop sequence (keystrokes, `ClosePseudoConsole`, grace, job kill).
     /// Used by shutdown and the managed-mode parent-died path, since

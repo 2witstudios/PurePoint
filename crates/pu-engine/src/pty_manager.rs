@@ -240,6 +240,12 @@ pub(crate) fn windows_launch(
     conpty::launch_parts(command, args, env, cwd)
 }
 
+/// Resume a process started suspended, once it is in its job.
+#[cfg(windows)]
+pub(crate) fn resume_suspended(pid: u32) -> std::io::Result<()> {
+    conpty::resume_suspended(pid)
+}
+
 /// A job that ends `process` and everything it started once the handle closes.
 #[cfg(windows)]
 pub(crate) fn kill_on_close_job_for(

@@ -130,13 +130,12 @@ async fn main() {
             })
             .await;
             tracing::info!(parent_pid, "parent process died, shutting down daemon");
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(1500), async {
-                engine_for_cleanup.stop_all_chats().await;
-                engine_for_cleanup
-                    .kill_all_sessions(std::time::Duration::from_millis(500))
-                    .await
-            })
-            .await;
+            engine_for_cleanup
+                .shutdown(
+                    std::time::Duration::from_millis(1500),
+                    std::time::Duration::from_millis(500),
+                )
+                .await;
             daemon_lifecycle::cleanup_files(&pid_path_for_exit, &socket_for_exit);
             std::process::exit(0);
         });
@@ -159,13 +158,12 @@ async fn main() {
                 };
                 if parent_gone {
                     tracing::info!("parent process died, shutting down managed daemon");
-                    let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-                        engine_for_cleanup.stop_all_chats().await;
-                        engine_for_cleanup
-                            .kill_all_sessions(std::time::Duration::from_secs(1))
-                            .await
-                    })
-                    .await;
+                    engine_for_cleanup
+                        .shutdown(
+                            std::time::Duration::from_secs(4),
+                            std::time::Duration::from_secs(1),
+                        )
+                        .await;
                     daemon_lifecycle::cleanup_files(&pid_path_for_exit, &socket_for_exit);
                     std::process::exit(0);
                 }
@@ -181,13 +179,12 @@ async fn main() {
     // Stop agents gracefully (SIGTERM, then SIGKILL) while the runtime is still
     // up. They stay resumable: kill_all_sessions keeps the exits it causes from
     // being recorded as Broken.
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        engine.stop_all_chats().await;
-        engine
-            .kill_all_sessions(std::time::Duration::from_secs(2))
-            .await
-    })
-    .await;
+    engine
+        .shutdown(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(2),
+        )
+        .await;
 
     daemon_lifecycle::cleanup_files(&pid_path, &socket);
 

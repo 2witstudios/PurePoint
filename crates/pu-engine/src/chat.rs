@@ -29,8 +29,9 @@ const STDERR_TAIL_LINES: usize = 20;
 /// A single frame larger than this is skipped.
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(150);
-/// How long a daemon shutting down waits for a conversation's last save.
-const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// What a daemon shutting down keeps back from stopping a chat agent, so its
+/// conversation can still be saved: the save debounce, then the write.
+pub(crate) const FLUSH_RESERVE: Duration = Duration::from_millis(400);
 /// How long a stop waits for the agent to end the turn before the process is stopped.
 #[cfg(not(test))]
 const STOP_PATIENCE: Duration = Duration::from_secs(10);
@@ -105,10 +106,8 @@ struct Process {
     plan: OpenPlan,
     /// The agent produced conversation content, so its session is real.
     opened: bool,
-    /// Windows does not end a process's children with it: everything the
-    /// agent starts runs in this job, which ends them when the process is let go.
-    #[cfg(windows)]
-    _job: Option<std::os::windows::io::OwnedHandle>,
+    /// What keeps everything the agent starts tied to it (see [`Containment`]).
+    _containment: Containment,
 }
 
 /// How to stop the running process, kept outside the session lock so a stop
@@ -364,11 +363,11 @@ impl ChatSession {
         }
     }
 
-    /// Wait, within a bound, until the current conversation is on disk. For a
-    /// daemon shutting down: saves are debounced, and exiting first loses the last.
-    pub async fn flush(&self) {
+    /// Wait, at most `within`, until the current conversation is on disk. For
+    /// a daemon shutting down: saves are debounced, and exiting first loses the last.
+    pub async fn flush(&self, within: Duration) {
         let revision = self.inner.lock().await.conversation.snapshot().revision;
-        match tokio::time::timeout(FLUSH_TIMEOUT, self.saved(revision)).await {
+        match tokio::time::timeout(within, self.saved(revision)).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::warn!(agent = %self.agent_id, "{e}"),
             Err(_) => {
@@ -472,9 +471,14 @@ impl ChatSession {
         if process.stdin.is_closed() {
             return Err(ChatError::NotDelivered);
         }
-        let effects = process.driver.respond(request_id, decision)?;
+        // Write the answer first; say it was answered only once it was.
+        let (writes, events): (Vec<Effect>, Vec<Effect>) = process
+            .driver
+            .respond(request_id, decision)?
+            .into_iter()
+            .partition(|effect| matches!(effect, Effect::Write(_)));
         let mut receipts = Vec::new();
-        self.run_with(&mut inner, effects, Some(&mut receipts));
+        self.run_with(&mut inner, writes, Some(&mut receipts));
         drop(inner);
         // A full pipe can hold a frame back; only a write that failed counts.
         let mut delivered = true;
@@ -483,13 +487,14 @@ impl ChatSession {
                 delivered &= written.unwrap_or(false);
             }
         }
+        let mut inner = self.inner.lock().await;
         if delivered {
+            self.run(&mut inner, events);
             return Ok(());
         }
         // The driver has let the request go; show it was never answered.
         if let Some(mut request) = pending {
             request.status = pu_core::conversation::RequestStatus::Cancelled;
-            let mut inner = self.inner.lock().await;
             self.run(&mut inner, vec![Effect::Event(Event::Request { request })]);
         }
         Err(ChatError::NotDelivered)
@@ -595,21 +600,9 @@ impl ChatSession {
         for key in &self.launch.env_remove {
             command.env_remove(key);
         }
-        #[cfg(unix)]
-        command.process_group(0);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-
-        let mut child = command
-            .spawn()
+        let (mut child, containment) = spawn_contained(&mut command)
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         inner.next_open = None;
-        #[cfg(windows)]
-        let job = child.raw_handle().and_then(|handle| {
-            crate::pty_manager::kill_on_close_job_for(handle)
-                .inspect_err(|e| tracing::warn!("chat agent not placed in a job: {e}"))
-                .ok()
-        });
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -649,8 +642,7 @@ impl ChatSession {
             scope,
             plan,
             opened: false,
-            #[cfg(windows)]
-            _job: job,
+            _containment: containment,
         });
         self.run(inner, effects);
 
@@ -1072,6 +1064,47 @@ async fn terminate(child: &mut Child, pid: u32) {
             tokio::task::spawn_blocking(move || crate::pty_manager::stop_process_tree(pid)).await;
     }
     let _ = child.start_kill();
+}
+
+/// On Unix the agent leads its own process group, which is signalled as a
+/// whole. Windows does not end a process's children with it, so there the
+/// agent runs in a kill-on-close job: closing the handle, when the process is
+/// let go, ends everything it started.
+#[cfg(unix)]
+type Containment = ();
+#[cfg(windows)]
+type Containment = std::os::windows::io::OwnedHandle;
+
+/// Start the agent so that nothing it starts can escape [`Containment`]. On
+/// Windows it starts suspended and runs only once it is in its job; if it
+/// cannot be put there it is not run at all.
+#[cfg(unix)]
+fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+    command.process_group(0);
+    Ok((command.spawn()?, ()))
+}
+
+#[cfg(windows)]
+fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = command.spawn()?;
+    let contained = (|| {
+        let missing = || std::io::Error::other("the new process has no handle");
+        let job =
+            crate::pty_manager::kill_on_close_job_for(child.raw_handle().ok_or_else(missing)?)?;
+        crate::pty_manager::resume_suspended(child.id().ok_or_else(missing)?)?;
+        Ok::<_, std::io::Error>(job)
+    })();
+    match contained {
+        Ok(job) => Ok((child, job)),
+        Err(e) => {
+            let _ = child.start_kill();
+            Err(std::io::Error::other(format!(
+                "the agent could not be kept from leaving processes behind: {e}"
+            )))
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1654,83 +1687,6 @@ done
             ItemBody::Notice { text, .. } if text.contains("could not be reopened")
         )));
     }
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn given_a_spaced_shim_and_operators_in_arguments_should_reach_the_agent_unchanged() {
-        // given: an npm-style shim under a folder with a space
-        let dir = tempfile::tempdir().unwrap();
-        let npm = dir.path().join("First Last");
-        std::fs::create_dir(&npm).unwrap();
-        let shim = npm.join("echo args.cmd");
-        std::fs::write(&shim, "@echo shim-ran [%1] [%2]\r\n").unwrap();
-        let env: Vec<(String, String)> = std::env::vars().collect();
-        let args: Vec<String> = vec!["hello world".into(), "a&echo INJECTED".into()];
-
-        // when
-        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
-            .unwrap()
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .unwrap();
-
-        // then
-        let text = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            text.contains(r#"shim-ran ["hello world"] ["a&echo INJECTED"]"#),
-            "{text}"
-        );
-        assert!(!text.lines().any(|l| l.trim() == "INJECTED"), "{text}");
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn given_a_windows_agent_that_exits_should_end_what_it_started_with_its_job() {
-        // given: an agent that starts a long command and exits
-        let dir = tempfile::tempdir().unwrap();
-        let shim = dir.path().join("leaves a child.cmd");
-        std::fs::write(
-            &shim,
-            "@echo off\r\nstart \"\" /b ping -n 60 127.0.0.1 >nul\r\nping -n 3 127.0.0.1 >nul\r\n",
-        )
-        .unwrap();
-        let env: Vec<(String, String)> = std::env::vars().collect();
-        let mut child = agent_command(&shim.display().to_string(), &[], &env, dir.path())
-            .unwrap()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let job = crate::pty_manager::kill_on_close_job_for(child.raw_handle().unwrap()).unwrap();
-        let pid = child.id().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut started = Vec::new();
-        while started.is_empty() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            started = crate::pty_manager::descendant_probes(pid)
-                .into_iter()
-                .filter(|p| p.name.eq_ignore_ascii_case("ping.exe"))
-                .collect();
-        }
-        assert!(!started.is_empty(), "the agent started its command");
-        child.wait().await.unwrap();
-
-        // when: the process is let go
-        drop(job);
-
-        // then
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while started.iter().any(|p| p.is_alive()) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert!(
-            started.iter().all(|p| !p.is_alive()),
-            "a command outlived the agent: {:?}",
-            started.iter().map(|p| p.pid).collect::<Vec<_>>()
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn given_a_capture_should_be_owner_only_and_refuse_a_file_others_can_read() {
@@ -1829,8 +1785,19 @@ done
         };
         let result = chat.respond(&request_id, &decision).await;
 
-        // then
+        // then: refused, and no subscriber was ever told it was answered
         assert!(result.is_err(), "{result:?}");
+        let mut told_resolved = false;
+        while let Ok(update) = updates.try_recv() {
+            if let Event::Request { request } = &update.event {
+                told_resolved |=
+                    request.id == request_id && request.status == RequestStatus::Resolved;
+            }
+        }
+        assert!(
+            !told_resolved,
+            "a subscriber saw the undelivered answer as resolved"
+        );
         let s = chat.snapshot().await;
         assert!(
             !s.requests
@@ -1993,6 +1960,86 @@ done
         assert_eq!(
             chat.snapshot().await.turn.unwrap().status,
             TurnStatus::Completed
+        );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn given_a_spaced_shim_and_operators_in_arguments_should_reach_the_agent_unchanged() {
+        // given: an npm-style shim under a folder with a space
+        let dir = tempfile::tempdir().unwrap();
+        let npm = dir.path().join("First Last");
+        std::fs::create_dir(&npm).unwrap();
+        let shim = npm.join("echo args.cmd");
+        std::fs::write(&shim, "@echo shim-ran [%1] [%2]\r\n").unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let args: Vec<String> = vec!["hello world".into(), "a&echo INJECTED".into()];
+
+        // when
+        let output = agent_command(&shim.display().to_string(), &args, &env, dir.path())
+            .unwrap()
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+
+        // then
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains(r#"shim-ran ["hello world"] ["a&echo INJECTED"]"#),
+            "{text}"
+        );
+        assert!(!text.lines().any(|l| l.trim() == "INJECTED"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn given_a_windows_agent_that_exits_should_end_what_it_started_with_its_job() {
+        // given: an agent that starts a long command and exits
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("leaves a child.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\nstart \"\" /b ping -n 60 127.0.0.1 >nul\r\nping -n 3 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let mut command =
+            agent_command(&shim.display().to_string(), &[], &env, dir.path()).unwrap();
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // The same start the chat host uses: suspended, into its job, then run.
+        let (mut child, job) = spawn_contained(&mut command).unwrap();
+        let pid = child.id().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut started = Vec::new();
+        while started.is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            started = crate::pty_manager::descendant_probes(pid)
+                .into_iter()
+                .filter(|p| p.name.eq_ignore_ascii_case("ping.exe"))
+                .collect();
+        }
+        assert!(!started.is_empty(), "the agent started its command");
+        child.wait().await.unwrap();
+
+        // when: the process is let go
+        drop(job);
+
+        // then
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while started.iter().any(|p| p.is_alive()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            started.iter().all(|p| !p.is_alive()),
+            "a command outlived the agent: {:?}",
+            started.iter().map(|p| p.pid).collect::<Vec<_>>()
         );
     }
 }
