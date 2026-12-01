@@ -2734,3 +2734,21 @@ fn given_browser_ops_should_say_which_act_on_the_page_and_default_their_tab() {
         .is_quiet_on_stream()
     );
 }
+
+// --- Clients that hard-code the version ---
+
+/// The macOS app declares the protocol it speaks in Swift; it must be this one, or
+/// the app treats a current daemon as incompatible (or an old one as current).
+#[test]
+fn given_macos_app_source_should_speak_this_protocol_version() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/purepoint-macos/purepoint-macos/Services/DaemonProtocol.swift");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let declared: Vec<u32> = source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("static let version = "))
+        .map(|value| value.trim().parse().expect("a number"))
+        .collect();
+    assert_eq!(declared, vec![PROTOCOL_VERSION], "in {}", path.display());
+}

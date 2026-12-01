@@ -9,9 +9,11 @@ nonisolated enum DaemonLifecycle {
         try await launcher.ensureDaemon()
     }
 
-    /// Restart the daemon: kill existing, then launch fresh.
-    static func restartDaemon() async throws {
-        try await launcher.restartDaemon()
+    /// After `enginePath` changed on disk: restart the daemon unless it already runs
+    /// that engine (an `ensureDaemon` may have restarted it onto the new file first).
+    /// Returns true if a daemon was started.
+    static func replaceDaemon(ifNotRunning enginePath: String) async throws -> Bool {
+        try await launcher.replaceDaemon(ifNotRunning: enginePath)
     }
 
     /// True if this app instance launched the daemon it is talking to.
@@ -21,15 +23,19 @@ nonisolated enum DaemonLifecycle {
         await launcher.ownsRunningDaemon()
     }
 
-    static func findBinary() -> String? {
-        // 1. Check app bundle (production path)
-        if let bundlePath = Bundle.main.executableURL?
+    /// The engine shipped inside this app, nil when the app has none (development).
+    static func bundledBinary() -> String? {
+        guard let bundlePath = Bundle.main.executableURL?
             .deletingLastPathComponent()
             .appendingPathComponent("pu-engine").path,
             FileManager.default.isExecutableFile(atPath: bundlePath)
-        {
-            return bundlePath
-        }
+        else { return nil }
+        return bundlePath
+    }
+
+    static func findBinary() -> String? {
+        // 1. Check app bundle (production path)
+        if let bundlePath = bundledBinary() { return bundlePath }
 
         // 2. Search PATH (standalone/development)
         let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"
@@ -64,32 +70,37 @@ private actor DaemonLauncher {
     /// PID of the daemon this app instance launched, if it is the one that won
     /// the daemon lock.
     private var launchedPid: Int?
-    private var inFlight: Task<Void, Error>?
+    /// The running operation; its value is whether it started a daemon.
+    private var inFlight: Task<Bool, Error>?
 
     func ensureDaemon() async throws {
-        try await serialized(coalesce: true) { try await $0.ensureDaemonNow() }
+        _ = try await serialized(coalesce: true) {
+            try await $0.ensureDaemonNow(expectedEngine: DaemonLifecycle.bundledBinary())
+        }
     }
 
-    func restartDaemon() async throws {
-        try await serialized(coalesce: false) { try await $0.restartDaemonNow() }
+    /// Not coalesced: an operation already running judged the engine before it
+    /// changed, so this one checks again once that finishes.
+    func replaceDaemon(ifNotRunning enginePath: String) async throws -> Bool {
+        try await serialized(coalesce: false) { try await $0.ensureDaemonNow(expectedEngine: enginePath) }
     }
 
-    /// Run `operation` as the only lifecycle operation in flight. With `coalesce`,
-    /// a caller arriving while another operation runs just awaits that one.
     /// True only if the daemon answering right now is the one this instance
     /// launched. Checked live rather than remembered: the daemon may have been
     /// replaced since (restarted by the CLI or another app instance), and
     /// shutting down a replacement would stop its owner's agents.
     func ownsRunningDaemon() async -> Bool {
         guard let launchedPid else { return false }
-        if case .healthy(let pid) = await probe(timeout: 1.0) { return pid == launchedPid }
+        if case .healthy(let pid, _) = await probe(timeout: 1.0) { return pid == launchedPid }
         return false
     }
 
+    /// Run `operation` as the only lifecycle operation in flight. With `coalesce`,
+    /// a caller arriving while another operation runs just awaits that one.
     private func serialized(
         coalesce: Bool,
-        _ operation: @escaping @Sendable (DaemonLauncher) async throws -> Void
-    ) async throws {
+        _ operation: @escaping @Sendable (DaemonLauncher) async throws -> Bool
+    ) async throws -> Bool {
         while let running = inFlight {
             let outcome = await running.result
             // The owner clears inFlight only once it is back on the actor; clear a
@@ -100,39 +111,60 @@ private actor DaemonLauncher {
         let task = Task { try await operation(self) }
         inFlight = task
         defer { if inFlight == task { inFlight = nil } }
-        try await task.value
+        return try await task.value
     }
 
-    private func ensureDaemonNow() async throws {
-        let binaryPath = DaemonLifecycle.findBinary()
+    /// Attach to the running daemon if it speaks this app's protocol and runs
+    /// `expectedEngine` (when given); otherwise stop it and start ours. Returns true
+    /// if a daemon was started.
+    private func ensureDaemonNow(expectedEngine: String?) async throws -> Bool {
+        // `pu` auto-starts the engine in ~/.pu/bin, so that copy must be this
+        // app's before any daemon is started or judged.
+        await CLIInstaller.waitUntilInstalled()
 
-        let healthy = await isHealthy(attempts: 3)
-        let restart = healthy && shouldRestart(binaryPath: binaryPath)
-        print("[Daemon] healthy=\(healthy), shouldRestart=\(restart)")
-        if healthy && !restart { return }
+        let health = await checkHealth(attempts: 3)
+        var expected: EngineFileIdentity?
+        var running: EngineFileIdentity?
+        if case .healthy(let pid, _) = health {
+            (expected, running) = DaemonCompatibility.identities(
+                expectedEnginePath: expectedEngine, daemonPid: pid)
+        }
+        let decision = DaemonCompatibility.decide(
+            health: health,
+            appProtocolVersion: DaemonProtocol.version,
+            expectedEngine: expected,
+            runningEngine: running)
+        print("[Daemon] health=\(health), decision=\(decision)")
 
-        await killExistingDaemon()
-        try await launchDaemon(binaryPath: binaryPath)
-    }
-
-    private func restartDaemonNow() async throws {
-        await killExistingDaemon()
+        switch decision {
+        case .attach:
+            return false
+        case .launch:
+            await killExistingDaemon()
+        case .restart:
+            guard case .healthy(let pid, _) = health else { return false }
+            await killExistingDaemon(knownPid: pid_t(pid))
+        }
         try await launchDaemon(binaryPath: DaemonLifecycle.findBinary())
+        return true
     }
 
     // MARK: - Private
 
-    /// Stop the daemon named by the PID file. The socket is left alone: only the
-    /// daemon holding `daemon.sock.lock` may unlink or rebind it, so deleting it here
-    /// could strand a live daemon that is merely slow to answer.
-    private func killExistingDaemon() async {
-        guard let content = try? String(contentsOfFile: pidPath, encoding: .utf8),
-            let pid = pid_t(content.trimmingCharacters(in: .whitespacesAndNewlines)),
+    /// Stop `knownPid` (the pid a daemon reported for itself), or else the daemon
+    /// named by the PID file. The socket is left alone: only the daemon holding
+    /// `daemon.sock.lock` may unlink or rebind it, so deleting it here could strand a
+    /// live daemon that is merely slow to answer.
+    private func killExistingDaemon(knownPid: pid_t? = nil) async {
+        let filePid = (try? String(contentsOfFile: pidPath, encoding: .utf8))
+            .flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard let pid = knownPid ?? filePid,
             pid > 0,
             kill(pid, 0) == 0,
             Self.isDaemonProcess(pid)
         else {
-            try? FileManager.default.removeItem(atPath: pidPath)
+            // A PID file naming no daemon is stale.
+            if knownPid == nil { try? FileManager.default.removeItem(atPath: pidPath) }
             return
         }
 
@@ -196,7 +228,7 @@ private actor DaemonLauncher {
             let delay = UInt64(100_000_000 * (1 << attempt))
             try await Task.sleep(nanoseconds: delay)
             switch await probe(timeout: 2.0) {
-            case .healthy(let pid):
+            case .healthy(let pid, _):
                 launchedPid = pid == Int(process.processIdentifier) ? pid : nil
                 return
             case .busy:
@@ -212,50 +244,25 @@ private actor DaemonLauncher {
         throw DaemonLifecycleError.startupTimeout
     }
 
-    /// Returns true if the app bundle's pu-engine binary is newer than the PID file.
-    private func shouldRestart(binaryPath: String?) -> Bool {
-        guard let binaryPath else { return false }
-
-        guard let binaryDate = modDate(path: binaryPath),
-            let pidDate = modDate(path: pidPath)
-        else {
-            print("[Daemon] shouldRestart: missing dates for binary=\(binaryPath) or pid=\(pidPath)")
-            return false
-        }
-
-        let result = binaryDate > pidDate
-        print("[Daemon] binary=\(binaryPath) (\(binaryDate)), pid=\(pidDate), restart=\(result)")
-        return result
-    }
-
-    private func modDate(path: String) -> Date? {
-        try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
-    }
-
-    /// Whether a daemon is alive, retrying a failed check so one slow answer from
-    /// a busy daemon is not mistaken for a dead one (which would kill its agents).
+    /// Probe the daemon, retrying a failed check so one slow answer from a busy
+    /// daemon is not mistaken for a dead one (which would kill its agents).
     /// A daemon refusing connections as BUSY is alive.
-    private func isHealthy(attempts: Int) async -> Bool {
+    private func checkHealth(attempts: Int) async -> DaemonHealth {
         for attempt in 0..<attempts {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 250_000_000) }
-            if case .unreachable = await probe(timeout: 2.0) { continue }
-            return true
+            let health = await probe(timeout: 2.0)
+            if case .unreachable = health { continue }
+            return health
         }
-        return false
+        return .unreachable
     }
 
-    private enum Probe {
-        case healthy(pid: Int)
-        /// Answered, but turned the connection away at its connection limit.
-        case busy
-        case unreachable
-    }
-
-    private func probe(timeout: TimeInterval) async -> Probe {
-        await withTaskGroup(of: Probe.self) { group in
+    private func probe(timeout: TimeInterval) async -> DaemonHealth {
+        await withTaskGroup(of: DaemonHealth.self) { group in
             group.addTask {
                 switch try? await DaemonEndpoint.local.makeClient().send(.health) {
-                case .healthReport(let pid, _, _, _)?: return .healthy(pid: pid)
+                case .healthReport(let pid, _, let protocolVersion, _)?:
+                    return .healthy(pid: pid, protocolVersion: protocolVersion)
                 case .error(let code, _)? where code == "BUSY": return .busy
                 default: return .unreachable
                 }

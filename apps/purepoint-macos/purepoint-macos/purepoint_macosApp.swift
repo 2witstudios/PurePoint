@@ -56,7 +56,6 @@ struct purepoint_macosApp: App {
                     }
                     hotkeyMonitor.keyBindingState = keyBindingState
                     hotkeyMonitor.start()
-                    CLIInstaller.installIfNeeded()
                     openProjectFromArguments()
                     appState.loadMachines()
                     appState.pointGuardService.start(chat: appState.pointGuardChat)

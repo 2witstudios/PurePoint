@@ -107,7 +107,7 @@ enum FileIOService {
 enum DaemonLifecycle {
     static func findBinary() -> String? { nil }
     static func didLaunchDaemon() async -> Bool { false }
-    static func restartDaemon() async throws {}
+    static func replaceDaemon(ifNotRunning enginePath: String) async throws -> Bool { false }
     static func ensureDaemon() async throws {}
 }
 struct MachineOpenProjectError: LocalizedError {

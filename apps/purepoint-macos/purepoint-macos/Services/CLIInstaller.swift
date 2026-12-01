@@ -2,9 +2,9 @@
 import Foundation
 import os.log
 
-private let logger = Logger(subsystem: "com.purepoint.macos", category: "CLIInstaller")
+nonisolated private let logger = Logger(subsystem: "com.purepoint.macos", category: "CLIInstaller")
 
-enum CLIInstaller {
+nonisolated enum CLIInstaller {
     private static let home = FileManager.default.homeDirectoryForCurrentUser
     private static let installDir = home.appendingPathComponent(".pu/bin")
     private static let marketplaceDir = home.appendingPathComponent(".pu/marketplace")
@@ -12,9 +12,24 @@ enum CLIInstaller {
     private static let oldPluginDir = home.appendingPathComponent(".claude/plugins/purepoint")
     private static let oldSkillDir = home.appendingPathComponent(".claude/skills/pu")
 
+    /// The one install per launch, off the main thread: copying the binaries takes a
+    /// moment after an update. Started on first use.
+    private static let installation = Task.detached(priority: .userInitiated) { installIfNeeded() }
+
+    /// Begin installing; called as the app finishes launching so ~/.pu/bin is current
+    /// before anything starts or judges a daemon.
+    static func start() {
+        _ = installation
+    }
+
+    /// Wait for this launch's install, starting it if nothing has yet.
+    static func waitUntilInstalled() async {
+        await installation.value
+    }
+
     /// Copy the bundled `pu` and `pu-engine` to ~/.pu/bin, set up the local marketplace
     /// at ~/.pu/marketplace/, and register it with Claude Code if needed.
-    static func installIfNeeded() {
+    private static func installIfNeeded() {
         guard let macosDir = Bundle.main.executableURL?.deletingLastPathComponent() else { return }
 
         // `pu` auto-starts only the engine beside it (or in ~/.pu/bin), so the
