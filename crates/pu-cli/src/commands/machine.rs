@@ -186,12 +186,15 @@ async fn run_start(name: &str) -> Result<(), CliError> {
     machines::validate_ssh_host(&machine.ssh_host).map_err(core_error)?;
     let args = machine_target::start_command_args(&machine).await?;
     let program = machine_target::ssh_program();
+    // stderr is captured to classify a failure, and echoed either way.
     let run = tokio::process::Command::new(&program)
         .args(args)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
-        .status();
-    let status = tokio::time::timeout(START_TIMEOUT, run)
+        .output();
+    let output = tokio::time::timeout(START_TIMEOUT, run)
         .await
         .map_err(|_| {
             CliError::Other(format!(
@@ -206,11 +209,74 @@ async fn run_start(name: &str) -> Result<(), CliError> {
                 std::path::Path::new(&program).display()
             ))
         })?;
-    if !status.success() {
-        return Err(CliError::Other(format!(
-            "failed to start the daemon on {} ({status}) — is PurePoint installed there?",
-            machine.name
-        )));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        return Err(start_failure(&machine.name, output.status.code(), &stderr));
     }
+    eprint!("{stderr}");
     Ok(())
+}
+
+/// Why `pu machine start` failed. ssh failing (255) or no `pu` there (127, 9009) gets ssh's
+/// message and its cause (MACH-018); a start command that ran and failed gets its own exit
+/// status and output, since the problem is the daemon, not the connection.
+fn start_failure(name: &str, code: Option<i32>, stderr: &str) -> CliError {
+    if matches!(code, Some(255 | 127 | 9009)) {
+        return CliError::Other(format!(
+            "failed to start the daemon on {name}: {}",
+            machine_target::classified_ssh_detail(code, stderr)
+        ));
+    }
+    let output = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let status = code.map_or("did not finish".to_string(), |c| {
+        format!("exited with status {c}")
+    });
+    CliError::Other(if output.is_empty() {
+        format!("failed to start the daemon on {name}: the start command {status}")
+    } else {
+        format!("failed to start the daemon on {name}: the start command {status}: {output}")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_failed_start_should_name_the_cause() {
+        // given
+        let missing = start_failure("studio", Some(127), "sh: 1: pu: not found\n");
+        let refused = start_failure(
+            "studio",
+            Some(255),
+            "kex_exchange_identification: Connection closed by remote host",
+        );
+
+        // then
+        assert_eq!(
+            missing.to_string(),
+            "failed to start the daemon on studio: sh: 1: pu: not found — PurePoint is not installed on the machine."
+        );
+        assert!(
+            refused.to_string().contains("The server refused the login"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn given_start_command_failing_should_not_blame_ssh() {
+        // given: the command ran on the machine and exited 1
+        let failed = start_failure("studio", Some(1), "error: the daemon did not start\n");
+
+        // then
+        assert_eq!(
+            failed.to_string(),
+            "failed to start the daemon on studio: the start command exited with status 1: error: the daemon did not start"
+        );
+    }
 }

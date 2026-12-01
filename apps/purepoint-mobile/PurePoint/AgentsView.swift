@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 // MARK: - Theme
 
@@ -952,6 +954,12 @@ struct AgentControlView: View {
 private struct AgentControlBar: View {
     @ObservedObject var model: AgentControlModel
     @State private var showRecoveries = false
+    @State private var confirmResend = false
+    @State private var showPhotos = false
+    @State private var showFiles = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    /// Reading picked photos or files, before the upload starts.
+    @State private var preparing = false
     private enum Field: Hashable { case prompt, raw }
     @FocusState private var field: Field?
     private var focused: Bool { field != nil }
@@ -980,8 +988,54 @@ private struct AgentControlBar: View {
         .background(Theme.chrome)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
         .sheet(isPresented: $showRecoveries) { AgentPromptRecoveries(model: model, screen: token) }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            attach(screen: token) {
+                var files: [AgentAttachment] = []
+                let date = Date()
+                for (index, item) in items.enumerated() {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw ComposerError("This photo could not be opened.") }
+                    let name = AgentAttachmentImport.photoName(at: date, index: items.count > 1 ? index + 1 : nil)
+                    files.append(try await Task.detached(priority: .userInitiated) { try AgentAttachmentImport.photo(data, name: name) }.value)
+                }
+                return files
+            }
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            attach(screen: token) {
+                let urls = try result.get()
+                return try await Task.detached(priority: .userInitiated) { try urls.map(AgentAttachmentImport.file) }.value
+            }
+        }
+    }
+    /// Reads the picked items, then hands them to the model to upload. A cancelled picker is not an error.
+    private func attach(screen token: Int, _ read: @escaping @MainActor () async throws -> [AgentAttachment]) {
+        Task {
+            preparing = true
+            defer { preparing = false }
+            do {
+                let files = try await read()
+                guard !files.isEmpty else { return }
+                model.attach(files, screen: token)
+            } catch {
+                let failure = error as NSError
+                if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError { model.error = error.localizedDescription }
+            }
+        }
+    }
+    private var attaching: Bool {
+        if preparing { return true }
+        if case .uploading = model.attachState { return true }
+        return false
     }
     private var status: (text: String, warning: Bool)? {
+        switch model.attachState {
+        case .uploading(let text): return (text, false)
+        case .failed(let text): return ("Attachment failed · " + text, true)
+        case .idle: break
+        }
         if let outcome = model.composer.outcome {
             let text = (model.composer.deliveryUncertain ? "Delivery uncertain" : outcome.label) + (model.composer.reason.map { " · " + $0 } ?? "")
             return (text, outcome == .failed || outcome == .blocked || model.composer.deliveryUncertain)
@@ -1002,6 +1056,13 @@ private struct AgentControlBar: View {
                         .foregroundStyle(Theme.muted).frame(width: 36, height: 40).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Hide keyboard")
             }
+            Menu {
+                Button("Photos", systemImage: "photo") { field = nil; model.dismissAttachError(); showPhotos = true }
+                Button("Files", systemImage: "doc") { field = nil; model.dismissAttachError(); showFiles = true }
+            } label: {
+                Group { if attaching { ProgressView() } else { Image(systemName: "plus").font(.body.weight(.medium)) } }
+                    .foregroundStyle(Theme.muted).frame(width: 36, height: 40).contentShape(Rectangle())
+            }.disabled(attaching || !model.controlEnabled).accessibilityLabel("Attach photos or files")
             TextField(
                 "Message \(model.agent?.displayName ?? "agent")", text: Binding(get: { model.draft }, set: { model.editDraft($0, screen: token) }),
                 axis: .vertical
@@ -1011,13 +1072,22 @@ private struct AgentControlBar: View {
             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.07)))
             .accessibilityLabel("Agent prompt. Return inserts a new line.")
-            Button { model.sendPrompt(screen: token) } label: {
+            Button {
+                // A failed send may still have reached the agent; never repeat it on one tap.
+                if model.resendNeedsConfirmation { confirmResend = true } else { model.sendPrompt(screen: token) }
+            } label: {
                 Image(systemName: "arrow.up").font(.body.weight(.semibold))
                     .foregroundStyle(model.canSend ? Theme.ground : Color(hex: 0x85858D))
                     .frame(width: 38, height: 38)
                     .background(model.canSend ? Theme.accent : Color(hex: 0x303034), in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }.disabled(!model.canSend).accessibilityLabel("Send prompt")
+        }
+        .confirmationDialog("Send this prompt again?", isPresented: $confirmResend, titleVisibility: .visible) {
+            Button("Send again") { model.sendPrompt(screen: token) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The last send of this text may have reached the agent anyway. Check its terminal first so the same turn isn't submitted twice.")
         }
     }
     private func rawRow(_ token: Int) -> some View {
@@ -1044,22 +1114,36 @@ private struct AgentQuickKeys: View {
     private static let order: [AgentQuickKey] = [.enter, .up, .down, .yes, .no, .escape, .interrupt, .tab, .left, .right]
     var body: some View {
         let token = model.screenToken
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(Self.order) { key in
-                    Button {
-                        model.sendKey(key, screen: token)
-                    } label: {
-                        Text(Self.face(key)).font(.system(.footnote, design: .monospaced).weight(.medium))
-                            .foregroundStyle(Theme.ink)
-                            .frame(minWidth: 38, minHeight: 34).padding(.horizontal, 2)
-                            .background(Color(hex: 0x26262A), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            // Compact key face, full 44-point hit area.
-                            .frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(key.rawValue)
+        HStack(spacing: 5) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(Self.order) { key in
+                        Button {
+                            model.sendKey(key, screen: token)
+                        } label: {
+                            Self.keyFace(Text(Self.face(key)))
+                        }.buttonStyle(.plain).accessibilityLabel(key.rawValue)
+                    }
                 }
             }
+            // Editing keys stay pinned outside the scroller so a swipe never starts a delete.
+            Button { model.sendEditKey(.clearLine, screen: token) } label: { Self.keyFace(Text("clear")) }
+                .buttonStyle(.plain).accessibilityLabel(AgentEditKey.clearLine.rawValue)
+                .accessibilityHint("Deletes the agent's current input line.")
+            RepeatingKey(enabled: model.controlEnabled) { model.sendEditKey(.backspace, screen: token) } label: {
+                Self.keyFace(Image(systemName: "delete.left"))
+            }
+            .accessibilityLabel(AgentEditKey.backspace.rawValue)
+            .accessibilityHint("Deletes one character in the agent's input. Hold to keep deleting.")
         }.disabled(!model.controlEnabled).opacity(model.controlEnabled ? 1 : 0.4)
+    }
+    private static func keyFace(_ face: some View) -> some View {
+        face.font(.system(.footnote, design: .monospaced).weight(.medium))
+            .foregroundStyle(Theme.ink)
+            .frame(minWidth: 38, minHeight: 34).padding(.horizontal, 2)
+            .background(Color(hex: 0x26262A), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            // Compact key face, full 44-point hit area.
+            .frame(minHeight: 44).contentShape(Rectangle())
     }
     private static func face(_ key: AgentQuickKey) -> String {
         switch key {
@@ -1069,6 +1153,35 @@ private struct AgentQuickKeys: View {
         case .tab: return "tab"
         default: return key.label
         }
+    }
+}
+
+/// Fires on touch-down, then repeats while held, like the keyboard's delete key.
+private struct RepeatingKey<Label: View>: View {
+    let enabled: Bool
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var repeater: Task<Void, Never>?
+    var body: some View {
+        label()
+            .onLongPressGesture(minimumDuration: 3600, maximumDistance: 30, perform: {}, onPressingChanged: { pressing in
+                repeater?.cancel(); repeater = nil
+                guard pressing, enabled else { return }
+                action()
+                repeater = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    // Bounded so a stuck touch cannot erase an unbounded amount.
+                    for count in 0..<400 {
+                        guard !Task.isCancelled else { return }
+                        action()
+                        try? await Task.sleep(nanoseconds: count < 12 ? 90_000_000 : 40_000_000)
+                    }
+                }
+            })
+            .onDisappear { repeater?.cancel(); repeater = nil }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { if enabled { action() } }
     }
 }
 

@@ -29,7 +29,7 @@ struct SidebarFooter: View {
                 .help("Add Machine\u{2026}")
                 .accessibilityLabel("Add Machine")
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 Button {
                     showCommandPalette()
@@ -38,10 +38,13 @@ struct SidebarFooter: View {
                         Image(systemName: "plus")
                         Text("New")
                             .font(PurePointTheme.smallFont)
+                            .lineLimit(1)
                         Text("⌘N")
                             .font(PurePointTheme.smallFont)
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
+                    .fixedSize()
                     .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
@@ -52,10 +55,13 @@ struct SidebarFooter: View {
                     HStack(spacing: 3) {
                         Text("Open")
                             .font(PurePointTheme.smallFont)
+                            .lineLimit(1)
                         Text("⌘O")
                             .font(PurePointTheme.smallFont)
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
+                    .fixedSize()
                     .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)

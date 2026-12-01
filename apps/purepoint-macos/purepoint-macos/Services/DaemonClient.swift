@@ -36,21 +36,44 @@ nonisolated final class DaemonClient: @unchecked Sendable {
         #endif
     }
 
+    /// The machine this client's daemon runs on, nil for the local daemon.
+    var machineId: UUID? { DaemonEndpoint(socketPath: socketPath).machineId }
+
     /// Send a single request and return the response.
     /// Cancellation-aware: cancelling the task aborts a pending connect and closes the
-    /// stream, which completes any pending receive with an error instead of leaving the
-    /// caller suspended.
+    /// stream, and the call throws `CancellationError`, whatever error closing the stream
+    /// made the pending connect, write or read fail with.
     func send(_ request: DaemonRequest) async throws -> DaemonResponse {
+        do {
+            return try await sendTracked(request)
+        } catch let failure as DaemonSendFailure {
+            throw failure.underlying
+        }
+    }
+
+    /// `send`, except that a transport failure is a `DaemonSendFailure` saying whether the
+    /// request may have reached the daemon, so a caller can tell whether resending is safe.
+    /// Cancellation still throws `CancellationError`.
+    func sendTracked(_ request: DaemonRequest) async throws -> DaemonResponse {
         let holder = StreamHolder()
         defer { holder.close() }
 
         return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            let stream = try await transport.openStream(cancellable: true)
-            holder.hold(stream)
-            let reader = DaemonLineReader(stream: stream)
-            try await Self.write(request, to: stream)
-            return try await readOne(from: reader)
+            var writeStarted = false
+            do {
+                try Task.checkCancellation()
+                let stream = try await transport.openStream(cancellable: true)
+                holder.hold(stream)
+                let reader = DaemonLineReader(stream: stream)
+                // From here a failure may come after some or all of the request went out.
+                writeStarted = true
+                try await Self.write(request, to: stream)
+                return try await readOne(from: reader)
+            } catch {
+                // Our own cancellation closed the stream; whatever that failed with is noise.
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                throw DaemonSendFailure(underlying: error, mayHaveReachedDaemon: writeStarted)
+            }
         } onCancel: {
             holder.close()
         }

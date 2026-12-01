@@ -16,10 +16,12 @@ use crate::navigation;
 /// like an app rather than a browser tab and those keys reach the page — a
 /// terminal's Ctrl+R included (REQ-WINAPP-065). When `lock_down` is set (release
 /// builds) also turns off the default context menu and DevTools; debug builds
-/// keep both for development (right-click › Inspect).
+/// keep both for development (right-click › Inspect, except over a terminal,
+/// whose right-click copies or pastes).
 ///
 /// In every build, grants the app's own page clipboard reads without a prompt: a
-/// terminal's Ctrl+Shift+V reads the clipboard (WIN-7.3). Any other origin gets
+/// terminal's Ctrl+V, Ctrl+Shift+V and right-click paste read the clipboard
+/// (WIN-7.3). Any other origin gets
 /// WebView2's default (a prompt). A new-window request (wry refuses them all)
 /// with an `http(s)` address opens it in the user's browser instead.
 pub fn configure(window: &WebviewWindow, lock_down: bool) -> tauri::Result<()> {

@@ -1,10 +1,14 @@
 //! `pu daemon proxy`: one daemon connection over stdin/stdout, for SSH exec
 //! channels (the iPad cannot forward a Unix socket). Stdout carries only
 //! daemon bytes; diagnostics go to stderr. Never starts a daemon (MACH-003).
+//!
+//! `pu daemon proxy --mux` carries many daemon connections as channels of one
+//! multiplexed session (`pu_transport::mux`, MACH-013); stdout carries only
+//! the hello line and frames.
 
 use std::path::Path;
 
-use pu_transport::Stream;
+use pu_transport::{Stream, mux};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use crate::error::CliError;
@@ -22,6 +26,26 @@ pub async fn run(socket: &Path) -> Result<(), CliError> {
         }
     };
     relay(stream, tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+/// Serve one multiplexed session on stdin/stdout, opening a daemon
+/// connection per channel. Ends when stdin closes; a bad handshake, a
+/// protocol error or 60 s with nothing received is an error (exit 1).
+pub async fn run_mux(socket: &Path) -> Result<(), CliError> {
+    let endpoint = pu_transport::Endpoint::for_socket(socket)
+        .map_err(|e| CliError::Other(format!("pu daemon proxy --mux: {e}")))?;
+    let connect = move || {
+        let endpoint = endpoint.clone();
+        async move { pu_transport::connect(&endpoint).await }
+    };
+    mux::serve(
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        connect,
+        mux::ServerConfig::default(),
+    )
+    .await
+    .map_err(|e| CliError::Other(format!("pu daemon proxy --mux: {e}")))
 }
 
 async fn connect(socket: &Path) -> Result<Stream, CliError> {

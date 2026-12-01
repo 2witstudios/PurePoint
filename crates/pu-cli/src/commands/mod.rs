@@ -1,12 +1,14 @@
 pub mod agent_def;
 pub mod attach;
 pub mod bench;
+pub mod browser;
 pub mod channel;
 pub mod clean;
 pub mod conversation;
 pub mod daemon;
 pub mod daemon_proxy;
 pub mod diff;
+pub mod doctor;
 pub mod gate;
 pub mod grid;
 pub mod health;

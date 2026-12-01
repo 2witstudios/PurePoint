@@ -1,0 +1,170 @@
+import SwiftUI
+
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+/// A browser pane: a live view of a tab of the project's browser, which runs headless on the
+/// project's machine (this Mac, or a remote machine over SSH). Agents drive the same tab with
+/// `pu browser`; "Take Control" stops them until the person hands it back.
+struct BrowserPaneView: View {
+    let onFocus: () -> Void
+    @State private var session: BrowserSession
+    @State private var address = ""
+    @FocusState private var addressFocused: Bool
+    private let startsBlank: Bool
+
+    init(
+        workspaceId: String, surfaceId: Int, client: DaemonClient, projectRoot: String, tabId: String?, url: String?,
+        registry: WorkspaceRegistry, onFocus: @escaping () -> Void
+    ) {
+        self.onFocus = onFocus
+        self.startsBlank = tabId == nil && url == nil
+        _session = State(
+            initialValue: BrowserSession(
+                client: client, projectRoot: projectRoot, tabId: tabId, url: url,
+                onTabChange: { [weak registry] tabId, url in
+                    registry?.updateBrowser(workspaceId: workspaceId, surfaceId: surfaceId, tabId: tabId, url: url)
+                }))
+        _address = State(initialValue: BrowserAddress.fieldText(for: url))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            Divider()
+            ZStack(alignment: .top) {
+                BrowserCanvas(
+                    image: session.frame,
+                    cssSize: session.frameSize,
+                    onInput: { session.input($0) },
+                    onResize: { session.resize(width: $0, height: $1, scale: $2) },
+                    onCopy: { session.copySelection() },
+                    onFocus: {
+                        addressFocused = false
+                        onFocus()
+                    }
+                )
+                .background(Color.white)
+                overlay
+                if let notice = session.notice {
+                    Text(notice)
+                        .font(.callout)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .onAppear {
+            session.copy = { BrowserPaneView.copyToClipboard($0) }
+            session.start()
+            if startsBlank { addressFocused = true }
+        }
+        .onDisappear { session.stop() }
+        .onChange(of: session.tab?.url) { _, url in
+            if !addressFocused { address = BrowserAddress.fieldText(for: url) }
+        }
+    }
+
+    // MARK: - Toolbar
+
+    private var toolbar: some View {
+        HStack(spacing: 6) {
+            Button(action: session.goBack) { Image(systemName: "chevron.left") }
+                .disabled(!(session.tab?.canGoBack ?? false))
+                .help("Back")
+            Button(action: session.goForward) { Image(systemName: "chevron.right") }
+                .disabled(!(session.tab?.canGoForward ?? false))
+                .help("Forward")
+            Button(action: session.reload) {
+                if session.tab?.loading == true {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .help("Reload")
+
+            TextField("Address, e.g. localhost:3000", text: $address)
+                .textFieldStyle(.roundedBorder)
+                .focused($addressFocused)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+                .onSubmit {
+                    session.navigate(to: address)
+                    addressFocused = false
+                }
+
+            driverControl
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+    }
+
+    @ViewBuilder
+    private var driverControl: some View {
+        if session.isHumanDriving {
+            Button {
+                session.setHumanDriving(false)
+            } label: {
+                Label("Hand Back", systemImage: "person.fill")
+            }
+            .help("You are driving; agents' browser actions wait. Hand the tab back to them.")
+        } else {
+            Button {
+                session.setHumanDriving(true)
+            } label: {
+                Label("Take Control", systemImage: "hand.raised")
+            }
+            .help("Stop agents from acting in this tab until you hand it back.")
+        }
+    }
+
+    // MARK: - States
+
+    @ViewBuilder
+    private var overlay: some View {
+        switch session.phase {
+        case .connecting where session.frame == nil:
+            ProgressView("Connecting to the browser…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .closed:
+            message("This browser tab was closed.", action: "Reopen", perform: session.reopen)
+        case .failed(let reason):
+            message(reason, action: "Try Again", perform: session.reopen)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func message(_ text: String, action: String, perform: @escaping () -> Void) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "globe").font(.system(size: 28)).foregroundStyle(.tertiary)
+            Text(text)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 360)
+            Button(action, action: perform).buttonStyle(.bordered)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.background)
+    }
+
+    static func copyToClipboard(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        #endif
+    }
+}

@@ -33,7 +33,7 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
             }
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)
         case .error(_, let message):
-            throw DaemonWorkspaceError.daemonError(message)
+            throw DaemonWorkspaceError.rejected(message)
         default:
             throw DaemonWorkspaceError.unexpectedResponse("\(response)")
         }
@@ -63,12 +63,12 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
 }
 
 enum DaemonWorkspaceError: Error, LocalizedError {
-    case daemonError(String)
+    case rejected(String)
     case unexpectedResponse(String)
 
     var errorDescription: String? {
         switch self {
-        case .daemonError(let msg): msg
+        case .rejected(let msg): msg
         case .unexpectedResponse(let detail): "Unexpected response from daemon: \(detail)"
         }
     }

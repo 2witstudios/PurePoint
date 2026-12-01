@@ -16,7 +16,11 @@
 //!
 //! A remote project's status and grid streams (WIN-8.14) run on its machine's daemon, through
 //! the ssh relay; their events carry the machine's id (`machineId`) beside the project root,
-//! and the running streams are keyed by both.
+//! and the running streams are keyed by both. They follow the machine's connection gate
+//! (MACH-014, `crate::daemon::gate`): no attempt while the machine is down, a uniformly random
+//! 0–1 s after it is back, and a failure while it is down does not count against the stream's
+//! retries. A failure while it still looks up waits for the supervisor's next probe. A remote
+//! grid stream that subscribed starts its retry count again. Local streams are unchanged.
 //!
 //! Tauri surface (front end: `ui/src/services/subscriptions.ts`): commands
 //! `subscriptions_start_project`, `subscriptions_stop_project`,
@@ -43,6 +47,7 @@ use tokio::task::JoinHandle;
 
 use crate::daemon::DaemonState;
 use crate::daemon::client::{DaemonClient, DaemonError, LineReader, parse};
+use crate::daemon::gate::MachineGate;
 use crate::daemon::machine::MachineClients;
 
 pub const STATUS_EVENT: &str = "status-event";
@@ -294,6 +299,44 @@ impl Retries {
     async fn sleep(&mut self) {
         tokio::time::sleep(self.backoff).await;
         self.backoff = (self.backoff * 2).min(self.policy.max);
+    }
+}
+
+/// A remote stream's connection gate (MACH-014); a local stream has none and is unaffected.
+struct Gated {
+    gate: Option<MachineGate>,
+    /// The gate's confirmation count when the last attempt failed.
+    failed_at: Option<u64>,
+}
+
+impl Gated {
+    fn new(client: &DaemonClient) -> Self {
+        Self {
+            gate: client.gate(),
+            failed_at: None,
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        self.gate.is_some()
+    }
+
+    /// Wait until the machine allows an attempt, plus the resume jitter if it had to wait.
+    async fn before_attempt(&mut self) {
+        if let Some(gate) = &self.gate {
+            gate.resume(self.failed_at.take()).await;
+        }
+    }
+
+    /// Record a failed attempt; whether it counts against the stream's retries: not while
+    /// the machine is down, since then the machine failed, not the stream.
+    fn failure_counts(&mut self) -> bool {
+        let Some(gate) = &self.gate else {
+            return true;
+        };
+        let state = gate.state();
+        self.failed_at = Some(state.confirmed);
+        state.open
     }
 }
 

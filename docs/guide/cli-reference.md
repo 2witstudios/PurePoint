@@ -27,10 +27,12 @@
 | [`pu agent`](#agent) | Manage saved agent definitions |
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
 | [`pu grid`](#grid) | Control the pane grid layout |
+| [`pu browser`](#browser) | Drive the project's browser |
 | [`pu schedule`](#schedule) | Manage scheduled tasks |
 | [`pu trigger`](#trigger) | Manage event-driven triggers |
 | [`pu gate`](#gate) | Evaluate git hook gates |
 | [`pu machine`](#machine) | Manage machines reachable over SSH (`--machine`) |
+| [`pu doctor`](#doctor) | Check each agent is installed, signed in and can chat; or a machine for settings that drop connections |
 
 ## init
 
@@ -172,7 +174,7 @@ pu send <agent_id> [text] [--no-enter] [--keys <sequence>] [--json]
 | `--no-enter` | Don't append Enter after text |
 | `--keys <seq>` | Send control key sequence (e.g., `C-c`, `C-d`) |
 
-For Claude agents, delivery is confirmed against the agent's screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
+For Claude agents, delivery is confirmed against the agent's screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. If Enter cleared the input box but the submitted turn was not seen on screen, `pu send` fails with `DELIVERY_UNCONFIRMED` instead: the prompt was probably submitted, so check the agent before sending it again. If the input box could not be read at all after Enter (the agent was redrawing), or it ended up empty while someone else was typing into the agent, it fails with `DELIVERY_UNKNOWN`: the prompt may have been submitted or may still be in the input box, so check the agent before doing anything else. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
 
 ## health
 
@@ -192,9 +194,12 @@ pu daemon stop           # stop; running agents are suspended and resume on next
 pu daemon status         # health and service state
 pu daemon install [--now]  # run as a user service (systemd on Linux, launchd on macOS); --now also starts it
 pu daemon uninstall      # remove that service
+pu daemon proxy [--mux]  # relay stdin/stdout to the daemon for SSH clients (used by the apps)
 ```
 
 `install` supervises the default socket (`~/.pu/daemon.sock`) only, so it can't be combined with `--socket`. The service restarts the daemon after a crash, but not after `pu daemon stop`. On Linux, also run `sudo loginctl enable-linger $USER` so it runs without a login session. See [Run PurePoint on a Linux server](linux-server.md).
+
+`proxy` is what the iPad and Windows apps run over SSH; you don't run it yourself. It never starts the daemon. Plain `proxy` carries one daemon connection; `--mux` carries all of an app's connections to the machine over one SSH session, so a network blip doesn't make every pane log in again at once.
 
 ## pulse
 
@@ -296,6 +301,36 @@ Each pane holds an ordered stack of tabs (an agent, a file, or empty). `--leaf` 
 
 Leaf and tab ids are only unique within a workspace. Without `--workspace`, a command acts on the workspace on screen. When you copy ids from `grid show`, pass that workspace's id with `--workspace`, so they can't land in a different one.
 
+## browser
+
+Drive the project's headless browser, which runs on the daemon's machine and is shared with browser panes in the app. See [Browser](../product/browser.md).
+
+```sh
+pu browser open [<url>] [--show]
+pu browser tabs
+pu browser close
+pu browser goto <url>
+pu browser back | forward | reload
+pu browser snapshot
+pu browser click <ref>
+pu browser type <ref|focused> <text> [--submit]
+pu browser press <key>                      # Enter, Tab, Escape, ArrowDown, Control+a
+pu browser scroll up|down|left|right [<px>]
+pu browser screenshot [<path>] [--full-page]
+pu browser console [--clear]
+pu browser eval <expression>
+pu browser wait [--text <text>] [--timeout <ms>]
+pu browser control human|agent
+```
+
+Every subcommand takes `--tab <id>` (default: the tab used last) and `--json`. Bare addresses get a scheme: `localhost:3000` and other local hosts become `http://`, anything else `https://`.
+
+`snapshot` prints the page as an indented accessibility outline. Links, buttons, fields and other interactive elements carry `[ref=eN]`; pass that ref to `click` and `type`. Refs last until the next snapshot or page load. `type` replaces the element's contents.
+
+`open --show` also asks the app to show the tab in a browser pane. While a person drives the tab from a pane (`control human`, or Take Control in the app), page actions fail with `BROWSER_HUMAN_DRIVING`; `snapshot`, `screenshot` and `console` still work.
+
+The browser is Chrome, Chromium, Edge or Brave on the daemon's machine; set `PU_BROWSER` in the daemon's environment to choose one. Screenshots are saved on the daemon's machine (default `~/.pu/browser/screenshots/`). With `--machine`, pass `--project` and an absolute screenshot path.
+
 ## schedule
 
 Manage scheduled tasks.
@@ -385,3 +420,26 @@ pu --machine studio attach ag-xxx
 - Project commands need `--project` with the project's path on that machine; your current directory is not used. Agent commands find the agent by id on that machine.
 - `init`, `channel` and `gate` work on local files and cannot be used with `--machine`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`).
+- Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`. When one fails, the error gives ssh's message and what it means, e.g. "The server refused the login (rate limit or MaxStartups)". See [what the connection errors mean](reliable-machine-connections.md#what-the-connection-errors-mean).
+
+## doctor
+
+With no `--machine`, list each configured agent: whether it is installed, its version, whether it is signed in, and whether it can open as a chat. It runs only quick, passive commands such as `--version`. See [Chat agents](chat-agents.md).
+
+```sh
+pu doctor [--json]
+```
+
+With `--machine`, check a registered machine for settings that make connections drop, and print the exact fix for each. It changes nothing on either machine.
+
+```sh
+pu doctor --machine <name> [--json]
+```
+
+- On this computer: the options your ssh config sets for the host (`ssh -G`), and how long a `BatchMode=yes` login takes (a warning above 3 s).
+- On the machine, in one login: sshd's `MaxStartups`, `MaxSessions`, `ClientAliveInterval`/`ClientAliveCountMax` and `TCPKeepAlive` (from `sshd -T`), whether fail2ban or sshguard is running, any `ufw limit` rule on ssh, whether the machine can sleep (macOS `pmset`, Linux sleep targets), whether `pu` is installed and supports `pu daemon proxy --mux`, and whether the daemon answers. It never starts the daemon.
+- Each line is `ok`, `warn` with a `fix:` line, or `skip` with the reason. `sshd -T` and `ufw status` need root; when `sudo -n` needs a password they are reported as `skipped (needs sudo)`, never as passing.
+- A Windows machine has no `/bin/sh`, so only the checks on this computer and the login run.
+- Exits 1 only when the login fails, after reporting why. `--json` prints `{ machine, ssh_host, reachable, findings: [{ check, status, detail, fix? }] }` with `status` one of `ok`, `warn`, `skipped`, `fail`.
+
+See [Reliable machine connections](reliable-machine-connections.md).

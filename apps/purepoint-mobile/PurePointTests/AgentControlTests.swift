@@ -55,6 +55,72 @@ final class AgentControlTests: XCTestCase {
             [[27], [3], [9], [13], [27, 91, 65], [27, 91, 66], [27, 91, 68], [27, 91, 67], [121], [110]])
     }
 
+    func testGivenEditKeysShouldSendBackspaceAndLineClearAsLiteralControlCharacters() {
+        XCTAssertEqual(AgentEditKey.allCases.map(\.bytes), [[127], [21]])
+        XCTAssertEqual(AgentEditKey.allCases.map(\.text), ["\u{7f}", "\u{15}"])
+    }
+
+    func testGivenFailedSendShouldRequireConfirmationOnlyToResendThatSameText() {
+        for outcome in [AgentPromptOutcome.confirmed, .sent, .blocked, .failed] {
+            var composer = AgentComposer(text: "Once")
+            composer.finish(composer.begin()!, outcome: outcome, reason: nil)
+            XCTAssertEqual(composer.resendNeedsConfirmation, outcome == .failed, "\(outcome)")
+        }
+        var composer = AgentComposer(text: "Once")
+        composer.finish(composer.begin()!, outcome: .failed, reason: "Delivery uncertain", uncertain: true)
+        composer.text = "Once, edited"
+        XCTAssertFalse(composer.resendNeedsConfirmation)
+        composer.text = "Once"
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        composer.finish(composer.begin()!, outcome: .confirmed, reason: nil)
+        XCTAssertFalse(composer.resendNeedsConfirmation)
+    }
+
+    func testGivenFailedTextShouldStayMarkedUntilALaterFailureReplacesIt() {
+        var composer = AgentComposer(text: "Prompt A")
+        composer.finish(composer.begin()!, outcome: .failed, reason: "Delivery uncertain", uncertain: true)
+        // A blocked send of other text says nothing about whether A arrived.
+        composer.text = "Prompt B"
+        composer.finish(composer.begin()!, outcome: .blocked, reason: "agent input is busy")
+        composer.text = "Prompt A"
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        // Neither does a successful send of other text.
+        composer.text = "Prompt C"
+        composer.finish(composer.begin()!, outcome: .confirmed, reason: nil)
+        composer.text = "Prompt A"
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        // Only a later failure replaces the marked text.
+        composer.text = "Prompt D"
+        composer.finish(composer.begin()!, outcome: .failed, reason: "Fixture failure")
+        XCTAssertTrue(composer.resendNeedsConfirmation)
+        composer.text = "Prompt A"
+        XCTAssertFalse(composer.resendNeedsConfirmation)
+    }
+
+    func testGivenSavedRecoveriesShouldMarkTheirTextUnlessBlocked() {
+        let composer = AgentComposer(text: "Once")
+        func record(_ status: String, _ text: String = "Once") -> AgentPromptRecovery {
+            AgentPromptRecovery(id: UUID(), text: text, status: status, reason: nil)
+        }
+        XCTAssertFalse(composer.needsConfirmationToSend(given: []), "A fresh draft stays unmarked")
+        XCTAssertTrue(composer.needsConfirmationToSend(given: [record(AgentPromptOutcome.failed.label)]))
+        XCTAssertTrue(composer.needsConfirmationToSend(given: [record("Delivery uncertain")]))
+        XCTAssertFalse(
+            composer.needsConfirmationToSend(given: [record(AgentPromptOutcome.blocked.label)]),
+            "A blocked send never typed anything")
+        XCTAssertFalse(
+            composer.needsConfirmationToSend(given: [record(AgentPromptOutcome.failed.label, "Other text")]),
+            "Only the same text is a resend")
+    }
+
+    @MainActor func testGivenRelaunchShouldStillConfirmResendOfAnUnsettledSend() async throws {
+        try await AgentControlScenarios.relaunchKeepsResendConfirmation()
+    }
+
+    @MainActor func testGivenEditKeysShouldReachOnlyTheOpenAgentAsRawInput() async throws {
+        try await AgentControlScenarios.editKeysAreRawAndFencedToTheirScreen()
+    }
+
     func testGivenHostMachineAndAgentScopesShouldNeverShareDrafts() throws {
         let a = AgentScope(host: "host-a", machine: "local", agent: "agent")
         XCTAssertNotEqual(a.storageKey, AgentScope(host: "host-b", machine: "local", agent: "agent").storageKey)
@@ -87,6 +153,21 @@ final class AgentControlTests: XCTestCase {
 }
 
 extension AgentControlTests {
+    @MainActor func testGivenAttachedFilesShouldUploadInChunksAndAddQuotedPathsToTheDraft() async throws {
+        try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()
+    }
+
+    func testGivenLongMultibyteNameShouldFitTheBridgeLimitBetweenCharactersAndKeepItsExtension() {
+        let wide = String(repeating: "\u{6587}", count: 70) + ".txt"
+        XCTAssertEqual(wide.utf8.count, 214)
+        let fitted = AgentAttachment.fittedName(wide)
+        XCTAssertLessThanOrEqual(fitted.utf8.count, AgentAttachment.maxNameBytes)
+        XCTAssertEqual(fitted, String(repeating: "\u{6587}", count: 65) + ".txt")
+        let emoji = String(repeating: "\u{1F469}\u{200D}\u{1F4BB}", count: 30)
+        XCTAssertEqual(AgentAttachment.fittedName(emoji), String(repeating: "\u{1F469}\u{200D}\u{1F4BB}", count: 18))
+        XCTAssertEqual(AgentAttachment.fittedName("notes.txt"), "notes.txt")
+    }
+
     @MainActor func testGivenNewerDraftShouldRetainFailedOriginalAcrossNavigationHostsAndRelaunch() async throws {
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()
     }

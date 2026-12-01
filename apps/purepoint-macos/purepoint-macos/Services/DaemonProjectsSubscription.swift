@@ -34,6 +34,13 @@ actor DaemonProjectsSubscription {
                     continue
                 }
                 #endif
+                // A remote machine that is down: only its supervisor reconnects. Resubscribe
+                // once it is back (MACH-014).
+                if let machineId = client.machineId, MachineConnectivity.shared.shouldWait(forMachine: machineId) {
+                    guard await waitForMachine(machineId) else { return }
+                    backoff = Self.initialBackoff
+                    continue
+                }
             }
             guard !stopped else { return }
             do { try await Task.sleep(nanoseconds: backoff) } catch { return }
@@ -45,6 +52,17 @@ actor DaemonProjectsSubscription {
         stopped = true
         connection?.close()
         connection = nil
+    }
+
+    /// Wait until the machine reports connected, then a random 0–1 s so its streams do not
+    /// all resubscribe at once (MACH-014). False when stopped or cancelled meanwhile.
+    private func waitForMachine(_ machineId: UUID) async -> Bool {
+        while !stopped, !MachineConnectivity.shared.isConnected(machineId) {
+            do { try await Task.sleep(for: MachineConnectivity.pollInterval) } catch { return false }
+        }
+        guard !stopped else { return false }
+        do { try await Task.sleep(for: MachineConnectivity.resumeDelay()) } catch { return false }
+        return !stopped
     }
 
     private func run(onChange: @escaping @MainActor ([String]) -> Void) async throws {

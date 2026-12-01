@@ -21,6 +21,7 @@ import { useAppState } from '../shell/appContext.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import { AddMachineSheet } from './AddMachineSheet.tsx';
 import { RemoteFolderPicker } from './RemoteFolderPicker.tsx';
+import { ConnectionLogDialog } from './ConnectionLogDialog.tsx';
 import { useMachineSheets } from './machineSheets.ts';
 import { SidebarOutlineView } from './SidebarOutlineView.tsx';
 import type {
@@ -108,16 +109,21 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
   );
 }
 
-/** Add Machine and the remote folder picker, when one is up (WIN-8.14). */
+/** Add Machine, the remote folder picker and a connection log, when one is up (WIN-8.14). */
 function MachineSheets() {
   const app = useAppState();
   const addMachine = useMachineSheets((state) => state.addMachine);
   const pickerMachineId = useMachineSheets((state) => state.folderPickerMachineId);
+  const logMachineId = useMachineSheets((state) => state.connectionLogMachineId);
   const machines = useStore(app.store, (state) => state.machines);
   const pickerMachine =
     pickerMachineId === null
       ? undefined
       : machines.find((machine) => machine.machine.id === pickerMachineId);
+  const logMachine =
+    logMachineId === null
+      ? undefined
+      : machines.find((machine) => machine.machine.id === logMachineId);
   return (
     <>
       {addMachine && (
@@ -133,6 +139,15 @@ function MachineSheets() {
           machine={pickerMachine}
           onDismiss={() => {
             useMachineSheets.getState().openFolderPicker(null);
+          }}
+        />
+      )}
+      {logMachine !== undefined && (
+        <ConnectionLogDialog
+          key={logMachine.machine.id}
+          machine={logMachine}
+          onDismiss={() => {
+            useMachineSheets.getState().openConnectionLog(null);
           }}
         />
       )}

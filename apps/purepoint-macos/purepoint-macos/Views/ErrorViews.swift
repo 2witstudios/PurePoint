@@ -1,30 +1,38 @@
 import SwiftUI
 
-struct DaemonErrorBanner: View {
+/// A failed action's message: a small pill at the bottom of the window that fades on its own
+/// (`AppState.showError`) or when clicked.
+struct ErrorToast: View {
     let message: String
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.callout)
-                .lineLimit(2)
-            Spacer()
-            Button {
-                onDismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .foregroundStyle(.secondary)
+        Button(action: onDismiss) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: 520)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.primary.opacity(0.1), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+            .contentShape(Capsule())
         }
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .buttonStyle(.plain)
+        .help(message)
+        .accessibilityLabel(message)
+        .accessibilityHint("Dismiss")
         .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .padding(.bottom, 16)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }
 

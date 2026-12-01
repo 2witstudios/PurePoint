@@ -176,7 +176,7 @@ Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of
 | `Views/CommandPalette/CommandPalettePanel.swift` | 887 | `ui/src/views/palette/CommandPalettePanel.tsx`, `ui/src/views/palette/paletteStore.ts`, `ui/src/views/palette/paletteFilter.ts`, `ui/src/views/palette/openPalette.ts` (in-window overlay; entry points from AppCommands, SidebarFooter, sidebar callbacks and EmptyTabView) | WIN-7.5 | ported | — |
 | `Views/CommandPalette/CommandPaletteRowView+iOS.swift` | 92 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/CommandPalette/CommandPaletteRowView.swift` | 88 | `ui/src/views/palette/CommandPaletteRowView.tsx` | WIN-7.5 | ported | — |
-| `Views/DaemonErrorBanner.swift` | 83 | `ui/src/views/shell/DaemonErrorBanner.tsx`, `ui/src/views/shell/ShellBanners.tsx` | WIN-7.1 | ported | — |
+| `Views/ErrorViews.swift` | 91 | `ui/src/views/shell/DaemonErrorBanner.tsx`, `ui/src/views/shell/ShellBanners.tsx` | WIN-7.1 | ported | — |
 | `Views/Detail/CoreTextBodyView+iOS.swift` | 290 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Detail/CoreTextLayout+iOS.swift` | 252 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Detail/DetailView.swift` | 104 | `ui/src/views/detail/DetailView.tsx` | WIN-7.1 | ported | — |
@@ -259,7 +259,7 @@ Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of
 | `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | — |
 | `Views/Terminal/ScrollableTerminal+iOS.swift` | 648 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/ScrollableTerminal+iOSSupport.swift` | 380 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Terminal/ScrollableTerminal.swift` | 564 | `ui/src/views/terminal/scrollableTerminal.ts`, `ui/src/views/terminal/terminalTheme.ts`, `ui/src/views/terminal/terminalFontStore.ts` (xterm.js + WebGL with DOM fallback; wheel, SGR mouse, hover and autoscroll are xterm.js built-ins; Shift forces selection; remote-host uploads and file drops are WIN-8.14/WIN-7.4) | WIN-7.3 | ported | — |
+| `Views/Terminal/ScrollableTerminal.swift` | 564 | `ui/src/views/terminal/scrollableTerminal.ts`, `ui/src/views/terminal/terminalTheme.ts`, `ui/src/views/terminal/terminalFontStore.ts` (xterm.js + WebGL with DOM fallback; wheel, SGR mouse, hover and autoscroll are xterm.js built-ins; Shift forces selection; Windows Terminal clipboard gestures, Ctrl+V and right-click copy/paste; remote-host uploads and file drops are WIN-8.14/WIN-7.4) | WIN-7.3 | ported | — |
 | `Views/Terminal/TerminalContainerView+iOS.swift` | 112 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/TerminalContainerView.swift` | 116 | `ui/src/views/terminal/TerminalPane.tsx` (hosted in pane cells by `ui/src/views/panegrid/PaneCellView.tsx`, WIN-7.4) | WIN-7.3 | ported | — |
 | `Views/Terminal/TerminalPaneView+iOS.swift` | 247 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -303,6 +303,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/`. Status is `todo`, `p
 | `DiffRenderingIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `DraggableSplitTests.swift` | all | `ui/src/model/paneSplit.test.ts` | WIN-6.2 | ported | — |
 | `EditorIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
+| `ErrorReportingTests.swift` | all | `ui/src/state/appState.test.ts` | WIN-7.1 | todo | — |
 | `FilePaneTests.swift` | all | `ui/src/views/filePane/FilePaneView.test.tsx`, `ui/src/state/editorState.test.ts` | WIN-8.5 | ported | Relevant cases only |
 | `FileTreeOutlineIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `FileTreeStateTests.swift` | all | `ui/src/state/fileTreeState.test.ts`, `ui/src/views/filetree/fileTree.test.tsx`, `src-tauri/src/files/tree.rs` (`git check-ignore`) | WIN-8.4 | ported | — |
@@ -323,6 +324,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/`. Status is `todo`, `p
 | `PointGuardRoutingTests.swift` | all | `ui/src/state/pointGuardRouting.test.ts` | WIN-8.13 | ported | — |
 | `PointGuardWorkspaceTests.swift` | all | `ui/src/state/pointGuardWorkspace.test.ts` | WIN-8.13 | ported | — |
 | `ProjectOrderTests.swift` | all | `ui/src/model/projectOrder.test.ts` | WIN-6.5 | ported | — |
+| `ProjectRefreshTests.swift` | all | `ui/src/state/projectState.test.ts` | WIN-6.0 | todo | — |
 | `RemoteFolderPickerTests.swift` | `FsBrowseRequestTests` | `ui/src/state/machineState.fsBrowse.test.ts` (the Windows picker's browsing: `ui/src/state/remoteFolderBrowser.test.ts`) | WIN-8.14 | ported | Only `FsBrowseRequestTests` is platform-neutral; the rest is `#if os(iOS)` |
 | `SSHIdentityTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `SSHMachineRegistryTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
@@ -402,7 +404,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `ellipsis` | `ellipsis` | `Views/Channel/ChannelHoverRow.swift`, `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PointGuardPaneControls.swift` |
 | `exclamationmark.circle` | `circle-exclamation-point` | `Views/Channel/ProjectChannelView.swift` |
 | `exclamationmark.triangle` | `triangle-exclamation-point` | `Views/Chat/PointGuardView.swift`, `Views/Detail/DiffListView.swift`, `Views/Detail/ReviewChangesView.swift` (+2) |
-| `exclamationmark.triangle.fill` | `triangle-exclamation-point` | `Views/DaemonErrorBanner.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` (+5) |
+| `exclamationmark.triangle.fill` | `triangle-exclamation-point` | `Views/ErrorViews.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` (+5) |
 | `eye` | `eye` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `eye.slash` | `eye-off` | `Views/Sidebar/RemoteFolderPicker+iOS.swift` |
 | `folder` | `folder` | `Models/CommandPaletteItem.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/Detail/ProjectDetailView.swift` (+4) |
@@ -453,12 +455,12 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `square.stack.3d.up` | `layers` | `Models/PointGuardPlays.swift` |
 | `stop.fill` | `square` | `Views/Chat/ChatInputView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
 | `swift` | `bird` | `Models/EditorTab.swift` |
-| `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/DaemonErrorBanner.swift` (+2) |
+| `terminal` | `terminal` | `Models/AgentVariant.swift`, `Models/EditorTab.swift`, `Views/ErrorViews.swift` (+2) |
 | `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
 | `text.bubble` | `message-square-text` | `Models/PointGuardPlays.swift`, `Models/ScheduleEvent.swift`, `Views/Chat/ConversationSidebarView.swift` |
 | `text.cursor` | `text-cursor` | `Views/Triggers/TriggerDetailView.swift` |
 | `waveform.path.ecg` | `activity` | `Models/PointGuardPlays.swift`, `Views/Chat/ContentBlockView.swift` |
-| `xmark` | `x` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/DaemonErrorBanner.swift` (+2) |
+| `xmark` | `x` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/ErrorViews.swift` (+2) |
 | `xmark.circle` | `circle-x` | `Views/PaneGrid/PaneTabBar.swift` |
 | `xmark.circle.fill` | `circle-x` | `Views/Detail/PRRowView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
 | `xmark.rectangle` | `square-x` | `Views/PaneGrid/PaneTabBar.swift` |

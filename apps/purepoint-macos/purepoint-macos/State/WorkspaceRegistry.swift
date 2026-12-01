@@ -53,6 +53,8 @@ final class WorkspaceRegistry {
 
     /// Invoked with (projectRoot, agentId) when a tab holding an agent is closed.
     @ObservationIgnored var onCloseAgent: ((String, String) -> Void)?
+    /// Called with (project id, browser tab id) when the last pane tab showing a browser tab closes.
+    @ObservationIgnored var onCloseBrowserTab: ((String, String) -> Void)?
 
     @ObservationIgnored private var reservationsByProject: [String: [SurfaceReservation]] = [:]
     /// The latest live-agent list each project's manifest produced, kept so a pane binding
@@ -467,6 +469,21 @@ final class WorkspaceRegistry {
         mutate(workspaceId) { $0.breakTab(surfaceId, axis: axis) }
     }
 
+    /// Show a browser tab in a tab: an existing tab of the project's browser, or (with no
+    /// `tabId`) a new one the pane opens, on `url` if given.
+    func openBrowser(workspaceId: String, surfaceId: Int, tabId: String? = nil, url: String? = nil) {
+        mutate(workspaceId) { $0.setContent(.browser(tabId: tabId, url: url), forSurface: surfaceId) }
+    }
+
+    /// Record which browser tab a pane shows and its page, so it reattaches after a relaunch.
+    /// Leaves the tab alone if it shows something else by now.
+    func updateBrowser(workspaceId: String, surfaceId: Int, tabId: String, url: String?) {
+        guard let surface = workspace(id: workspaceId)?.surfaces.first(where: { $0.surface.id == surfaceId })?.surface,
+            case .browser = surface.content
+        else { return }
+        mutate(workspaceId) { $0.setContent(.browser(tabId: tabId, url: url), forSurface: surfaceId) }
+    }
+
     /// Show the file navigator in a tab (optionally opened on a file). No daemon involved.
     func openFile(workspaceId: String, surfaceId: Int, path: String?) {
         mutate(workspaceId) { $0.setContent(.file(path: path), forSurface: surfaceId) }
@@ -524,6 +541,13 @@ final class WorkspaceRegistry {
             let index = list.firstIndex(where: { $0.id == workspaceId })
         else { return }
 
+        // Browser tabs closed with their pane tab, unless another pane tab still shows them.
+        let closing = Set(surfaceIds)
+        let browserTabs = list[index].surfaces.compactMap { entry -> String? in
+            guard closing.contains(entry.surface.id), case .browser(let tabId?, _) = entry.surface.content
+            else { return nil }
+            return tabId
+        }
         let killed = body(&list[index])
         for surfaceId in surfaceIds {
             dropReservation(projectRoot: projectRoot, workspaceId: workspaceId, surfaceId: surfaceId)
@@ -543,6 +567,14 @@ final class WorkspaceRegistry {
 
         for agentId in killed {
             onCloseAgent?(projectRoot, agentId)
+        }
+        let stillShown = Set(
+            list.flatMap { $0.surfaces }.compactMap { entry -> String? in
+                if case .browser(let tabId?, _) = entry.surface.content { return tabId }
+                return nil
+            })
+        for tabId in browserTabs where !stillShown.contains(tabId) {
+            onCloseBrowserTab?(projectRoot, tabId)
         }
     }
 
@@ -625,6 +657,17 @@ final class WorkspaceRegistry {
         case .breakTab(let tabId, let axisStr):
             guard let surfaceId = tabId ?? current.focusedSurface?.id else { return }
             breakTab(workspaceId: workspaceId, surfaceId: surfaceId, axis: axis(axisStr))
+        case .openBrowser(let leafId, let browserTab):
+            // Already on screen: just bring it forward.
+            if let shown = current.surfaces.first(where: {
+                if case .browser(let tabId, _) = $0.surface.content { return tabId == browserTab }
+                return false
+            }) {
+                selectTab(workspaceId: workspaceId, surfaceId: shown.surface.id)
+                return
+            }
+            guard let target = pane(leafId) else { return }
+            newTab(workspaceId: workspaceId, leafId: target, content: .browser(tabId: browserTab, url: nil))
         case .getLayout:
             break  // daemon answers this from the file directly
         }

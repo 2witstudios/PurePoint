@@ -23,6 +23,7 @@ pub mod conversation;
 pub mod read;
 
 pub mod signals;
+pub mod ssh_failure;
 
 #[cfg(all(test, feature = "ts"))]
 mod ts_export;

@@ -79,7 +79,7 @@ function wireData(data: string | Uint8Array): string | number[] {
  * calls in flight together can reach the session in either order, and fast typing came out
  * transposed ("menu" as "meun"). The Mac writes keystrokes to its socket in order on one queue.
  */
-function serialSender(): <T>(send: () => Promise<T>) => Promise<T> {
+export function serialSender(): <T>(send: () => Promise<T>) => Promise<T> {
   let tail: Promise<unknown> = Promise.resolve();
   return <T>(send: () => Promise<T>): Promise<T> => {
     const result = tail.then(send, send);

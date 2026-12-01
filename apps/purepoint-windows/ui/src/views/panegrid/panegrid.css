@@ -302,6 +302,21 @@
   color: rgba(255, 255, 255, 0.1);
 }
 
+.pane-empty-tab-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.pane-browser-unavailable {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary-text);
+  font-family: var(--pp-font-ui);
+  font-size: 13px;
+}
+
 .pane-empty-tab-button {
   padding: 4px 12px;
   border: 1px solid var(--pane-separator);

@@ -4,6 +4,7 @@
 import Darwin
 import Foundation
 import Network
+import os
 
 /// A daemon reached over a Unix domain socket: the local daemon, or a machine's forwarded
 /// socket. Async streams use `NWConnection`; blocking streams use a plain socket so they never
@@ -37,6 +38,25 @@ nonisolated struct UnixSocketTransport: DaemonTransport, Hashable {
         try UnixBlockingSocket(path: socketPath, timeout: timeout)
     }
 
+    /// The `DaemonClientError` a Network framework failure stands for, so no raw `NWError`
+    /// ("The operation couldn't be completed. (Network.NWError error 89.)") leaves the
+    /// transport. Other errors pass through unchanged.
+    static func mapped(_ error: Error) -> Error {
+        guard let nwError = error as? NWError else { return error }
+        DaemonLog.logger.debug("daemon socket error: \(String(describing: nwError), privacy: .public)")
+        switch nwError {
+        case .posix(.ECANCELED):
+            // The connection was cancelled locally, by a cancelled task or a closed stream.
+            return DaemonClientError.cancelled
+        case .posix(.ECONNREFUSED), .posix(.ENOENT):
+            // No socket file, or nothing listening on it.
+            return DaemonClientError.notRunning
+        default:
+            // ECONNRESET, EPIPE, ENOTCONN and anything else: the connection is gone.
+            return DaemonClientError.eof
+        }
+    }
+
     // MARK: - Private
 
     private func makeConnection() -> NWConnection {
@@ -57,12 +77,12 @@ nonisolated struct UnixSocketTransport: DaemonTransport, Hashable {
                     cont.resume()
                 case .failed(let err):
                     resumed = true
-                    cont.resume(throwing: err)
+                    cont.resume(throwing: UnixSocketTransport.mapped(err))
                 case .waiting(let err):
                     // Stale socket: file exists but no listener — fail fast
                     connection.cancel()
                     resumed = true
-                    cont.resume(throwing: err)
+                    cont.resume(throwing: UnixSocketTransport.mapped(err))
                 case .cancelled:
                     resumed = true
                     cont.resume(throwing: DaemonClientError.cancelled)
@@ -99,7 +119,7 @@ nonisolated final class UnixSocketStream: DaemonByteStream {
                 content: data,
                 completion: .contentProcessed { error in
                     if let error {
-                        cont.resume(throwing: error)
+                        cont.resume(throwing: UnixSocketTransport.mapped(error))
                     } else {
                         cont.resume()
                     }
@@ -111,7 +131,7 @@ nonisolated final class UnixSocketStream: DaemonByteStream {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, error in
                 if let error {
-                    cont.resume(throwing: error)
+                    cont.resume(throwing: UnixSocketTransport.mapped(error))
                 } else if let data, !data.isEmpty {
                     cont.resume(returning: data)
                 } else {

@@ -14,6 +14,7 @@
 //   (`machines_ssh_config`); the parser is here.
 
 import type { DaemonAvailability, MachineConnectionState } from './sidebarItem.ts';
+import { type SshFailureCause, causeLabel } from './machineConnectionPolicy.ts';
 
 /** A machine in `machines.json` (Swift `Machine`). */
 export interface Machine {
@@ -180,14 +181,24 @@ export function suggestedMachineName(alias: string): string {
 
 /**
  * One relayed `health` (the backend's `machine_probe`). Windows adds what the relay's exit status
- * says: `stopped` (exit 69, no daemon) and `offline` (ssh failed, or no `pu` there).
+ * says: `stopped` (exit 69, no daemon) and `offline` (ssh failed, or no `pu` there), with the
+ * failure's cause and that cause's summary (MACH-018).
  */
 export type HealthProbe =
-  | { readonly kind: 'running' }
+  /**
+   * `legacyRelay`: the machine's `pu` predates `pu daemon proxy --mux`, so every connection is its
+   * own SSH login (MACH-013); upgrading PurePoint there makes the machine more reliable.
+   */
+  | { readonly kind: 'running'; readonly legacyRelay?: boolean }
   | { readonly kind: 'incompatible'; readonly version: number }
   | { readonly kind: 'busy' }
   | { readonly kind: 'stopped' }
-  | { readonly kind: 'offline'; readonly reason: string }
+  | {
+      readonly kind: 'offline';
+      readonly reason: string;
+      readonly cause?: SshFailureCause;
+      readonly summary?: string;
+    }
   | { readonly kind: 'failed'; readonly reason: string };
 
 /** Probes that only count toward a verdict (Swift's `HealthProbe` cases). */
@@ -216,7 +227,9 @@ export class HealthProbeTracker {
     switch (probe.kind) {
       case 'running':
         this.failures = 0;
-        return { kind: 'running' };
+        return probe.legacyRelay === true
+          ? { kind: 'running', legacyRelay: true }
+          : { kind: 'running' };
       case 'incompatible':
         this.failures = 0;
         return { kind: 'incompatible', version: probe.version };
@@ -231,6 +244,10 @@ export class HealthProbeTracker {
   }
 }
 
+/** Shown on a machine whose `pu` predates the multiplexed relay (MACH-013). */
+export const LEGACY_RELAY_NOTE =
+  'PurePoint on this machine is older and needs one SSH login per connection. Upgrade it there for a steadier connection.';
+
 // MARK: - Status text (Swift `MachineState.statusText`)
 
 export function machineStatusText(state: MachineConnectionState, projectCount: number): string {
@@ -240,7 +257,11 @@ export function machineStatusText(state: MachineConnectionState, projectCount: n
     case 'connecting':
       return 'Connecting…';
     case 'offline':
-      return 'Offline';
+      if (state.waitingForNetwork === true) return 'Waiting for network';
+      // The machine shows why (MACH-018); a network failure is plain offline.
+      return state.cause === undefined || state.cause === 'network' || state.cause === 'other'
+        ? 'Offline'
+        : causeLabel(state.cause);
     case 'connected':
       switch (state.daemon.kind) {
         case 'running':
@@ -260,11 +281,21 @@ export function connectionStatesEqual(
   b: MachineConnectionState,
 ): boolean {
   if (a.kind !== b.kind) return false;
-  if (a.kind === 'offline' && b.kind === 'offline') return a.reason === b.reason;
+  if (a.kind === 'offline' && b.kind === 'offline') {
+    return (
+      a.reason === b.reason &&
+      a.cause === b.cause &&
+      a.summary === b.summary &&
+      (a.waitingForNetwork ?? false) === (b.waitingForNetwork ?? false)
+    );
+  }
   if (a.kind === 'connected' && b.kind === 'connected') {
     const [x, y] = [a.daemon, b.daemon];
     if (x.kind === 'incompatible' || y.kind === 'incompatible') {
       return x.kind === 'incompatible' && y.kind === 'incompatible' && x.version === y.version;
+    }
+    if (x.kind === 'running' && y.kind === 'running') {
+      return (x.legacyRelay ?? false) === (y.legacyRelay ?? false);
     }
     return x.kind === y.kind;
   }

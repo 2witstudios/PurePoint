@@ -248,6 +248,24 @@ pu swarm delete <name>             # delete swarm definition
 pu swarm run <name>                # run a swarm
 ```
 
+### Browser
+The project has one headless browser on this machine, shared with the person's browser pane in the app. Use it to check pages you build (`localhost` is this machine) and for web tasks.
+```bash
+pu browser open localhost:3000 --show   # open a tab (and show it in the app)
+pu browser snapshot                     # page outline; interactive elements carry [ref=eN]
+pu browser click e3                     # click by ref from the latest snapshot
+pu browser type e5 "hello" --submit     # replace a field's text, then press Enter
+pu browser press Escape                 # keys and chords: Enter, Tab, Shift+Tab, Control+a
+pu browser scroll down 800
+pu browser wait --text "Saved"          # wait for text (default 10 s)
+pu browser screenshot                   # PNG path on this machine; read it to see the page
+pu browser console                      # console messages, exceptions and dialogs
+pu browser eval "document.title"        # run JavaScript, print the value
+pu browser goto /path | back | forward | reload
+pu browser tabs                         # --tab <id> targets a tab; default is the last used
+```
+Re-run `snapshot` after the page changes: refs do not survive navigation. `BROWSER_HUMAN_DRIVING` means the person took control of the tab in their pane; wait and retry rather than working around it.
+
 ### Other
 ```bash
 pu health                          # daemon status

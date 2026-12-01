@@ -125,12 +125,13 @@ private final class Reports: @unchecked Sendable {
         let (connection, reports) = connection(connector, name: "build-box")
         await connection.connect()
         await eventually { if case .offline = reports.last { true } else { false } }
-        guard case .offline(let message) = reports.last else {
+        guard case .offline(let message, let cause) = reports.last else {
             Issue.record("expected offline, got \(String(describing: reports.last))")
             return
         }
         #expect(message.contains("build-box"))
         #expect(message.contains("not installed"))
+        #expect(cause == .puMissing)
         await connection.disconnect()
     }
 
@@ -168,7 +169,7 @@ private final class Reports: @unchecked Sendable {
         #expect(connector.attempts == 2)
         #expect(connector.all[0].isClosed)
         #expect(!reports.all.contains(.connected(.stopped)))
-        #expect(reports.all.contains(.offline("SSH connection closed")))
+        #expect(reports.all.contains(.offline("SSH connection closed", cause: .network)))
         // The new connection answers: the machine is back.
         relay.silent = false
         await waitFor(seconds: 10) { reports.last == .connected(.running) }
@@ -211,7 +212,7 @@ private final class Reports: @unchecked Sendable {
         await eventually { reports.last == .connected(.running) }
         connector.all[0].drop()
         await waitFor(seconds: 5) { connector.attempts == 2 && reports.last == .connected(.running) }
-        #expect(reports.all.contains(.offline("SSH connection closed")))
+        #expect(reports.all.contains(.offline("SSH connection closed", cause: .network)))
         #expect(reports.last == .connected(.running))
         await connection.disconnect()
     }

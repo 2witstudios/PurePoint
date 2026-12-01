@@ -25,6 +25,7 @@ import {
   POINT_GUARD_CONTENT,
   agentContent,
   breakTab,
+  browserContent,
   closePane,
   closeTab,
   containsAgent,
@@ -58,12 +59,14 @@ import {
   setSplitRatio,
   setSurfaceContent,
   splitPane,
+  surfaceById,
   workspaceAgentIds,
   workspaceSurfaces,
   workspacesEqual,
   type FocusDirection,
   type LiveAgent,
   type PaneEdge,
+  type Surface,
   type SurfaceContent,
   type Workspace,
   type WorkspaceContainer,
@@ -228,6 +231,17 @@ function withEntry<T>(
   return Object.fromEntries(entries);
 }
 
+/** The browser tab IDs these surfaces show, in order, without repeats. */
+function browserTabIds(surfaces: readonly { readonly surface: Surface }[]): string[] {
+  const ids = new Set<string>();
+  for (const { surface } of surfaces) {
+    if (surface.content.kind === 'browser' && surface.content.tabId !== null) {
+      ids.add(surface.content.tabId);
+    }
+  }
+  return [...ids];
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -283,6 +297,8 @@ export class WorkspaceRegistry {
   readonly fileTabs = new FileTabStore();
   /** Invoked with (projectRoot, agentId) when a tab holding an agent is closed. */
   onCloseAgent: ((projectRoot: string, agentId: string) => void) | null = null;
+  /** Called with (project id, browser tab id) when the last pane tab showing a browser tab closes. */
+  onCloseBrowserTab: ((projectRoot: string, tabId: string) => void) | null = null;
 
   private readonly persistence: WorkspacePersistence;
   private readonly loadWorkspaces: (projectRoot: string) => Workspace[];
@@ -861,6 +877,42 @@ export class WorkspaceRegistry {
   }
 
   /**
+   * Show a browser tab in a tab: an existing tab of the project's browser, or (with no `tabId`) a
+   * new one the pane opens, on `url` if given.
+   */
+  openBrowser(
+    workspaceId: string,
+    surfaceId: number,
+    tabId: string | null = null,
+    url: string | null = null,
+  ): void {
+    this.mutate(workspaceId, (w) => setSurfaceContent(w, browserContent(tabId, url), surfaceId));
+  }
+
+  /**
+   * Open `url` in a new browser tab beside an agent's terminal, in its workspace's focused pane
+   * (a remote terminal's loopback link, Swift `BrowserLinks.open`). False when the agent has no
+   * workspace.
+   */
+  openBrowserBesideAgent(agentId: string, url: string): boolean {
+    const workspaceId = this.workspaceIdForAgent(agentId);
+    const workspace = workspaceId === null ? null : this.workspace(workspaceId);
+    if (workspaceId === null || workspace === null) return false;
+    return this.newTab(workspaceId, workspace.focusedLeafId, browserContent(null, url)) !== null;
+  }
+
+  /**
+   * Record which browser tab a pane shows and its page, so it reattaches after a relaunch. Leaves
+   * the tab alone if it shows something else by now.
+   */
+  updateBrowser(workspaceId: string, surfaceId: number, tabId: string, url: string | null): void {
+    const current = this.workspace(workspaceId);
+    const surface = current === null ? null : surfaceById(current, surfaceId);
+    if (surface?.content.kind !== 'browser') return;
+    this.openBrowser(workspaceId, surfaceId, tabId, url);
+  }
+
+  /**
    * Bind an agent to a tab (`null` empties it). The binding wins over any other tab still claiming
    * the same agent, and the project is reconciled straight away so selection and persistence see
    * one consistent result.
@@ -907,6 +959,11 @@ export class WorkspaceRegistry {
     const original = list[index];
     if (original === undefined) return;
 
+    // Browser tabs close with their pane tab, unless another pane tab still shows them.
+    const closing = new Set(surfaceIds);
+    const browserTabs = browserTabIds(
+      workspaceSurfaces(original).filter(({ surface }) => closing.has(surface.id)),
+    );
     const { workspace: changed, killed } = body(original);
     let workspace = changed;
     for (const surfaceId of surfaceIds) this.dropReservation(projectRoot, workspaceId, surfaceId);
@@ -924,6 +981,10 @@ export class WorkspaceRegistry {
     this.scheduleSave(projectRoot);
 
     for (const agentId of killed) this.onCloseAgent?.(projectRoot, agentId);
+    const stillShown = new Set(browserTabIds(list.flatMap(workspaceSurfaces)));
+    for (const tabId of browserTabs) {
+      if (!stillShown.has(tabId)) this.onCloseBrowserTab?.(projectRoot, tabId);
+    }
   }
 
   private mutate(workspaceId: string, body: (workspace: Workspace) => Workspace): void {
@@ -1029,6 +1090,22 @@ export class WorkspaceRegistry {
       case 'break_tab': {
         const surfaceId = command.tab_id ?? focusedSurface(current)?.id ?? null;
         if (surfaceId !== null) this.breakTab(workspaceId, surfaceId, gridAxis(command.axis));
+        return;
+      }
+      case 'open_browser': {
+        // Already on screen: just bring it forward.
+        const shown = workspaceSurfaces(current).find(
+          ({ surface }) =>
+            surface.content.kind === 'browser' && surface.content.tabId === command.browser_tab,
+        );
+        if (shown !== undefined) {
+          this.selectTab(workspaceId, shown.surface.id);
+          return;
+        }
+        const target = pane(command.leaf_id);
+        if (target !== null) {
+          this.newTab(workspaceId, target, browserContent(command.browser_tab, null));
+        }
         return;
       }
     }

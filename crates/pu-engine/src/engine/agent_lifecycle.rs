@@ -977,7 +977,18 @@ mod bare_launch_resume_tests {
             panic!("agent missing from manifest");
         };
         let pid = agent.pid.expect("resumed agent has a pid");
-        let argv = resumed_argv(pid);
+        // Read the command line once the process has settled into it: just after a
+        // resume, `ps` can still report a transitional one (bare `bash`), with the
+        // launch args not yet visible. A no-auto resume never shows them, so it
+        // just reads the final value after the same wait.
+        let mut argv = resumed_argv(pid);
+        for _ in 0..40 {
+            if has_launch_arg(&argv) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            argv = resumed_argv(pid);
+        }
         let bare = agent.bare_launch;
         engine.kill_agents(&[agent_id]).await;
         (bare, argv)

@@ -92,6 +92,8 @@ pub struct Engine {
     pending_initial_inputs: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     /// Per-agent locks so concurrent sends/triggers never interleave keystrokes.
     delivery_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    /// Per-agent input written outside prompt delivery.
+    other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
     login_env: Arc<OnceCell<Vec<(String, String)>>>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
     /// Per-project broadcast channels for grid commands.
@@ -117,6 +119,8 @@ pub struct Engine {
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
+    /// Each project's headless browser (`docs/product/browser.md`).
+    browsers: Arc<crate::browser::BrowserManager>,
 }
 
 impl Default for Engine {
@@ -240,6 +244,17 @@ fn catalog_executable_available(
 }
 
 impl Engine {
+    /// Keep browser profiles and screenshots in `dir` instead of `~/.pu/browser`.
+    pub fn with_browser_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.browsers = Arc::new(crate::browser::BrowserManager::new(Some(dir)));
+        self
+    }
+
+    /// The daemon's browsers, for the attach stream.
+    pub fn browsers(&self) -> &Arc<crate::browser::BrowserManager> {
+        &self.browsers
+    }
+
     pub fn new() -> Self {
         Self {
             sizes: Mutex::new(HashMap::new()),
@@ -253,6 +268,7 @@ impl Engine {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             pending_initial_inputs: Arc::new(Mutex::new(HashMap::new())),
             delivery_locks: Arc::new(Mutex::new(HashMap::new())),
+            other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
             login_env: Arc::new(OnceCell::new()),
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             grid_channels: Arc::new(Mutex::new(HashMap::new())),
@@ -265,6 +281,7 @@ impl Engine {
             chats: Arc::default(),
             chat_heartbeat: Arc::default(),
             agent_probes: Arc::default(),
+            browsers: Arc::default(),
         }
     }
 
@@ -386,6 +403,7 @@ impl Engine {
     /// its natural exit.
     #[cfg(windows)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
+        self.browsers.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -430,6 +448,7 @@ impl Engine {
     /// its natural exit.
     #[cfg(unix)]
     pub async fn kill_all_sessions(&self, grace: Duration) {
+        self.browsers.shutdown().await;
         let handles: Vec<AgentHandle> = {
             let mut sessions = self.sessions.lock().await;
             sessions.drain().map(|(_, h)| h).collect()
@@ -721,6 +740,18 @@ impl Engine {
                 .await
             }
             Request::Attach { agent_id, .. } => self.handle_attach(&agent_id).await,
+            Request::Browser { project_root, op } => {
+                self.browsers
+                    .handle(&project_root, op, crate::browser::Caller::Agent)
+                    .await
+            }
+            Request::BrowserAttach {
+                project_root,
+                tab_id,
+            } => match self.browsers.attach(&project_root, tab_id.as_deref()).await {
+                Ok((_, tab)) => Response::BrowserAttached { tab: tab.info() },
+                Err(error) => error.into_response(),
+            },
             Request::Input {
                 agent_id,
                 data,

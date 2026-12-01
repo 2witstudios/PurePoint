@@ -136,6 +136,9 @@ export function performSidebarMenuAction(
     case 'dismissMachineError':
       callbacks.onDismissMachineError?.(action.machineId);
       return;
+    case 'showConnectionLog':
+      callbacks.onShowConnectionLog?.(action.machineId);
+      return;
     case 'removeMachine': {
       const machine = findMachine(nodes, action.machineId);
       if (machine === null) return;

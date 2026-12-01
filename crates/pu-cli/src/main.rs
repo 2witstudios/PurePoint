@@ -191,11 +191,6 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Check that each agent is installed, signed in and usable as a chat
-    Doctor {
-        #[arg(long)]
-        json: bool,
-    },
     /// Show a chat agent's conversation and anything it is waiting on
     Chat {
         agent_id: String,
@@ -368,6 +363,25 @@ enum Commands {
         /// Refresh interval in milliseconds (default: 800)
         #[arg(long)]
         interval: Option<u64>,
+    },
+    /// Drive the project's headless browser (shared with browser panes in the app)
+    Browser {
+        /// Tab to act on (an id from `pu browser tabs`; default: the last used)
+        #[arg(long, global = true)]
+        tab: Option<String>,
+        /// Output as JSON
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: commands::browser::BrowserAction,
+    },
+    /// Check each agent is installed, signed in and usable as a chat; with
+    /// `--machine <name>`, check that machine for settings that drop connections.
+    /// Changes nothing
+    Doctor {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Manage machines reachable over SSH (use with --machine)
     Machine {
@@ -883,17 +897,30 @@ fn main() {
         signal_helper::run();
         return;
     }
+    // Boxed so the command dispatch future, which holds the state of every
+    // subcommand, lives on the heap. Windows also needs the larger main-thread
+    // stack that build.rs reserves.
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async_main());
+        .block_on(Box::pin(async_main()));
 }
 
 async fn async_main() {
     let cli = Cli::parse();
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
+    }
+    // `pu doctor --machine` checks the ssh path itself, so it needs no daemon
+    // endpoint: it must run (and explain) even when the forward cannot open.
+    // Without `--machine` it asks the local daemon about each agent instead.
+    if let (Commands::Doctor { json }, Some(machine)) = (&cli.command, cli.machine.as_deref()) {
+        if let Err(e) = commands::doctor::run(Some(machine), *json).await {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
     let custom_socket = cli.socket.is_some() || cli.machine.is_some();
     // Held until the command finishes: dropping it closes a private ssh forward.
@@ -933,7 +960,7 @@ async fn async_main() {
     let proxy = matches!(
         cli.command,
         Commands::Daemon {
-            action: commands::daemon::DaemonAction::Proxy
+            action: commands::daemon::DaemonAction::Proxy { .. }
         }
     );
 
@@ -1260,6 +1287,9 @@ async fn async_main() {
         } => commands::diff::run(&socket, worktree, stat, json).await,
         Commands::Watch { interval } => commands::watch::run(&socket, interval).await,
         Commands::Machine { action } => commands::machine::run(action).await,
+        Commands::Browser { tab, json, action } => {
+            commands::browser::run(&socket, action, tab, json).await
+        }
         Commands::Clean {
             worktree,
             all,
@@ -1469,6 +1499,26 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn given_doctor_without_a_machine_should_parse_as_the_agent_check() {
+        // given / when
+        let cli = Cli::try_parse_from(["pu", "doctor", "--json"]).unwrap();
+
+        // then
+        assert_eq!(cli.machine, None);
+        assert!(matches!(cli.command, Commands::Doctor { json: true }));
+    }
+
+    #[test]
+    fn given_doctor_should_take_the_global_machine_flag_and_json() {
+        // given / when
+        let cli = Cli::try_parse_from(["pu", "doctor", "--machine", "studio", "--json"]).unwrap();
+
+        // then
+        assert_eq!(cli.machine.as_deref(), Some("studio"));
+        assert!(matches!(cli.command, Commands::Doctor { json: true }));
     }
 
     #[test]

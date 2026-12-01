@@ -23,6 +23,7 @@ import Testing
             case .file(let path): path ?? "files"
             case .empty: "+"
             case .pointGuard: "Point Guard"
+            case .browser(let tabId, _): "browser:\(tabId ?? "new")"
             }
         } ?? []
     }

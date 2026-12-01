@@ -57,7 +57,7 @@ Key behaviors:
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
 | `pu send <agent_id> [text]` | `--no-enter`, `--keys <key>`, `--json` | Send text or control keys to agent terminal. Claude agents get screen-confirmed delivery (full text submitted as one turn, or non-zero exit); no nudge needed |
 | `pu health` | `--json` | Check daemon health |
-| `pu daemon proxy` | honours global `--socket` | Relay stdin/stdout to the daemon socket as one connection, for SSH exec channels. Never starts the daemon (see below) |
+| `pu daemon proxy` | `--mux`; honours global `--socket` | Relay stdin/stdout to the daemon socket as one connection, for SSH exec channels; `--mux` carries many connections as channels of one session. Never starts the daemon (see below) |
 | `pu pulse` | `--json` | Workspace overview (agents, runtimes, git stats) |
 | `pu diff` | `--worktree <id>`, `--stat`, `--json` | Show git diffs across worktrees |
 | `pu watch` | `--interval <ms>` (default 800) | Live TUI dashboard |
@@ -103,6 +103,7 @@ Key behaviors:
 | `pu machine remove <name>` | `--json` | Forget a machine; its daemon and agents keep running |
 | `pu machine status [name]` | `--json` | Probe machine daemons over SSH: `running`, `busy`, `stopped`, `incompatible` or `unreachable`. Never starts a daemon |
 | `pu machine start <name>` | — | Start a machine's daemon by running `pu health` there over ssh |
+| `pu doctor --machine <name>` | `--json` | Check a machine for settings that drop connections and print a fix for each; changes nothing (MACH-019, see below) |
 | `pu phone install` / `uninstall` | `--now`, `--port` | Linux only: write, enable (and start) or remove the `pu-pointguard.service` user unit for the payload matching this `pu` (LPH-003). Uninstall keeps device trust |
 | `pu phone start` / `stop` / `restart` / `status` | `--force` (stop, restart), `--json` (status) | Service lifecycle. `stop`/`restart` ask the bridge to stop only while idle; `restart` moves to this `pu`'s payload and prunes older ones |
 | `pu phone run` | `--port` | Run the bridge in the foreground with an empty, explicit environment (hosts without systemd) |
@@ -142,22 +143,35 @@ Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, 
 
 See [Machines over SSH](machines.md) (MACH-003, MACH-006, MACH-008). `pu --machine <name> <command>` looks the name up case-insensitively in `~/.pu/machines.json` and talks to that machine's daemon:
 
-- If the app's forward `~/.pu/machines/<id>/daemon.sock` answers `Health`, it is reused. Otherwise the CLI resolves the remote `$HOME` (`ssh -o BatchMode=yes <host> 'printf %s "$HOME"'`), opens a private `ssh -N -L ~/.pu/machines/<id>/cli-<pid>.sock:<home>/.pu/daemon.sock` forward, waits up to 10s for it, and kills ssh and removes the socket when the command ends. Sockets left by CLI processes that died are swept on the next run.
+- If the app's forward `~/.pu/machines/<id>/daemon.sock` answers `Health`, it is reused. Otherwise the CLI resolves the remote `$HOME` (`ssh -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ControlMaster=no -o ControlPath=none <host> 'printf %s "$HOME"'`), opens a private `ssh -N -L ~/.pu/machines/<id>/cli-<pid>.sock:<home>/.pu/daemon.sock` forward, waits up to 10s for it, and kills ssh and removes the socket when the command ends. Sockets left by CLI processes that died are swept on the next run.
 - The daemon is never auto-started. A stopped daemon fails with ``daemon not running on <name>; start it with `pu machine start <name>` ``; a protocol mismatch or unreachable host fails too. No local daemon is ever started.
 - Local paths are never sent: project-scoped commands require `--project <root on that machine>` (`PU_PROJECT_ROOT` and cwd are ignored); agent-targeted commands (`status --agent`, `kill --agent`, `send`, `attach`, `read`, `logs`, `bench`, `play`) resolve the agent by id on that daemon.
 - `init`, `channel` and `gate` work on local files and reject `--machine`. `spawn --template` fetches the template from the machine's daemon (`GetTemplate`); `spawn --file` still reads the local file. `prompt list` never falls back to local templates.
 - The global plugin freshness check is skipped, as for `--socket`.
 - `PU_SSH` overrides the ssh binary (default `/usr/bin/ssh`); used by tests.
+- Every ssh command passes `-o ConnectTimeout=10 -o TCPKeepAlive=yes`; the forward and the Windows relay also pass `-o ServerAliveInterval=15 -o ServerAliveCountMax=3` (MACH-017). An ssh failure is reported as `machine <name> (<host>) is unreachable over ssh: <ssh's message> — <SshFailureCause summary>` (MACH-018); `pu machine start` reports `failed to start the daemon on <name>: <ssh's message> — <summary>`.
 
 Validation: `crates/pu-cli/tests/machines.rs` drives real CLI processes through a fake `PU_SSH` against an in-process daemon, including a stopped daemon (no local daemon started, no sockets left) and an unreachable host.
+
+## Machine readiness check (`pu doctor`)
+
+See [Machines over SSH](machines.md) (MACH-019) for the remote script's contract. Without `--machine`, `pu doctor` is the agent check above (it asks the local daemon, `agent_health`). `pu doctor --machine <name>` opens no daemon endpoint: it runs before `--machine` connects, so it works when the forward cannot open. It runs `ssh -G <host>`, a timed `ssh -T <batch options> <host> true` login, and, only if that login worked, one `ssh -T <batch options> <host> '/bin/sh -s'` with the check script on stdin. A pure `evaluate(report)` (`crates/pu-cli/src/commands/doctor.rs`) turns the results into findings, each `ok`, `warn` (with `fix`), `skipped` (with the reason) or `fail`.
+
+- Exit status is 1 only when the login fails (ssh exit 255 or timeout); the report is still printed, then `machine <name> (<host>) could not be reached: <summary>`.
+- `--json`: `{ machine, ssh_host, reachable, findings: [{ check, status, detail, fix? }] }`.
+- A check that needs root and could not run through `sudo -n` is `skipped (needs sudo)`, never `ok`. A key the script did not print is `skipped`.
+
+Validation: unit tests in `doctor.rs` evaluate fixture outputs; `tests/machines.rs` runs the real script through the fake ssh against stand-in `sshd`, `sudo`, `systemctl`, `ufw` and this build's `pu`, with and without sudo, and against an unreachable host.
 
 ## Daemon proxy (`pu daemon proxy`)
 
 See [Machines over SSH](machines.md) (MACH-003). Clients that cannot `ssh -L` a Unix socket (the iPad app) open an SSH exec channel running `pu daemon proxy`; each channel is exactly one daemon connection carrying newline-delimited JSON.
 
 - Connects to the daemon socket (`~/.pu/daemon.sock`, or `--socket`) and copies stdin to the socket and socket output to stdout byte-for-byte. Stdin EOF half-closes the socket's write side and the proxy keeps draining replies; the daemon closing the connection ends the proxy with exit 0, even while stdin is still open. Stdout is flushed before exit.
-- Never starts a daemon: `daemon_ctrl::ensure_daemon` is not on this path. A missing or refusing socket exits 1 with ``error: cannot connect to the daemon at <socket> (<os error>); start it with `pu daemon start` `` on stderr.
+- Never starts a daemon: `daemon_ctrl::ensure_daemon` is not on this path. A missing or refusing socket exits 69 (`EX_UNAVAILABLE`) with ``error: cannot connect to the daemon at <socket> (<os error>); start it with `pu daemon start` `` on stderr.
 - Stdout carries only daemon bytes. Every diagnostic goes to stderr, and the plugin freshness check is skipped so the proxy has no side work.
 - Implemented in `crates/pu-cli/src/commands/daemon_proxy.rs`.
 
-Validation: unit tests in `daemon_proxy.rs` relay 256 KiB both ways through an echo daemon, check half-close draining and daemon-side close; `crates/pu-cli/tests/daemon_proxy.rs` runs the real binary against a fake protocol daemon and the in-process `pu-engine` daemon (a `{"type":"health"}` line yields exactly the health response line) and against a missing socket (non-zero exit, empty stdout, no daemon started).
+`pu daemon proxy --mux` is the multiplexed relay the Windows app holds one of per machine (MACH-013; wire contract in [machines.md](machines.md), Multiplexed relay). It writes `PUMUX 1\n`, checks the client's `PUMUX 1\n`, then serves frames: each channel `open` connects to the daemon socket (`--socket` honoured) and fails with reason 1 when none answers, instead of exiting 69. Never starts a daemon; stdout carries only the hello and frames, diagnostics go to stderr. Exits 0 when stdin closes, 1 on a wrong client version, a protocol error, or 60 s with nothing received. Server and client are `pu_transport::mux` (`serve`, `MuxClient`).
+
+Validation: unit tests in `daemon_proxy.rs` relay 256 KiB both ways through an echo daemon, check half-close draining and daemon-side close; `crates/pu-cli/tests/daemon_proxy.rs` runs the real binary against a fake protocol daemon and the in-process `pu-engine` daemon (a `{"type":"health"}` line yields exactly the health response line) and against a missing socket (non-zero exit, empty stdout, no daemon started). For `--mux`, `crates/pu-transport/src/mux/` tests the codec bounds and a real client and server over in-memory pipes (200 concurrent channels, an 8 MiB round trip, an unread channel not blocking another, window overruns, channel limit, half-close, daemon close, and in virtual time a blackholed link ending in a ping timeout, a cut link, and the 60 s idle exit); `crates/pu-cli/tests/daemon_proxy.rs` runs the real `pu daemon proxy --mux` against the in-process daemon (four channels each get a health report), a missing daemon (`NoDaemon`, none started), a wrong client version (exit 1) and stdin closing (exit 0).

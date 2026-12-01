@@ -746,3 +746,121 @@ async fn given_real_daemon_should_stream_a_shell_and_apply_resizes() {
         .unwrap();
     }
 }
+
+// MARK: - MACH-015: never give up while the agent lives
+
+#[test]
+fn given_failures_should_count_reset_after_an_attach_and_wait_while_the_machine_is_down() {
+    let backoff = fast_backoff(2);
+    let retry = |attempt, delay| Next::Retry {
+        attempt,
+        delay: Duration::from_millis(delay),
+    };
+    assert_eq!(after_failure(&backoff, 0, false, false), (1, retry(1, 10)));
+    assert_eq!(after_failure(&backoff, 1, false, false), (2, retry(2, 10)));
+    assert_eq!(after_failure(&backoff, 2, false, false), (3, Next::GiveUp));
+    // An attempt that attached starts the count again.
+    assert_eq!(after_failure(&backoff, 2, true, false), (1, retry(1, 10)));
+    // The machine is down: no retry is used up, however many came before.
+    assert_eq!(
+        after_failure(&backoff, 2, false, true),
+        (2, Next::WaitForMachine)
+    );
+    assert_eq!(
+        after_failure(&backoff, 2, true, true),
+        (0, Next::WaitForMachine)
+    );
+}
+
+#[tokio::test]
+async fn given_an_attach_between_failures_should_start_the_retry_count_again() {
+    let mut daemon = FakeDaemon::start();
+    let (sink, mut seen) = sink();
+    let mut options = AttachOptions::new("ag-1", 80, 24);
+    options.backoff = fast_backoff(2);
+    let _session = AttachSession::start(daemon.client(), options, sink);
+
+    // Two failures use up both retries...
+    for attempt in 1..=2u32 {
+        let (conn, _) = daemon.accept_attach("ag-1").await;
+        drop(conn);
+        assert!(matches!(
+            next_event(&mut seen).await,
+            AttachEvent::Retrying { attempt: n, .. } if n == attempt
+        ));
+    }
+    // ...then an attach succeeds and fails mid-stream: retry 1 again, not the end.
+    let (mut conn, _) = daemon.accept_attach("ag-1").await;
+    conn.send(&Response::AttachReady { buffered_bytes: 0 })
+        .await;
+    conn.send(&Response::Error {
+        code: "INTERNAL".into(),
+        message: "boom".into(),
+    })
+    .await;
+    assert_eq!(
+        next_event(&mut seen).await,
+        AttachEvent::AttachReady { buffered_bytes: 0 }
+    );
+    assert_eq!(next_event(&mut seen).await, AttachEvent::Live);
+    assert!(matches!(
+        next_event(&mut seen).await,
+        AttachEvent::Retrying { attempt: 1, .. }
+    ));
+    let _ = daemon.accept_attach("ag-1").await;
+}
+
+#[tokio::test]
+async fn given_machine_down_should_wait_without_retrying_then_reattach_with_a_reset() {
+    let mut daemon = FakeDaemon::start();
+    let gate = crate::daemon::gate::MachineGate::new("m1");
+    gate.set_open(true);
+    let (client, connects) = crate::daemon::client::tests::gated_client(&daemon.socket, &gate);
+    let (sink, mut seen) = sink();
+    let mut options = AttachOptions::new("ag-1", 80, 24);
+    options.backoff = fast_backoff(1);
+    let _session = AttachSession::start(client, options, sink);
+
+    let (mut conn, _) = daemon.accept_attach("ag-1").await;
+    conn.send(&Response::AttachReady { buffered_bytes: 2 })
+        .await;
+    conn.send(&output(b"hi")).await;
+    assert_eq!(
+        next_event(&mut seen).await,
+        AttachEvent::AttachReady { buffered_bytes: 2 }
+    );
+    assert_eq!(next(&mut seen).await, Seen::Output(b"hi".to_vec()));
+    assert_eq!(next_event(&mut seen).await, AttachEvent::Live);
+
+    // The supervisor reports the machine down, then the stream fails.
+    gate.set_open(false);
+    conn.send(&Response::Error {
+        code: "INTERNAL".into(),
+        message: "link".into(),
+    })
+    .await;
+    let AttachEvent::Retrying {
+        attempt, delay_ms, ..
+    } = next_event(&mut seen).await
+    else {
+        panic!("expected a wait");
+    };
+    assert_eq!((attempt, delay_ms), (0, 0));
+    daemon
+        .assert_no_connection(Duration::from_millis(500))
+        .await;
+    assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Back: one reattach, whose replay resets the terminal first.
+    gate.set_open(true);
+    let (mut conn, _) = daemon.accept_attach("ag-1").await;
+    conn.send(&Response::AttachReady { buffered_bytes: 2 })
+        .await;
+    conn.send(&output(b"hi")).await;
+    assert_eq!(
+        next_event(&mut seen).await,
+        AttachEvent::AttachReady { buffered_bytes: 2 }
+    );
+    assert_eq!(next_event(&mut seen).await, AttachEvent::Reset);
+    assert_eq!(next(&mut seen).await, Seen::Output(b"hi".to_vec()));
+}

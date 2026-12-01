@@ -7,6 +7,7 @@ import UIKit
 import CryptoKit
 import Foundation
 import Observation
+import os
 
 /// Multi-project container. Holds an array of ProjectState — one per open project.
 /// Provides cross-project queries and manages global daemon lifecycle.
@@ -72,7 +73,9 @@ final class AppState {
     }
     // ContentView starts on Dashboard before its first selection-change callback.
     var activeSidebarSelection: SidebarSelection? = .nav(.dashboard)
-    var daemonError: String?
+    /// The failure of an action the user asked for, shown briefly at the bottom of the window.
+    /// Everything else that fails is only logged (`reportBackground`).
+    private(set) var toast: ToastMessage?
     var showSettings = false
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     var pendingSelectAgentId: String?
@@ -108,12 +111,18 @@ final class AppState {
 
     @ObservationIgnored private let service: any WorkspaceService
     @ObservationIgnored private let startProject: @MainActor (ProjectState) -> Void
+    /// Waits out how long a toast stays up; tests replace it to decide when that ends.
+    @ObservationIgnored private let toastSleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
     /// Whether `restoreProjects()` follows the local daemon's project list (off in tests).
     @ObservationIgnored private let followsLocalDaemon: Bool
     #if os(macOS)
     @ObservationIgnored private var binaryWatcher: ManifestWatcher?
     #endif
     @ObservationIgnored private var machineRegistryWatcher: MachineRegistryWatcher?
+    /// Wake, network path and app-activation events that make every machine reconnect or
+    /// probe at once (MACH-016).
+    @ObservationIgnored private var machineNetworkWatcher: MachineNetworkWatcher?
     #if os(macOS)
     /// Follows the local daemon's registered projects, which decide this Mac's sidebar.
     @ObservationIgnored private var localProjectsSubscription: DaemonProjectsSubscription?
@@ -140,11 +149,13 @@ final class AppState {
     init(
         service: any WorkspaceService = DaemonWorkspaceService(),
         startProject: @escaping @MainActor (ProjectState) -> Void = { $0.startWatching() },
-        followsLocalDaemon: Bool = true
+        followsLocalDaemon: Bool = true,
+        toastSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.service = service
         self.startProject = startProject
         self.followsLocalDaemon = followsLocalDaemon
+        self.toastSleep = toastSleep
         #if os(iOS)
         installLifecycleHooks()
         #endif
@@ -366,7 +377,8 @@ final class AppState {
         // On success the daemon pushes the new order to every device following it.
         localOrderSaver.save(next.map(\.projectRoot)) { [weak self] in
             guard let self else { return }
-            self.daemonError = "Could not save the project order."
+            // The order visibly springs back, which says enough.
+            self.reportBackground("Could not save the project order.", context: "project order")
             self.sortLocalProjects(by: self.localProjectOrder)
         }
         #endif
@@ -523,6 +535,7 @@ final class AppState {
         FileIOService.removeLocalCopies()
         reloadMachines()
         startMachineRegistryWatcher()
+        startMachineNetworkWatcher()
     }
 
     /// Re-read `~/.pu/machines.json` and diff against the current machines: connect any new
@@ -533,7 +546,7 @@ final class AppState {
         do {
             registered = try MachineRegistryStore.load()
         } catch {
-            daemonError = "Could not read machines from \(MachineRegistryStore.displayPath): \(error.localizedDescription)"
+            reportBackground(error, context: "reading machines from \(MachineRegistryStore.displayPath)")
             return
         }
         for machine in registered {
@@ -564,6 +577,17 @@ final class AppState {
         machineRegistryWatcher = MachineRegistryWatcher { [weak self] in
             self?.reloadMachines()
         }
+    }
+
+    /// Tell every machine when a wake, a network path change or the app becoming active
+    /// makes waiting out its reconnect backoff pointless.
+    private func startMachineNetworkWatcher() {
+        guard machineNetworkWatcher == nil else { return }
+        let watcher = MachineNetworkWatcher { [weak self] in
+            for machine in self?.machines ?? [] { machine.networkChanged() }
+        }
+        watcher.start()
+        machineNetworkWatcher = watcher
     }
 
     /// The registry update takes a file lock shared with `pu machine`, so it runs off the
@@ -605,7 +629,8 @@ final class AppState {
                     try MachineRegistryStore.update { machines in machines.removeAll { $0.id == id } }
                 }.value
             } catch {
-                daemonError = "Could not remove \(name) from \(MachineRegistryStore.displayPath): \(error.localizedDescription)"
+                // The machine is already gone from the sidebar; if the file keeps it, it comes back.
+                showError("Could not remove \(name) from \(MachineRegistryStore.displayPath): \(error.localizedDescription)")
             }
         }
         if let active = activeProjectRoot, ProjectKey(id: active).machineId == id {
@@ -778,6 +803,8 @@ final class AppState {
         binaryWatcher = nil
         machineRegistryWatcher?.stop()
         machineRegistryWatcher = nil
+        machineNetworkWatcher?.stop()
+        machineNetworkWatcher = nil
         FileIOService.removeLocalCopies()
 
         // Block until daemon RPCs complete (macOS terminates shortly after willTerminate)
@@ -909,11 +936,76 @@ final class AppState {
                     startProject(project)
                 }
             } catch {
-                self.daemonError = error.localizedDescription
+                // Each project's open retries the daemon itself.
+                self.reportBackground(error, context: "restarting the daemon after an update")
             }
         }
     }
     #endif
+}
+
+// MARK: - Errors
+
+/// A short message about an action that failed, shown in the window's toast.
+nonisolated struct ToastMessage: Equatable, Identifiable, Sendable {
+    let id = UUID()
+    let text: String
+}
+
+extension AppState {
+    /// How long a toast stays up.
+    nonisolated static let toastDuration: Duration = .seconds(5)
+
+    /// Record a failure the user did not directly cause and cannot act on: a background
+    /// refresh, a reconnect, a save the UI already rolled back. It goes to the log, never the
+    /// window. Cancellation is not a failure and is dropped.
+    func reportBackground(_ error: Error, context: String) {
+        DaemonLog.background(error, context: context)
+    }
+
+    /// `reportBackground` for a failure that arrives as a message, such as a daemon's
+    /// `error` response to a request the app made on its own.
+    func reportBackground(_ message: String, context: String) {
+        DaemonLog.background(message, context: context)
+    }
+
+    /// Tell the user an action they asked for failed, with a message they can act on (the
+    /// daemon refusing it, say). The toast fades after `toastDuration`; the same message
+    /// again restarts that wait instead of stacking a second toast.
+    func showError(_ message: String) {
+        let toast: ToastMessage
+        if let current = self.toast, current.text == message {
+            toast = current
+        } else {
+            toast = ToastMessage(text: message)
+            self.toast = toast
+        }
+        DaemonLog.logger.notice("shown to the user: \(message, privacy: .public)")
+        toastDismissTask?.cancel()
+        let sleep = toastSleep
+        toastDismissTask = Task { [weak self] in
+            do { try await sleep(Self.toastDuration) } catch { return }
+            guard !Task.isCancelled, let self, self.toast?.id == toast.id else { return }
+            self.toast = nil
+        }
+    }
+
+    /// Whether a failed action's error says something the user can act on: the daemon
+    /// refusing it, or a file that could not be read or written. Transport failures (the
+    /// daemon not answering, a dropped connection) and cancellation are not: they are logged.
+    static func isUserFacing(_ error: Error) -> Bool {
+        switch error {
+        case is MachineOpenProjectError, is CocoaError: true
+        default: false
+        }
+    }
+
+    /// Take the toast down now: the user clicked it.
+    func dismissToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        toast = nil
+    }
 }
 
 extension AppState {

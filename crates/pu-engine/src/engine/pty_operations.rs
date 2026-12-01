@@ -44,7 +44,7 @@ use std::sync::Arc;
 use pu_core::paths;
 use pu_core::protocol::Response;
 
-use crate::delivery::{DeliveryError, DeliveryOptions, deliver_prompt};
+use crate::delivery::{DeliveryError, DeliveryOptions, OtherInput, deliver_prompt_watching};
 use crate::output_buffer::OutputBuffer;
 use crate::pty_manager::Pty;
 
@@ -292,6 +292,21 @@ impl Engine {
                     code: "IO_ERROR".into(),
                     message: format!("write failed: {e}"),
                 },
+                // Distinct from DELIVERY_FAILED: the text most likely reached the
+                // agent, so callers must not treat it as safe to resend.
+                Err(e @ DeliveryError::Unconfirmed) => Response::Error {
+                    code: "DELIVERY_UNCONFIRMED".into(),
+                    message: format!("{agent_id}: {e}"),
+                },
+                // Neither delivered nor safely undelivered: the box was not seen
+                // after Enter, or other input may have emptied it, so the text
+                // may never have been submitted.
+                Err(e @ (DeliveryError::Unobserved | DeliveryError::Interfered)) => {
+                    Response::Error {
+                        code: "DELIVERY_UNKNOWN".into(),
+                        message: format!("{agent_id}: {e}"),
+                    }
+                }
                 Err(e) => Response::Error {
                     code: "DELIVERY_FAILED".into(),
                     message: format!("text was not delivered to {agent_id}: {e}"),
@@ -306,7 +321,7 @@ impl Engine {
                 None => return Self::agent_not_found(agent_id),
             }
         };
-        match self.pty_host.write_to_pty(&pty, data).await {
+        match self.write_user_input(agent_id, &pty, data).await {
             Ok(()) => Response::Ok,
             Err(e) => Response::Error {
                 code: "IO_ERROR".into(),
@@ -341,12 +356,13 @@ impl Engine {
             }
         };
         if screen_aware {
-            deliver_prompt(
+            deliver_prompt_watching(
                 &self.pty_host,
                 &pty,
                 &output,
                 text,
                 &DeliveryOptions::default(),
+                &self.other_input(agent_id),
             )
             .await?;
         } else {
@@ -399,6 +415,49 @@ impl Engine {
     /// Write data to a PTY via the pty host.
     pub async fn write_to_pty(&self, pty: &Pty, data: &[u8]) -> Result<(), std::io::Error> {
         self.pty_host.write_to_pty(pty, data).await
+    }
+
+    /// Writes to `agent_id` from anything but prompt delivery, so a delivery
+    /// can tell an Enter that emptied the box from an edit that did.
+    pub(crate) fn other_input(&self, agent_id: &str) -> Arc<OtherInput> {
+        let mut counts = self
+            .other_input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        counts.entry(agent_id.to_string()).or_default().clone()
+    }
+
+    /// Writes input from a person or client (attach streams, raw `input`) to
+    /// an agent. Deliberately not serialized with delivery, so keys such as
+    /// Esc or Ctrl-C always get through; delivery notices them instead.
+    ///
+    /// The write is recorded as started before any byte goes out and stays
+    /// "landing" until the blocking write returns, so a delivery that begins
+    /// while it is in flight never mistakes its effect for a submit. Landing
+    /// is marked by a guard inside the blocking task, so it is recorded even
+    /// if the caller stops waiting or the write panics.
+    pub async fn write_user_input(
+        &self,
+        agent_id: &str,
+        pty: &Pty,
+        data: &[u8],
+    ) -> Result<(), std::io::Error> {
+        struct Landing(Arc<OtherInput>);
+        impl Drop for Landing {
+            fn drop(&mut self) {
+                self.0.landed();
+            }
+        }
+        let other_input = self.other_input(agent_id);
+        other_input.started();
+        let landing = Landing(other_input);
+        let (pty, data) = (pty.clone(), data.to_vec());
+        tokio::task::spawn_blocking(move || {
+            let _landing = landing;
+            pty.write(&data)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     /// Resize a PTY via the pty host.
@@ -517,6 +576,22 @@ mod tests {
             engine.sessions.lock().await.insert(id.clone(), session);
             (engine, id, tmp)
         }
+    }
+
+    #[tokio::test]
+    async fn given_raw_and_attach_input_should_count_as_other_input_for_that_agent_only() {
+        // given
+        let (engine, id, _tmp) = super::Engine::quiet_screen_session().await;
+        let count = |agent: &str| engine.other_input(agent).snapshot();
+        let pty = engine.sessions.lock().await[&id].pty();
+        // when: a raw `input` request and an attach stream's input
+        let raw = engine.handle_input(&id, b"x", false).await;
+        engine.write_user_input(&id, &pty, b"y").await.unwrap();
+        // then: delivery to this agent can see both edits, both have landed,
+        // and other agents are unaffected.
+        assert!(matches!(raw, pu_core::protocol::Response::Ok), "{raw:?}");
+        assert_eq!(count(&id), (2, 0));
+        assert_eq!(count("another-agent"), (0, 0));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

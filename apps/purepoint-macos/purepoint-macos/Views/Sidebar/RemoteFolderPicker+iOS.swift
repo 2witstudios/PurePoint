@@ -109,7 +109,7 @@ struct RemoteFolderPicker: View {
         case .connected(.running): .systemGreen
         case .connected(.stopped): .systemOrange
         case .connected(.incompatible): .systemRed
-        case .connecting: .systemYellow
+        case .connecting, .waitingForNetwork: .systemYellow
         case .offline: .systemRed
         case .disconnected: .tertiaryLabelColor
         }

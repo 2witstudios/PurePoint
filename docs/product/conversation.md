@@ -76,7 +76,7 @@ A spawn that names no mode uses the agent's `mode`; with none, `prefer_chat` fro
 
 Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex app-server`); `opencode` → acp driver (`opencode acp`). An agent a user names `gemini` or `cursor` also defaults to the acp driver (`<command> --experimental-acp` and `<command> acp`); neither has been run. Claude keeps its configured launch args in chat mode; Codex and ACP servers take different flags and get none of them.
 
-### IPC (protocol 15)
+### IPC (protocol 16)
 
 | Request | Reply |
 |---|---|

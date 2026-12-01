@@ -5,7 +5,7 @@ The Windows desktop app: a Tauri 2 shell (`src-tauri/`, Rust) around a React + T
 ## Prerequisites
 
 - Windows 11 (DEC-12) with the WebView2 runtime (preinstalled on Windows 11).
-- Node 22.13 or newer (CI uses 22.23.3).
+- Node 22.13 or newer (CI uses 26.13.0).
 - Rust from the repository's `rust-toolchain.toml` (1.89) with the MSVC toolchain and the Visual Studio C++ build tools.
 
 ## Commands
@@ -94,7 +94,7 @@ What the types mean:
 - Tauri 2.12 needs Rust 1.90, so the app pins `tauri ~2.11`, `tauri-build ~2.6`, `@tauri-apps/api ~2.11` and `@tauri-apps/cli ~2.11` to stay on the repository toolchain (1.89). `rust-version = "1.89"` in `src-tauri/Cargo.toml` makes Cargo's MSRV-aware resolver keep the rest of `Cargo.lock` on versions that build with it. Lift the pins when `rust-toolchain.toml` moves to 1.90.
 - `webview2-com` and `windows-core` match the versions Tauri 2.11 links, so the COM types `src-tauri/src/webview.rs` uses are the ones Tauri hands out.
 - typescript-eslint supports TypeScript below 6.1, so TypeScript stays on 6.0.
-- Every build turns off WebView2's browser accelerator keys (F5/Ctrl+R reload, Ctrl+P print, Ctrl+F find, F12/Ctrl+Shift+I DevTools, Ctrl+N, Ctrl+W) and its zoom (Ctrl+Plus/Minus, Ctrl+wheel), so those keys reach the page and a terminal (REQ-WINAPP-065); the debug e2e build therefore checks the release key behaviour (`hotkeys.e2e.ts`). Under msedgedriver, Ctrl+Shift+I/J/C still open DevTools (its keys arrive through the debugger), so that spec checks those three for no reload, print, find or zoom only. Release builds also turn off the default context menu and DevTools; debug builds keep both (right-click › Inspect).
+- Every build turns off WebView2's browser accelerator keys (F5/Ctrl+R reload, Ctrl+P print, Ctrl+F find, F12/Ctrl+Shift+I DevTools, Ctrl+N, Ctrl+W) and its zoom (Ctrl+Plus/Minus, Ctrl+wheel), so those keys reach the page and a terminal (REQ-WINAPP-065); the debug e2e build therefore checks the release key behaviour (`hotkeys.e2e.ts`). Under msedgedriver, Ctrl+Shift+I/J/C still open DevTools (its keys arrive through the debugger), so that spec checks those three for no reload, print, find or zoom only. Release builds also turn off the default context menu and DevTools; debug builds keep both (right-click › Inspect), except over a terminal, where right-click copies the selection or pastes (REQ-WINAPP-068).
 
 ## Syntax highlighting
 

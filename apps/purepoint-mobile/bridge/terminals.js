@@ -30,8 +30,23 @@ const ops = new Set([
   "terminal.raw",
   "terminal.size",
   "agent.prompt",
+  "agent.attach",
 ]);
+/** Raw bytes per `agent.attach` chunk. Base64 stays under the daemon connection's 256 KiB write backlog. */
+export const attachChunkBytes = 128 * 1024;
 export const terminalOperation = (op) => ops.has(op);
+// Enter emptied an input box the daemon actually saw: the turn was taken.
+const submittedUnconfirmed = (error) =>
+  error?.daemonCode === "DELIVERY_UNCONFIRMED";
+// The daemon could not tell whether Enter submitted the prompt. Older daemons
+// report that as DELIVERY_FAILED with this message, which they also used when
+// the box was unreadable, so it may still be sitting unsubmitted in the box.
+const deliveryUnknown = (error) =>
+  error?.daemonCode === "DELIVERY_UNKNOWN" ||
+  (error?.daemonCode === "DELIVERY_FAILED" &&
+    /input box cleared but the submitted turn was not echoed/.test(
+      error.message,
+    ));
 
 /** Each instance is private to one authenticated WebSocket, including same-device sockets. */
 export function terminalConnection({
@@ -269,6 +284,7 @@ export function terminalConnection({
         "terminal.raw",
         "terminal.size",
         "agent.prompt",
+        "agent.attach",
       ].includes(r.op),
       async (signal, check) => {
         if (r.op === "agents") {
@@ -341,6 +357,60 @@ export function terminalConnection({
           }
           return { machines: result };
         }
+        if (r.op === "agent.attach") {
+          // One chunk of a file for the agent's machine (daemon `attach_file`).
+          // The phone types the returned path; nothing here writes to the terminal.
+          if (
+            typeof r.machine !== "string" ||
+            typeof r.agentId !== "string" ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(r.agentId) ||
+            typeof r.uploadId !== "string" ||
+            !/^[A-Za-z0-9_-]{1,64}$/.test(r.uploadId) ||
+            typeof r.name !== "string" ||
+            !r.name.trim() ||
+            Buffer.byteLength(r.name) > 200 ||
+            !Number.isSafeInteger(r.offset) ||
+            r.offset < 0 ||
+            typeof r.done !== "boolean" ||
+            typeof r.data !== "string"
+          )
+            throw new Error(
+              "Attachment requires machine, agent, upload, name, offset, data and done",
+            );
+          const bytes = Buffer.from(r.data, "base64");
+          if (
+            bytes.length > attachChunkBytes ||
+            bytes.toString("base64") !== r.data ||
+            (!bytes.length && !r.done)
+          )
+            throw new Error(
+              `Attachment chunks are canonical base64 up to ${attachChunkBytes} bytes`,
+            );
+          const machine = await daemons.resolve(r.machine);
+          check();
+          if (r.offset === 0) {
+            const { inventory } = await daemons.inspect(machine, { signal });
+            check();
+            if (!inventory.agents.some((a) => a.id === r.agentId))
+              throw new Error("Agent not found");
+          }
+          const reply = await daemonRequest(
+            machine.socket,
+            {
+              type: "attach_file",
+              upload_id: r.uploadId,
+              name: r.name,
+              offset: r.offset,
+              data_base64: r.data,
+              done: r.done,
+            },
+            { signal, timeout: 15000 },
+          );
+          check();
+          if (reply.type !== "attach_file_result")
+            throw new Error("Agent daemon does not support attachments");
+          return { received: reply.received, path: reply.path ?? null };
+        }
         if (r.op === "terminal.open" || r.op === "agent.prompt") {
           if (
             typeof r.machine !== "string" ||
@@ -375,17 +445,41 @@ export function terminalConnection({
                       : `agent input is ${agent.phase ?? "not ready"}; use the keys or wait`,
                 };
               check();
-              const reply = await daemonRequest(
-                machine.socket,
-                {
-                  type: "input",
-                  agent_id: r.agentId,
-                  data: Buffer.from(r.text).toString("hex"),
-                  submit: true,
-                  ...(version >= 10 ? { cancel_on_disconnect: true } : {}),
-                },
-                { signal, timeout: 360000 },
-              );
+              let reply;
+              try {
+                reply = await daemonRequest(
+                  machine.socket,
+                  {
+                    type: "input",
+                    agent_id: r.agentId,
+                    data: Buffer.from(r.text).toString("hex"),
+                    submit: true,
+                    ...(version >= 10 ? { cancel_on_disconnect: true } : {}),
+                  },
+                  { signal, timeout: 360000 },
+                );
+              } catch (error) {
+                check();
+                // Enter emptied the input box: the agent took the turn and only
+                // the echo check missed it. Reporting this as failed invites a
+                // duplicate resend, so it is a delivered-but-unconfirmed send.
+                if (submittedUnconfirmed(error))
+                  return {
+                    outcome: "sent",
+                    reason:
+                      "Submitted, but the agent's screen did not echo it. Check the terminal before sending again.",
+                  };
+                // The text may be submitted or still waiting in the box. Never
+                // claim delivery; as a failure the phone keeps the draft and
+                // asks before any resend.
+                if (deliveryUnknown(error))
+                  return {
+                    outcome: "failed",
+                    reason:
+                      "Delivery unknown: the agent's input box could not be checked after Enter. Check the terminal: the prompt may have been submitted or may still be in its input box.",
+                  };
+                throw error;
+              }
               check();
               if (reply.type !== "ok")
                 throw new Error("Unexpected daemon delivery response");

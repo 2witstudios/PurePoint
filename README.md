@@ -134,6 +134,7 @@ Run `pu --help` for full usage.
 | [Templates & Definitions](https://purepoint.dev/docs/guide/workflows/templates-and-definitions) | Prompts, agent defs, swarm defs |
 | [Scheduling & Triggers](https://purepoint.dev/docs/guide/workflows/scheduling-and-triggers) | Schedules, triggers, git hooks |
 | [Linux Server](https://purepoint.dev/docs/guide/linux-server) | Run the daemon on a headless Linux server |
+| [Reliable Machine Connections](docs/guide/reliable-machine-connections.md) | Stable addresses, sshd and firewall settings, `pu doctor --machine` |
 | [Windows](docs/guide/windows.md) | Install, daemon autostart, agents and troubleshooting on Windows |
 | [Troubleshooting](https://purepoint.dev/docs/guide/troubleshooting) | Common issues and solutions |
 | [Contributing](https://purepoint.dev/docs/contributing/overview) | Build, test, code style, architecture |

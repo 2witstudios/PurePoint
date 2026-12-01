@@ -5,6 +5,8 @@ import type { AgentHealth } from './AgentHealth';
 import type { AgentPulseEntry } from './AgentPulseEntry';
 import type { AgentStatus } from './AgentStatus';
 import type { AgentStatusReport } from './AgentStatusReport';
+import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
+import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ChannelMessage } from './ChannelMessage';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
@@ -88,6 +90,43 @@ export type Response =
   | { type: 'resync' }
   | { type: 'pty_size'; cols: number; rows: number; owner_client_id: string | null }
   | { type: 'output'; agent_id: string; data: string }
+  | { type: 'browser_tab'; tab: BrowserTabInfo }
+  | { type: 'browser_tabs'; tabs: Array<BrowserTabInfo> }
+  | {
+      type: 'browser_snapshot';
+      tab: BrowserTabInfo;
+      /**
+       * Indented accessibility outline; interactive elements carry `[ref=eN]`.
+       */
+      tree: string;
+    }
+  | {
+      type: 'browser_screenshot';
+      tab_id: string;
+      /**
+       * A PNG on the daemon's machine.
+       */
+      path: string;
+    }
+  | { type: 'browser_console'; tab_id: string; entries: Array<BrowserConsoleEntry> }
+  | { type: 'browser_eval_result'; tab_id: string; value: JsonValue }
+  | { type: 'browser_attached'; tab: BrowserTabInfo }
+  | {
+      type: 'browser_frame';
+      tab_id: string;
+      seq: number;
+      /**
+       * Base64 JPEG.
+       */
+      data: string;
+      /**
+       * The CSS viewport the frame shows, for mapping input coordinates.
+       */
+      width: number;
+      height: number;
+    }
+  | { type: 'browser_tab_state'; tab: BrowserTabInfo }
+  | { type: 'browser_tab_closed'; tab_id: string }
   | { type: 'grid_subscribed' }
   | { type: 'grid_layout'; layout: JsonValue }
   | { type: 'grid_event'; project_root: string; command: GridCommand }

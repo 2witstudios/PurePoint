@@ -94,7 +94,12 @@ export function daemonRequest(
       onFrame(frame) {
         connection.close();
         if (frame.type === "error")
-          reject(new Error(frame.message ?? frame.code ?? "Daemon error"));
+          reject(
+            Object.assign(
+              new Error(frame.message ?? frame.code ?? "Daemon error"),
+              { daemonCode: frame.code },
+            ),
+          );
         else resolve(frame);
       },
       onClose(error) {

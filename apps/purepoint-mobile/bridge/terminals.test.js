@@ -70,13 +70,24 @@ async function fixture(t) {
           attached.push({ socket, request: r, send });
           send({ type: "attach_ready", buffered_bytes: 0 });
         }
+        if (r.type === "attach_file") {
+          const received =
+            r.offset + Buffer.from(r.data_base64, "base64").length;
+          send({
+            type: "attach_file_result",
+            received,
+            ...(r.done
+              ? { path: `/home/u/.pu/attachments/${r.upload_id}/${r.name}` }
+              : {}),
+          });
+        }
         if (r.type === "input") {
           inputs.push({ r, socket });
           if (r.submit && !hold)
             send(
-              fail
+              fail === true
                 ? { type: "error", message: "Echo mismatch" }
-                : { type: "ok" },
+                : fail || { type: "ok" },
             );
         }
       }
@@ -230,6 +241,68 @@ test("prompts report confirmed, sent, blocked and failed without waiting on unsa
     outcome: "failed",
     reason: "Echo mismatch",
   });
+});
+
+test("a prompt Enter submitted but the screen never echoed is sent, never failed", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  const prompt = () =>
+    c.request({
+      op: "agent.prompt",
+      machine: "local",
+      agentId: "ag-one",
+      text: "Hello",
+    });
+  // Reporting failure here leaves the text resendable and duplicates the turn.
+  f.fail({
+    type: "error",
+    code: "DELIVERY_UNCONFIRMED",
+    message: "ag-one: Enter cleared the input box",
+  });
+  const result = await prompt();
+  assert.equal(result.outcome, "sent");
+  assert.match(result.reason, /Check the terminal before sending again/);
+  f.fail({
+    type: "error",
+    code: "DELIVERY_FAILED",
+    message: "text was not delivered to ag-one: Enter did not submit the prompt",
+  });
+  assert.equal((await prompt()).outcome, "failed");
+});
+
+test("a prompt whose input box was unreadable after Enter is failed and never claimed sent", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  // Older daemons sent the legacy message for an unreadable box as well, so
+  // it cannot prove the turn was taken either.
+  for (const frame of [
+    {
+      type: "error",
+      code: "DELIVERY_UNKNOWN",
+      message:
+        "ag-one: the input box could not be read after Enter, so it is unknown whether the prompt was submitted; check the agent before sending again",
+    },
+    {
+      type: "error",
+      code: "DELIVERY_FAILED",
+      message:
+        "text was not delivered to ag-one: input box cleared but the submitted turn was not echoed in full",
+    },
+  ]) {
+    f.fail(frame);
+    const result = await c.request({
+      op: "agent.prompt",
+      machine: "local",
+      agentId: "ag-one",
+      text: "Hello",
+    });
+    assert.equal(result.outcome, "failed", frame.code);
+    assert.match(result.reason, /^Delivery unknown/);
+    assert.match(result.reason, /may still be in its input box/);
+  }
+  assert.equal(f.inputs.length, 2, "the bridge never resends on its own");
 });
 
 test("same-device attachments belong only to opening connection; keys cannot claim size", async (t) => {
@@ -800,4 +873,78 @@ test("additive authoritative signal forwards exact CORE inventory facts without 
   f.signal(undefined);
   const legacy = await c.request({ op: "agents" });
   assert.equal(legacy.machines[0].agents[0].signal, null);
+});
+
+test("attachments relay ordered chunks to the agent's daemon and return its path on the last chunk", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  const chunk = (fields) => ({
+    op: "agent.attach",
+    machine: "local",
+    agentId: "ag-one",
+    uploadId: "up-1",
+    name: "Photo.jpg",
+    ...fields,
+  });
+  const first = await c.request(
+    chunk({ offset: 0, data: Buffer.from("abc").toString("base64"), done: false }),
+  );
+  assert.deepEqual(first, { received: 3, path: null });
+  const last = await c.request(
+    chunk({ offset: 3, data: Buffer.from("def").toString("base64"), done: true }),
+  );
+  assert.deepEqual(last, {
+    received: 6,
+    path: "/home/u/.pu/attachments/up-1/Photo.jpg",
+  });
+  const sent = f.requests.filter((r) => r.type === "attach_file");
+  assert.deepEqual(sent[1], {
+    type: "attach_file",
+    upload_id: "up-1",
+    name: "Photo.jpg",
+    offset: 3,
+    data_base64: Buffer.from("def").toString("base64"),
+    done: true,
+  });
+  assert.equal(
+    f.requests.filter((r) => r.type === "inventory").length,
+    1,
+    "only the first chunk checks the agent exists",
+  );
+  assert.equal(f.inputs.length, 0, "attaching never types into the terminal");
+});
+
+test("attachments require Control, a known agent and canonical bounded chunks", async (t) => {
+  const f = await fixture(t),
+    c = client(f);
+  t.after(c.connection.dispose);
+  const chunk = (fields) => ({
+    op: "agent.attach",
+    machine: "local",
+    agentId: "ag-one",
+    uploadId: "up-2",
+    name: "notes.txt",
+    offset: 0,
+    data: Buffer.from("x").toString("base64"),
+    done: true,
+    ...fields,
+  });
+  await assert.rejects(c.request(chunk({ agentId: "missing" })), /Agent not found/);
+  await assert.rejects(c.request(chunk({ uploadId: "../up" })), /Attachment requires/);
+  await assert.rejects(c.request(chunk({ name: " " })), /Attachment requires/);
+  await assert.rejects(c.request(chunk({ offset: -1 })), /Attachment requires/);
+  await assert.rejects(c.request(chunk({ data: "eA" })), /canonical base64/);
+  await assert.rejects(
+    c.request(chunk({ data: Buffer.alloc(128 * 1024 + 1).toString("base64") })),
+    /canonical base64/,
+  );
+  await assert.rejects(
+    c.request(chunk({ data: "", done: false })),
+    /canonical base64/,
+  );
+  assert.equal(f.requests.filter((r) => r.type === "attach_file").length, 0);
+  c.change("view");
+  await assert.rejects(c.request(chunk({})), /permission/);
+  assert.equal(f.requests.filter((r) => r.type === "attach_file").length, 0);
 });

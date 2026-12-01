@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use pu_engine::delivery::{DeliveryOptions, deliver_prompt};
+use pu_engine::delivery::{DeliveryOptions, OtherInput, deliver_prompt, deliver_prompt_watching};
 use pu_engine::pty_manager::{AgentHandle, NativePtyHost, SpawnConfig};
 
 const LONG_PROMPT: &str = "Run: pagespace pages read abc123 and follow it exactly. Then report back with a summary of every file you touched.";
@@ -12,17 +12,20 @@ struct Fake {
     host: NativePtyHost,
     handle: AgentHandle,
     log: std::path::PathBuf,
+    box_log: std::path::PathBuf,
     _tmp: tempfile::TempDir,
 }
 
 async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
     let tmp = tempfile::TempDir::new().unwrap();
     let log = tmp.path().join("submits.jsonl");
+    let box_log = tmp.path().join("box.txt");
     let mut env: Vec<(String, String)> = env
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     env.push(("SUBMIT_LOG".into(), log.display().to_string()));
+    env.push(("BOX_LOG".into(), box_log.display().to_string()));
     env.push(("PYTHONUNBUFFERED".into(), "1".into()));
     #[cfg(unix)]
     let (command, script) = (
@@ -51,6 +54,7 @@ async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
         host,
         handle,
         log,
+        box_log,
         _tmp: tmp,
     }
 }
@@ -75,6 +79,11 @@ impl Fake {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    /// What the fake's input box holds right now.
+    fn input_box(&self) -> String {
+        std::fs::read_to_string(&self.box_log).unwrap_or_default()
     }
 }
 
@@ -193,4 +202,182 @@ async fn given_enter_that_never_works_should_fail_without_double_submit() {
     // then
     assert!(r.is_err());
     assert!(f.submits().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_keystrokes_that_keep_dropping_should_leave_an_empty_box_and_submit_nothing() {
+    // given: typing never matches and Ctrl-U does nothing, so every clear
+    // must backspace over the whole attempt, spaces included.
+    let f = spawn_fake(&[("DROP_EVERY", "7"), ("IGNORE_CTRL_U", "1")]).await;
+    // when
+    let r = deliver(&f, LONG_PROMPT).await;
+    settle().await;
+    // then
+    assert!(r.unwrap_err().contains("never fully appeared"));
+    assert!(f.submits().is_empty());
+    assert_eq!(
+        f.input_box(),
+        "",
+        "a failed delivery must not leave text stacked in the box"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_submitted_turn_that_is_not_echoed_should_report_unconfirmed_after_one_submit() {
+    // given
+    let f = spawn_fake(&[("NO_ECHO", "1")]).await;
+    // when
+    let r = deliver_prompt(
+        &f.host,
+        &f.handle.pty(),
+        &f.handle.output_buffer,
+        LONG_PROMPT,
+        &DeliveryOptions {
+            ready_timeout: Duration::from_secs(10),
+            submit_retry_after: Duration::from_millis(800),
+            submit_timeout: Duration::from_secs(2),
+            ..DeliveryOptions::default()
+        },
+    )
+    .await;
+    settle().await;
+    // then: the agent got the turn exactly once, and the error says so.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Unconfirmed)),
+        "{r:?}"
+    );
+    assert_eq!(f.submits(), vec![LONG_PROMPT.to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_unreadable_after_enter_should_report_unobserved_and_not_retry() {
+    // given: Enter lands mid-redraw and the box never comes back into view,
+    // so the prompt is still sitting unsubmitted in the agent's input box.
+    let f = spawn_fake(&[("BLANK_ON_ENTER", "1")]).await;
+    // when
+    let r = deliver_prompt(
+        &f.host,
+        &f.handle.pty(),
+        &f.handle.output_buffer,
+        LONG_PROMPT,
+        &DeliveryOptions {
+            ready_timeout: Duration::from_secs(10),
+            submit_retry_after: Duration::from_millis(800),
+            submit_timeout: Duration::from_secs(2),
+            ..DeliveryOptions::default()
+        },
+    )
+    .await;
+    settle().await;
+    // then: neither reported as delivered nor pressed again blind.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Unobserved)),
+        "{r:?}"
+    );
+    assert!(f.submits().is_empty(), "{:?}", f.submits());
+    assert_eq!(f.input_box(), LONG_PROMPT);
+}
+
+/// When another writer's input (a person typing, the phone's clear key)
+/// reaches the agent relative to a delivery. In every case the fake's
+/// `SWALLOW_CLEARS` empties the box after Enter, standing in for its effect.
+#[derive(Clone, Copy)]
+enum OtherWrite {
+    /// Started and landed before delivery began.
+    Before,
+    /// Started and landed while the prompt sat typed in the box.
+    During,
+    /// Started before delivery began and still not returned when it ends:
+    /// its bytes are in, but the writer is paused before marking it landed.
+    StillLanding,
+}
+
+/// Delivers like the engine does for a screen-aware agent, with the engine's
+/// record of another write placed as `other` says.
+async fn deliver_watching(
+    f: &Fake,
+    other: OtherWrite,
+) -> Result<(), pu_engine::delivery::DeliveryError> {
+    let other_input = OtherInput::default();
+    match other {
+        OtherWrite::Before => {
+            other_input.started();
+            other_input.landed();
+        }
+        OtherWrite::StillLanding => other_input.started(),
+        OtherWrite::During => {}
+    }
+    let opts = DeliveryOptions {
+        ready_timeout: Duration::from_secs(10),
+        submit_timeout: Duration::from_secs(2),
+        ..DeliveryOptions::default()
+    };
+    let pty = f.handle.pty();
+    let delivery = deliver_prompt_watching(
+        &f.host,
+        &pty,
+        &f.handle.output_buffer,
+        LONG_PROMPT,
+        &opts,
+        &other_input,
+    );
+    let editor = async {
+        if !matches!(other, OtherWrite::During) {
+            return;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while f.input_box() != LONG_PROMPT && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        other_input.started();
+        other_input.landed();
+    };
+    let (r, ()) = tokio::join!(delivery, editor);
+    r
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirmed() {
+    // given: Enter is swallowed and the box is emptied without a submit,
+    // while other input reached the agent during delivery.
+    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    // when
+    let r = deliver_watching(&f, OtherWrite::During).await;
+    settle().await;
+    // then: the empty box is not taken as proof the prompt was submitted.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Interfered)),
+        "{r:?}"
+    );
+    assert!(f.submits().is_empty(), "{:?}", f.submits());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_write_still_landing_when_delivery_starts_should_report_interfered() {
+    // given: a write began before delivery and its writer has not returned by
+    // the verdict, so nothing about it changes during delivery.
+    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    // when
+    let r = deliver_watching(&f, OtherWrite::StillLanding).await;
+    settle().await;
+    // then
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Interfered)),
+        "{r:?}"
+    );
+    assert!(f.submits().is_empty(), "{:?}", f.submits());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
+    // given: the same screen, and the only other write landed before delivery.
+    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    // when
+    let r = deliver_watching(&f, OtherWrite::Before).await;
+    settle().await;
+    // then: an empty box after Enter alone keeps its "probably submitted" meaning.
+    assert!(
+        matches!(r, Err(pu_engine::delivery::DeliveryError::Unconfirmed)),
+        "{r:?}"
+    );
 }

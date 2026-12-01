@@ -160,7 +160,8 @@ struct MachineSSHTests {
         #expect(
             MachineSSH.resolveHomeArguments(sshHost: "studio")
                 == [
-                    "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "studio",
+                    "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "TCPKeepAlive=yes",
+                    "-o", "ControlMaster=no", "-o", "ControlPath=none", "studio",
                     "printf %s \"$HOME\"",
                 ])
     }
@@ -173,6 +174,8 @@ struct MachineSSHTests {
                 "-N", "-T",
                 "-o", "BatchMode=yes",
                 "-o", "ExitOnForwardFailure=yes",
+                "-o", "ConnectTimeout=10",
+                "-o", "TCPKeepAlive=yes",
                 "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=3",
                 "-o", "StreamLocalBindUnlink=yes",
@@ -187,9 +190,46 @@ struct MachineSSHTests {
         #expect(
             MachineSSH.startDaemonArguments(sshHost: "studio")
                 == [
+                    "-o", "ConnectTimeout=10", "-o", "TCPKeepAlive=yes",
                     "-o", "ControlMaster=no", "-o", "ControlPath=none", "studio",
                     #"/bin/sh -c 'PATH="$HOME/.pu/bin:$HOME/.cargo/bin:$PATH"; export PATH; exec pu health'"#,
                 ])
+    }
+
+    /// MACH-017: every ssh command dials with a 10 s limit and TCP keepalive.
+    @Test func givenAnySSHCommandShouldPassConnectTimeoutAndTCPKeepAlive() {
+        let commands = [
+            MachineSSH.resolveHomeArguments(sshHost: "studio"),
+            MachineSSH.forwardArguments(localSocket: "/l", remoteHome: "/h", sshHost: "studio"),
+            MachineSSH.startDaemonArguments(sshHost: "studio"),
+        ]
+        for arguments in commands {
+            let options = stride(from: 0, to: arguments.count - 1, by: 1)
+                .filter { arguments[$0] == "-o" }
+                .map { arguments[$0 + 1] }
+            #expect(options.contains("ConnectTimeout=10"), "\(arguments)")
+            #expect(options.contains("TCPKeepAlive=yes"), "\(arguments)")
+        }
+    }
+
+    @Test func givenForwardEndingShouldNameTheCause() {
+        // A link that dropped with nothing classifiable said is the network.
+        #expect(MachineConnection.dropCause(exit: 255, stderr: "") == .network)
+        #expect(
+            MachineConnection.dropCause(exit: 255, stderr: "client_loop: send disconnect: Broken pipe") == .network)
+        #expect(
+            MachineConnection.dropCause(exit: 255, stderr: "kex_exchange_identification: Connection closed by remote host")
+                == .serverRefused)
+        #expect(MachineConnection.dropCause(exit: 255, stderr: "user@studio: Permission denied (publickey).") == .auth)
+    }
+
+    @Test func givenOneShotSSHFailureShouldClassifyItsOutput() {
+        #expect(
+            MachineSSH.failureCause(.init(status: 255, stdout: "", stderr: "ssh: Could not resolve hostname studio: nodename nor servname provided, or not known"))
+                == .network)
+        // A kill after the deadline has no exit status; its message still names the cause.
+        #expect(MachineSSH.failureCause(.init(status: -1, stdout: "", stderr: "ssh timed out after 20 s")) == .network)
+        #expect(MachineSSH.failureCause(.init(status: 127, stdout: "", stderr: "")) == .puMissing)
     }
 
     @Test func givenHostWithPortShouldUseTheSSHURIForm() {
@@ -315,7 +355,7 @@ struct HealthProbeTests {
 
 struct DaemonProjectHostRequestTests {
     @Test func givenProtocolShouldBeCurrentVersion() {
-        #expect(DaemonProtocol.version == 14)
+        #expect(DaemonProtocol.version == 15)
     }
 
     @Test func givenReorderProjectsShouldSendTheWholeOrder() throws {

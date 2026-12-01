@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/PaneGrid/PaneCellView.swift (WIN-7.4): one pane
-// of the grid, its tab strip above the active tab's content: a terminal, the file navigator, or
-// the empty-tab placeholder.
+// of the grid, its tab strip above the active tab's content: a terminal, the file navigator, a
+// browser, or the empty-tab placeholder.
 //
 // Only the active tab is rendered. A background agent's terminal stays alive in the terminal cache
 // (keyed by agent ID), so switching back is instant and keeps scrollback.
@@ -8,6 +8,8 @@
 // Differences from Swift:
 // - A file tab is FilePaneView (WIN-8.5), rooted at `AppState.fileRoot` on the project's host.
 // - Point Guard's chat surface is WIN-9.x; its tab shows a placeholder naming that view.
+// - A browser tab is BrowserPaneView, on the project's daemon (a remote project's machine runs
+//   its browser, reached through the same relay as its terminals).
 // - The empty tab's New Agent button, and the tab a split or New Tab creates, open the command
 //   palette (views/palette/openPalette.ts `openEmptyTabPalette`).
 // - While a tab is dragged, the content is covered by a drop overlay: the centre appends the tab
@@ -24,6 +26,7 @@ import { useAppState } from '../shell/appContext.ts';
 import { TerminalPane } from '../terminal/TerminalPane.tsx';
 import { AgentChatPane } from '../chat/AgentChatView.tsx';
 import { PointGuardChatSurfaceView } from '../chat/PointGuardView.tsx';
+import { BrowserPaneView } from '../browser/BrowserPaneView.tsx';
 import { PaneTabBar } from './PaneTabBar.tsx';
 import {
   type PaneDropZone,
@@ -133,6 +136,19 @@ function PaneContent({
           registry={registry}
         />
       );
+    case 'browser':
+      return (
+        <BrowserTab
+          key={surfaceId}
+          workspaceId={workspaceId}
+          surfaceId={surfaceId}
+          tabId={content.tabId}
+          url={content.url}
+          isFocused={isFocused}
+          onFocus={onFocus}
+          registry={registry}
+        />
+      );
     case 'empty':
       return (
         <EmptyTabView
@@ -183,6 +199,57 @@ function FileTab({
   );
 }
 
+/** Swift `PaneCellView`'s `.browser` case: the project's browser, through its daemon. */
+function BrowserTab({
+  workspaceId,
+  surfaceId,
+  tabId,
+  url,
+  isFocused,
+  onFocus,
+  registry,
+}: {
+  workspaceId: string;
+  surfaceId: number;
+  tabId: string | null;
+  url: string | null;
+  isFocused: boolean;
+  onFocus: () => void;
+  registry: WorkspaceRegistry;
+}) {
+  const app = useAppState();
+  const projectId = registry.projectRoot(workspaceId);
+  const project = useStore(app.store, () =>
+    projectId === null ? null : app.projectState(projectId),
+  );
+  const onTabChange = useCallback(
+    (nextTab: string, nextUrl: string | null) => {
+      registry.updateBrowser(workspaceId, surfaceId, nextTab, nextUrl);
+    },
+    [registry, surfaceId, workspaceId],
+  );
+  if (project === null) {
+    return (
+      <div className="pane-browser-unavailable" onMouseDown={onFocus}>
+        The project is not connected
+      </div>
+    );
+  }
+  return (
+    <BrowserPaneView
+      // A new project connection is a new session.
+      key={project.projectId}
+      projectRoot={project.projectRoot}
+      machineId={project.machineId}
+      tabId={tabId}
+      url={url}
+      isFocused={isFocused}
+      onFocus={onFocus}
+      onTabChange={onTabChange}
+    />
+  );
+}
+
 /** Swift `EmptyTabView`: an empty tab, which opens the palette to spawn an agent or open files. */
 function EmptyTabView({
   workspaceId,
@@ -206,16 +273,29 @@ function EmptyTabView({
     <div className="pane-empty-tab" data-testid="pane-empty-tab">
       <Icon name="rectangle.dashed" size={32} className="pane-empty-tab-icon" />
       <span className="pane-empty-tab-title">Empty Tab</span>
-      <span className="pane-empty-tab-caption">Spawn a new agent, or open files</span>
-      <button
-        type="button"
-        className="pane-empty-tab-button"
-        onClick={() => {
-          openEmptyTabPalette(app, workspaceId, surfaceId);
-        }}
-      >
-        New Agent{'…'}
-      </button>
+      <span className="pane-empty-tab-caption">
+        Spawn a new agent, open files, or open a browser
+      </span>
+      <div className="pane-empty-tab-buttons">
+        <button
+          type="button"
+          className="pane-empty-tab-button"
+          onClick={() => {
+            openEmptyTabPalette(app, workspaceId, surfaceId);
+          }}
+        >
+          New Agent{'…'}
+        </button>
+        <button
+          type="button"
+          className="pane-empty-tab-button"
+          onClick={() => {
+            registry.openBrowser(workspaceId, surfaceId);
+          }}
+        >
+          Open Browser
+        </button>
+      </div>
     </div>
   );
 }

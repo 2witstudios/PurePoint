@@ -9,6 +9,7 @@
 import { type DragEvent, createContext, useContext, useState, useSyncExternalStore } from 'react';
 import { useStore } from 'zustand';
 import { isAgentStatusAlive } from '../../model/agentStatus.ts';
+import { browserTabTitle } from '../../model/browser.ts';
 import { canSplit, topTrailingLeafId } from '../../model/paneSplit.ts';
 import { agentDisplayName, type AgentModel } from '../../model/workspaceModel.ts';
 import { contentAgentId, paneActiveTab, paneCount, type Surface } from '../../model/workspace.ts';
@@ -197,6 +198,8 @@ function tabIcon(surface: Surface, agent: AgentModel | null): [SfSymbolName, str
       return ['bubble.left.and.bubble.right', 'secondary'];
     case 'file':
       return ['doc.text', 'secondary'];
+    case 'browser':
+      return ['globe', 'secondary'];
     case 'empty':
       return ['magnifyingglass', 'secondary'];
   }
@@ -214,6 +217,8 @@ export function tabTitle(surface: Surface, agent: AgentModel | null): string {
       if (path === null) return 'Files';
       return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
     }
+    case 'browser':
+      return browserTabTitle(surface.content.url);
     case 'empty':
       return 'New Tab';
   }

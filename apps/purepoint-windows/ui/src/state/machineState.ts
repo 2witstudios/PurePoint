@@ -19,6 +19,11 @@
 //   unsaved file names come from the registry's file tabs only.
 // - Preferences (hidden projects, user-disconnected machines) live in the webview's
 //   `localStorage` under the Mac's `UserDefaults` keys.
+// - The project refresh starts a uniformly random 0–1 s after the daemon is back (MACH-014), so
+//   a reconnect does not ask everything of the machine at once; it never runs while the machine
+//   is not connected.
+// - The machine keeps an in-memory connection log of its last 50 drops and recoveries (MACH-018),
+//   which the sidebar's Connection Log dialog lists.
 
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
@@ -27,6 +32,11 @@ import {
   connectionStatesEqual,
   machineStatusText,
 } from '../model/machine';
+import {
+  type ConnectionLogEntry,
+  nextConnectionLog,
+  resumeDelayMs,
+} from '../model/machineConnectionPolicy';
 import { ProjectOrderSaver, movingProject, sortedByProjectOrder } from '../model/projectOrder';
 import {
   type MachineConnectionState,
@@ -63,7 +73,8 @@ export interface MachineStateOwner extends ProjectStateOwner {
 /** What `MachineState` needs of its connection (`MachineConnection`; tests stand in). */
 export interface MachineConnectionLike {
   connect(): void;
-  disconnect(): void;
+  /** Stop supervising; the backend gate closes once `closeGateAfter` settles. */
+  disconnect(options?: { readonly closeGateAfter?: Promise<unknown> }): void;
   refreshNow(): void;
   startDaemon(): Promise<string | null>;
 }
@@ -82,6 +93,8 @@ export interface MachineStateFields {
    * before the first inventory reply and for a machine with nothing registered.
    */
   readonly hasLoadedProjects: boolean;
+  /** The last drops and recoveries, oldest first (MACH-018). */
+  readonly connectionLog: readonly ConnectionLogEntry[];
 }
 
 export interface LiveMachineStateOptions {
@@ -96,6 +109,9 @@ export interface LiveMachineStateOptions {
   readonly projectEnvironment?: Partial<ProjectEnvironment>;
   /** How often the project list is re-read while the daemon is up. */
   readonly refreshIntervalMs?: number;
+  /** The wait before the first refresh once the daemon is up (default: uniform 0–1 s). */
+  readonly resumeDelayMs?: () => number;
+  readonly now?: () => number;
 }
 
 /** How often the project list is re-read while the daemon is up (Swift `refreshInterval`). */
@@ -170,6 +186,9 @@ export class LiveMachineState implements MachineState {
   private connectionGeneration = 0;
   private hiddenRoots: Set<string>;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private refreshStart: ReturnType<typeof setTimeout> | null = null;
+  private readonly resumeDelay: () => number;
+  private readonly now: () => number;
   private isUserDisconnecting = false;
   /** Bumped by each local move, so a project list fetched before it can't undo it. */
   private orderRevision = 0;
@@ -184,6 +203,8 @@ export class LiveMachineState implements MachineState {
       options.makeConnection ?? ((machine, onState) => new MachineConnection(machine, onState));
     this.projectEnvironment = options.projectEnvironment;
     this.refreshIntervalMs = options.refreshIntervalMs ?? PROJECT_REFRESH_INTERVAL_MS;
+    this.resumeDelay = options.resumeDelayMs ?? (() => resumeDelayMs(Math.random));
+    this.now = options.now ?? Date.now;
     this.client = this.makeClient(options.machine.id);
     this.hiddenRoots = new Set(readList(this.storage, hiddenKey(options.machine.id)));
     this.store = createStore<MachineStateFields>()(() => ({
@@ -194,6 +215,7 @@ export class LiveMachineState implements MachineState {
       isStartingDaemon: false,
       hiddenCountRevision: 0,
       hasLoadedProjects: false,
+      connectionLog: [],
     }));
     this.connection = this.newConnection();
     this.orderSaver = new ProjectOrderSaver(async (roots) => {
@@ -246,6 +268,11 @@ export class LiveMachineState implements MachineState {
 
   get hasLoadedProjects(): boolean {
     return this.s.hasLoadedProjects;
+  }
+
+  /** The last drops and recoveries, oldest first. */
+  get connectionLog(): readonly ConnectionLogEntry[] {
+    return this.s.connectionLog;
   }
 
   get isConnectedOrConnecting(): boolean {
@@ -332,10 +359,11 @@ export class LiveMachineState implements MachineState {
     this.stopRefreshing();
     const savers = this.removeAllProjects(options.keepUnsaved ?? false);
     this.set({ state: { kind: 'disconnected' } });
-    const connection = this.connection;
-    connection.disconnect();
     const previous = this.pendingDisconnect;
     this.pendingDisconnect = previous.then(() => LiveMachineState.flush(savers));
+    // Supervision stops now, but the machine's gate stays open until the flush is done: a
+    // closed gate refuses the very writes being flushed (MACH-014).
+    this.connection.disconnect({ closeGateAfter: this.pendingDisconnect });
   }
 
   private static async flush(savers: readonly RemoteLayoutSaver[]): Promise<void> {
@@ -374,7 +402,8 @@ export class LiveMachineState implements MachineState {
     if (this.isUserDisconnecting && next.kind !== 'disconnected') return;
     if (connectionStatesEqual(next, this.state)) return;
     const wasRunning = isDaemonRunning(this.state);
-    this.set({ state: next });
+    const connectionLog = nextConnectionLog(this.s.connectionLog, this.state, next, this.now());
+    this.set({ state: next, ...(connectionLog === this.s.connectionLog ? {} : { connectionLog }) });
     if (isDaemonRunning(next)) {
       if (!wasRunning) this.startRefreshing();
       return;
@@ -390,13 +419,21 @@ export class LiveMachineState implements MachineState {
 
   private startRefreshing(): void {
     this.stopRefreshing();
-    void this.refreshProjects();
-    this.refreshTimer = setInterval(() => {
+    const begin = () => {
+      this.refreshStart = null;
       void this.refreshProjects();
-    }, this.refreshIntervalMs);
+      this.refreshTimer = setInterval(() => {
+        void this.refreshProjects();
+      }, this.refreshIntervalMs);
+    };
+    const delay = this.resumeDelay();
+    if (delay <= 0) begin();
+    else this.refreshStart = setTimeout(begin, delay);
   }
 
   private stopRefreshing(): void {
+    if (this.refreshStart !== null) clearTimeout(this.refreshStart);
+    this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
     this.refreshTimer = null;
   }

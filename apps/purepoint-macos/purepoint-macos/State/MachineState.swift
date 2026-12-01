@@ -10,6 +10,8 @@ final class MachineState: Identifiable {
     private let machineId: UUID
     nonisolated var id: UUID { machineId }
     private(set) var state: MachineConnectionState = .disconnected
+    /// The last 50 failures and recoveries, for the machine's Connection Log (MACH-018).
+    private(set) var connectionLog = MachineConnectionLog()
     private(set) var projects: [ProjectState] = []
     /// The latest failure of an explicit action (start daemon, project discovery).
     var actionError: String?
@@ -124,6 +126,7 @@ final class MachineState: Identifiable {
         return switch state {
         case .disconnected: "Disconnected"
         case .connecting: "Connecting…"
+        case .waitingForNetwork: "Waiting for network"
         case .connected(.running):
             projects.isEmpty ? "Connected" : "\(projects.count) project\(projects.count == 1 ? "" : "s")"
         case .connected(.stopped): "Daemon stopped"
@@ -155,7 +158,7 @@ final class MachineState: Identifiable {
         isUserDisconnecting = true
         stopRefreshing()
         let savers = removeAllProjects(keepingUnsaved: keepUnsaved)
-        state = .disconnected
+        setState(.disconnected)
         let connection = self.connection!
         let previous = disconnectTask
         disconnectTask = Task {
@@ -173,7 +176,7 @@ final class MachineState: Identifiable {
         isUserDisconnecting = true
         stopRefreshing()
         for saver in removeAllProjects(keepingUnsaved: false) { saver.flush(until: deadline) }
-        state = .disconnected
+        setState(.disconnected)
         let connection = self.connection!
         connection.terminateForQuit()
         Task { await connection.disconnect() }
@@ -279,19 +282,47 @@ final class MachineState: Identifiable {
         }
     }
 
-    /// Back from the background: check the SSH connection still answers, and replace it if
-    /// not (`MachineConnection.checkAfterForeground`).
+    /// Back from the background: as after a network change (MACH-016), forget the backoff and
+    /// check the SSH connection still answers, replacing it if not, or connect again now if it
+    /// is down (`MachineConnection.nudge`).
     func checkAfterForeground() {
-        let connection = self.connection!
-        Task { await connection.checkAfterForeground() }
+        networkChanged()
     }
     #endif
+
+    /// A wake from sleep, a network path change or the app becoming active (MACH-016): the
+    /// connection skips its backoff and reconnects, or probes its link now.
+    func networkChanged() {
+        guard !isUserDisconnecting, state != .disconnected else { return }
+        let connection = self.connection!
+        Task { await connection.nudge() }
+    }
+
+    /// Every state change goes through here: it keeps the connection log and the state the
+    /// machine's streams wait on (`MachineConnectivity`) in step with `state`.
+    private func setState(_ newState: MachineConnectionState) {
+        state = newState
+        MachineConnectivity.shared.setConnected(newState.isDaemonRunning, machineId: machineId)
+        let now = Date()
+        switch newState {
+        case .offline(let detail, let cause):
+            connectionLog.recordFailure(cause: cause, message: detail, at: now)
+        case .waitingForNetwork:
+            connectionLog.recordFailure(cause: .network, message: "No usable network path", at: now)
+        case .connected:
+            connectionLog.recordRecovery(at: now)
+        case .disconnected:
+            connectionLog.recordEnded()
+        case .connecting:
+            break
+        }
+    }
 
     private func apply(_ newState: MachineConnectionState) {
         // Reports still in flight from a connection the user closed must not reopen it.
         if isUserDisconnecting, newState != .disconnected { return }
         let wasRunning = state.isDaemonRunning
-        state = newState
+        setState(newState)
         if newState.isDaemonRunning {
             if !wasRunning { startRefreshing() }
         } else {

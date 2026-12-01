@@ -75,7 +75,7 @@ struct ControlledAgent: Codable, Identifiable, Sendable {
         switch phase {
         case "dialog": return "Agent is waiting on a prompt. Use the keys below."
         case "has_draft":
-            return "Someone is already typing in this agent. Finish or clear that draft on its terminal before sending."
+            return "The agent's input box already has text. Clear it with ⌫ or clear, or press ⏎ to send it."
         case "busy": return "Agent is busy. Wait until it is ready before sending a prompt."
         default:
             if state == "broken" { return "This agent has stopped." }
@@ -119,6 +119,11 @@ struct AgentPromptResult: Decodable, Sendable {
     let reason: String?
 }
 
+struct AgentAttachReply: Decodable, Sendable {
+    let received: Int
+    let path: String?
+}
+
 struct AgentSubmission: Equatable, Sendable {
     let id: UUID
     let text: String
@@ -130,6 +135,18 @@ struct AgentComposer: Sendable {
     private(set) var outcome: AgentPromptOutcome?
     private(set) var reason: String?
     private(set) var deliveryUncertain = false
+    /// Text from the latest failed send. A failure can still have reached the agent
+    /// (a lost receipt, an unseen echo), so resending it needs a deliberate choice.
+    /// Only a later failure replaces it: neither a blocked send nor a successful send
+    /// of other text shows whether this one arrived.
+    private(set) var failedText: String?
+    /// Sending this draft again could submit the same turn twice.
+    var resendNeedsConfirmation: Bool { failedText != nil && failedText == text }
+    /// As `resendNeedsConfirmation`, but also honoring saved recovery records, which
+    /// outlive this in-memory composer (relaunch rebuilds it from the draft text alone).
+    func needsConfirmationToSend(given recoveries: [AgentPromptRecovery]) -> Bool {
+        resendNeedsConfirmation || recoveries.contains { $0.mayHaveReachedAgent && $0.text == text }
+    }
 
     mutating func begin() -> AgentSubmission? {
         guard pending == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 65536
@@ -141,6 +158,8 @@ struct AgentComposer: Sendable {
     mutating func finish(_ submission: AgentSubmission, outcome: AgentPromptOutcome, reason: String?, uncertain: Bool = false) {
         guard pending?.id == submission.id else { return }
         pending = nil; self.outcome = outcome; self.reason = reason; deliveryUncertain = uncertain
+        // Blocked is decided before anything is typed, so only failures are ambiguous.
+        if outcome == .failed { failedText = submission.text }
         if (outcome == .confirmed || outcome == .sent) && text == submission.text { text = "" }
     }
 }
@@ -175,6 +194,20 @@ enum AgentQuickKey: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Line editing for text already in an agent's input box. Sent as literal
+/// control characters through `terminal.raw`, which every bridge accepts.
+enum AgentEditKey: String, CaseIterable, Identifiable, Sendable {
+    case backspace = "Backspace", clearLine = "Clear line"
+    var id: String { rawValue }
+    var bytes: [UInt8] {
+        switch self {
+        case .backspace: return [127]
+        case .clearLine: return [21]  // Ctrl-U: delete to the start of the line
+        }
+    }
+    var text: String { String(decoding: bytes, as: UTF8.self) }
+}
+
 struct AgentTerminalOpen: Decodable, Sendable {
     let streamId: String
     let machine: String
@@ -207,6 +240,64 @@ struct AgentPendingOpen: Sendable {
     }
 }
 
+/// A photo or file sent to the agent's machine (bridge `agent.attach`), which the agent
+/// then reads by the path the phone puts in its draft, as Claude Code and Codex take images.
+struct AgentAttachment: Sendable {
+    /// Raw bytes per `agent.attach` request; matches the bridge's chunk limit.
+    static let chunkBytes = 128 * 1024
+    /// Keeps a single attachment reasonable over a phone connection.
+    static let maxBytes = 20 * 1024 * 1024
+    /// The bridge refuses a longer name, counted in UTF-8 bytes (`agent.attach`).
+    static let maxNameBytes = 200
+    /// Longest extension kept whole when a name is cut short.
+    private static let maxExtensionBytes = 16
+    let name: String
+    let data: Data
+
+    /// `name` cut to at most `maxBytes` UTF-8 bytes between whole characters, keeping a short
+    /// extension, so a long name in a multibyte script still reaches the bridge.
+    static func fittedName(_ name: String, maxBytes: Int = maxNameBytes) -> String {
+        guard name.utf8.count > maxBytes else { return name }
+        var stem = Substring(name)
+        var suffix = Substring("")
+        if let dot = name.lastIndex(of: "."), dot != name.startIndex, name[dot...].utf8.count <= maxExtensionBytes {
+            stem = name[..<dot]
+            suffix = name[dot...]
+        }
+        while !stem.isEmpty, stem.utf8.count + suffix.utf8.count > maxBytes { stem.removeLast() }
+        // A single character longer than the limit leaves no stem; a plain name still identifies the file.
+        return (stem.isEmpty ? "Attachment" : String(stem)) + String(suffix)
+    }
+
+    /// The `agent.attach` chunks that carry `data`, in order. An empty file is one empty last chunk.
+    var chunks: [(offset: Int, data: Data, done: Bool)] {
+        guard !data.isEmpty else { return [(0, Data(), true)] }
+        return stride(from: 0, to: data.count, by: Self.chunkBytes).map { offset in
+            let end = min(offset + Self.chunkBytes, data.count)
+            return (offset, data.subdata(in: data.startIndex + offset..<data.startIndex + end), end == data.count)
+        }
+    }
+
+    /// Single-quoted for the shell, as the Mac types dropped paths.
+    static func escaped(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// `draft` with the uploaded paths added at the end, separated by a space.
+    static func draft(_ draft: String, adding paths: [String]) -> String {
+        let line = paths.map(escaped).joined(separator: " ")
+        guard !line.isEmpty else { return draft }
+        if draft.isEmpty || draft.last?.isWhitespace == true { return draft + line + " " }
+        return draft + " " + line + " "
+    }
+}
+
+enum AgentAttachState: Equatable, Sendable {
+    case idle
+    case uploading(String)
+    case failed(String)
+}
+
 struct AgentControlFailure: LocalizedError, Sendable {
     let message: String
     var errorDescription: String? { message }
@@ -223,6 +314,10 @@ struct AgentPromptRecovery: Codable, Identifiable, Equatable, Sendable {
     let text: String
     var status: String
     var reason: String?
+    /// Every unsettled record except a block (decided before anything is typed)
+    /// may have reached the agent: a failure, a lost receipt, or a send cut off
+    /// mid-flight that is still marked as awaiting confirmation.
+    var mayHaveReachedAgent: Bool { status != AgentPromptOutcome.blocked.label }
 }
 
 struct AgentNavigationPreferences: Codable, Equatable, Sendable {

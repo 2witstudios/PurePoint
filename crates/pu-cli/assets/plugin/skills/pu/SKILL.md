@@ -58,6 +58,9 @@ Use `/pu` for the full CLI reference. Key commands:
 - `pu spawn "prompt" --name <name>` — spawn a new agent
 - `pu kill --agent <agent_id>` — stop an agent
 - `pu machine list` / `pu --machine <name> <command>` — work with a daemon on another computer over SSH (project commands need `--project <remote root>`; never auto-starts it)
+- `pu browser open <url> [--show]` — open the project's browser (runs on this machine, shared with the person's browser pane; `--show` puts it on their screen)
+- `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
+- `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it
 
 ## Conversation Monitoring
 
