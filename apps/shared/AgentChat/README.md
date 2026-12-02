@@ -20,12 +20,10 @@ the builds fails in CI.
 - `AgentChatView.swift`: the shell (header, transcript and composer slots on the chat
   background), the welcome state (logo, "What are we working on?", composer) and the transcript
   column.
-- `AgentChatScreen.swift`: the whole screen. `AgentChatScreen(controls:…)` takes any
-  `AgentConversationControls` (the iPhone); `AgentChatScreenContent` takes the snapshot and an
-  `AgentChatActions` (macOS and iPad: `purepoint-macos/Views/Chat/AgentChatPane.swift`). It lays
-  out the header, the host's transcript with the plan panel beside it when the window is at least
-  1040 wide (`AgentChatLayout`), and the composer. A nil action hides its control like a missing
-  capability.
+- `AgentChatScreen.swift`: the whole screen. The macOS, iPad and iPhone hosts supply
+  `AgentConversationControls` and their transcript content. The screen lays out the header,
+  transcript and composer. On iPhone, the plan opens from the header. On larger Apple hosts,
+  the plan can sit beside the transcript when the window is at least 1040 wide (`AgentChatLayout`).
 - `AgentChatTranscriptModel.swift` / `AgentChatTranscriptViews.swift` (CHAT-3.2–3.3):
   user and agent messages, reasoning and activity groups, diffs, commands, subagents,
   notices and compaction. The transcript follows live output and offers Jump to latest

@@ -24,13 +24,8 @@ struct AgentChatPane: View {
         let conversation = self.conversation
         let place = self.place
         let banner = self.banner(conversation)
-        AgentChatScreenContent(
-            snapshot: conversation.snapshot,
-            draft: Binding(get: { conversation.draft }, set: { conversation.draft = $0 }),
-            error: conversation.error,
-            answering: conversation.answering,
-            canAct: conversation.canAct,
-            actions: AgentChatActions(controls: conversation),
+        AgentChatScreen(
+            controls: conversation,
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused,
             welcomeBanner: banner, onSignIn: signIn

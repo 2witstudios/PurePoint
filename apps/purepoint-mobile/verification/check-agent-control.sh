@@ -5,7 +5,10 @@ task_dir=$(mktemp -d /tmp/pi-mobile-agent-control-XXXXXX)
 trap 'rm -rf "$task_dir"' EXIT HUP INT TERM
 swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors -D PHONE_CONTROL_CHECKS \
   "$module_root/PurePoint/ChatDomain.swift" "$module_root/PurePoint/AgentControlDomain.swift" \
-  "$module_root/PurePoint/AgentControlModel.swift" "$module_root/PurePointTests/AgentControlScenarios.swift" \
+  "$module_root/PurePoint/AgentControlModel.swift" "$module_root/PurePoint/PhoneConversation.swift" \
+  "$module_root/../shared/AgentChat/AgentConversationControls.swift" \
+  "$module_root/../purepoint-macos/purepoint-macos/Models/Conversation.swift" \
+  "$module_root/PurePointTests/AgentControlScenarios.swift" \
   "$module_root/verification/AgentControlChecks.swift" -o "$task_dir/checks"
 "$task_dir/checks"
 # Opening a workspace agent must use the same generation-fenced model/detail, and leaving

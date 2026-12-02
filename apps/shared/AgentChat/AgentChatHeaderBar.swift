@@ -12,7 +12,7 @@ struct AgentChatHeaderAction: Identifiable {
 }
 
 /// The header strip: logo, title and subtitle; status pill, context ring, cost and overflow menu.
-/// In compact width, a usage button opens a sheet with the ring and cost (REQ-CHATUI-058).
+/// On iPhone and in compact width, usage and plan open in sheets (REQ-CHATUI-058).
 struct AgentChatHeaderBar: View {
     let title: String
     let subtitle: String
@@ -22,12 +22,13 @@ struct AgentChatHeaderBar: View {
     var canAct = true
     var onCompact: (() -> Void)? = nil
     var actions: [AgentChatHeaderAction] = []
+    var phoneLayout = false
 
     @State private var showsUsage = false
     @State private var showsPlan = false
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    private var isCompact: Bool { sizeClass == .compact }
+    private var isCompact: Bool { phoneLayout || sizeClass == .compact }
     #else
     private let isCompact = false
     #endif
@@ -88,10 +89,10 @@ struct AgentChatHeaderBar: View {
     private func planButton(_ plan: AgentChatPlanProgress) -> some View {
         Button(plan.chipText) { showsPlan = true }
             .buttonStyle(AgentChatChipButtonStyle())
-            .popover(isPresented: $showsPlan) {
+            .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsPlan) {
                 AgentChatPlanPanel(plan: plan, isPopover: true)
                     .presentationDetents([.medium, .large])
-            }
+            })
     }
 
     @ViewBuilder
@@ -113,12 +114,26 @@ struct AgentChatHeaderBar: View {
                 }
                 .buttonStyle(AgentChatChipButtonStyle())
                 .accessibilityLabel(usage.context?.accessibilityLabel ?? "Usage")
-                .popover(isPresented: $showsUsage) {
+                .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsUsage) {
                     AgentChatUsagePopover(
                         usage: usage, onCompact: canAct ? onCompact.map { compact in { showsUsage = false; compact() } } : nil)
                     .presentationDetents([.medium, .large])
-                }
+                })
             }
+        }
+    }
+}
+
+private struct AgentChatHeaderPresentation<Panel: View>: ViewModifier {
+    let isSheet: Bool
+    @Binding var isPresented: Bool
+    @ViewBuilder var panel: () -> Panel
+
+    func body(content: Content) -> some View {
+        if isSheet {
+            content.sheet(isPresented: $isPresented, content: panel)
+        } else {
+            content.popover(isPresented: $isPresented, content: panel)
         }
     }
 }
