@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { JsonValue } from '../../model/piChatDomain.ts';
 import type { Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import * as conversationState from '../../state/agentConversation.ts';
+import { AcpPointGuardChat } from './AcpPointGuardChat.tsx';
 import { AgentChatBanners } from './AgentChatBanners.tsx';
 import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
 
@@ -94,8 +96,19 @@ function daemon(
           events: [],
         });
       }
-      if (request.type === 'conversation_send') {
-        return Promise.resolve({ type: 'conversation_sent', agent_id: 'ag-1', turn_id: 't2' });
+      if (request.type === 'conversation_submit') {
+        return Promise.resolve({
+          type: 'conversation_receipt',
+          agent_id: request.agent_id,
+          delivery: {
+            request_id: request.request_id,
+            message_id: 'm2',
+            turn_id: 't2',
+            state: 'starting',
+            acknowledged: false,
+          },
+          requests: [],
+        });
       }
       return Promise.resolve({ type: 'ok' });
     }),
@@ -121,6 +134,76 @@ async function typeInto(box: HTMLElement, value: string) {
     await Promise.resolve();
   });
 }
+
+describe('ACP Point Guard composer', () => {
+  it('sends through the selected Point Guard session and honors its permission result', async () => {
+    const selected = { session: 'pg-1', sessions: ['pg-1'], label: 'Pi (ACP)', cwd: '/project' };
+    let canSend = false;
+    const chat = {
+      pointGuardRequest: vi.fn(
+        (op: string, fields: Record<string, JsonValue>): Promise<JsonValue> => {
+          if (op === 'point_guard_get') {
+            return Promise.resolve({
+              type: 'conversation',
+              snapshot: { ...fresh(), agent_id: selected.session, thread: { driver: 'acp' } },
+            });
+          }
+          if (op === 'point_guard_poll') {
+            return Promise.resolve({
+              type: 'conversation_updates',
+              agent_id: selected.session,
+              revision: 5,
+              events: [],
+            });
+          }
+          if (op === 'point_guard_send' && fields.session === selected.session) {
+            if (!canSend) return Promise.reject(new Error('Point Guard chat permission changed.'));
+            return Promise.resolve({
+              type: 'conversation_sent',
+              agent_id: selected.session,
+              turn_id: 'turn-1',
+            });
+          }
+          return Promise.reject(new Error(`Unexpected Point Guard operation: ${op}`));
+        },
+      ),
+    };
+    render(
+      <AcpPointGuardChat
+        chat={chat}
+        selection={selected}
+        compact={false}
+        expanded
+        onToggle={vi.fn()}
+        isFocused
+      />,
+    );
+
+    const composer = await screen.findByRole('combobox');
+    await typeInto(composer, 'Check the release');
+    const send = screen.getByRole('button', { name: 'Send message' });
+    fireEvent.click(send);
+
+    expect(await screen.findByText('Point Guard chat permission changed.')).toBeInTheDocument();
+    const request = [
+      'point_guard_send',
+      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release' },
+    ];
+    const mutations = () =>
+      chat.pointGuardRequest.mock.calls.filter(
+        ([op]) => op !== 'point_guard_get' && op !== 'point_guard_poll',
+      );
+    expect(mutations()).toEqual([request]);
+    expect(composer).toHaveValue('Check the release');
+
+    canSend = true;
+    fireEvent.click(send);
+    await waitFor(() => {
+      expect(composer).toHaveValue('');
+    });
+    expect(mutations()).toEqual([request, request]);
+  });
+});
 
 describe('AgentChatView: transcript', () => {
   it('given a conversation should show the bubble and a quiet group for the command and edit', async () => {
@@ -1138,7 +1221,9 @@ describe('AgentChatView: composer', () => {
     });
 
     expect(sent).toContainEqual({
-      type: 'conversation_send',
+      type: 'conversation_submit',
+      ui: true,
+      request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'also update the docs',
     });
@@ -1154,7 +1239,7 @@ describe('AgentChatView: composer', () => {
     fireEvent.keyDown(box, { key: 'Enter', shiftKey: true });
     fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
 
-    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
+    expect(sent.some((request) => request.type === 'conversation_submit')).toBe(false);
   });
 
   it('given a running turn and an empty box should offer Stop, which interrupts the turn', async () => {
@@ -1261,6 +1346,46 @@ describe('AgentChatView: composer', () => {
     });
   });
 
+  it('keeps a refused draft when an earlier saved prompt finishes loading', async () => {
+    let finishTemplate!: (value: Response) => void;
+    const template = new Promise<Response>((resolve) => {
+      finishTemplate = resolve;
+    });
+    const savedPrompt = {
+      name: 'refactor',
+      description: '',
+      agent: 'claude',
+      source: 'local',
+      variables: [],
+    };
+    const { client, sent } = daemon(
+      () => idle(),
+      (request) => {
+        if (request.type === 'list_templates')
+          return { type: 'template_list', templates: [savedPrompt] };
+        if (request.type === 'get_template') return template;
+        if (request.type === 'conversation_submit')
+          return { type: 'error', code: 'REFUSED', message: 'Try again' };
+        return undefined;
+      },
+    );
+    renderChat(client, { projectRoot: '/repo' });
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await typeInto(box, '/ref');
+    await screen.findByRole('option', { name: /refactor/ });
+    fireEvent.keyDown(box, { key: 'Tab' });
+    expect(sent).toContainEqual(expect.objectContaining({ type: 'get_template' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    });
+    await act(async () => {
+      finishTemplate({ type: 'template_detail', ...savedPrompt, body: 'A late template' });
+      await template;
+    });
+    expect(box).toHaveValue('/ref');
+  });
+
   it('given Esc with the menu open should close it and keep the text', async () => {
     const { client } = daemon(() =>
       idle({ session: { commands: [{ name: 'review', kind: 'command' }] } }),
@@ -1301,11 +1426,47 @@ describe('AgentChatView: composer', () => {
       await Promise.resolve();
     });
     expect(sent).toContainEqual({
-      type: 'conversation_send',
+      type: 'conversation_submit',
+      ui: true,
+      request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'Look at @apps/ui/AgentChatView.tsx',
       mentions: [{ path: 'apps/ui/AgentChatView.tsx' }],
     });
+  });
+
+  it('given a managed sender and uncertain delivery should identify both on the original message', async () => {
+    const { client } = daemon(() => ({
+      ...idle(),
+      items: [
+        {
+          id: 'm-sender',
+          type: 'user_message',
+          status: 'completed',
+          text: 'original prompt',
+          sender: {
+            source: 'managed_agent',
+            id: 'ag-sender',
+            name: 'Builder',
+            worktree_id: 'wt-1',
+          },
+        },
+      ],
+      deliveries: {
+        'r-uncertain': {
+          request_id: 'r-uncertain',
+          message_id: 'm-sender',
+          turn_id: 't2',
+          state: 'uncertain',
+          acknowledged: false,
+        },
+      },
+    }));
+    renderChat(client);
+
+    const bubble = await screen.findByRole('group', { name: 'Builder' });
+    expect(bubble).toHaveTextContent('original prompt');
+    expect(bubble).toHaveTextContent('Delivery or outcome uncertain');
   });
 
   it('given queued messages should show each with Send now and remove', async () => {
@@ -1378,6 +1539,34 @@ describe('AgentChatView: composer', () => {
     });
   });
 
+  it('given listed models without a confirmed model should open Model with no selection', async () => {
+    const { client, sent } = daemon(() =>
+      idle({
+        thread: { ...snapshot.thread, model: 'opus' },
+        capabilities: { ...snapshot.capabilities, set_model: true },
+        session: {
+          models: [
+            { id: 'opus', label: 'Opus 5.5' },
+            { id: 'sonnet', label: 'Sonnet 5.5' },
+          ],
+        },
+      }),
+    );
+
+    renderChat(client);
+    fireEvent.click(await screen.findByRole('button', { name: 'Model' }));
+    const opus = screen.getByRole('menuitemradio', { name: 'Opus 5.5' });
+    const sonnet = screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' });
+    expect(opus).toHaveAttribute('aria-checked', 'false');
+    expect(sonnet).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(sonnet);
+    expect(sent).toContainEqual({
+      type: 'conversation_set_model',
+      agent_id: 'ag-1',
+      model: 'sonnet',
+    });
+  });
+
   it('given no mode or model capability should show neither chip, nor attach without attachments', async () => {
     const { client } = daemon(() =>
       idle({
@@ -1438,6 +1627,55 @@ describe('AgentChatView: composer', () => {
     },
   );
 
+  it('holds the exact draft until acknowledgement and leaves it in place on refusal', async () => {
+    const replies: ((response: Response) => void)[] = [];
+    const { client, sent } = daemon(
+      () => idle(),
+      (request) =>
+        request.type === 'conversation_submit'
+          ? new Promise((resolve) => replies.push(resolve))
+          : undefined,
+    );
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await typeInto(box, '  keep this draft  ');
+    const send = screen.getByRole('button', { name: 'Send message' });
+    fireEvent.click(send);
+    expect(box).toHaveValue('  keep this draft  ');
+    expect(send).toBeDisabled();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(sent.filter(({ type }) => type === 'conversation_submit')).toHaveLength(1);
+
+    await act(async () => {
+      replies[0]?.({ type: 'error', code: 'REFUSED', message: 'Try again' });
+      await Promise.resolve();
+    });
+    expect(send).toBeEnabled();
+    expect(box).toHaveValue('  keep this draft  ');
+    fireEvent.click(send);
+    const submission = sent.find((request) => request.type === 'conversation_submit');
+    if (submission === undefined) throw new Error('Expected a tracked submission');
+    await act(async () => {
+      replies[1]?.({
+        type: 'conversation_receipt',
+        agent_id: 'ag-1',
+        delivery: {
+          request_id: submission.request_id,
+          message_id: 'm2',
+          turn_id: 't2',
+          state: 'starting',
+          acknowledged: false,
+        },
+        requests: [],
+      });
+      await Promise.resolve();
+    });
+    expect(box).toHaveValue('');
+    expect(sent.filter(({ type }) => type === 'conversation_submit')).toEqual(
+      Array(2).fill(expect.objectContaining({ text: 'keep this draft' })),
+    );
+  });
+
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
     let finishUpload!: (response: Response) => void;
     const upload = new Promise<Response>((resolve) => {
@@ -1467,7 +1705,7 @@ describe('AgentChatView: composer', () => {
     expect(sendButton).toBeDisabled();
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(box).toHaveValue('What is this?');
-    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
+    expect(sent.some((request) => request.type === 'conversation_submit')).toBe(false);
 
     finishUpload({
       type: 'attach_file_result',
@@ -1484,7 +1722,9 @@ describe('AgentChatView: composer', () => {
 
     await waitFor(() => {
       expect(sent).toContainEqual({
-        type: 'conversation_send',
+        type: 'conversation_submit',
+        ui: true,
+        request_id: expect.any(String) as unknown,
         agent_id: 'ag-1',
         text: 'What is this?',
         attachments: [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],
@@ -1492,4 +1732,44 @@ describe('AgentChatView: composer', () => {
     });
     expect(sent.some((request) => request.type === 'attach_file')).toBe(true);
   });
+});
+
+it('given the pane roster should resolve assistant prose and structured labels without changing command output', async () => {
+  const text = 'Checking ag-f8luidyr and ag-outside1.';
+  const { client } = daemon(() => ({
+    ...snapshot,
+    requests: [],
+    items: [
+      {
+        id: 'message',
+        turn_id: 't1',
+        type: 'assistant_message',
+        status: 'completed',
+        text,
+      },
+      {
+        id: 'worker',
+        turn_id: 't1',
+        type: 'subagent',
+        status: 'completed',
+        title: 'Checking status',
+        agent: 'ag-f8luidyr',
+      },
+      {
+        id: 'command',
+        turn_id: 't1',
+        type: 'command',
+        status: 'completed',
+        command: 'pu read ag-f8luidyr',
+        output: 'ag-f8luidyr',
+        exit_code: 0,
+      },
+    ],
+  }));
+  renderChat(client, { agentNames: new Map([['ag-f8luidyr', 'River Price']]) });
+  expect(await screen.findByText('Checking River Price and ag-outside1.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'River Price, checking status' })).toBeInTheDocument();
+  const command = screen.getByRole('button', { name: /pu read ag-f8luidyr/ });
+  fireEvent.click(command);
+  expect(screen.getByText('ag-f8luidyr')).toBeInTheDocument();
 });

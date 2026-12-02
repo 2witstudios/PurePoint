@@ -12,9 +12,75 @@ pub async fn run(
     text: Option<String>,
     no_enter: bool,
     keys: Option<String>,
+    request_id: Option<String>,
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
+
+    if let (Some(text), None) = (text.as_deref(), keys.as_deref()) {
+        let explicit_id = request_id.is_some();
+        let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
+        let result = client::send_request(
+            socket,
+            &Request::ConversationSubmit {
+                agent_id: agent_id.to_owned(),
+                request_id: request_id.clone(),
+                text: text.to_owned(),
+                sender_agent_id: std::env::var("PU_AGENT_ID")
+                    .ok()
+                    .filter(|id| !id.is_empty()),
+                attachments: vec![],
+                mentions: vec![],
+                ui: false,
+            },
+        )
+        .await;
+        let reconciliation_error = |error: &str| {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "unknown", "agent_id": agent_id, "request_id": request_id,
+                        "error": error,
+                    })
+                );
+            }
+            CliError::Other(format!(
+                "{error}. Reconcile chat request {request_id} with `pu wait {agent_id} --request-id {request_id}`."
+            ))
+        };
+        let result = result.map_err(|error| reconciliation_error(&error.to_string()))?;
+        match result {
+            Response::ConversationReceipt { delivery, .. } => {
+                if json {
+                    let mut receipt = serde_json::to_value(&delivery)?;
+                    receipt["status"] = serde_json::json!("ok");
+                    receipt["agent_id"] = serde_json::json!(agent_id);
+                    println!("{receipt}");
+                } else {
+                    println!(
+                        "Submitted to {agent_id} (turn {}, request {request_id})",
+                        delivery.turn_id
+                    );
+                }
+                return Ok(());
+            }
+            Response::Error {
+                ref code,
+                ref message,
+            } if !explicit_id
+                && (matches!(code.as_str(), "NOT_A_CHAT" | "AGENT_NOT_FOUND")
+                    || (code == "PARSE_ERROR"
+                        && message.contains("unknown variant `conversation_submit`"))) => {}
+            Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
+                return Err(reconciliation_error(&message));
+            }
+            other => {
+                output::check_response(other, json)?;
+                return Err(CliError::Other("unexpected chat submission reply".into()));
+            }
+        }
+    }
 
     // The daemon can route Input straight to a live PTY without consulting
     // the manifest. It also accepts submitted text on the legacy chat route.

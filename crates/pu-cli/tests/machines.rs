@@ -285,6 +285,53 @@ async fn given_running_remote_daemon_should_serve_commands_over_a_private_forwar
         ])
         .await;
     assert!(status.is_object(), "{status}");
+    let agent = env
+        .ok_json(&[
+            "--machine",
+            "studio",
+            "--project",
+            &project_s,
+            "spawn",
+            "--root",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--name",
+            "Remote Agent",
+            "--json",
+        ])
+        .await;
+    let agent_id = agent["agent_id"].as_str().unwrap();
+    let note = Path::new(&project_s).join(format!(".pu/agent-context/{agent_id}.md"));
+    let note = std::fs::read_to_string(note).unwrap();
+    assert!(note.contains(&format!("You are \"Remote Agent\" (\"{agent_id}\")")));
+    assert!(note.contains(&format!("Project on this host: {project_s:?}")));
+    assert!(!note.contains(&env.local_home.display().to_string()));
+    let exact = env
+        .ok_json(&[
+            "--machine",
+            "studio",
+            "--project",
+            &project_s,
+            "status",
+            "--agent",
+            agent_id,
+            "--json",
+        ])
+        .await;
+    assert_eq!(exact["id"], agent_id);
+    env.ok_json(&[
+        "--machine",
+        "studio",
+        "--project",
+        &project_s,
+        "kill",
+        "--agent",
+        agent_id,
+        "--json",
+    ])
+    .await;
     let log = env.ssh_log();
     assert!(
         log.contains(
@@ -817,9 +864,14 @@ async fn given_doctor_without_machine_should_check_agents_locally_and_not_use_ss
                         "type": "health_report", "pid": 1, "uptime_seconds": 1,
                         "protocol_version": pu_core::protocol::PROTOCOL_VERSION, "projects": [], "agent_count": 0,
                     }),
-                    Ok(Request::AgentHealth { .. }) => {
-                        serde_json::json!({"type": "agent_health_report", "agents": []})
-                    }
+                    Ok(Request::AgentHealth { .. }) => serde_json::json!({
+                        "type": "agent_health_report",
+                        "agents": [
+                            {"agent": "codex", "installed": true, "chat": "supported"},
+                            {"agent": "opencode", "installed": true, "chat": "unknown",
+                             "chat_fallback_reason": "OpenCode acp --help timed out after 5s"},
+                        ],
+                    }),
                     _ => {
                         serde_json::json!({"type": "error", "code": "UNEXPECTED", "message": line})
                     }
@@ -840,6 +892,30 @@ async fn given_doctor_without_machine_should_check_agents_locally_and_not_use_ss
     assert!(output.status.success(), "{stderr}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["type"], "agent_health_report", "{report}");
+    assert!(report["agents"][0].get("chat_fallback_reason").is_none());
+    assert_eq!(
+        report["agents"][1]["chat_fallback_reason"],
+        "OpenCode acp --help timed out after 5s"
+    );
+
+    let human = env.pu(&["--socket", &socket, "doctor"], &[]).await;
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        human
+            .lines()
+            .any(|line| line.starts_with("codex") && line.contains("chat: yes")),
+        "{human}"
+    );
+    assert!(
+        human.lines().any(|line| line.starts_with("opencode")
+            && line.contains("terminal (OpenCode acp --help timed out after 5s)")),
+        "{human}"
+    );
     assert!(env.ssh_log().is_empty(), "{}", env.ssh_log());
     assert!(!env.engine_marker().exists(), "a local daemon was started");
 }

@@ -7,8 +7,7 @@ use std::path::Path;
 
 /// Suspend one or all agents ("bench" them).
 ///
-/// When `--all` is used, the invoking agent may be included in the suspend
-/// results. A warning is emitted if this happens; use `pu play <id>` to resume.
+/// A managed caller is excluded from bulk suspension.
 pub async fn run_bench(
     socket: &Path,
     agent: Option<String>,
@@ -18,7 +17,7 @@ pub async fn run_bench(
     let self_agent_id = std::env::var("PU_AGENT_ID").ok();
 
     let target = if all {
-        SuspendTarget::All
+        self_agent_id.map_or(SuspendTarget::All, SuspendTarget::AllExcept)
     } else if let Some(id) = agent {
         // Self-protection: refuse to bench own agent
         if let Some(ref self_id) = self_agent_id
@@ -49,14 +48,6 @@ pub async fn run_bench(
     )
     .await?;
     let resp = output::check_response(resp, json)?;
-
-    // Warn if self was included in bulk bench results
-    if let Some(ref self_id) = self_agent_id
-        && let pu_core::protocol::Response::SuspendResult { ref suspended } = resp
-        && suspended.contains(self_id)
-    {
-        eprintln!("warning: agent {self_id} benched itself — use `pu play {self_id}` to resume",);
-    }
 
     output::print_response(&resp, json)?;
     Ok(())

@@ -2,12 +2,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-/// Creation flags for helper processes the daemon spawns (git, gh, gates):
-/// no console window flashes, and a console Ctrl-C aimed at the daemon's
-/// group does not reach them.
 #[cfg(windows)]
-pub(crate) const HELPER_CREATION_FLAGS: u32 = 0x0800_0000 /* CREATE_NO_WINDOW */
-    | 0x0000_0200 /* CREATE_NEW_PROCESS_GROUP */;
+pub(crate) use pu_core::process::HELPER_CREATION_FLAGS;
 
 /// Longest any single git command may run. Worktree checkouts of large repos
 /// are the slow case; a held index.lock or a credential prompt is the hang case.
@@ -24,11 +20,12 @@ const LONGPATHS: &[&str] = if cfg!(windows) {
 /// Run git with no stdin (it can never stop to prompt) and a timeout, killing
 /// it if the timeout fires so it cannot pin a request forever.
 async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, std::io::Error> {
-    let mut command = tokio::process::Command::new("git");
+    let mut command = tokio::process::Command::from(pu_core::process::command("git"));
     command
         .args(LONGPATHS)
         .args(args)
         .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         // An empty GIT_ASKPASS makes git skip core.askPass and SSH_ASKPASS,
         // so an inherited credential helper cannot prompt either.
@@ -45,8 +42,6 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
                 .as_deref(),
         ),
     );
-    #[cfg(windows)]
-    command.creation_flags(HELPER_CREATION_FLAGS);
     let command = command
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)

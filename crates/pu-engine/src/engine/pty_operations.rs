@@ -481,9 +481,7 @@ impl Engine {
             .map(|h| (h.output_buffer.clone(), h.pty(), h.exit_rx.clone()))
     }
 
-    /// Build the full environment for spawned agents.
-    /// Starts from the user's login shell env, then overrides PATH
-    /// (prepends ~/.pu/bin + fallback dirs), TERM, and COLORTERM.
+    /// Exclude relative PATH entries and implicit current-directory lookup for agents.
     pub(super) async fn agent_env(&self) -> Vec<(String, String)> {
         Self::agent_env_from(&self.login_env).await
     }
@@ -491,8 +489,67 @@ impl Engine {
     pub(crate) async fn agent_env_from(
         login_env: &super::LoginEnvironment,
     ) -> Vec<(String, String)> {
-        let mut env = login_env.get_or_init(Self::resolve_login_env).await.clone();
+        let mut env = Self::terminal_env_from(login_env).await;
+        if let Some((_, path)) = env.iter_mut().find(|(key, _)| key == "PATH") {
+            *path =
+                std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+        }
+        #[cfg(windows)]
+        {
+            env.retain(|(key, _)| !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath"));
+            env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+        }
+        env
+    }
 
+    pub(super) async fn pty_env(&self, launch_type: &str) -> Vec<(String, String)> {
+        if launch_type == "terminal" {
+            self.terminal_env().await
+        } else {
+            self.agent_env().await
+        }
+    }
+
+    pub(super) async fn spawn_pty(
+        &self,
+        config: crate::pty_manager::SpawnConfig,
+        launch_type: &str,
+    ) -> std::io::Result<crate::pty_manager::AgentHandle> {
+        if launch_type == "terminal" {
+            self.pty_host.spawn_terminal(config).await
+        } else {
+            self.pty_host.spawn(config).await
+        }
+    }
+
+    /// Build the usual login environment and tool search path for a user shell.
+    pub(super) async fn terminal_env(&self) -> Vec<(String, String)> {
+        Self::terminal_env_from(&self.login_env).await
+    }
+
+    async fn terminal_env_from(_login_env: &super::LoginEnvironment) -> Vec<(String, String)> {
+        #[cfg(unix)]
+        let env = _login_env
+            .get_or_init(Self::resolve_login_env)
+            .await
+            .clone();
+        #[cfg(windows)]
+        let env = {
+            // An installer can change the registry PATH while the daemon is running.
+            #[cfg(test)]
+            if let Some(env) = _login_env.get() {
+                return Self::augment_terminal_env(env.clone());
+            }
+            Self::resolve_login_env().await
+        };
+
+        Self::augment_terminal_env(env)
+    }
+
+    fn augment_terminal_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
         // Extract login PATH for augmentation
         let login_path = env
             .iter()
@@ -527,8 +584,14 @@ impl Engine {
         // Windows (WINAPP-007): the tool directories, then the registry and
         // daemon PATH already merged by `resolve_login_env`.
         #[cfg(windows)]
-        let path =
-            crate::win_env::agent_path(&mut env, paths::home_dir().ok().as_deref(), &login_path);
+        let path = {
+            let home = paths::home_from(|key| {
+                env.iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                    .map(|(_, value)| value.into())
+            });
+            crate::win_env::agent_path(&mut env, home.as_deref(), &login_path)
+        };
 
         // Override PATH, TERM, COLORTERM in the env
         env.retain(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM");
@@ -580,6 +643,44 @@ mod tests {
             }
             engine.sessions.lock().await.insert(id.clone(), session);
             (engine, id, tmp)
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_environment_filters_path_without_changing_user_terminals() {
+        use std::path::Path;
+
+        let engine = super::Engine::new();
+        let absolute = tempfile::tempdir().unwrap();
+        let path = std::env::join_paths([Path::new("relative-tools"), absolute.path()]).unwrap();
+        let env = vec![
+            ("PATH".into(), path.to_string_lossy().into_owned()),
+            (
+                "NoDefaultCurrentDirectoryInExePath".into(),
+                "user value".into(),
+            ),
+        ];
+        engine.login_env.set(env).unwrap();
+
+        let shell = engine.terminal_env().await;
+        let agent = engine.agent_env().await;
+        for (env, relative) in [(&shell, true), (&agent, false)] {
+            let path = &env.iter().find(|(key, _)| key == "PATH").unwrap().1;
+            let entries: Vec<_> = std::env::split_paths(path).collect();
+            assert!(entries.iter().any(|dir| dir == absolute.path()));
+            assert_eq!(
+                entries.iter().any(|dir| dir == Path::new("relative-tools")),
+                relative
+            );
+        }
+        #[cfg(windows)]
+        for (env, expected) in [(&shell, "user value"), (&agent, "1")] {
+            assert_eq!(
+                env.iter()
+                    .find(|(key, _)| key == "NoDefaultCurrentDirectoryInExePath")
+                    .map(|(_, value)| value.as_str()),
+                Some(expected),
+            );
         }
     }
 

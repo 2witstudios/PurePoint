@@ -116,8 +116,17 @@ impl Engine {
 
         match result {
             Ok(Ok(updated)) => {
-                let found = updated.find_agent(agent_id).is_some();
-                if found {
+                if let Some(location) = updated.find_agent(agent_id) {
+                    use pu_core::types::AgentLocation;
+                    let (agent, worktree, cwd) = match location {
+                        AgentLocation::Root(agent) => (agent, None, project_root),
+                        AgentLocation::Worktree { agent, worktree } => {
+                            (agent, Some(worktree.id.as_str()), worktree.path.as_str())
+                        }
+                    };
+                    self.workspace_context(project_root, agent_id, &agent.name, worktree, cwd)
+                        .refresh()
+                        .await;
                     self.notify_status_change(project_root).await;
                     Response::RenameResult {
                         agent_id: agent_id.to_string(),
@@ -266,10 +275,11 @@ impl Engine {
                 }
                 None => return Self::agent_not_found(id),
             },
-            SuspendTarget::All => m
+            SuspendTarget::All | SuspendTarget::AllExcept(_) => m
                 .all_agents()
                 .into_iter()
                 .filter(|a| a.status.is_alive() && !a.suspended)
+                .filter(|a| !matches!(&target, SuspendTarget::AllExcept(id) if id == &a.id))
                 .map(|a| a.id.clone())
                 .collect(),
         };
@@ -279,7 +289,6 @@ impl Engine {
         }
 
         self.kill_agents(&agent_ids).await;
-        self.stop_chats(&agent_ids).await;
 
         // Update manifest: mark as suspended, clear pid, set suspended_at.
         // Status stays as-is (Waiting); suspended flag is metadata.
@@ -308,6 +317,7 @@ impl Engine {
         .await
         .ok();
 
+        self.stop_chats(project_root, &agent_ids).await;
         self.notify_status_change(project_root).await;
 
         Response::SuspendResult { suspended }
@@ -381,6 +391,17 @@ impl Engine {
             };
         }
 
+        // A one-off command resumes as a user terminal, without replaying the command.
+        let launch_type = if agent_entry
+            .command
+            .as_deref()
+            .is_some_and(|command| !command.is_empty())
+        {
+            "terminal"
+        } else {
+            agent_entry.agent_type.as_str()
+        };
+
         // 2. Load agent config
         let cfg = match config::load_config_strict(root_path) {
             Ok(c) => c,
@@ -391,18 +412,18 @@ impl Engine {
                 };
             }
         };
-        let mut agent_cfg = match config::resolve_agent(&cfg, &agent_entry.agent_type) {
+        let mut agent_cfg = match config::resolve_agent(&cfg, launch_type) {
             Some(c) => c.clone(),
             None => {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
-                    message: format!("unknown agent type: {}", agent_entry.agent_type),
+                    message: format!("unknown agent type: {launch_type}"),
                 };
             }
         };
 
         // 3. Repair corrupted session files before resume (claude-code#24304)
-        let mut env = self.agent_env().await;
+        let mut env = self.pty_env(launch_type).await;
         let binding_root = project_root.to_owned();
         let binding_agent = agent_id.to_owned();
         let binding = tokio::task::spawn_blocking(move || {
@@ -411,7 +432,7 @@ impl Engine {
         .await;
         match binding {
             Ok(Ok(binding)) => {
-                let runtime = match agent_entry.agent_type.as_str() {
+                let runtime = match launch_type {
                     "claude" => pu_core::read::Runtime::Claude,
                     "codex" => pu_core::read::Runtime::Codex,
                     "opencode" => pu_core::read::Runtime::Opencode,
@@ -441,7 +462,7 @@ impl Engine {
                 };
             }
         }
-        if agent_entry.agent_type == "claude"
+        if launch_type == "claude"
             && let Some(ref sid) = agent_entry.session_id
         {
             let cwd_clone = cwd.clone();
@@ -460,7 +481,7 @@ impl Engine {
 
         // 4. Construct resume command based on agent type
         let (command, mut args, session_id) = match self.build_resume_command(
-            &agent_entry.agent_type,
+            launch_type,
             &agent_cfg,
             effective_session_id.as_deref(),
         ) {
@@ -469,8 +490,36 @@ impl Engine {
         };
 
         // 5. Spawn PTY process
-        env.push(("PU_AGENT_ID".into(), agent_id.to_string()));
-        env.push(("PU_PROJECT_ROOT".into(), project_root.to_string()));
+        let context = self.workspace_context(
+            project_root,
+            agent_id,
+            &agent_entry.name,
+            worktree_id.as_deref(),
+            &cwd,
+        );
+        context.set_env(&mut env);
+        let version = if agent_entry.agent_type == "claude"
+            && Path::new(&command)
+                .file_stem()
+                .is_some_and(|name| name == "claude")
+        {
+            self.agent_health("claude", &agent_cfg, &cwd).await.version
+        } else {
+            None
+        };
+        let flags = context
+            .terminal_args(&agent_entry.agent_type, &command, &args, version.as_deref())
+            .await;
+        let index = if agent_entry.agent_type == "codex" {
+            args.len() - 2
+        } else {
+            args.len()
+        };
+        let index = args
+            .iter()
+            .position(|arg| arg == "--")
+            .map_or(index, |end| end.min(index));
+        args.splice(index..index, flags);
         crate::build_cache::apply_cargo_target_env(
             &mut env,
             worktree_id.as_ref().map(|_| Path::new(&cwd)),
@@ -481,7 +530,7 @@ impl Engine {
                 &cwd,
                 agent_id,
                 worktree_id.clone(),
-                &agent_entry.agent_type,
+                launch_type,
                 session_id.as_deref(),
                 true,
                 &command,
@@ -503,7 +552,7 @@ impl Engine {
             rows: 40,
         };
 
-        let mut handle = match self.pty_host.spawn(spawn_config).await {
+        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
             Err(e) => {
                 return Response::Error {
@@ -526,7 +575,7 @@ impl Engine {
                     self.native_sources.clone(),
                 );
         }
-        handle.screen_aware = agent_entry.agent_type == "claude";
+        handle.screen_aware = launch_type == "claude";
         handle.project_root = Some(project_root.to_string());
         handle.name = agent_entry.name.clone();
         handle.agent_type = agent_entry.agent_type.clone();
@@ -996,6 +1045,134 @@ mod bare_launch_resume_tests {
         let bare = agent.bare_launch;
         engine.kill_agents(&[agent_id]).await;
         (bare, argv)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_renamed_claude_terminal_should_receive_current_context_on_resume() {
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+        let temp = tempfile::tempdir().unwrap();
+        let root = pu_core::canon::canonicalize(temp.path())
+            .unwrap()
+            .join("project");
+        std::fs::create_dir(&root).unwrap();
+        let project_root = root.display().to_string();
+        let instructions = root.join("CLAUDE.md");
+        std::fs::write(&instructions, "User-authored instruction").unwrap();
+        let engine = Engine::new();
+        engine
+            .handle_request(Request::Init {
+                project_root: project_root.clone(),
+            })
+            .await;
+        let executable = temp.path().join("claude");
+        std::fs::write(&executable, r#"#!/bin/sh
+case "$1" in
+  --help) echo stream-json; exit ;;
+  --version) echo 'Claude Code 2.1.334'; exit ;;
+esac
+printf '%s\n' "$PU_AGENT_ID" "$PU_PROJECT_ROOT" "$PU_AGENT_CONTEXT" "$@" > "$PU_PROJECT_ROOT/capture"
+cp "$PU_AGENT_CONTEXT" "$PU_PROJECT_ROOT/delivered"
+exec /bin/cat
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            pu_core::paths::config_path(&root),
+            format!(
+                "agents:\n  claude:\n    name: claude\n    command: {}\n",
+                executable.display()
+            ),
+        )
+        .unwrap();
+
+        let result = engine
+            .handle_request(Request::Spawn {
+                project_root: project_root.clone(),
+                prompt: String::new(),
+                agent: "claude".into(),
+                name: Some("Original".into()),
+                root: true,
+                mode: Some(pu_core::types::AgentMode::Terminal),
+                no_trigger: true,
+                prefer_chat: Default::default(),
+                base: None,
+                worktree: None,
+                command: None,
+                no_auto: true,
+                extra_args: vec![],
+                plan_mode: false,
+                trigger: None,
+                placement: None,
+            })
+            .await;
+        let Response::SpawnResult { agent_id, .. } = result else {
+            panic!("{result:?}");
+        };
+        let delivered = root.join("delivered");
+        let wait_for_delivery = || async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Ok(note) = std::fs::read_to_string(&delivered)
+                        && note.ends_with('\n')
+                    {
+                        return note;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap()
+        };
+        assert!(wait_for_delivery().await.contains("You are \"Original\""));
+        let capture = root.join("capture");
+        let args = std::fs::read_to_string(&capture).unwrap();
+        let mut lines = args.lines();
+        assert_eq!(lines.next(), Some(agent_id.as_str()));
+        assert_eq!(lines.next(), Some(project_root.as_str()));
+        let context = lines.next().unwrap();
+        assert!(context.ends_with(&format!(".pu/agent-context/{agent_id}.md")));
+        assert!(args.contains(&format!("--append-system-prompt-file\n{context}\n")));
+        let result = engine
+            .handle_request(Request::Suspend {
+                project_root: project_root.clone(),
+                target: SuspendTarget::Agent(agent_id.clone()),
+            })
+            .await;
+        assert!(
+            matches!(result, Response::SuspendResult { .. }),
+            "{result:?}"
+        );
+        engine
+            .handle_request(Request::Rename {
+                project_root: project_root.clone(),
+                agent_id: agent_id.clone(),
+                name: "Changed".into(),
+            })
+            .await;
+        std::fs::remove_file(&delivered).unwrap();
+        let result = engine
+            .handle_request(Request::Resume {
+                project_root,
+                agent_id: agent_id.clone(),
+            })
+            .await;
+        assert!(
+            matches!(result, Response::ResumeResult { .. }),
+            "{result:?}"
+        );
+        assert!(
+            wait_for_delivery()
+                .await
+                .contains(&format!("You are \"Changed\" (\"{agent_id}\")"))
+        );
+        let args = std::fs::read_to_string(capture).unwrap();
+        assert!(args.contains("--resume\n"));
+        assert!(args.contains("--system-prompt-snapshot\noff\n"));
+        assert_eq!(
+            std::fs::read_to_string(instructions).unwrap(),
+            "User-authored instruction"
+        );
+        engine.kill_agents(&[agent_id]).await;
     }
 
     /// A launch arg the login shell accepts and keeps running with.

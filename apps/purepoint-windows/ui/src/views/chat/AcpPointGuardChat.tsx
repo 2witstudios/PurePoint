@@ -60,7 +60,7 @@ export function usePointGuardSelection(chat: PiChatModel, connected: boolean, en
   return connected && current?.endpoint === endpoint ? current.selection : null;
 }
 
-function requester(chat: PiChatModel, session: string): DaemonRequester {
+function requester(chat: Pick<PiChatModel, 'pointGuardRequest'>, session: string): DaemonRequester {
   return {
     async send(request: Request): Promise<Response> {
       const { type, ...fields } = request;
@@ -97,7 +97,7 @@ export function AcpPointGuardChat({
   isFocused,
   tabBar,
 }: {
-  chat: PiChatModel;
+  chat: Pick<PiChatModel, 'pointGuardRequest'>;
   selection: PointGuardSelection;
   compact: boolean;
   expanded: boolean;
@@ -173,6 +173,7 @@ export function AcpPointGuardChat({
             agentType=""
             agentName={selected.label}
             client={client}
+            directSend
             autoFocus={isFocused}
             host={{ root: selected.cwd, allowRetry: false }}
           />

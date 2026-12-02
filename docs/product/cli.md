@@ -48,14 +48,14 @@ Key behaviors:
 | `pu read <agent_id>` | `--limit <n>` (default 50), `--since <cursor>`, `--session <exact-id>`, `--json` | Read exact native conversation or labeled terminal text |
 | `pu read <agent_id> --follow` | `--limit <n>`, `--json` | Chat agents: print the conversation, then each item as it finishes |
 | `pu chat <agent_id>` | `--json` | Chat agents: the conversation and anything it is waiting on |
-| `pu wait <agent_id>` | `--timeout <s>`, `--json` | Chat agents: block until the turn ends or the agent needs a person. Exit 0 finished, 1 failed, 2 stopped, 3 waiting on you, 124 timed out |
+| `pu wait <agent_id>` | `--request-id <id>` or `--turn <id>`, `--timeout <s>`, `--json` | Wait for a chat turn or exact receipt. Exit 0 finished, 1 failed, 2 stopped or withdrawn, 3 waiting on you, 4 uncertain, 124 timed out |
 | `pu doctor` | `--json` | Each configured agent: installed, version, signed in, usable as a chat. Runs only quick, passive commands, and none set by the project's config (those are only looked up on `PATH`) |
 | `pu stop <agent_id>` | `--json` | Chat agents: stop the running turn, keeping the agent |
 | `pu approve <agent_id>` | `--request <id>`, `--session`, `--always`, `--option <id>`, `--json` | Chat agents: allow a pending approval |
 | `pu deny <agent_id>` | `--request <id>`, `--reason <text>`, `--json` | Chat agents: refuse a pending approval |
 | `pu answer <agent_id> <answer>…` | `--request <id>`, `--json` | Chat agents: answer a pending question, one answer per question |
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
-| `pu send <agent_id> [text]` | `--no-enter`, `--keys <key>`, `--json` | Send text or control keys to agent terminal. Claude agents get screen-confirmed delivery (full text submitted as one turn, or non-zero exit); no nudge needed |
+| `pu send <agent_id> [text]` | `--request-id <id>`, `--no-enter`, `--keys <key>`, `--json` | Submit chat text with a receipt or send text and keys to a terminal. Claude agents get screen-confirmed delivery (full text submitted as one turn, or non-zero exit); no nudge needed |
 | `pu health` | `--json` | Check daemon health |
 | `pu daemon proxy` | `--mux`; honours global `--socket` | Relay stdin/stdout to the daemon socket as one connection, for SSH exec channels; `--mux` carries many connections as channels of one session. Never starts the daemon (see below) |
 | `pu pulse` | `--json` | Workspace overview (agents, runtimes, git stats) |

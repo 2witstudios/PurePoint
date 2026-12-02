@@ -4,7 +4,7 @@ use pu_core::protocol::{Request, Response};
 use pu_core::types::AgentLocation;
 use std::path::Path;
 
-fn identity(root: &Path, agent_id: Option<&str>) -> Result<ChannelAuthor, ChannelError> {
+pub(super) fn identity(root: &Path, agent_id: Option<&str>) -> Result<ChannelAuthor, ChannelError> {
     // Even human reads require an initialized project. Do not create a channel
     // in an arbitrary directory or hide a corrupt manifest behind empty history.
     let manifest =

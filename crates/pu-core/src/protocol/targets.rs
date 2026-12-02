@@ -16,4 +16,5 @@ pub enum KillTarget {
 pub enum SuspendTarget {
     Agent(String),
     All,
+    AllExcept(String),
 }

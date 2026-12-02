@@ -814,6 +814,7 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
         turn_id: "turn-limit".into(),
     });
     events.push(Event::TurnEnded {
+        stop_reason: None,
         ended_at_ms: None,
         turn_id: "turn-limit".into(),
         status: TurnStatus::Failed,
@@ -992,6 +993,7 @@ fn protocol_17_turn() -> Vec<Event> {
     edit.started_at_ms = Some(500);
     let queued = |id: &str, text: &str, state| Event::Queued {
         message: QueuedMessage {
+            sender: None,
             id: id.into(),
             text: text.into(),
             state,
@@ -1146,6 +1148,7 @@ fn protocol_17_turn() -> Vec<Event> {
             },
         ),
         Event::TurnEnded {
+            stop_reason: None,
             ended_at_ms: None,
             turn_id: "turn-v17".into(),
             status: TurnStatus::Completed,

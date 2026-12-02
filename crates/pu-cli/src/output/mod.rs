@@ -68,6 +68,16 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                     ChatSupport::Unknown => "chat: untested",
                     ChatSupport::None => "chat: no driver",
                 };
+                let chat = agent.chat_fallback_reason.as_ref().map_or_else(
+                    || chat.to_owned(),
+                    |reason| {
+                        if agent.installed {
+                            format!("terminal ({reason})")
+                        } else {
+                            format!("chat: {reason}")
+                        }
+                    },
+                );
                 let note = match &agent.tested_version {
                     Some(tested) => format!("  (chat tested with {tested})"),
                     None => String::new(),
@@ -77,6 +87,14 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                     agent.agent, installed, signed_in
                 );
             }
+        }
+        Response::ConversationReceipt {
+            agent_id, delivery, ..
+        } => {
+            println!(
+                "Submitted to {agent_id} (turn {}, request {})",
+                delivery.turn_id, delivery.request_id
+            );
         }
         Response::ConversationSent { agent_id, turn_id } => {
             println!("Sent to {agent_id} (turn {turn_id})");

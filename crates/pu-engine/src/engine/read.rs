@@ -196,6 +196,7 @@ impl Engine {
                     .lines()
                     .enumerate()
                     .map(|(i, line)| ReadRecord {
+                        sender: None,
                         id: format!("row:{i}"),
                         kind: RecordKind::Terminal,
                         text: line.to_owned(),

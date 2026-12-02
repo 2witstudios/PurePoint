@@ -160,6 +160,7 @@ impl Engine {
         let launch = Launch {
             kind: DriverKind::Acp,
             command: owner.command,
+            project_program: false,
             args: owner.args,
             cwd: owner.cwd,
             env: Vec::new(),
@@ -175,6 +176,7 @@ impl Engine {
             session_id: None,
             version: None,
             version_note: None,
+            workspace_context: None,
         };
         let session = match self
             .open_point_guard(&owner.backend_scope, &id, launch)
@@ -205,6 +207,7 @@ impl Engine {
                         text,
                         attachments,
                         mentions,
+                        sender: None,
                     })
                     .await;
                 sent_or_error(&id, result)

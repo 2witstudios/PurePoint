@@ -57,6 +57,8 @@ JSONL waits for a complete record; malformed complete records fail. Cursor strin
 are bounded, validated data and never filesystem authority. Native IDs cannot
 contain path separators. Unknown runtime types are explicitly unsupported.
 
+Managed chat user records can include a `sender` object with its reported source and resolved author identity. Use `pu read AGENT --follow` to stream structured chat events. Use the receipt from `pu send --json` with `pu wait AGENT --request-id ID` or `--turn TURN` when monitoring one submission. `pu logs` remains available for raw PTY diagnostics.
+
 ## Requirements
 
 - REQ-READ-001: Given Claude, Codex, OpenCode or configured Pi activity, should

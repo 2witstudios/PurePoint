@@ -62,3 +62,9 @@ Each row of the plan's "Design element → data source" table, and each item the
 4. Codex compaction is the `contextCompaction` item, not a `thread/compacted` notification.
 5. ACP mode changes go through `session/set_config_option {configId: "mode"}`.
 6. Titles: none of the three sent one in these sessions; every client falls back to the agent name until a title event arrives.
+
+## Delivery slice verification (2026-12-02)
+
+- A disposable ACP session using the installed, signed-in OpenCode backend advertised `init`, `review` and `compact`, with no distinct skill metadata. A text-only prompt and a read-only tool probe both ended with `end_turn`. The tool probe emitted no permission request. A second disposable workspace configured to ask for shell permission did not open a session, so live approval and denial on that configuration remain unverified. The committed `opencode-controls` fixture covers the native permission options and denial ending with `cancelled`.
+- Gemini returned an ACP v1 initialize response and rejected `session/new` with `-32000`. Cursor exited before returning an initialize response. Their signed-in prompts, command discovery and permissions are unverified on this host. Driver fixtures cover those protocol subsets.
+- ACP v1 stop reasons are kept verbatim. Fixture tests exercise completion, cancellation, refusal, `max_tokens`, `max_turn_requests` and an unknown reason. The two limits and unknown reasons surface as incomplete turn failures; a live signed-in backend did not hit a limit in these probes. [ACP v1 prompt turns](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/prompt-turn.mdx)

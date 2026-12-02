@@ -172,6 +172,7 @@ impl Live {
                 })
                 .unzip();
         let message = UserMessage {
+            sender: None,
             text: text.to_owned(),
             attachments: images,
             mentions: Vec::new(),
@@ -1019,6 +1020,7 @@ fn given_mentions_should_add_each_as_an_at_path_unless_the_text_already_names_it
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let message = UserMessage {
+        sender: None,
         text: "What is the title line of @README.md?".into(),
         attachments: Vec::new(),
         mentions: vec![
@@ -1052,6 +1054,7 @@ fn given_an_image_should_send_its_bytes_with_the_type_they_show() {
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let message = UserMessage {
+        sender: None,
         text: String::new(),
         attachments: vec![Attachment {
             path: file.path().to_str().unwrap().to_owned(),
@@ -1079,6 +1082,7 @@ fn given_an_attachment_that_is_not_an_image_or_cannot_be_read_should_refuse_it_a
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let with = |path: &str| UserMessage {
+        sender: None,
         text: "look".into(),
         attachments: vec![Attachment {
             path: path.into(),
@@ -1381,4 +1385,32 @@ fn given_the_agent_exits_with_a_message_sent_now_should_take_it_out_of_the_queue
         Event::TurnEnded { turn_id, status: TurnStatus::Failed, .. } if turn_id == "turn-2"
     )));
     assert!(!driver.busy());
+}
+
+#[test]
+fn given_a_first_tool_request_should_acknowledge_only_the_current_turn() {
+    for (tool, kind) in [
+        ("Bash", RequestKind::Command),
+        ("AskUserQuestion", RequestKind::Question),
+    ] {
+        let mut driver = ClaudeDriver::new(options());
+        let request = json!({
+            "type": "control_request", "request_id": "permission-first",
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": {}}
+        });
+        let idle = effect_events(driver.handle(&request));
+        assert!(
+            matches!(idle.as_slice(), [Event::Request { request }] if request.turn_id.is_none())
+        );
+
+        driver.send(ids("active"), "active message").unwrap();
+        driver.send(ids("queued"), "queued message").unwrap();
+        let effects = driver.handle(&request);
+        assert!(matches!(
+            effect_events(effects).as_slice(),
+            [Event::TurnAcknowledged { turn_id }, Event::Request { request }]
+                if turn_id == "turn-active" && request.turn_id.as_deref() == Some("turn-active")
+                    && request.kind == kind
+        ));
+    }
 }

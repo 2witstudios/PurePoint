@@ -152,6 +152,17 @@ export type Request =
       mentions?: Array<Mention>;
     }
   | {
+      type: 'conversation_submit';
+      agent_id: string;
+      request_id: string;
+      text: string;
+      sender_agent_id?: string;
+      attachments?: Array<Attachment>;
+      mentions?: Array<Mention>;
+      ui?: boolean;
+    }
+  | { type: 'conversation_delivery'; agent_id: string; request_id?: string; turn_id?: string }
+  | {
       type: 'conversation_attachment_read';
       agent_id: string;
       item_id: string;

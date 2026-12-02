@@ -4,14 +4,50 @@
 import type {
   AgentHealth,
   Decision,
+  Delivery,
   Event,
   Item,
   RuntimeRequest,
   SessionInfo,
   SessionInfoUpdate,
+  Sender,
   Snapshot,
   Turn,
 } from '../protocol';
+
+export function senderLabel(sender: Sender | undefined): string | undefined {
+  switch (sender?.source) {
+    case 'managed_agent':
+      return sender.name ?? sender.id;
+    case 'unresolved_agent':
+      return 'Unresolved agent';
+    case 'cli':
+      return 'CLI';
+    case 'trigger':
+      return 'Trigger';
+    default:
+      return undefined;
+  }
+}
+
+export function deliveryLabel(delivery: Delivery | undefined): string | undefined {
+  if (delivery?.stop_reason === 'max_tokens') return 'Token limit reached';
+  if (delivery?.stop_reason === 'max_turn_requests') return 'Request limit reached';
+  switch (delivery?.state) {
+    case 'starting':
+      return 'Awaiting agent acceptance';
+    case 'uncertain':
+      return 'Delivery or outcome uncertain';
+    case 'failed':
+      return 'Turn failed';
+    case 'interrupted':
+      return 'Turn stopped';
+    case 'withdrawn':
+      return 'Withdrawn';
+    default:
+      return undefined;
+  }
+}
 
 const CHAT_PREFERENCE_KEY = 'PP_openAgentsAsChat';
 
@@ -134,6 +170,11 @@ export function applyConversationEvent(
       }
       return { ...snapshot, turn: { ...turn, acknowledged: true } };
     }
+    case 'delivery':
+      return {
+        ...snapshot,
+        deliveries: { ...snapshot.deliveries, [event.delivery.request_id]: event.delivery },
+      };
     case 'capabilities':
       return { ...snapshot, capabilities: event.capabilities };
     case 'turn_ended': {
@@ -147,6 +188,7 @@ export function applyConversationEvent(
           ...turn,
           status: event.status,
           ended_at_ms: ended,
+          ...(event.stop_reason === undefined ? {} : { stop_reason: event.stop_reason }),
           ...(event.error === undefined ? {} : { error: event.error }),
           ...(event.failure === undefined ? {} : { failure: event.failure }),
           ...(event.retry_at_ms === undefined ? {} : { retry_at_ms: event.retry_at_ms }),
@@ -320,6 +362,10 @@ export function agentHealthSummary(health: AgentHealth): string {
   ];
   if (health.signed_in === true) parts.push('signed in');
   if (health.signed_in === false) parts.push('not signed in');
+  if (health.chat_fallback_reason !== undefined) {
+    parts.push(`opens in a terminal (${health.chat_fallback_reason})`);
+    return parts.join(' · ');
+  }
   switch (health.chat) {
     case 'supported':
       parts.push('opens as a chat');

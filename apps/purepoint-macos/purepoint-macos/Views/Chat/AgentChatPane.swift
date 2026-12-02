@@ -6,6 +6,7 @@ import SwiftUI
 /// shape (`ConversationSnapshot`).
 struct AgentChatPane: View {
     let agent: AgentModel
+    var workspaceProjectId: String? = nil
     var isFocused = false
     var onFocus: () -> Void = {}
     /// Opens a file (absolute path) in the app's editor; nil hides "Open" on diff cards.
@@ -90,6 +91,14 @@ struct AgentChatPane: View {
         return (project.projectName, worktree?.branch, workspace)
     }
 
+    private var agentNames: [String: String] {
+        guard let workspaceProjectId,
+              let project = appState.projectState(forId: workspaceProjectId),
+              project === appState.projectState(forAgentId: agent.id),
+              !project.isUnavailable else { return [:] }
+        return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
     // MARK: - Transcript
 
     @ViewBuilder
@@ -99,10 +108,14 @@ struct AgentChatPane: View {
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
+                deliveriesByMessage: Dictionary(
+                    (conversation.snapshot?.deliveries.values.map { ($0.messageId, $0) } ?? []),
+                    uniquingKeysWith: { first, _ in first }),
                 fetchAttachment: conversation.fetchAttachment,
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
-                }))
+                },
+                agentNames: agentNames))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })

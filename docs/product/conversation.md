@@ -19,13 +19,19 @@ chat host  (pu-engine/src/chat.rs): process, pipes, persistence
    →  conversation_get / conversation_subscribe / conversation_poll  →  CLI and apps
 ```
 
-An agent has a **mode**: `terminal` (a PTY, as before) or `chat` (this spec). A chat agent is an ordinary manifest agent with `mode: chat`. It has no PTY. Its process is disposable: it is started on the first message and reopened from the agent's own session ID on the next message after it stops. The daemon checks once a minute and stops a process that has been idle for 15 minutes, but only when its driver can resume a session and nothing is waiting on the person; any other process runs until the agent exits, is stopped or is killed.
+An agent has a **mode**: `terminal` (a PTY, as before) or `chat` (this spec). A chat agent is an ordinary manifest agent with `mode: chat`. It has no PTY. Creating a blank chat starts its agent in the background so the composer can show the controls it reports before the first message. The daemon checks once a minute and stops a process after 15 idle minutes when no work or request is pending and the session can be reopened or has never run a turn. Saved controls remain available while the process is stopped.
 
 A conversation is a list of **items** (user message, assistant message, reasoning, command, file change, tool, plan, notice), at most one current **turn**, and the **requests** the agent is waiting on (approvals and questions). Each change is one **event**. The same item ID replaces the earlier copy.
 
-Beside the items, a conversation holds **session info**: what the agent says about the session as a whole (title, the commands and skills it offers, its models and modes and which is current, token usage against the context window, cost when the agent reports one, its usage limit, MCP servers and account). Each field is the agent's own report and is absent until the agent sends it. A conversation also holds the **queue**: messages the person sent while a turn ran, waiting for the next turn, each of which can be removed or, where the agent allows, sent now. Items carry the time the daemon first and last saw them, and an item produced by a subagent names the item that started it, so clients can nest it.
+Beside the items, a conversation holds **session info**: what the agent says about the session as a whole (title, the commands and skills it offers, its models and modes and which is current, token usage against the context window, cost when the agent reports one, its usage limit, MCP servers and account). Session info comes from the agent. Codex model and mode selections also appear while they are staged for the next turn (CONV-029). A conversation also holds the **queue**: messages the person sent while a turn ran, waiting for the next turn, each of which can be removed or, where the agent allows, sent now. Items carry the time the daemon first and last saw them, and an item produced by a subagent names the item that started it, so clients can nest it.
 
 A turn is **starting** from the moment its message is submitted until the agent shows it has taken it (`acknowledged`), then **working** until it ends as completed, failed or interrupted. A failed turn carries a `failure` kind: `usage_limit` (with `retry_at_ms` when the agent says when it resets), `auth` (not signed in) or `other`. A turn can also start with no message from the person, when the agent speaks on its own (a background task reporting back); it is shown as a turn of its own.
+
+A tracked chat submission binds a client request ID, scoped to the receiving chat, to a message ID and a reserved turn ID. The daemon durably admits the message to its queue before dispatch. It saves the transition to starting before handing the prompt to the native driver. A duplicate request with the same payload reads the existing receipt. A conflicting payload is an error. A native steer may attach the message to an existing turn, which the receipt reports separately. The terminal receipt remains queryable when newer turns run.
+
+The daemon restores inputs it still held, in queue order. An in-flight submission with no recorded result becomes uncertain when the daemon restarts. An agent process exit before acknowledgement can also leave uncertain delivery. The daemon never replays these submissions. Exact wait reports related approval or question requests, withdrawal, interruption, native failure or completion. ACP stop reasons are kept verbatim. Token and request limits end the turn without claiming completion.
+
+Sender attribution comes from the receiving project's channel author lookup for managed CLI agents. The message retains its original text independently of the sender record. Identified senders, CLI and desktop source labels, trigger provenance and unresolved identity are informational context. The native driver preserves command syntax and adds a separate context part where appropriate.
 
 ## Research Notes
 
@@ -47,7 +53,7 @@ A turn is **starting** from the moment its message is submitted until the agent 
 - ! [CONV-005] Capabilities are reported per driver and nothing is emulated — a client shows only what the agent supports, and the agent's own option IDs are sent back unchanged.
 - ! [CONV-006] Unknown native items become a generic tool item; unknown event and item types are ignored by clients — a newer agent, or a newer daemon on the same protocol version, never breaks an older client. A protocol version change is separate: a client refuses a daemon on another version before it reads any conversation (IPC versioning).
 - ! [CONV-007] Messages are queued one turn at a time by the daemon and shown in the snapshot's `queued` list — behaviour is the same whether or not an agent accepts input mid-turn; only an explicit steer (CONV-028) hands a queued message to the agent early.
-- ! [CONV-008] The daemon saves each conversation to `.pu/conversations/<agent>.json` and reopens the agent's session by its native ID — a daemon restart loses no conversation. If the agent cannot reopen that session, the next message starts a new one and the conversation says so.
+- ! [CONV-008] The daemon saves each conversation to `.pu/conversations/<agent>.json` and reopens it by native session ID. A private record of running processes survives crashes and shutdowns. Startup staggers recovery of running chats and chats with held messages. It skips suspended and killed chats and leaves other stopped chats alone. A restore with no work to send only reopens an existing native session. Held messages follow the normal queue once the process opens. An automatic reopen failure preserves the existing session for the next explicit attempt. If that explicit reopen fails, the conversation says that the following message will start a new session.
 - ! [CONV-009] A chat agent reports its turn state through the existing signal snapshot — clients that already show working, waiting and finished need no change to show them for chat agents.
 - ! [CONV-010] `pu send` submits a conversation message, and `pu send --keys C-c` interrupts the turn. `pu read` returns the conversation and `pu wait` waits for the turn or a pending request. `pu attach`, `pu logs`, and raw terminal input return `NOT_A_TERMINAL` for a chat agent.
 - ! [CONV-011] The daemon resolves spawn mode centrally. Explicit request mode takes precedence over agent configuration, which takes precedence over the capability-based default in CONV-012. The legacy `prefer_chat` hint still requests the capability-based default.
@@ -66,7 +72,7 @@ A turn is **starting** from the moment its message is submitted until the agent 
 - ! [CONV-026] The daemon stamps `started_at_ms` and `ended_at_ms` on every item, from when it first saw the item and when the item reached a final status — only Codex sends item times and Claude only some, and "Thought · 12s" and "0:14" must mean the same thing for every agent.
 - ! [CONV-027] An item produced inside a subagent carries `parent_item_id`, the ID of the `subagent` item that started it — clients nest it under that card; drivers without subagents never set it.
 - ! [CONV-028] A queued message can be removed (`conversation_unqueue`) or, when the driver reports `steer`, sent now (`conversation_steer`) — Codex steers the running turn (`turn/steer`, the text joins the same turn), Claude interrupts the running turn and runs the message next (`priority: "now"`), ACP has no steer and the control is hidden. Both are proven live (CHAT-1.1).
-- ! [CONV-029] Model and mode changes are sent through the agent's own control and the snapshot shows the value the agent confirms, never the one asked for — Claude `set_model` / `set_permission_mode`, ACP `session/set_config_option`, and Codex per turn on the next `turn/start` (the change is held and shown as current once the turn starts with it).
+- ! [CONV-029] Model and mode changes are sent through the agent's own control. Claude and ACP show the confirmed value. Codex shows the selection immediately and sends it on the next `turn/start`. The snapshot returns to the confirmed values if Codex refuses the change and there is no newer selection.
 - ! [CONV-030] Usage is the agent's own numbers: context used is the last model call's input (including cache reads and writes) plus output, against the agent's reported window; cost is the agent's cumulative figure and is absent for an agent that reports none — PurePoint never estimates tokens or prices.
 - ! [CONV-031] `conversation_compact` runs the agent's own compaction (Claude `/compact`, Codex `thread/compact/start`, ACP the `compact` command) and its result is a `compaction` item — a divider in every client, from the agent's own boundary.
 - ! [CONV-032] `conversation_retry` sends the last failed or interrupted turn's message, attachments and mentions again as a new turn — the failed turn stays in the transcript as it was.
@@ -119,7 +125,7 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `conversation_interrupt {agent_id}` | `ok` |
 | `conversation_respond {agent_id, request_id, decision}` | `ok` |
 | `conversation_send {agent_id, text, attachments?, mentions?}` (17) | `conversation_sent {agent_id, turn_id}`; queued (`snapshot.queued`) when a turn is running. `attachments` are `[{path, mime}]` with `path` from `attach_file` (or a file in the project; missing files and paths outside those roots are refused with `INVALID_STATE`); refused with `NOT_SUPPORTED` when the driver does not report `attachments`. `mentions` are `[{path}]` normally relative to the agent's working directory. The agent decides whether to read the named file. |
-| `conversation_set_model {agent_id, model}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); the snapshot's `current_model` changes only when the agent confirms (CONV-029); `NOT_SUPPORTED` without `set_model`; `INVALID_STATE` for a model the agent did not list. |
+| `conversation_set_model {agent_id, model}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); the snapshot's `current_model` changes on confirmation, or immediately for a staged Codex choice (CONV-029); `NOT_SUPPORTED` without `set_model`; `INVALID_STATE` for a model the agent did not list. |
 | `conversation_set_mode {agent_id, mode}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_mode` changes only when the agent confirms; `NOT_SUPPORTED` without `set_mode`; `INVALID_STATE` for a mode the agent did not list. |
 | `conversation_steer {agent_id, queued_id}` | `ok`: the queued message is handed to the agent now (CONV-028). `NOT_SUPPORTED` without `steer`; `NOT_FOUND` when the message is no longer queued. With no turn running the message is simply sent next. |
 | `conversation_unqueue {agent_id, queued_id}` | `ok`: the queued message is removed and never sent. `NOT_FOUND` when it is no longer queued (it already started). |
@@ -186,6 +192,18 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `hunks` | Edit `tool_use_result.structuredPatch` | parsed from `fileChange.changes[].diff` | — (old/new text only) |
 | item times | daemon-stamped | `startedAtMs`/`completedAtMs`, else daemon-stamped | daemon-stamped |
 
+### Managed workspace context
+
+PurePoint supplies the note through the adapter's instruction channel when available. The note is inspectable at `.pu/agent-context/<agent-id>.md` on the daemon host. Opening a session for this purpose never submits a prompt. The note does not create a human turn.
+
+| Backend | Automatic exposure |
+|---|---|
+| Claude chat and direct Claude terminal | Native [`--append-system-prompt-file`](https://code.claude.com/docs/en/cli-reference). On supported versions (2.1.257+) whose version PurePoint can identify, resumed processes rebuild the system prompt unless launch arguments already select snapshot behavior. Older or unprobed versions may retain their recorded prompt until compaction. An explicit append-prompt option keeps that option and uses the note as a fallback. |
+| Codex chat | [`developerInstructions`](https://github.com/openai/codex/blob/main/sdk/python/docs/api-reference.md) on `thread/start` and `thread/resume`. |
+| Direct Codex terminal | Process-local [`-c developer_instructions=…`](https://learn.chatgpt.com/docs/config-file/config-reference). An explicit launch override for that key takes precedence. |
+| OpenCode ACP 2.x starting at 2.1.3 | [Assistant-only context](https://opencode.ai/docs/cli/acp#prompt-content) on the first eligible user turn per process, after the handshake identifies OpenCode and advertises embedded context. A caller can use the note again if model context is lost. |
+| Generic ACP, older OpenCode ACP, OpenCode terminal, custom terminal commands and wrappers | File fallback via `PU_AGENT_CONTEXT`. Generic ACP's embedded-context capability alone provides no guarantee that the provider keeps the note out of the user's message. |
+
 ### CLI
 
 | Command | Does |
@@ -215,7 +233,7 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 - REQ-CONV-004: Given an answer for a request that does not exist, should refuse it.
 - REQ-CONV-005: Given a stop during a turn, should end the turn as interrupted and keep the agent usable.
 - REQ-CONV-006: Given an agent process that exits mid-turn, should fail the turn with the reason, including what the agent wrote to stderr, and never leave it running.
-- REQ-CONV-007: Given a daemon restart, should show the saved conversation and reopen the agent's session on the next message.
+- REQ-CONV-007: Given a daemon restart, should restore previously running chat processes and resume held messages in staggered starts. Restore should reuse the native session where possible and deliver held messages in order. An interrupted turn is available for explicit retry. A project-configured launch must match the launch the person approved.
 - REQ-CONV-008: Given a session the agent cannot reopen, should say so and start a new session on the next message, never fail every message the same way.
 - REQ-CONV-009: Given a subscriber, should deliver a snapshot and then every change with no gap, and a full snapshot again if it falls behind.
 - REQ-CONV-010: Given a terminal-only request on a chat agent, should refuse it with a message naming the commands that work.
@@ -233,10 +251,10 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 
 Chat redesign (protocol 17):
 
-- REQ-CONV-022: Given an agent that reports its commands, skills, models, modes, usage, limits, MCP servers or account, should hold each in the snapshot's session info as the agent last reported it, and should leave a field absent until the agent reports it.
+- REQ-CONV-022: Given an agent that reports its commands, skills, models, modes, usage, limits, MCP servers or account, should hold each in the snapshot's session info as the agent last reported it, and should leave a field absent until the agent reports it or CONV-029 stages a Codex selection.
 - REQ-CONV-023: Given a driver, should report `set_model`, `set_mode`, `attachments`, `steer`, `compact` and `cost` true only where its agent supports them, as in "What each driver supplies".
 - REQ-CONV-024: Given a request whose capability the driver does not report, should refuse it with `NOT_SUPPORTED` and send nothing to the agent.
-- REQ-CONV-025: Given a model or mode change, should send it through the agent's own control and should show the new value only when the agent confirms it (Codex: when the next turn starts with it).
+- REQ-CONV-025: Given a model or mode change, should send it through the agent's own control and show the confirmed value. Codex stages the setting for the next turn and shows the selection immediately. Choices made before the first turn carry over when the process is stopped or restored.
 - REQ-CONV-026: Given a model or mode the agent did not list, should refuse it with `INVALID_STATE`.
 - REQ-CONV-027: Given a message with attachments, should pass each to the agent in its protocol's form (Claude image block, Codex `localImage`, ACP image part) and keep them on the user message item.
 - REQ-CONV-028: Given a message with file mentions, should pass each to the agent in its protocol's form (Claude `@path` text, Codex `mention` item, ACP `resource_link`).
@@ -262,19 +280,22 @@ Chat redesign (protocol 17):
 - REQ-CONV-048: Given text sent to a chat agent, should queue it while a turn runs. Given `--keys C-c`, should interrupt the turn. Given other keys, should report which key the chat accepts.
 - REQ-CONV-049: Given a chat agent with an active idle trigger, should run its gates and queue its injections when a turn ends. Given an injected message queued or running, should wait for the turn that receives it to end before advancing the step or retrying its gate, including when Codex steers it into an active turn. Given an injection removed before delivery or one that cannot be delivered, should fail the current step and release its wait.
 
+- REQ-CONV-050: Given an explicit blank chat spawn, should return without waiting for the agent to initialize. A blank spawn sends no prompt. A failed start leaves the welcome screen and the first message can start the process again. A slow reopen can hold the message until its handshake finishes. Conversation reads and subscriptions never start a chat agent.
+- REQ-CONV-051: Given a chat that has never run a turn, should stop it after 15 idle minutes even when the agent cannot reload sessions. Saved controls remain available and changing a model or mode can reopen the agent. When an ACP agent offers deletion, discard an unused native session on idle stop or chat deletion.
+
 ## Edge Cases
 
 | Case | Behaviour |
 |---|---|
-| A model or mode change while a turn runs | Claude and ACP apply it to the next model call as the agent decides; Codex holds it for the next `turn/start`. The chip shows the confirmed value. |
-| The agent refuses a model change, or the model's provider is not signed in | The change is reported as an error notice and `current_model` stays. A model that is listed but not signed in (OpenCode) fails the next turn as `auth`. |
+| A model or mode change while a turn runs | Claude and ACP apply it to the next model call as the agent decides; Codex holds it for the next `turn/start`. The chip shows the confirmed value for Claude and ACP and the staged selection for Codex. |
+| The agent refuses a model change, or the model's provider is not signed in | The change is reported as an error notice and the confirmed model is shown. A model that is listed but not signed in (OpenCode) fails the next turn as `auth`. |
 | An agent advertises images but the chosen model cannot read them (OpenCode) | The image is sent; the agent's own reply says so. The attachment control follows the driver capability, and Codex hides it for a model whose `inputModalities` has no `image`. |
 | An attachment upload is not finished when Send is pressed | The client sends only after `attach_file` returns the path; a missing path is refused by the daemon (`INVALID_STATE`). |
 | A mention names a file outside the agent's working directory | Sent as given; the agent decides whether to read it. |
 | Steer races the end of the turn | If the turn ended first, the message is sent as the next turn (REQ-CONV-033). For Codex, `turn/steer` rejected for a stale `expectedTurnId` falls back to sending it next. |
 | Unqueue races the start of the message | Whichever the daemon sees first wins: a started message is not removed (`NOT_FOUND`). |
 | The process exits with messages still queued | Each is failed with the reason, as today (CONV-007, REQ-CONV-006), and removed from `queued`. |
-| A daemon restart with messages queued | The queue is saved with the conversation (CONV-008); the first queued message reopens the agent's session and the rest follow in order. |
+| A daemon restart with messages queued | The queue is saved with the conversation (CONV-008). After startup reopens the session, held messages are delivered in order. An interrupted turn is not sent again. If a project-configured launch changed, the queue stays held for explicit action. |
 | A Codex sub-agent asks for approval | The request arrives on the child thread and is shown and answered in the parent conversation like any other. |
 | A Claude subagent runs in the background | Its `subagent` item stays running after the parent turn ends and completes on `task_notification`. |
 | Compaction during a running turn (automatic) | The `compaction` item is added where it happens; the turn continues. |
@@ -315,4 +336,4 @@ The iPhone chat pane is delivered in CHAT-5.2.
 
 ## Sum Sheet
 
-ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. ChatByDefault ⇒ chatSupportConfirmed ∧ noTerminalOverride. sessionInfoIsAgentsOwn ∧ absentFieldHidden ∧ capabilityGatesControl ∧ confirmedNotOptimistic ∧ queueVisible ∧ (steer ⇒ agentProvedIt) ∧ daemonStampsTimes ∧ subagentsNest ∧ attachmentsViaUpload ∧ grantsGateBridge.
+ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. ChatByDefault ⇒ chatSupportConfirmed ∧ noTerminalOverride. sessionInfoIsAgentsOwn ∧ absentFieldHidden ∧ capabilityGatesControl ∧ confirmedOrStagedCodexSelection ∧ queueVisible ∧ (steer ⇒ agentProvedIt) ∧ daemonStampsTimes ∧ subagentsNest ∧ attachmentsViaUpload ∧ grantsGateBridge.

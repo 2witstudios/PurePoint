@@ -221,6 +221,34 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         mentions: Vec<crate::conversation::Mention>,
     },
+    /// Idempotent chat submission. The request ID is scoped to the target chat.
+    ConversationSubmit {
+        agent_id: String,
+        request_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        sender_agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        attachments: Vec<crate::conversation::Attachment>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mentions: Vec<crate::conversation::Mention>,
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        ui: bool,
+    },
+    /// Look up a receipt after reconnecting. Select by request or turn ID.
+    ConversationDelivery {
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        turn_id: Option<String>,
+    },
     /// Read a preview chunk from an attachment on a conversation item.
     ConversationAttachmentRead {
         agent_id: String,
@@ -848,6 +876,11 @@ pub enum Response {
     ConversationSent {
         agent_id: String,
         turn_id: String,
+    },
+    ConversationReceipt {
+        agent_id: String,
+        delivery: Box<crate::conversation::Delivery>,
+        requests: Vec<crate::conversation::RuntimeRequest>,
     },
     ConversationAttachmentData {
         data_base64: String,

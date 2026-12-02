@@ -130,6 +130,8 @@ def detect(event_name, event_path):
 def require_checks(results):
     if results["changes"]["result"] != "success":
         raise ValueError("Changed-component detection did not succeed")
+    if results.get("windows-parity", {}).get("result") != "success":
+        raise ValueError("Windows parity matrix did not pass")
     for job, component in CHECKS:
         flag = results["changes"]["outputs"].get(component)
         if flag not in ("true", "false"):

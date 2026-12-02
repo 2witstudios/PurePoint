@@ -184,3 +184,5 @@ Your operating cycle:
 8. **Report** — Summarize what was accomplished, what remains, any blockers
 
 Use the returned `next_cursor` with `pu read --since` to monitor incrementally. Start a fresh read on stale cursors. Preserve source labels and explicit errors; never select a transcript by newest timestamp. Check `pu read --help` on older installations and upgrade CLI/daemon together without restarting active agents. Reserve deprecated `pu logs` for raw terminal diagnostics.
+
+Use `pu read <agent_id> --follow` for live chat activity. After `pu send <agent_id> "message" --json --request-id <id>`, use `pu wait <agent_id> --request-id <id> --json` to monitor that exact submission, even when other work is queued. For a lost reply, repeat the identical send with the same ID. An uncertain receipt calls for checking the conversation before a fresh send. Reserve `pu logs` for raw PTY diagnostics.

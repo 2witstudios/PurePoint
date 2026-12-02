@@ -76,6 +76,8 @@ pub struct OpenOptions {
     pub resume: Option<String>,
     /// Keep the exact session on a failed reopen until the owner explicitly selects another.
     pub require_exact_resume: bool,
+    /// On automatic recovery, initialize but do not create a native session.
+    pub restore_only: bool,
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,
@@ -87,6 +89,8 @@ pub struct OpenOptions {
     pub id_scope: String,
     /// The agent program's version, if the host probed it.
     pub agent_version: Option<String>,
+    /// PurePoint-managed workspace guidance. Drivers opt in through native channels.
+    pub workspace_instructions: Option<String>,
 }
 
 /// IDs the engine assigns to a submitted message and the turn it starts.
@@ -141,6 +145,18 @@ pub trait Driver: Send {
     fn launch_args(&self) -> Vec<String>;
     /// Frames to write as soon as the process is up.
     fn start(&mut self) -> Vec<Effect>;
+    /// Explicit chat input can create a session if automatic recovery deferred it.
+    fn activate(&mut self) -> Vec<Effect> {
+        Vec::new()
+    }
+    /// Discard a never-used native session, where the agent supports it.
+    fn discard_unused_session(&mut self) -> Option<serde_json::Value> {
+        None
+    }
+    /// True while waiting on the agent's initial protocol handshake.
+    fn starting(&self) -> bool {
+        false
+    }
     /// One frame read from the agent.
     fn handle(&mut self, frame: &Value) -> Vec<Effect>;
     /// Submit a message. It is queued if a turn is running or the handshake
@@ -202,6 +218,10 @@ pub trait Driver: Send {
     /// Change the model (`Capabilities::set_model`).
     fn set_model(&mut self, _model: &str) -> Result<Vec<Effect>, DriverError> {
         Err(DriverError::Unsupported("changing the model"))
+    }
+    /// The host has already validated this selection against its saved model list.
+    fn set_listed_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        self.set_model(model)
     }
     /// Change the mode (`Capabilities::set_mode`).
     fn set_mode(&mut self, _mode: &str) -> Result<Vec<Effect>, DriverError> {
@@ -293,6 +313,7 @@ impl Turns {
                 mentions,
             },
             parent_item_id: None,
+            sender: None,
             started_at_ms: None,
             ended_at_ms: None,
         };

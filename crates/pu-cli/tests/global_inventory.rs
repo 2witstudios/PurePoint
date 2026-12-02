@@ -404,3 +404,156 @@ async fn given_projects_add_and_remove_should_change_what_every_client_lists() {
     }
     handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_managed_caller_should_exclude_it_from_direct_and_group_stops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("managed.sock");
+    let project = pu_core::canon::canonicalize(tmp.path())
+        .unwrap()
+        .join("project");
+    std::fs::create_dir(&project).unwrap();
+    let root = project.to_str().unwrap();
+    let engine = pu_engine::engine::Engine::with_project_registry(
+        pu_core::paths::project_registry_path(&socket),
+    )
+    .unwrap();
+    let server = pu_engine::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+    let server = tokio::spawn(async move { server.run().await.unwrap() });
+    json(&socket, &project, &["init", "--json"]).await;
+    git(&project, &["init", "-b", "main"]).await;
+    git(
+        &project,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )
+    .await;
+
+    let worker = json(
+        &socket,
+        &project,
+        &[
+            "spawn",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--name",
+            "worker",
+            "--json",
+        ],
+    )
+    .await;
+    let worker_id = worker["agent_id"].as_str().unwrap();
+    let worktree_id = worker["worktree_id"].as_str().unwrap();
+    let peer = json(
+        &socket,
+        &project,
+        &[
+            "spawn",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--worktree",
+            worktree_id,
+            "--name",
+            "peer",
+            "--json",
+        ],
+    )
+    .await;
+    let peer_id = peer["agent_id"].as_str().unwrap();
+    let root_agent = json(
+        &socket,
+        &project,
+        &[
+            "spawn",
+            "--root",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--name",
+            "root",
+            "--json",
+        ],
+    )
+    .await;
+    let root_id = root_agent["agent_id"].as_str().unwrap();
+
+    // Use the actual CLI and injected identity, against this test's daemon only.
+    let managed = |id: &str, args: &[&str]| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"));
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .args(args)
+            .current_dir(tmp.path())
+            .env("PU_PROJECT_ROOT", root)
+            .env("PU_AGENT_ID", id);
+        command.output()
+    };
+    for (args, message) in [
+        (vec!["kill", "--agent", worker_id], "cannot kill self"),
+        (vec!["bench", worker_id], "cannot bench self"),
+    ] {
+        let output = managed(worker_id, &args).await.unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
+
+    let output = managed(worker_id, &["bench", "--all", "--json"])
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bench: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let suspended = bench["suspended"].as_array().unwrap();
+    assert_eq!(suspended.len(), 2);
+    assert!(suspended.iter().any(|id| id == peer_id));
+    assert!(suspended.iter().any(|id| id == root_id));
+
+    let output = managed(worker_id, &["kill", "--worktree", worktree_id, "--json"])
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let kill: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(kill["skipped"], serde_json::json!([worker_id]));
+    assert_eq!(kill["killed"], serde_json::json!([peer_id]));
+
+    let owner_bench = json(&socket, &project, &["bench", "--all", "--json"]).await;
+    assert_eq!(owner_bench["suspended"], serde_json::json!([worker_id]));
+
+    let output = managed(root_id, &["kill", "--all", "--include-root", "--json"])
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bulk: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(bulk["skipped"], serde_json::json!([root_id]));
+    assert_eq!(bulk["killed"], serde_json::json!([worker_id]));
+
+    let owner = json(&socket, &project, &["kill", "--agent", root_id, "--json"]).await;
+    assert_eq!(owner["killed"], serde_json::json!([root_id]));
+    wire(&socket, Request::Shutdown).await;
+    server.await.unwrap();
+}
