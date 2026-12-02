@@ -132,6 +132,7 @@ impl Engine {
             gate_attempts: trigger_name.as_ref().map(|_| 0),
             no_trigger,
             bare_launch,
+            has_chat_launch_args: !extra_args.is_empty(),
             trigger_name,
             placement,
         };
@@ -182,6 +183,29 @@ impl Engine {
             }
         };
 
+        let undo = async |message: String| {
+            self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
+                .await;
+            if created_worktree {
+                self.rollback_worktree(
+                    root_path,
+                    worktree_id.as_deref(),
+                    rollback_branch.as_deref(),
+                )
+                .await;
+            }
+            Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message,
+            }
+        };
+        if !extra_args.is_empty()
+            && let Err(e) =
+                Self::save_chat_args(Self::chat_args_path(root_path, &agent_id), extra_args).await
+        {
+            return undo(format!("failed to save chat launch arguments: {e}")).await;
+        }
+
         let wt_id_for_manifest = worktree_id.clone();
         let agent_id_clone = agent_id.clone();
         let manifest_root = root_path.to_path_buf();
@@ -214,7 +238,12 @@ impl Engine {
         .await
         .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))));
 
-        let undo = async |message: String| {
+        if let Err(e) = manifest_result {
+            return undo(format!("failed to update manifest: {e}")).await;
+        }
+        if !prompt.trim().is_empty()
+            && let Err(e) = session.send(&prompt).await
+        {
             let pr = project_root.clone();
             let id = agent_id.clone();
             tokio::task::spawn_blocking(move || {
@@ -229,27 +258,6 @@ impl Engine {
             })
             .await
             .ok();
-            self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
-                .await;
-            if created_worktree {
-                self.rollback_worktree(
-                    root_path,
-                    worktree_id.as_deref(),
-                    rollback_branch.as_deref(),
-                )
-                .await;
-            }
-            Response::Error {
-                code: "SPAWN_FAILED".into(),
-                message,
-            }
-        };
-        if let Err(e) = manifest_result {
-            return undo(format!("failed to update manifest: {e}")).await;
-        }
-        if !prompt.trim().is_empty()
-            && let Err(e) = session.send(&prompt).await
-        {
             return undo(e.to_string()).await;
         }
         self.notify_status_change(&project_root).await;
@@ -356,19 +364,22 @@ impl Engine {
             }
         };
 
-        let terminal_only = agent_type == "terminal"
+        let mut terminal_only = agent_type == "terminal"
             || terminal_command
                 .as_deref()
                 .is_some_and(|command| !command.is_empty());
         let asked = mode.or(agent_cfg.mode);
         let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
-            match Self::chat_driver(&agent_cfg, &agent_type) {
+            match Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &extra_args) {
                 Ok(_) => Some(
                     self.agent_health(&agent_type, &agent_cfg, &project_root)
                         .await,
                 ),
-                Err(error) if asked == Some(AgentMode::Chat) => return error,
-                Err(_) => None,
+                Err(error) if mode == Some(AgentMode::Chat) => return error,
+                Err(_) => {
+                    terminal_only = true;
+                    None
+                }
             }
         } else {
             None
@@ -846,6 +857,7 @@ impl Engine {
             gate_attempts: trigger_name.as_ref().map(|_| 0),
             no_trigger,
             bare_launch: no_auto,
+            has_chat_launch_args: false,
             trigger_name: trigger_name.clone(),
             placement,
         };

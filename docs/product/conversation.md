@@ -100,7 +100,7 @@ agents:
     permission: ask        # ask | accept_edits | auto; chat agents start in this mode
 ```
 
-`model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy` and `sandbox` on `thread/start`, ACP gets `session/set_config_option` for the model and mode after `session/new`. Unset, the agent's own default applies.
+`model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy`, and the independently configured `sandbox` on `thread/start` or `thread/resume`. Codex chat keeps the configured sandbox on each turn and narrows it to read-only in Plan mode. ACP gets `session/set_config_option` for the model and mode after `session/new`. Unset, the agent's own default applies.
 
 A spawn that names no mode uses the agent’s configured mode, then defaults to chat when `AgentHealth.chat` is `supported`. Automatic selection uses a terminal when chat support is unconfirmed. Explicit chat requests are refused if chat is unavailable. For a supported agent, `--terminal` and `--chat` override its configured mode. `--plan` selects native planning mode for a chat driver and retains the terminal agent’s plan launch behavior.
 
@@ -169,7 +169,7 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `title` | — (no title frame seen) | `thread/name/updated` when sent | `session_info_update.title` when sent |
 | `commands` | `initialize.commands` (name, description, `argumentHint`); kind `skill` for names in `system/init.skills`, `agent` for `initialize.agents` | `skills/list` as kind `skill`, plus `compact` and `review` as commands | `available_commands_update` |
 | `models`, `current_model` | `initialize.models` (`value`, `displayName`, `description`); `system/init.model` | `model/list` (`id`, `displayName`, `description`, hidden ones left out); `thread/start` result | `configOptions` entry `model` |
-| `modes`, `current_mode` | `default`, `acceptEdits`, `plan`, plus `bypassPermissions` when the launch allows it; `system/init.permissionMode` | PurePoint's Ask / Accept edits / Auto mapped to `approvalPolicy` + `sandbox` (as `thread/start` does today) | `configOptions` entry `mode` |
+| `modes`, `current_mode` | `default`, `acceptEdits`, `plan`, plus `bypassPermissions` when the launch allows it; `system/init.permissionMode` | PurePoint's Ask / Accept edits / Auto mapped to `approvalPolicy` | `configOptions` entry `mode` |
 | `usage` | per call from `message_start`/`message_delta` usage; `context_window` from `result.modelUsage.<model>.contextWindow`; `cost_usd` from `result.total_cost_usd` | `thread/tokenUsage/updated`: `last` for `context_used`, `total` for the counters, `modelContextWindow`; no cost | `usage_update {used, size, cost}`; `PromptResponse.usage` for the counters |
 | `rate_limit` | `rate_limit_event.rate_limit_info {status, utilization, resetsAt}` | `account/rateLimits/read` and `/updated`: `primary {usedPercent, resetsAt}`, `rateLimitReachedType` | — |
 | `mcp_servers` | `system/init.mcp_servers`, refreshed by `mcp_status` | `mcpServerStatus/list` and `mcpServer/startupStatus/updated` | — |

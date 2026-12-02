@@ -31,6 +31,44 @@ pub enum PermissionMode {
     Plan,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexSandbox {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+impl CodexSandbox {
+    pub fn from_flag(value: &str) -> Option<Self> {
+        match value {
+            "read-only" => Some(Self::ReadOnly),
+            "workspace-write" => Some(Self::WorkspaceWrite),
+            "danger-full-access" => Some(Self::DangerFullAccess),
+            _ => None,
+        }
+    }
+
+    pub(super) fn thread_value(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
+
+    pub(super) fn policy_type(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "readOnly",
+            Self::WorkspaceWrite => "workspaceWrite",
+            Self::DangerFullAccess => "dangerFullAccess",
+        }
+    }
+
+    pub(super) fn turn_policy(self) -> Value {
+        serde_json::json!({"type": self.policy_type()})
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
     pub cwd: String,
@@ -39,6 +77,7 @@ pub struct OpenOptions {
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,
+    pub codex_sandbox: Option<CodexSandbox>,
     pub model: Option<String>,
     /// Unique to this process of the agent. Every ID a driver hands out
     /// carries it, so IDs from one process can never collide with those a
@@ -470,7 +509,9 @@ mod tests {
             },
         );
         driver.start();
-        let open_thread = driver.handle(&json!({"id":1, "result":{}}));
+        driver.handle(&json!({"id":1, "result":{}}));
+        // A server that declines the baseline probe must still open Plan read-only.
+        let open_thread = driver.handle(&json!({"id":2, "error":{"message":"probe unavailable"}}));
         assert!(
             open_thread
                 .iter()
@@ -478,15 +519,17 @@ mod tests {
             if frame["method"] == "thread/start" && frame["params"]["sandbox"] == "read-only"))
         );
         driver
-            .handle(&json!({"id":2, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
+            .handle(&json!({"id":3, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
 
         let effects = driver.send(ids(), "plan the change").unwrap();
         assert!(
             effects
                 .iter()
                 .any(|effect| matches!(effect, Effect::Write(frame)
-            if frame["method"] == "turn/start" && frame["params"]["collaborationMode"]
-                == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
+            if frame["method"] == "turn/start"
+                && frame["params"]["sandboxPolicy"] == json!({"type":"readOnly"})
+                && frame["params"]["collaborationMode"]
+                    == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
         );
     }
 
