@@ -789,8 +789,8 @@ impl ChatSession {
         }
     }
 
-    /// Change the model through the agent's own control (CONV-029). The
-    /// snapshot shows the model once the agent confirms it.
+    /// Change the model through the agent's own control (CONV-029). Codex
+    /// reports the next-turn selection. Other drivers report confirmation.
     pub async fn set_model(self: &Arc<Self>, model: &str) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
         let snapshot = inner.conversation.snapshot();
@@ -1859,15 +1859,21 @@ impl ChatSession {
                                 true
                             }
                             Event::SessionInfo { session } => {
+                                let background =
+                                    inner.process.as_ref().is_some_and(|p| p.background);
+                                // Defaults reported while reopening can arrive before
+                                // the confirmations for the saved selections.
                                 let mut changed = false;
                                 if session.current_model.is_some()
                                     && recovery.model != session.current_model
+                                    && (!background || recovery.model.is_none())
                                 {
                                     recovery.model.clone_from(&session.current_model);
                                     changed = true;
                                 }
                                 if session.current_mode.is_some()
                                     && recovery.mode != session.current_mode
+                                    && (!background || recovery.mode.is_none())
                                 {
                                     recovery.mode.clone_from(&session.current_mode);
                                     changed = true;
