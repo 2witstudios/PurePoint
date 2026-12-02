@@ -410,6 +410,29 @@ describe('ProjectState', () => {
     expect(requests.filter(({ type }) => type === 'rename')).toHaveLength(2);
   });
 
+  it('does not retry an older rename after a newer rename succeeds', async () => {
+    let currentName = '';
+    let rejected = false;
+    const { project, requests, logs } = setup((request) => {
+      if (request.type !== 'rename') return status();
+      if (request.name === 'old name' && !rejected) {
+        rejected = true;
+        return Promise.reject(
+          Object.assign(new Error('connection closed'), { mayHaveReachedDaemon: false }),
+        );
+      }
+      currentName = request.name;
+      return { type: 'ok' };
+    });
+    project.renameAgent('ag-1', 'old name');
+    project.renameAgent('ag-1', 'new name');
+    await until(
+      () => requests.length >= 3 || logs.some((entry) => entry.includes('rename request')),
+    );
+    expect(requests.filter(({ type }) => type === 'rename')).toHaveLength(2);
+    expect(currentName).toBe('new name');
+  });
+
   it('restarts the open sequence when the daemon is lost, clearing signals', async () => {
     const signal = {
       identity: {

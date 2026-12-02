@@ -945,7 +945,13 @@ export class ProjectState {
         (request.type === 'kill' &&
           typeof request.target === 'object' &&
           'agent' in request.target);
-      if (isCancellation(error) || !transportFailure || (error.mayHaveReachedDaemon && !idempotent))
+      // Even a rename that failed before delivery may be superseded while waiting to retry.
+      if (
+        request.type === 'rename' ||
+        isCancellation(error) ||
+        !transportFailure ||
+        (error.mayHaveReachedDaemon && !idempotent)
+      )
         throw error;
       this.logBackground(error, `retrying ${request.type}`);
       await this.env.sleep(250);
