@@ -733,7 +733,7 @@ export class ProjectState {
         (!layoutFlushed || !registry.hasPersistedEmptySurface(root, workspaceId, surfaceId))
       ) {
         registry.releaseReservation(root, workspaceId, surfaceId);
-        this.owner?.setDaemonError('Could not save the remote tab before starting the agent.');
+        this.owner?.showError('Could not save the remote tab before starting the agent.');
         return;
       }
       this.sendSurfaceSpawn(request, workspaceId, surfaceId);

@@ -655,6 +655,9 @@ describe('ProjectState remote projects', () => {
         registry,
         layoutHost: host,
       });
+      const projectOwner = owner();
+      projectOwner.project = project;
+      project.owner = projectOwner;
       const saver = project.remoteLayoutSaver;
       if (saver === null) throw new Error('Expected a remote layout saver');
       await ProjectState.restoreRemoteLayout({
@@ -676,6 +679,10 @@ describe('ProjectState remote projects', () => {
         expect(requests.filter((request) => request.type === 'spawn')).toHaveLength(
           outcome === 'saved' ? 1 : 0,
         );
+        expect(projectOwner.toasts).toEqual(
+          outcome === 'saved' ? [] : ['Could not save the remote tab before starting the agent.'],
+        );
+        expect(projectOwner.errors).toEqual([]);
         if (outcome !== 'saved') {
           project.applyStatusEvent([], [report('ag-1'), report('ag-other')]);
           await vi.advanceTimersByTimeAsync(0);
