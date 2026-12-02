@@ -6,6 +6,8 @@ use std::time::Duration;
 use pu_core::canon::CanonicalPath;
 use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
 
 const ACP_AGENT: &str = r#"
 while IFS= read -r line; do
@@ -52,6 +54,31 @@ async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
     (status, response)
 }
 
+/// Forward requests normally, dropping the first submission reply after
+/// the isolated daemon produced its durable receipt.
+async fn drop_receipt(listener: UnixListener, upstream: std::path::PathBuf) {
+    loop {
+        let (client, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = client.into_split();
+        let mut request = String::new();
+        BufReader::new(reader)
+            .read_line(&mut request)
+            .await
+            .unwrap();
+        let mut daemon = UnixStream::connect(&upstream).await.unwrap();
+        daemon.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        BufReader::new(daemon).read_line(&mut reply).await.unwrap();
+        let request: Value = serde_json::from_str(&request).unwrap();
+        if request["type"] == "conversation_submit" {
+            let receipt: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(receipt["type"], "conversation_receipt");
+            return;
+        }
+        writer.write_all(reply.as_bytes()).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_sender_and_limits() {
     let temp = tempfile::tempdir().unwrap();
@@ -94,10 +121,23 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
         manifest
     })
     .unwrap();
+    let interrupted_socket = root.join("drop.sock");
+    let listener = UnixListener::bind(&interrupted_socket).unwrap();
+    let proxy = tokio::spawn(drop_receipt(listener, socket.clone()));
+    let (status, missing) = cli(
+        &interrupted_socket,
+        &root,
+        &["send", target, "needs approval"],
+    )
+    .await;
+    proxy.await.unwrap();
+    assert_ne!(status, 0);
+    assert_eq!(missing["status"], "unknown");
+    let request_id = missing["request_id"].as_str().unwrap();
     let (status, first) = cli(
         &socket,
         &root,
-        &["send", target, "needs approval", "--request-id", "first"],
+        &["send", target, "needs approval", "--request-id", request_id],
     )
     .await;
     assert_eq!(status, 0, "{first:?}");
@@ -114,7 +154,7 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     let (status, wait) = cli(
         &socket,
         &root,
-        &["wait", target, "--request-id", "first", "--timeout", "5"],
+        &["wait", target, "--request-id", request_id, "--timeout", "5"],
     )
     .await;
     assert_eq!(status, 3, "{wait:?}");
@@ -138,14 +178,19 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     )
     .await;
     assert_eq!(status, 0, "{wait:?}");
-    let (status, wait) = cli(&socket, &root, &["wait", target, "--request-id", "first"]).await;
+    let (status, wait) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--request-id", request_id],
+    )
+    .await;
     assert_eq!(status, 1, "{wait:?}");
     assert_eq!(wait["delivery"]["stop_reason"], "max_tokens");
 
     let (status, receipt) = cli(
         &socket,
         &root,
-        &["send", target, "needs approval", "--request-id", "first"],
+        &["send", target, "needs approval", "--request-id", request_id],
     )
     .await;
     assert_eq!(status, 0, "{receipt:?}");

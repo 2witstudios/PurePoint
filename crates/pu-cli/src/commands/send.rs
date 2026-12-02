@@ -20,19 +20,36 @@ pub async fn run(
     if let (Some(text), None) = (text.as_deref(), keys.as_deref()) {
         let explicit_id = request_id.is_some();
         let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
-        let result = client::send_request(socket, &Request::ConversationSubmit {
-            agent_id: agent_id.to_owned(),
-            request_id: request_id.clone(),
-            text: text.to_owned(),
-            sender_agent_id: std::env::var("PU_AGENT_ID").ok().filter(|id| !id.is_empty()),
-            attachments: vec![],
-            mentions: vec![],
-            ui: false,
-        }).await.map_err(|error| {
+        let result = client::send_request(
+            socket,
+            &Request::ConversationSubmit {
+                agent_id: agent_id.to_owned(),
+                request_id: request_id.clone(),
+                text: text.to_owned(),
+                sender_agent_id: std::env::var("PU_AGENT_ID")
+                    .ok()
+                    .filter(|id| !id.is_empty()),
+                attachments: vec![],
+                mentions: vec![],
+                ui: false,
+            },
+        )
+        .await;
+        let reconciliation_error = |error: &str| {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "unknown", "agent_id": agent_id, "request_id": request_id,
+                        "error": error,
+                    })
+                );
+            }
             CliError::Other(format!(
-                "{error}; reconcile chat request {request_id} with `pu wait {agent_id} --request-id {request_id}`"
+                "{error}. Reconcile chat request {request_id} with `pu wait {agent_id} --request-id {request_id}`."
             ))
-        })?;
+        };
+        let result = result.map_err(|error| reconciliation_error(&error.to_string()))?;
         match result {
             Response::ConversationReceipt { delivery, .. } => {
                 if json {
@@ -55,6 +72,9 @@ pub async fn run(
                 && (matches!(code.as_str(), "NOT_A_CHAT" | "AGENT_NOT_FOUND")
                     || (code == "PARSE_ERROR"
                         && message.contains("unknown variant `conversation_submit`"))) => {}
+            Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
+                return Err(reconciliation_error(&message));
+            }
             other => {
                 output::check_response(other, json)?;
                 return Err(CliError::Other("unexpected chat submission reply".into()));

@@ -48,7 +48,7 @@ pu stop <agent>              # stop the turn; the agent stays
 pu doctor                    # which agents are installed, signed in and can chat
 ```
 
-A chat submission receipt contains `request_id`, `message_id`, `turn_id` and the current delivery state. The daemon assigns the message and planned turn IDs before it sends anything to the agent. The CLI generates a request ID when you omit one and reports it if the connection drops. For automation, generate and keep a unique ID before calling `pu send`. If the reply is lost, look it up with `pu wait --request-id` or repeat the same send with that ID and the identical payload. Both refer to the original submission. A different payload with the same ID receives `REQUEST_CONFLICT`.
+A chat submission receipt contains `request_id`, `message_id`, `turn_id` and the current delivery state. The daemon assigns the message and planned turn IDs before it sends anything to the agent. The CLI generates a request ID when you omit one. If the connection drops, `--json` reports `status: "unknown"` with the request ID. For automation, generate and keep a unique ID before calling `pu send`. If the reply is lost, look it up with `pu wait --request-id` or repeat the same send with that ID and the identical payload. Both refer to the original submission. A different payload with the same ID receives `REQUEST_CONFLICT`.
 
 `pu wait --turn <turn_id>` also follows the exact submission. Omit both selectors to wait for the agent's current activity. An approval from an earlier turn does not end a wait for a message still queued behind it. If Codex accepts a message into a running turn with **Send now**, its receipt keeps the planned turn ID and also reports `accepted_turn_id`.
 
