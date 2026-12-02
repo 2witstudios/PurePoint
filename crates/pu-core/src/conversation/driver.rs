@@ -509,7 +509,9 @@ mod tests {
             },
         );
         driver.start();
-        let open_thread = driver.handle(&json!({"id":1, "result":{}}));
+        driver.handle(&json!({"id":1, "result":{}}));
+        // A server that declines the baseline probe must still open Plan read-only.
+        let open_thread = driver.handle(&json!({"id":2, "error":{"message":"probe unavailable"}}));
         assert!(
             open_thread
                 .iter()
@@ -517,15 +519,17 @@ mod tests {
             if frame["method"] == "thread/start" && frame["params"]["sandbox"] == "read-only"))
         );
         driver
-            .handle(&json!({"id":2, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
+            .handle(&json!({"id":3, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
 
         let effects = driver.send(ids(), "plan the change").unwrap();
         assert!(
             effects
                 .iter()
                 .any(|effect| matches!(effect, Effect::Write(frame)
-            if frame["method"] == "turn/start" && frame["params"]["collaborationMode"]
-                == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
+            if frame["method"] == "turn/start"
+                && frame["params"]["sandboxPolicy"] == json!({"type":"readOnly"})
+                && frame["params"]["collaborationMode"]
+                    == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
         );
     }
 
