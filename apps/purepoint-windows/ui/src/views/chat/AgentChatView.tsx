@@ -11,7 +11,7 @@
 //
 // Difference from Swift: the conversation is caught up by polling for changes
 // (state/agentConversation.ts, CONV-016), not streamed.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   accountPlan,
   agentDisplayName,
@@ -30,14 +30,14 @@ import type { PaletteFileEntry } from '../../model/commandPalette.ts';
 import { isConversationRunning } from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
-import type { AgentHealth, TemplateInfo } from '../../protocol';
+import type { AgentHealth, Snapshot, TemplateInfo } from '../../protocol';
 import { importImage } from '../../services/attachmentImport.ts';
 import { uploadAttachment } from '../../services/attachmentUpload.ts';
 import { type ChatReminders, chatReminders } from '../../services/chatReminders.ts';
+import { readConversationImage } from '../../services/conversationImage.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
-import { useAgentConversation } from '../../state/agentConversation.ts';
-import { availableControls } from '../../state/conversationControls.ts';
+import { type AgentConversation, useAgentConversation } from '../../state/agentConversation.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { useAppState } from '../shell/appContext.ts';
 import { AgentChatRequestCard } from './AgentChatApprovals.tsx';
@@ -168,18 +168,40 @@ export function AgentChatPane({
 }
 
 /** Follow new output while the reader is at the bottom; stop the moment they scroll up. */
-function usePinnedScroll(revision: number | undefined) {
+function usePinnedScroll(snapshot: Snapshot | null, loadOlder: AgentConversation['loadOlder']) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const beforePrepend = useRef<{ top: number; height: number } | null>(null);
+  const revision = snapshot?.revision;
+  const items = snapshot?.items;
+  const hasOlder = (snapshot?.omitted_items ?? 0) > 0;
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (element !== null && pinned.current) element.scrollTop = element.scrollHeight;
-  }, [revision]);
+    const anchor = beforePrepend.current;
+    beforePrepend.current = null;
+    if (element === null) return;
+    if (pinned.current) element.scrollTop = element.scrollHeight;
+    else if (anchor !== null) {
+      element.scrollTop = anchor.top + element.scrollHeight - anchor.height;
+    }
+  }, [revision, items]);
+
+  const loadAtTop = (element: HTMLDivElement) => {
+    if (!hasOlder || element.scrollTop > 0) return;
+    pinned.current = false;
+    void loadOlder(() => {
+      if (scroller.current === element) {
+        beforePrepend.current = { top: element.scrollTop, height: element.scrollHeight };
+      }
+    });
+  };
   return {
     scroller,
     onScroll: (element: HTMLDivElement) => {
       pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+      loadAtTop(element);
     },
+    loadAtTop,
     follow: () => {
       pinned.current = true;
     },
@@ -214,7 +236,6 @@ export function AgentChatView({
   host = {},
 }: AgentChatViewProps) {
   const conversation = useAgentConversation(agentId, client);
-  const controls = availableControls(conversation);
   const { snapshot } = conversation;
   const items = useMemo(() => snapshot?.items ?? [], [snapshot?.items]);
   const requests = snapshot?.requests ?? [];
@@ -227,7 +248,10 @@ export function AgentChatView({
   const welcome = snapshot !== null && isWelcome(items, requests.length);
   const sections = useMemo(() => transcriptSections(items), [items]);
   const plan = useMemo(() => latestPlan(items), [items]);
-  const { scroller, onScroll, follow } = usePinnedScroll(snapshot?.revision);
+  const { scroller, onScroll, follow, loadAtTop } = usePinnedScroll(
+    snapshot,
+    conversation.loadOlder,
+  );
   const { element: frame, width } = useWidth();
   const wide = width >= PLAN_PANEL_MIN_WIDTH;
   const projectRoot = host.projectRoot ?? null;
@@ -262,7 +286,12 @@ export function AgentChatView({
     welcome,
   });
   const usage = usageSummary(snapshot);
-  const compact = capabilities?.compact === true ? controls.compact : undefined;
+  const compact =
+    capabilities?.compact === true
+      ? () => {
+          void conversation.compact();
+        }
+      : undefined;
   const usageData: UsagePopoverData | null =
     usage === null
       ? null
@@ -274,12 +303,12 @@ export function AgentChatView({
           onCompact: compact,
         };
   const turnFailed = snapshot?.turn?.status === 'failed';
-  const retry = controls.retry;
+  const retry = () => {
+    void conversation.retry();
+  };
   const moreItems: ChatMenuItem[] = [
     ...(compact === undefined ? [] : [{ id: 'compact', label: 'Compact now', onSelect: compact }]),
-    ...(retry === undefined || !turnFailed
-      ? []
-      : [{ id: 'retry', label: 'Retry', onSelect: retry }]),
+    ...(turnFailed ? [{ id: 'retry', label: 'Retry', onSelect: retry }] : []),
   ];
 
   const banners = chatBanners(snapshot, health, now);
@@ -301,12 +330,9 @@ export function AgentChatView({
 
   const modes = session?.modes ?? [];
   const modeLabel = currentModeLabel(snapshot);
-  const { setMode, setModel } = controls;
+  const { setMode, setModel } = conversation;
   const modeChip: ComposerChip | null =
-    capabilities?.set_mode === true &&
-    modes.length > 0 &&
-    modeLabel !== null &&
-    setMode !== undefined
+    capabilities?.set_mode === true && modes.length > 0 && modeLabel !== null
       ? {
           label: modeLabel,
           items: modes.map((mode) => ({
@@ -315,7 +341,7 @@ export function AgentChatView({
             ...(mode.description === undefined ? {} : { detail: mode.description }),
             selected: mode.id === session?.current_mode,
             onSelect: () => {
-              setMode(mode.id);
+              void setMode(mode.id);
             },
           })),
         }
@@ -324,10 +350,7 @@ export function AgentChatView({
   const modelLabel = currentModelLabel(snapshot);
   const currentModel = session?.current_model ?? snapshot?.thread.model;
   const modelChip: ComposerChip | null =
-    capabilities?.set_model === true &&
-    models.length > 0 &&
-    modelLabel !== null &&
-    setModel !== undefined
+    capabilities?.set_model === true && models.length > 0 && modelLabel !== null
       ? {
           label: modelLabel,
           items: models.map((model) => ({
@@ -336,7 +359,7 @@ export function AgentChatView({
             ...(model.description === undefined ? {} : { detail: model.description }),
             selected: model.id === currentModel,
             onSelect: () => {
-              setModel(model.id);
+              void setModel(model.id);
             },
           })),
         }
@@ -344,7 +367,7 @@ export function AgentChatView({
 
   const { prepareImage } = host;
   const attachments = useMemo((): ComposerAttachments | null => {
-    if (capabilities?.attachments !== true || !controls.sendsAttachments || client === null) {
+    if (capabilities?.attachments !== true || client === null) {
       return null;
     }
     return {
@@ -352,7 +375,7 @@ export function AgentChatView({
       upload: (file) =>
         uploadAttachment(base64ToBytes(file.data), file.name, (request) => client.send(request)),
     };
-  }, [capabilities?.attachments, controls.sendsAttachments, client, prepareImage]);
+  }, [capabilities?.attachments, client, prepareImage]);
 
   const loadTemplates = useMemo(
     () => async (): Promise<TemplateInfo[]> => {
@@ -378,8 +401,26 @@ export function AgentChatView({
   const { listFiles } = host;
   const loadFiles = useMemo(() => listFiles ?? (() => Promise.resolve([])), [listFiles]);
 
-  const context: TranscriptContext = { turn: snapshot?.turn, now, root, openFile: host.openFile };
-  const steer = capabilities?.steer === true ? controls.sendNow : undefined;
+  const loadImage = useCallback<TranscriptContext['loadImage']>(
+    (itemId, index, mime, signal) =>
+      client === null
+        ? Promise.resolve(null)
+        : readConversationImage(client, agentId, itemId, index, mime, signal),
+    [agentId, client],
+  );
+  const context: TranscriptContext = {
+    turn: snapshot?.turn,
+    now,
+    root,
+    openFile: host.openFile,
+    loadImage,
+  };
+  const steer =
+    capabilities?.steer === true
+      ? (id: string) => {
+          void conversation.sendNow(id);
+        }
+      : undefined;
 
   const composer = (
     <AgentChatComposer
@@ -388,14 +429,16 @@ export function AgentChatView({
       autoFocus={autoFocus}
       canStop={running && capabilities?.interrupt === true}
       onStop={conversation.interrupt}
-      onSend={controls.send}
+      onSend={conversation.send}
       onSent={follow}
       attachments={attachments}
       modeChip={modeChip}
       modelChip={modelChip}
       queued={snapshot?.queued ?? []}
       onSendNow={steer}
-      onUnqueue={controls.unqueue}
+      onUnqueue={(id) => {
+        void conversation.unqueue(id);
+      }}
       plan={plan !== null && !wide ? plan : null}
       commands={session?.commands ?? []}
       loadTemplates={loadTemplates}
@@ -444,6 +487,9 @@ export function AgentChatView({
             ref={scroller}
             onScroll={(event) => {
               onScroll(event.currentTarget);
+            }}
+            onWheel={(event) => {
+              if (event.deltaY < 0) loadAtTop(event.currentTarget);
             }}
           >
             <div className="agent-chat-columns">

@@ -1,35 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
-import type { AgentConversationControls } from '../../state/conversationControls.ts';
 import { AgentChatBanners } from './AgentChatBanners.tsx';
 import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
-
-// The CHAT-2.5 actions are added to the conversation per test, as `useAgentConversation` will
-// carry them once that leaf lands.
-let extraControls: Partial<AgentConversationControls> = {};
-vi.mock('../../state/agentConversation.ts', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../state/agentConversation.ts')>();
-  return {
-    ...original,
-    useAgentConversation: (agentId: string, client: DaemonRequester | null) => ({
-      ...original.useAgentConversation(agentId, client),
-      setModel: undefined,
-      setMode: undefined,
-      sendNow: undefined,
-      unqueue: undefined,
-      compact: undefined,
-      retry: undefined,
-      ...extraControls,
-    }),
-  };
-});
-
-beforeEach(() => {
-  extraControls = {};
-});
 
 afterEach(() => {
   vi.useRealTimers();
@@ -469,6 +444,123 @@ describe('AgentChatView: transcript', () => {
       limit: 400,
     });
   });
+
+  it('loads older messages at the top, keeps the reader anchored, and stops at the first message', async () => {
+    const newest: Item = {
+      type: 'user_message',
+      id: 'new',
+      status: 'completed',
+      text: 'Recent message',
+    };
+    const older: Item = {
+      type: 'user_message',
+      id: 'old',
+      status: 'completed',
+      text: 'Earlier message',
+    };
+    const initial = idle({ items: [newest], omitted_items: 1, session: { title: 'Live title' } });
+    let finishPage!: (response: Response) => void;
+    const page = new Promise<Response>((resolve) => {
+      finishPage = resolve;
+    });
+    const { client, sent } = daemon(
+      () => initial,
+      (request) => {
+        if (request.type === 'conversation_get' && 'before_item_id' in request) return page;
+      },
+    );
+    renderChat(client);
+    await screen.findByText('Recent message');
+    const scroll = screen.getByRole('main').closest('.agent-chat-scroll');
+    if (!(scroll instanceof HTMLDivElement)) throw new Error('Missing transcript scroller');
+    Object.defineProperties(scroll, {
+      scrollHeight: { get: () => screen.getAllByTestId('agent-chat-user').length * 400 },
+      clientHeight: { value: 200 },
+    });
+    scroll.scrollTop = 100;
+    fireEvent.scroll(scroll);
+    expect(sent.filter((request) => request.type === 'conversation_get')).toHaveLength(1);
+
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+    fireEvent.scroll(scroll);
+    expect(sent.filter((request) => request.type === 'conversation_get')).toEqual([
+      { type: 'conversation_get', agent_id: 'ag-1', limit: 400 },
+      { type: 'conversation_get', agent_id: 'ag-1', limit: 400, before_item_id: 'new' },
+    ]);
+    await act(async () => {
+      finishPage({
+        type: 'conversation',
+        snapshot: {
+          ...initial,
+          items: [older],
+          omitted_items: 0,
+          session: { title: 'Page metadata' },
+        },
+      });
+      await page;
+    });
+    expect(screen.getAllByTestId('agent-chat-user').map((item) => item.textContent)).toEqual([
+      'Earlier message',
+      'Recent message',
+    ]);
+    expect(screen.getByText('Live title')).toBeInTheDocument();
+    expect(scroll.scrollTop).toBe(400);
+
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+    expect(sent.filter((request) => request.type === 'conversation_get')).toHaveLength(2);
+  });
+
+  it('shows a sent image thumbnail in an image-only user bubble', async () => {
+    const path = '/home/u/.pu/attachments/upload/shot.png';
+    const data =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip9sAAAAASUVORK5CYII=';
+    const bytes = atob(data);
+    const firstChunk = 32;
+    const { client, sent } = daemon(
+      () =>
+        idle({
+          items: [
+            {
+              type: 'user_message',
+              id: 'image',
+              status: 'completed',
+              text: '',
+              attachments: [
+                { path: '/home/u/notes.txt', mime: 'text/plain' },
+                { path, mime: 'image/png' },
+              ],
+            },
+          ],
+        }),
+      (request) => {
+        if (request.type !== 'conversation_attachment_read') return;
+        const done = request.offset !== 0;
+        return {
+          type: 'conversation_attachment_data',
+          data_base64: btoa(done ? bytes.slice(firstChunk) : bytes.slice(0, firstChunk)),
+          done,
+        };
+      },
+    );
+    renderChat(client);
+    const bubble = await screen.findByTestId('agent-chat-user');
+    expect(await within(bubble).findByRole('img', { name: 'shot.png' })).toHaveAttribute(
+      'src',
+      `data:image/png;base64,${data}`,
+    );
+    expect(bubble).toHaveTextContent('');
+    expect(sent.filter((request) => request.type === 'conversation_attachment_read')).toEqual(
+      [0, firstChunk].map((offset) => ({
+        type: 'conversation_attachment_read',
+        agent_id: 'ag-1',
+        item_id: 'image',
+        attachment_index: 1,
+        offset,
+      })),
+    );
+  });
 });
 
 describe('AgentChatView: header and usage', () => {
@@ -499,9 +591,7 @@ describe('AgentChatView: header and usage', () => {
   });
 
   it('given usage and the cost capability should show the ring, cost and the popover', async () => {
-    const compact = vi.fn();
-    extraControls = { compact };
-    const { client } = daemon(() =>
+    const { client, sent } = daemon(() =>
       idle({
         capabilities: { ...snapshot.capabilities, cost: true, compact: true },
         session: {
@@ -534,13 +624,11 @@ describe('AgentChatView: header and usage', () => {
     expect(within(popover).getByText('Max plan')).toBeInTheDocument();
     expect(within(popover).queryByText('someone@example.com')).not.toBeInTheDocument();
     fireEvent.click(within(popover).getByRole('button', { name: 'Compact now' }));
-    expect(compact).toHaveBeenCalled();
+    expect(sent).toContainEqual({ type: 'conversation_compact', agent_id: 'ag-1' });
   });
 
-  it('given no cost capability or compact control should show neither', async () => {
-    const { client } = daemon(() =>
-      idle({ capabilities: { ...snapshot.capabilities, compact: true }, session: { usage } }),
-    );
+  it('given no cost or compact capability should show neither', async () => {
+    const { client } = daemon(() => idle({ session: { usage } }));
 
     renderChat(client);
 
@@ -613,15 +701,13 @@ describe('AgentChatView: banners', () => {
   });
 
   it('given a failure for another reason should say the connection was lost and Retry when it can', async () => {
-    const retry = vi.fn();
-    extraControls = { retry };
-    const { client } = daemon(() => failed('other'));
+    const { client, sent } = daemon(() => failed('other'));
 
     renderChat(client);
 
     expect(await screen.findByText('Lost connection to Claude')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(retry).toHaveBeenCalled();
+    expect(sent).toContainEqual({ type: 'conversation_retry', agent_id: 'ag-1' });
   });
 
   it('given a new reset time should offer a reminder again', () => {
@@ -649,13 +735,6 @@ describe('AgentChatView: banners', () => {
       />,
     );
     expect(screen.getByRole('button', { name: 'Notify me' })).toBeInTheDocument();
-  });
-
-  it('given no retry control should not offer Retry', async () => {
-    const { client } = daemon(() => failed('other'));
-    renderChat(client);
-    expect(await screen.findByText('Lost connection to Claude')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 
   it('given a sign-in failure should offer Sign in, which runs the agent’s login command', async () => {
@@ -994,8 +1073,6 @@ describe('AgentChatView: composer', () => {
   });
 
   it('given @ should list project files and send the chosen one as a mention', async () => {
-    const send = vi.fn(() => Promise.resolve(true));
-    extraControls = { send };
     const listFiles = vi.fn(() =>
       Promise.resolve([
         {
@@ -1005,7 +1082,7 @@ describe('AgentChatView: composer', () => {
         { relativePath: 'README.md', absolutePath: '/repo/README.md' },
       ]),
     );
-    const { client } = daemon(() => idle());
+    const { client, sent } = daemon(() => idle());
     renderChat(client, { listFiles });
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
 
@@ -1019,18 +1096,16 @@ describe('AgentChatView: composer', () => {
       fireEvent.keyDown(box, { key: 'Enter' });
       await Promise.resolve();
     });
-    expect(send).toHaveBeenCalledWith(
-      'Look at @apps/ui/AgentChatView.tsx',
-      [],
-      [{ path: 'apps/ui/AgentChatView.tsx' }],
-    );
+    expect(sent).toContainEqual({
+      type: 'conversation_send',
+      agent_id: 'ag-1',
+      text: 'Look at @apps/ui/AgentChatView.tsx',
+      mentions: [{ path: 'apps/ui/AgentChatView.tsx' }],
+    });
   });
 
   it('given queued messages should show each with Send now and remove', async () => {
-    const sendNow = vi.fn();
-    const unqueue = vi.fn();
-    extraControls = { sendNow, unqueue };
-    const { client } = daemon(() => ({
+    const { client, sent } = daemon(() => ({
       ...snapshot,
       requests: [],
       capabilities: { ...snapshot.capabilities, steer: true },
@@ -1042,13 +1117,16 @@ describe('AgentChatView: composer', () => {
     const chip = await screen.findByTestId('agent-chat-queued');
     expect(chip).toHaveTextContent('“Also update the Linux guide”');
     fireEvent.click(within(chip).getByRole('button', { name: 'Send now' }));
-    expect(sendNow).toHaveBeenCalledWith('q1');
+    expect(sent).toContainEqual({ type: 'conversation_steer', agent_id: 'ag-1', queued_id: 'q1' });
     fireEvent.click(within(chip).getByRole('button', { name: 'Remove queued message' }));
-    expect(unqueue).toHaveBeenCalledWith('q1');
+    expect(sent).toContainEqual({
+      type: 'conversation_unqueue',
+      agent_id: 'ag-1',
+      queued_id: 'q1',
+    });
   });
 
   it('given no steer capability should not offer Send now', async () => {
-    extraControls = { sendNow: vi.fn(), unqueue: vi.fn() };
     const { client } = daemon(() => ({
       ...snapshot,
       requests: [],
@@ -1060,10 +1138,7 @@ describe('AgentChatView: composer', () => {
   });
 
   it('given the mode and model capabilities should show the confirmed values and change them', async () => {
-    const setMode = vi.fn();
-    const setModel = vi.fn();
-    extraControls = { setMode, setModel };
-    const { client } = daemon(() =>
+    const { client, sent } = daemon(() =>
       idle({
         capabilities: { ...snapshot.capabilities, set_mode: true, set_model: true },
         session: {
@@ -1085,14 +1160,21 @@ describe('AgentChatView: composer', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: /Ask first/ }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Accept edits/ }));
-    expect(setMode).toHaveBeenCalledWith('acceptEdits');
+    expect(sent).toContainEqual({
+      type: 'conversation_set_mode',
+      agent_id: 'ag-1',
+      mode: 'acceptEdits',
+    });
     fireEvent.click(screen.getByRole('button', { name: /Opus 5\.5/ }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Sonnet 5\.5/ }));
-    expect(setModel).toHaveBeenCalledWith('sonnet');
+    expect(sent).toContainEqual({
+      type: 'conversation_set_model',
+      agent_id: 'ag-1',
+      model: 'sonnet',
+    });
   });
 
   it('given no mode or model capability should show neither chip, nor attach without attachments', async () => {
-    extraControls = { setMode: vi.fn(), setModel: vi.fn(), retry: vi.fn() };
     const { client } = daemon(() =>
       idle({
         session: {
@@ -1113,8 +1195,6 @@ describe('AgentChatView: composer', () => {
   });
 
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
-    const send = vi.fn(() => Promise.resolve(true));
-    extraControls = { send, retry: vi.fn() };
     let finishUpload!: (response: Response) => void;
     const upload = new Promise<Response>((resolve) => {
       finishUpload = resolve;
@@ -1143,7 +1223,7 @@ describe('AgentChatView: composer', () => {
     expect(sendButton).toBeDisabled();
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(box).toHaveValue('What is this?');
-    expect(send).not.toHaveBeenCalled();
+    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
 
     finishUpload({
       type: 'attach_file_result',
@@ -1159,11 +1239,12 @@ describe('AgentChatView: composer', () => {
     });
 
     await waitFor(() => {
-      expect(send).toHaveBeenCalledWith(
-        'What is this?',
-        [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],
-        [],
-      );
+      expect(sent).toContainEqual({
+        type: 'conversation_send',
+        agent_id: 'ag-1',
+        text: 'What is this?',
+        attachments: [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],
+      });
     });
     expect(sent.some((request) => request.type === 'attach_file')).toBe(true);
   });

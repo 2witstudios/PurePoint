@@ -31,12 +31,9 @@ import type { PlanProgress } from '../../model/agentChatTranscript.ts';
 import { insertCompletion } from '../../model/channelComposer.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
-import type { QueuedMessage, SessionCommand, TemplateInfo } from '../../protocol';
+import type { Attachment, QueuedMessage, SessionCommand, TemplateInfo } from '../../protocol';
 import { isImageFile } from '../../services/attachmentImport.ts';
-import type {
-  ConversationAttachment,
-  ConversationMention,
-} from '../../state/conversationControls.ts';
+import type { AgentConversation } from '../../state/agentConversation.ts';
 import { PlanChip } from './AgentChatPlan.tsx';
 import { type ChatMenuItem, ChatIcon, ChatMenuButton } from './agentChatParts.tsx';
 import { AttachmentChip } from './PiPointGuardChatView.tsx';
@@ -60,11 +57,7 @@ export interface AgentChatComposerProps {
   /** Stop is offered: a turn runs and the agent can be interrupted. */
   readonly canStop: boolean;
   readonly onStop: () => void;
-  readonly onSend: (
-    text: string,
-    attachments: readonly ConversationAttachment[],
-    mentions: readonly ConversationMention[],
-  ) => Promise<boolean>;
+  readonly onSend: AgentConversation['send'];
   readonly attachments: ComposerAttachments | null;
   readonly modeChip: ComposerChip | null;
   readonly modelChip: ComposerChip | null;
@@ -278,7 +271,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     setMentions([]);
     setPending([]);
     try {
-      const uploaded = held.flatMap(({ path, file }): ConversationAttachment[] =>
+      const uploaded = held.flatMap(({ path, file }): Attachment[] =>
         path === null ? [] : [{ path, mime: file.mimeType }],
       );
       props.onSent?.();

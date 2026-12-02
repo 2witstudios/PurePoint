@@ -20,7 +20,9 @@ const snapshot: Snapshot = {
   requests: [],
 };
 
-function daemon(reply: (request: Request) => Response | undefined = () => undefined) {
+function daemon(
+  reply: (request: Request) => Response | Promise<Response> | undefined = () => undefined,
+) {
   const sent: Request[] = [];
   const client: DaemonRequester = {
     send: vi.fn((request: Request): Promise<Response> => {
@@ -43,12 +45,22 @@ function daemon(reply: (request: Request) => Response | undefined = () => undefi
   };
   const actions = () =>
     sent.filter((r) => r.type !== 'conversation_get' && r.type !== 'conversation_poll');
-  return { client, actions };
+  return { client, actions, sent };
+}
+
+function pendingReply() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
 }
 
 async function mounted(client: DaemonRequester) {
   const hook = renderHook(() => useAgentConversation('ag-1', client));
-  await waitFor(() => { expect(hook.result.current.snapshot).not.toBeNull(); });
+  await waitFor(() => {
+    expect(hook.result.current.snapshot).not.toBeNull();
+  });
   return hook;
 }
 
@@ -132,5 +144,181 @@ describe('useAgentConversation controls', () => {
     expect(hook.result.current.error).toBe(
       'this agent does not support sending a queued message now',
     );
+  });
+});
+
+describe('useAgentConversation refreshes', () => {
+  it('serializes overlapping refreshes and discards a late older revision without replaying its delta', async () => {
+    const first = pendingReply();
+    const late = pendingReply();
+    const polls: number[] = [];
+    const { client } = daemon((request) => {
+      if (request.type === 'conversation_get') {
+        return {
+          type: 'conversation',
+          snapshot: {
+            ...snapshot,
+            items: [{ id: 'reply', type: 'assistant_message', status: 'running', text: 'A' }],
+          },
+        };
+      }
+      if (request.type !== 'conversation_poll') return;
+      polls.push(request.after_revision);
+      return polls.length === 1 ? first.promise : late.promise;
+    });
+    const hook = await mounted(client);
+    const actions: Promise<boolean>[] = [];
+    await act(async () => {
+      actions.push(hook.result.current.sendNow('q1'));
+      actions.push(hook.result.current.retry());
+      await Promise.resolve();
+    });
+    expect(polls).toEqual([1]);
+
+    await act(async () => {
+      first.resolve({
+        type: 'conversation_updates',
+        agent_id: 'ag-1',
+        revision: 3,
+        events: [
+          { type: 'text_delta', item_id: 'reply', text: 'B' },
+          { type: 'text_delta', item_id: 'reply', text: 'C' },
+        ],
+      });
+    });
+    expect(polls).toEqual([1, 3]);
+
+    await act(async () => {
+      late.resolve({
+        type: 'conversation_updates',
+        agent_id: 'ag-1',
+        revision: 2,
+        events: [{ type: 'text_delta', item_id: 'reply', text: 'B' }],
+      });
+      await Promise.all(actions);
+    });
+    expect(hook.result.current.snapshot?.revision).toBe(3);
+    expect(hook.result.current.snapshot?.items[0]).toMatchObject({ text: 'ABC' });
+  });
+
+  it('uses the daemon turn times when a turn and its running item finish between two polls', async () => {
+    const startedAt = 1_700_000_000_000;
+    const endedAt = startedAt + 12_000;
+    const start = { type: 'turn_started' as const, turn_id: 't', started_at_ms: startedAt };
+    const end = {
+      type: 'turn_ended' as const,
+      turn_id: 't',
+      status: 'completed' as const,
+      ended_at_ms: endedAt,
+    };
+    const { client } = daemon((request) =>
+      request.type === 'conversation_poll'
+        ? {
+            type: 'conversation_updates',
+            agent_id: 'ag-1',
+            revision: 4,
+            events: [
+              start,
+              {
+                type: 'item',
+                item: {
+                  id: 'r',
+                  turn_id: 't',
+                  type: 'reasoning',
+                  status: 'running',
+                  text: '',
+                  started_at_ms: startedAt + 1000,
+                },
+              },
+              end,
+            ],
+          }
+        : undefined,
+    );
+    const hook = await mounted(client);
+    await act(async () => {
+      await hook.result.current.retry();
+    });
+    expect(hook.result.current.snapshot?.turn).toMatchObject({
+      started_at_ms: startedAt,
+      ended_at_ms: endedAt,
+    });
+    expect(hook.result.current.snapshot?.items[0]).toMatchObject({
+      started_at_ms: startedAt + 1000,
+      ended_at_ms: endedAt,
+    });
+  });
+
+  it('prepends a page that races with live output and retains the page across a newer tail snapshot', async () => {
+    const page = pendingReply();
+    const current = {
+      ...snapshot,
+      items: [
+        { id: 'recent', type: 'assistant_message' as const, status: 'running' as const, text: 'A' },
+      ],
+      omitted_items: 2,
+    };
+    let polls = 0;
+    const { client, sent } = daemon((request) => {
+      if (request.type === 'conversation_get') {
+        return request.before_item_id === undefined
+          ? { type: 'conversation', snapshot: current }
+          : page.promise;
+      }
+      if (request.type !== 'conversation_poll') return;
+      polls += 1;
+      return polls === 1
+        ? {
+            type: 'conversation_updates',
+            agent_id: 'ag-1',
+            revision: 2,
+            events: [{ type: 'text_delta', item_id: 'recent', text: 'B' }],
+          }
+        : {
+            type: 'conversation',
+            snapshot: {
+              ...current,
+              revision: 3,
+              items: [
+                { id: 'recent', type: 'assistant_message', status: 'completed', text: 'ABC' },
+              ],
+            },
+          };
+    });
+    const hook = await mounted(client);
+    const beforePrepend = vi.fn();
+    let loading = Promise.resolve();
+    await act(async () => {
+      loading = hook.result.current.loadOlder(beforePrepend);
+      await hook.result.current.retry();
+    });
+    await act(async () => {
+      page.resolve({
+        type: 'conversation',
+        snapshot: {
+          ...current,
+          omitted_items: 1,
+          items: [{ id: 'earlier', type: 'user_message', status: 'completed', text: 'Earlier' }],
+        },
+      });
+      await loading;
+    });
+    expect(beforePrepend).toHaveBeenCalledOnce();
+    expect(hook.result.current.snapshot?.revision).toBe(2);
+    expect(hook.result.current.snapshot?.items[1]).toMatchObject({ text: 'AB' });
+    await act(async () => {
+      await hook.result.current.retry();
+    });
+    expect(hook.result.current.snapshot?.items.map((item) => item.id)).toEqual([
+      'earlier',
+      'recent',
+    ]);
+    expect(hook.result.current.snapshot?.omitted_items).toBe(1);
+    expect(sent).toContainEqual({
+      type: 'conversation_get',
+      agent_id: 'ag-1',
+      limit: 400,
+      before_item_id: 'recent',
+    });
   });
 });

@@ -2,7 +2,7 @@
 // right, one section per agent turn beside the logo holding the "Thought" line, activity groups,
 // markdown text with highlighted code, diff cards, subagent cards and the live running line, and
 // the compaction divider and notices across the column. The grouping is model/agentChatTranscript.
-import { memo, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { truncateMiddle } from '../../model/agentChatFormat.ts';
 import {
   type ActivityRow,
@@ -15,7 +15,7 @@ import {
   type TranscriptBlock,
   type TranscriptSection,
 } from '../../model/agentChatTranscript.ts';
-import type { Item, Turn } from '../../protocol';
+import type { Attachment, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffCard, SubagentCard } from './AgentChatCards.tsx';
 import { ChatIcon, ChatLogo, CopyButton } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
@@ -31,6 +31,12 @@ export interface TranscriptContext {
   readonly root: string | null;
   /** Open a changed file in the app's editor. */
   readonly openFile?: ((path: string) => void) | undefined;
+  readonly loadImage: (
+    itemId: string,
+    attachmentIndex: number,
+    mime: string,
+    signal: AbortSignal,
+  ) => Promise<string | null>;
 }
 
 // MARK: - Rows
@@ -260,6 +266,79 @@ function sectionText(blocks: readonly TranscriptBlock[]): string {
 
 // MARK: - Sections
 
+const ATTACHMENT_IMAGE_TYPES = new Set([
+  'image/avif',
+  'image/bmp',
+  'image/gif',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+]);
+
+function UserImage({
+  attachment,
+  itemId,
+  attachmentIndex,
+  loadImage,
+}: {
+  attachment: Attachment;
+  itemId: string;
+  attachmentIndex: number;
+  loadImage: TranscriptContext['loadImage'];
+}) {
+  const frame = useRef<HTMLSpanElement>(null);
+  const [preview, setPreview] = useState<{
+    loader: TranscriptContext['loadImage'];
+    source: string | null;
+  }>();
+  const { path, mime } = attachment;
+
+  useEffect(() => {
+    const element = frame.current;
+    if (element === null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const load = () => {
+      void loadImage(itemId, attachmentIndex, mime, signal).then(
+        (source) => {
+          if (!signal.aborted) setPreview({ loader: loadImage, source });
+        },
+        () => {
+          if (!signal.aborted) setPreview({ loader: loadImage, source: null });
+        },
+      );
+    };
+    const observer =
+      typeof IntersectionObserver === 'undefined'
+        ? null
+        : new IntersectionObserver((entries) => {
+            if (signal.aborted || !entries.some((entry) => entry.isIntersecting)) return;
+            observer?.disconnect();
+            load();
+          });
+    if (observer === null) load();
+    else observer.observe(element);
+    return () => {
+      controller.abort();
+      observer?.disconnect();
+    };
+  }, [loadImage, itemId, attachmentIndex, mime]);
+
+  const source = preview?.loader === loadImage ? preview.source : undefined;
+  const name = path.split(/[\\/]/).at(-1) || 'Image';
+  return (
+    <span className="agent-chat-user-image" ref={frame} hidden={source === null}>
+      {source && (
+        <img
+          src={source}
+          alt={name}
+          onError={() => setPreview({ loader: loadImage, source: null })}
+        />
+      )}
+    </span>
+  );
+}
+
 const Section = memo(function Section({
   section,
   context,
@@ -268,14 +347,33 @@ const Section = memo(function Section({
   context: TranscriptContext;
 }) {
   switch (section.kind) {
-    case 'user':
+    case 'user': {
+      const { item } = section;
+      const images =
+        item.attachments?.flatMap((attachment, index) =>
+          ATTACHMENT_IMAGE_TYPES.has(attachment.mime) ? [{ attachment, index }] : [],
+        ) ?? [];
       return (
         <div className="agent-chat-user-row">
           <div className="agent-chat-user" data-testid="agent-chat-user">
-            {section.item.text}
+            {images.length > 0 && (
+              <div className="agent-chat-user-images">
+                {images.map(({ attachment, index }) => (
+                  <UserImage
+                    key={`${attachment.path}:${attachment.mime}:${String(index)}`}
+                    attachment={attachment}
+                    itemId={item.id}
+                    attachmentIndex={index}
+                    loadImage={context.loadImage}
+                  />
+                ))}
+              </div>
+            )}
+            {item.text !== '' && <span>{item.text}</span>}
           </div>
         </div>
       );
+    }
     case 'compaction':
       return (
         <div className="agent-chat-divider" role="separator">

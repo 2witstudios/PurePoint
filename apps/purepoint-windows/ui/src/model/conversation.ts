@@ -104,8 +104,8 @@ export function mergeSessionInfo(
 
 /**
  * One event applied to a snapshot: the same fold as the daemon's reducer
- * (crates/pu-core/src/conversation/reduce.rs). Returns a new snapshot. `now` stamps what the
- * daemon stamps when it applies the same event (turn times, items a turn's end closes).
+ * (crates/pu-core/src/conversation/reduce.rs). The daemon stamps turn times and item upserts.
+ * `now` is a fallback for older events that lack times.
  */
 export function applyConversationEvent(
   snapshot: Snapshot,
@@ -124,7 +124,7 @@ export function applyConversationEvent(
           id: event.turn_id,
           status: 'running',
           acknowledged: false,
-          started_at_ms: now,
+          started_at_ms: event.started_at_ms ?? now,
         },
       };
     case 'turn_acknowledged': {
@@ -140,12 +140,13 @@ export function applyConversationEvent(
       const turn = snapshot.turn;
       if (turn?.id !== event.turn_id || turn.status !== 'running') return snapshot;
       const closed = event.status === 'completed' ? 'completed' : 'cancelled';
+      const ended = event.ended_at_ms ?? now;
       return {
         ...snapshot,
         turn: {
           ...turn,
           status: event.status,
-          ended_at_ms: now,
+          ended_at_ms: ended,
           ...(event.error === undefined ? {} : { error: event.error }),
           ...(event.failure === undefined ? {} : { failure: event.failure }),
           ...(event.retry_at_ms === undefined ? {} : { retry_at_ms: event.retry_at_ms }),
@@ -153,7 +154,7 @@ export function applyConversationEvent(
         },
         items: snapshot.items.map((item) =>
           item.status === 'running'
-            ? { ...item, status: closed, ended_at_ms: item.ended_at_ms ?? now }
+            ? { ...item, status: closed, ended_at_ms: item.ended_at_ms ?? ended }
             : item,
         ),
         requests: [],
