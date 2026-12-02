@@ -507,6 +507,18 @@ impl Engine {
         }
     }
 
+    pub(super) async fn spawn_pty(
+        &self,
+        config: crate::pty_manager::SpawnConfig,
+        launch_type: &str,
+    ) -> std::io::Result<crate::pty_manager::AgentHandle> {
+        if launch_type == "terminal" {
+            self.pty_host.spawn_terminal(config).await
+        } else {
+            self.pty_host.spawn(config).await
+        }
+    }
+
     /// Build the usual login environment and tool search path for a user shell.
     pub(super) async fn terminal_env(&self) -> Vec<(String, String)> {
         #[cfg(unix)]

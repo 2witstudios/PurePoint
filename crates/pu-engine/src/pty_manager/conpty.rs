@@ -334,6 +334,12 @@ fn create_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ProgramLookup {
+    Agent,
+    Terminal,
+}
+
 /// Spawn `config` under a new pseudoconsole and start its reader and exit
 /// watcher threads. Output goes to `buffer`; the exit code goes to `exit_tx`.
 #[allow(
@@ -344,6 +350,7 @@ pub(super) fn spawn(
     config: &SpawnConfig,
     buffer: Arc<OutputBuffer>,
     exit_tx: watch::Sender<Option<i32>>,
+    lookup: ProgramLookup,
 ) -> io::Result<Arc<ConPty>> {
     let env = agent_environment(
         crate::win_env::daemon_env(),
@@ -351,7 +358,7 @@ pub(super) fn spawn(
         &config.env,
     );
     let cwd = (!config.cwd.is_empty()).then(|| PathBuf::from(&config.cwd));
-    let program = resolve_program(&config.command, &env, cwd.as_deref())?;
+    let program = resolve_with_lookup(&config.command, &env, cwd.as_deref(), lookup)?;
     let cmdline = command_line(&program, &config.args, &env)?;
     let env_block = env_block(&env)?;
 
@@ -650,6 +657,15 @@ pub(super) fn resolve_program(
     env: &[(String, String)],
     cwd: Option<&Path>,
 ) -> io::Result<PathBuf> {
+    resolve_with_lookup(command, env, cwd, ProgramLookup::Agent)
+}
+
+fn resolve_with_lookup(
+    command: &str,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+    lookup: ProgramLookup,
+) -> io::Result<PathBuf> {
     let pathext = env_get(env, "PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD");
     let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
     let with_ext = |base: &Path| -> Option<PathBuf> {
@@ -687,8 +703,22 @@ pub(super) fn resolve_program(
         .map(std::ffi::OsString::from)
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
-    std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
+    let terminal_cwd = match lookup {
+        ProgramLookup::Agent => None,
+        ProgramLookup::Terminal => cwd,
+    };
+    let search_current_dir = env_get(env, "NoDefaultCurrentDirectoryInExePath").is_none();
+    terminal_cwd
+        .filter(|_| search_current_dir)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(std::env::split_paths(&path).filter_map(|dir| {
+            if dir.is_absolute() {
+                Some(dir)
+            } else {
+                terminal_cwd.map(|cwd| cwd.join(dir))
+            }
+        }))
         .map(|dir| dir.join(command))
         .filter(|candidate| candidate.is_absolute())
         .find_map(|candidate| with_ext(&candidate))

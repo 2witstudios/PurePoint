@@ -283,7 +283,7 @@ impl Engine {
             rows: 40,
         };
 
-        let handle = match self.pty_host.spawn(spawn_config).await {
+        let handle = match self.pty_host.spawn_terminal(spawn_config).await {
             Ok(h) => h,
             Err(e) => {
                 return Response::Error {
@@ -771,7 +771,7 @@ impl Engine {
             None
         };
 
-        let mut handle = match self.pty_host.spawn(spawn_config).await {
+        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
             Err(e) => {
                 if created_worktree {
@@ -1290,6 +1290,32 @@ mod launch_tests {
             }
             engine.kill_agents(&[agent_id]).await;
         }
+
+        std::fs::write(
+            tools.join("pu-test-direct.cmd"),
+            "@echo ok > direct-tool-ran.txt\r\n",
+        )
+        .unwrap();
+        let spawned = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": project_root, "agent": "claude",
+                    "root": true, "prompt": "", "command": "pu-test-direct",
+                }))
+                .unwrap(),
+            )
+            .await;
+        assert!(
+            matches!(spawned, Response::SpawnResult { .. }),
+            "{spawned:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !root.join("direct-tool-ran.txt").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the direct command on relative PATH never ran");
     }
 
     #[test]

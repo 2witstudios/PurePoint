@@ -514,7 +514,7 @@ impl Engine {
             rows: 40,
         };
 
-        let mut handle = match self.pty_host.spawn(spawn_config).await {
+        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
             Err(e) => {
                 return Response::Error {

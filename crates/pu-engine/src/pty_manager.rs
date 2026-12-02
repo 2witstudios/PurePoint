@@ -366,14 +366,38 @@ impl NativePtyHost {
 
     #[cfg(windows)]
     pub async fn spawn(&self, config: SpawnConfig) -> Result<AgentHandle, std::io::Error> {
+        self.spawn_conpty(config, conpty::ProgramLookup::Agent)
+            .await
+    }
+
+    /// Launch a user terminal with its normal command search rules.
+    pub(crate) async fn spawn_terminal(
+        &self,
+        config: SpawnConfig,
+    ) -> Result<AgentHandle, std::io::Error> {
+        #[cfg(windows)]
+        return self
+            .spawn_conpty(config, conpty::ProgramLookup::Terminal)
+            .await;
+        #[cfg(unix)]
+        self.spawn(config).await
+    }
+
+    #[cfg(windows)]
+    async fn spawn_conpty(
+        &self,
+        config: SpawnConfig,
+        lookup: conpty::ProgramLookup,
+    ) -> Result<AgentHandle, std::io::Error> {
         let buffer = Arc::new(OutputBuffer::new());
         buffer.resize_terminal(config.rows, config.cols);
         let (exit_tx, exit_rx) = watch::channel(None);
         let cwd = config.cwd.clone();
         let read_buf = buffer.clone();
-        let conpty = tokio::task::spawn_blocking(move || conpty::spawn(&config, read_buf, exit_tx))
-            .await
-            .map_err(std::io::Error::other)??;
+        let conpty =
+            tokio::task::spawn_blocking(move || conpty::spawn(&config, read_buf, exit_tx, lookup))
+                .await
+                .map_err(std::io::Error::other)??;
         let pty: Pty = conpty.clone();
         Ok(AgentHandle {
             project_root: None,
