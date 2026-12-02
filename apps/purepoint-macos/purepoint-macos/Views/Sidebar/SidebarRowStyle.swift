@@ -26,6 +26,7 @@ extension SidebarTone {
         case .primary: Theme.sidebarText
         case .quiet: Theme.sidebarSecondaryText
         case .icon: Theme.sidebarIcon
+        case .project: Theme.sidebarProjectIcon
         case .accent: Theme.pointGuardAccent
         case .error: Theme.sidebarError
         case .success: Theme.sidebarSuccess
@@ -40,18 +41,6 @@ extension SidebarTone {
         }
     }
 }
-
-#if os(macOS)
-extension SidebarGlyph {
-    var macColor: NSColor {
-        switch self {
-        case .project: Theme.desktopSidebarProjectIcon
-        case .running: Theme.sidebarSuccess
-        default: tone.color
-        }
-    }
-}
-#endif
 
 enum SidebarRowLayout {
     static let radius: CGFloat = 7

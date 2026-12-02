@@ -43,11 +43,9 @@ nonisolated enum Theme {
     // Keep small trailing status words at 4.5:1 even over the light selected row.
     static let sidebarAccentText = adaptive(dark: (1.0, 0.478, 0.102, 1), light: (0.620, 0.251, 0, 1))
     static let sidebarErrorText = adaptive(dark: (0.941, 0.514, 0.482, 1), light: (0.667, 0.188, 0.157, 1))
-    #if os(macOS)
-    // A Point Guard orange wash for desktop selection and a quieter amber for project folders.
-    static let desktopSidebarSelection = adaptive(dark: (1.0, 0.478, 0.102, 0.18), light: (0.74, 0.31, 0, 0.14))
-    static let desktopSidebarProjectIcon = adaptive(dark: (0.839, 0.541, 0.278, 1), light: (0.565, 0.325, 0.176, 1))
-    #endif
+    // A Point Guard orange wash for selected destinations and a quieter amber for project folders.
+    static let sidebarDestinationSelection = adaptive(dark: (1.0, 0.478, 0.102, 0.18), light: (0.74, 0.31, 0, 0.14))
+    static let sidebarProjectIcon = adaptive(dark: (0.839, 0.541, 0.278, 1), light: (0.565, 0.325, 0.176, 1))
 
     // MARK: - Cards
     static let cardBackground = adaptive(dark: (0.14, 0.14, 0.15, 1.0), light: (1.0, 1.0, 1.0, 1.0))

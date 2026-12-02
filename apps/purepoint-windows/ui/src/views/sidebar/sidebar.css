@@ -129,7 +129,7 @@
 .sidebar-brand[aria-current='page'],
 .sidebar-nav-button[aria-current='page'],
 .sidebar-row[aria-selected='true'] {
-  background: var(--pp-desktop-sidebar-selection);
+  background: var(--pp-sidebar-destination-selection);
 }
 
 .sidebar-footer-button:active {
@@ -162,7 +162,7 @@
 }
 
 .sidebar-row-glyph[data-glyph='project'] {
-  color: var(--pp-desktop-sidebar-project-icon);
+  color: var(--pp-sidebar-project-icon);
 }
 
 .sidebar-row-glyph[data-glyph='working'],
@@ -444,7 +444,7 @@
     --pp-sidebar-error-text: CanvasText;
     --pp-sidebar-error: CanvasText;
     --pp-sidebar-success: CanvasText;
-    --pp-desktop-sidebar-project-icon: CanvasText;
+    --pp-sidebar-project-icon: CanvasText;
     --pp-point-guard-accent: CanvasText;
   }
 
