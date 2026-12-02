@@ -37,7 +37,7 @@ fn state(status: ItemStatus) -> &'static str {
 pub fn format_item(item: &Item) -> Option<String> {
     let status = state(item.status);
     Some(match &item.body {
-        ItemBody::UserMessage { text } => format!("You\n{}", indent(text, usize::MAX)),
+        ItemBody::UserMessage { text, .. } => format!("You\n{}", indent(text, usize::MAX)),
         ItemBody::AssistantMessage { text } => {
             if text.trim().is_empty() {
                 return None;
@@ -113,6 +113,26 @@ pub fn format_item(item: &Item) -> Option<String> {
                 NoticeLevel::Info => "Note",
             };
             format!("{label}\n{}", indent(text, MAX_OUTPUT_LINES))
+        }
+        ItemBody::WebSearch { query, results } => {
+            let mut out = format!("Searched the web for {}{status}\n", clean_text(query));
+            for result in results {
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    clean_text(&result.title),
+                    clean_text(&result.url)
+                ));
+            }
+            out
+        }
+        ItemBody::Compaction { .. } => "Conversation compacted\n".to_owned(),
+        ItemBody::Subagent { title, agent } => {
+            let who = agent.as_deref().unwrap_or("subagent");
+            format!(
+                "Delegated to {}: {}{status}\n",
+                clean_text(who),
+                clean_text(title)
+            )
         }
     })
 }

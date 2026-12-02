@@ -1,8 +1,28 @@
 use owo_colors::OwoColorize;
 use pu_core::protocol::AgentStatusReport;
-use pu_core::types::{AgentStatus, WorktreeEntry, WorktreeStatus};
+use pu_core::signals::{SignalActivity, SignalSnapshot};
+use pu_core::types::{AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
 
 use super::formatters::{status_colored, status_colored_with_suspended, trigger_progress};
+
+fn activity_label(
+    mode: AgentMode,
+    suspended: bool,
+    signal: Option<&SignalSnapshot>,
+) -> &'static str {
+    if !mode.is_chat() || suspended {
+        return "";
+    }
+    match signal {
+        Some(signal) if !signal.pending_attention.is_empty() => " (waiting)",
+        Some(signal) => match signal.activity {
+            SignalActivity::Working => " (working)",
+            SignalActivity::Idle => " (idle)",
+            _ => " (starting)",
+        },
+        None => " (idle)",
+    }
+}
 
 pub(crate) fn print_spawn_result(
     worktree_id: &Option<String>,
@@ -33,10 +53,11 @@ pub(crate) fn print_status_report(worktrees: &[WorktreeEntry], agents: &[AgentSt
         );
         for a in agents {
             println!(
-                "{:<14} {:<16} {}{}",
+                "{:<14} {:<16} {}{}{}",
                 a.id.dimmed(),
                 a.name,
                 status_colored_with_suspended(a.status, a.exit_code, a.suspended),
+                activity_label(a.mode, a.suspended, a.signal.as_deref()),
                 trigger_progress(a)
             );
         }
@@ -63,10 +84,11 @@ pub(crate) fn print_status_report(worktrees: &[WorktreeEntry], agents: &[AgentSt
             );
             for a in wt.agents.values() {
                 println!(
-                    "  {:<14} {:<16} {}",
+                    "  {:<14} {:<16} {}{}",
                     a.id.dimmed(),
                     a.name,
                     status_colored_with_suspended(a.status, a.exit_code, a.suspended),
+                    activity_label(a.mode, a.suspended, a.signal.as_ref()),
                 );
             }
         }
@@ -75,10 +97,11 @@ pub(crate) fn print_status_report(worktrees: &[WorktreeEntry], agents: &[AgentSt
 
 pub(crate) fn print_agent_status(a: &AgentStatusReport) {
     println!(
-        "{} {} {}{}",
+        "{} {} {}{}{}",
         a.id.dimmed(),
         a.name.bold(),
         status_colored_with_suspended(a.status, a.exit_code, a.suspended),
+        activity_label(a.mode, a.suspended, a.signal.as_deref()),
         trigger_progress(a)
     );
     if let Some(pid) = a.pid {

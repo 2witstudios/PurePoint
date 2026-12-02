@@ -336,7 +336,15 @@ export async function serve(
         send(ws, { type: "receipt", id, ok: true, data });
         if (r.op === "sync") send(ws, data);
       } catch (e) {
-        send(ws, { type: "receipt", id, ok: false, error: e.message });
+        // Daemon refusals keep their code (e.g. PARSE_ERROR from a daemon
+        // that does not know a conversation op yet).
+        send(ws, {
+          type: "receipt",
+          id,
+          ok: false,
+          error: e.message,
+          ...(typeof e.daemonCode === "string" ? { code: e.daemonCode } : {}),
+        });
       } finally {
         if (terminalRequest) activeTerminalRequestIds.delete(id);
         outstanding--;

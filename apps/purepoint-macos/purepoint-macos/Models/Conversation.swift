@@ -63,6 +63,50 @@ nonisolated struct ConversationFileChange: Decodable, Equatable, Sendable {
     let kind: String
     /// Lines prefixed `+`, `-` or a space.
     let diff: String
+    /// The same change with line numbers, when the agent gave them.
+    var hunks: [ConversationHunk] = []
+
+    private enum CodingKeys: String, CodingKey { case path, kind, diff, hunks }
+
+    init(path: String, kind: String, diff: String, hunks: [ConversationHunk] = []) {
+        self.path = path
+        self.kind = kind
+        self.diff = diff
+        self.hunks = hunks
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        kind = try c.decode(String.self, forKey: .kind)
+        diff = try c.decode(String.self, forKey: .diff)
+        hunks = (try? c.decodeIfPresent([ConversationHunk].self, forKey: .hunks)) ?? []
+    }
+}
+
+/// One contiguous part of a file change, as a `@@ -oldStart,oldLines
+/// +newStart,newLines @@` header says. Lines are prefixed `+`, `-` or a
+/// space; line numbers start at 1.
+nonisolated struct ConversationHunk: Decodable, Equatable, Sendable {
+    let oldStart: Int
+    let oldLines: Int
+    let newStart: Int
+    let newLines: Int
+    let lines: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case lines
+        case oldStart = "old_start"
+        case oldLines = "old_lines"
+        case newStart = "new_start"
+        case newLines = "new_lines"
+    }
+}
+
+/// One page a web search found.
+nonisolated struct ConversationWebResult: Decodable, Equatable, Sendable {
+    let title: String
+    let url: String
 }
 
 nonisolated struct ConversationPlanEntry: Decodable, Equatable, Sendable {
@@ -80,6 +124,11 @@ nonisolated enum ConversationItemBody: Equatable, Sendable {
     case tool(name: String, category: String, title: String, input: String, output: String)
     case plan(entries: [ConversationPlanEntry])
     case notice(level: String, text: String)
+    case webSearch(query: String, results: [ConversationWebResult])
+    /// The agent summarized the conversation so far to free its context.
+    case compaction(summary: String?)
+    /// Work handed to another agent; its items name this one as their parent.
+    case subagent(title: String, agent: String?)
     /// An item type this build does not know; shown as nothing.
     case unknown
 }
@@ -90,19 +139,40 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     let id: String
     let turnId: String?
     var status: ConversationItemStatus
+    /// The subagent item this one was done under, if any.
+    var parentItemId: String?
+    /// When the item was first seen (milliseconds since 1970).
+    var startedAtMs: Int64?
+    /// When it stopped running.
+    var endedAtMs: Int64?
     var body: ConversationItemBody
+    var attachments: [ConversationAttachment]
+    var mentions: [ConversationMention]
 
     private enum CodingKeys: String, CodingKey {
         case id, status, type, text, command, output, changes, name, category, title, input, entries, level
+        case query, results, summary, agent, attachments, mentions
         case turnId = "turn_id"
         case exitCode = "exit_code"
+        case parentItemId = "parent_item_id"
+        case startedAtMs = "started_at_ms"
+        case endedAtMs = "ended_at_ms"
     }
 
-    init(id: String, turnId: String?, status: ConversationItemStatus, body: ConversationItemBody) {
+    init(
+        id: String, turnId: String?, status: ConversationItemStatus, parentItemId: String? = nil,
+        startedAtMs: Int64? = nil, endedAtMs: Int64? = nil, body: ConversationItemBody,
+        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = []
+    ) {
         self.id = id
         self.turnId = turnId
         self.status = status
+        self.parentItemId = parentItemId
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
         self.body = body
+        self.attachments = attachments
+        self.mentions = mentions
     }
 
     init(from decoder: Decoder) throws {
@@ -110,6 +180,11 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         id = try c.decode(String.self, forKey: .id)
         turnId = try c.decodeIfPresent(String.self, forKey: .turnId)
         status = ConversationItemStatus(rawValue: try c.decode(String.self, forKey: .status)) ?? .completed
+        parentItemId = try? c.decodeIfPresent(String.self, forKey: .parentItemId)
+        startedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
+        endedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .endedAtMs)
+        attachments = (try? c.decode([ConversationAttachment].self, forKey: .attachments)) ?? []
+        mentions = (try? c.decode([ConversationMention].self, forKey: .mentions)) ?? []
         func string(_ key: CodingKeys) -> String {
             (try? c.decodeIfPresent(String.self, forKey: key)) ?? ""
         }
@@ -130,6 +205,13 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         case "plan":
             body = .plan(entries: (try? c.decode([ConversationPlanEntry].self, forKey: .entries)) ?? [])
         case "notice": body = .notice(level: string(.level), text: string(.text))
+        case "web_search":
+            body = .webSearch(
+                query: string(.query),
+                results: (try? c.decodeIfPresent([ConversationWebResult].self, forKey: .results)) ?? [])
+        case "compaction": body = .compaction(summary: try? c.decodeIfPresent(String.self, forKey: .summary))
+        case "subagent":
+            body = .subagent(title: string(.title), agent: try? c.decodeIfPresent(String.self, forKey: .agent))
         default: body = .unknown
         }
     }
@@ -229,15 +311,23 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
     var failure: String?
     /// When a usage limit resets, if the agent said.
     var retryAtMs: Int64?
+    /// When the turn started (milliseconds since 1970).
+    var startedAtMs: Int64 = 0
+    /// When it ended.
+    var endedAtMs: Int64?
+    /// What the turn used, when the agent said at its end.
+    var usage: ConversationUsage?
 
     private enum CodingKeys: String, CodingKey {
-        case id, status, error, acknowledged, failure
+        case id, status, error, acknowledged, failure, usage
         case retryAtMs = "retry_at_ms"
+        case startedAtMs = "started_at_ms"
+        case endedAtMs = "ended_at_ms"
     }
 
     init(
         id: String, status: String, error: String? = nil, acknowledged: Bool = true, failure: String? = nil,
-        retryAtMs: Int64? = nil
+        retryAtMs: Int64? = nil, startedAtMs: Int64 = 0, endedAtMs: Int64? = nil, usage: ConversationUsage? = nil
     ) {
         self.id = id
         self.status = status
@@ -245,6 +335,9 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
         self.acknowledged = acknowledged
         self.failure = failure
         self.retryAtMs = retryAtMs
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.usage = usage
     }
 
     init(from decoder: Decoder) throws {
@@ -255,6 +348,9 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
         acknowledged = (try? c.decodeIfPresent(Bool.self, forKey: .acknowledged)) ?? true
         failure = try? c.decodeIfPresent(String.self, forKey: .failure)
         retryAtMs = try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs)
+        startedAtMs = (try? c.decodeIfPresent(Int64.self, forKey: .startedAtMs)) ?? 0
+        endedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .endedAtMs)
+        usage = try? c.decodeIfPresent(ConversationUsage.self, forKey: .usage)
     }
 
     /// Sent, and the agent has not shown it took the message yet.
@@ -286,10 +382,13 @@ nonisolated struct ConversationThread: Decodable, Equatable, Sendable {
     let driver: String
     let nativeSessionId: String?
     let model: String?
+    /// The agent program's version, as it reports it.
+    let agentVersion: String?
 
     private enum CodingKeys: String, CodingKey {
         case driver, model
         case nativeSessionId = "native_session_id"
+        case agentVersion = "agent_version"
     }
 }
 
@@ -300,18 +399,255 @@ nonisolated struct ConversationCapabilities: Decodable, Equatable, Sendable {
     var approvals = false
     var questions = false
     var resume = false
+    /// The model can be changed during the session.
+    var setModel = false
+    /// The mode (such as the permission mode) can be changed during the session.
+    var setMode = false
+    /// Images can be sent with a message.
+    var attachments = false
+    /// A queued message can be sent into the running turn.
+    var steer = false
+    /// The conversation can be compacted on request.
+    var compact = false
+    /// The agent reports what the session cost.
+    var cost = false
 
-    private enum CodingKeys: String, CodingKey { case streaming, interrupt, approvals, questions, resume }
+    private enum CodingKeys: String, CodingKey {
+        case streaming, interrupt, approvals, questions, resume, attachments, steer, compact, cost
+        case setModel = "set_model"
+        case setMode = "set_mode"
+    }
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        streaming = (try? c.decodeIfPresent(Bool.self, forKey: .streaming)) ?? false
-        interrupt = (try? c.decodeIfPresent(Bool.self, forKey: .interrupt)) ?? false
-        approvals = (try? c.decodeIfPresent(Bool.self, forKey: .approvals)) ?? false
-        questions = (try? c.decodeIfPresent(Bool.self, forKey: .questions)) ?? false
-        resume = (try? c.decodeIfPresent(Bool.self, forKey: .resume)) ?? false
+        func flag(_ key: CodingKeys) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) ?? false }
+        streaming = flag(.streaming)
+        interrupt = flag(.interrupt)
+        approvals = flag(.approvals)
+        questions = flag(.questions)
+        resume = flag(.resume)
+        setModel = flag(.setModel)
+        setMode = flag(.setMode)
+        attachments = flag(.attachments)
+        steer = flag(.steer)
+        compact = flag(.compact)
+        cost = flag(.cost)
+    }
+}
+
+/// Something the person can invoke with `/`.
+nonisolated struct ConversationCommand: Decodable, Equatable, Sendable {
+    /// Without the leading `/`.
+    let name: String
+    let description: String
+    /// What to type after the name, e.g. `<file>`.
+    let argumentHint: String?
+    /// `command`, `skill` or `agent`.
+    let kind: String
+
+    private enum CodingKeys: String, CodingKey {
+        case name, description, kind
+        case argumentHint = "argument_hint"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        description = (try? c.decodeIfPresent(String.self, forKey: .description)) ?? ""
+        argumentHint = try? c.decodeIfPresent(String.self, forKey: .argumentHint)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "command"
+    }
+}
+
+/// A model or mode the agent offers. `id` is what a change sends.
+nonisolated struct ConversationOption: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let label: String
+    let description: String?
+}
+
+/// Tokens one span of work used.
+nonisolated struct ConversationTokenCounts: Decodable, Equatable, Sendable {
+    var inputTokens = 0
+    var outputTokens = 0
+    var cacheReadTokens = 0
+    var cacheWriteTokens = 0
+    /// Output spent on reasoning, when the agent counts it apart.
+    var reasoningTokens = 0
+
+    private enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cacheReadTokens = "cache_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case reasoningTokens = "reasoning_tokens"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func count(_ key: CodingKeys) -> Int { (try? c.decodeIfPresent(Int.self, forKey: key)) ?? 0 }
+        inputTokens = count(.inputTokens)
+        outputTokens = count(.outputTokens)
+        cacheReadTokens = count(.cacheReadTokens)
+        cacheWriteTokens = count(.cacheWriteTokens)
+        reasoningTokens = count(.reasoningTokens)
+    }
+}
+
+/// An amount of money in the agent's own currency, such as `USD`.
+nonisolated struct ConversationCost: Decodable, Equatable, Sendable {
+    let amount: Double
+    let currency: String
+}
+
+/// Tokens used, how full the context is, and what it cost.
+nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
+    /// Everything so far in the session.
+    var total: ConversationTokenCounts?
+    /// The most recent model call or turn.
+    var last: ConversationTokenCounts?
+    /// Tokens now in the context.
+    var contextUsed = 0
+    /// The context's size, when the agent says.
+    var contextWindow: Int?
+    /// What the session has cost so far, only when the agent reports cost.
+    var cost: ConversationCost?
+
+    private enum CodingKeys: String, CodingKey {
+        case total, last, cost
+        case contextUsed = "context_used"
+        case contextWindow = "context_window"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        total = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .total)
+        last = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .last)
+        contextUsed = (try? c.decodeIfPresent(Int.self, forKey: .contextUsed)) ?? 0
+        contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
+        cost = try? c.decodeIfPresent(ConversationCost.self, forKey: .cost)
+    }
+}
+
+nonisolated struct ConversationRateLimit: Decodable, Equatable, Sendable {
+    /// `ok`, `warning` or `limited`.
+    let status: String
+    /// How much of the limit is used, from 0 to 1, when the agent says.
+    let utilization: Double?
+    let resetsAtMs: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case status, utilization
+        case resetsAtMs = "resets_at_ms"
+    }
+}
+
+nonisolated struct ConversationMcpServer: Decodable, Equatable, Sendable {
+    let name: String
+    /// `connected`, `failed`, `pending`, `disabled`, `needs_auth` or `other`.
+    let status: String
+}
+
+/// The account the agent is signed into.
+nonisolated struct ConversationAccount: Decodable, Equatable, Sendable {
+    let label: String
+    let plan: String?
+}
+
+private enum ConversationSessionKeys: String, CodingKey {
+    case title, commands, models, modes, usage, account
+    case currentModel = "current_model"
+    case currentMode = "current_mode"
+    case rateLimit = "rate_limit"
+    case mcpServers = "mcp_servers"
+}
+
+/// What the agent has said about its session. Every field is empty until it says.
+nonisolated struct ConversationSessionInfo: Decodable, Equatable, Sendable {
+    var title: String?
+    var commands: [ConversationCommand] = []
+    var models: [ConversationOption] = []
+    var currentModel: String?
+    var modes: [ConversationOption] = []
+    var currentMode: String?
+    var usage: ConversationUsage?
+    var rateLimit: ConversationRateLimit?
+    var mcpServers: [ConversationMcpServer] = []
+    var account: ConversationAccount?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let update = try ConversationSessionInfoUpdate(from: decoder)
+        merge(update)
+    }
+
+    /// Replace every field the update names; keep the rest.
+    mutating func merge(_ update: ConversationSessionInfoUpdate) {
+        if let value = update.title { title = value }
+        if let value = update.commands { commands = value }
+        if let value = update.models { models = value }
+        if let value = update.currentModel { currentModel = value }
+        if let value = update.modes { modes = value }
+        if let value = update.currentMode { currentMode = value }
+        if let value = update.usage { usage = value }
+        if let value = update.rateLimit { rateLimit = value }
+        if let value = update.mcpServers { mcpServers = value }
+        if let value = update.account { account = value }
+    }
+}
+
+/// A change to the session info: fields left out keep their old value.
+nonisolated struct ConversationSessionInfoUpdate: Decodable, Equatable, Sendable {
+    var title: String?
+    var commands: [ConversationCommand]?
+    var models: [ConversationOption]?
+    var currentModel: String?
+    var modes: [ConversationOption]?
+    var currentMode: String?
+    var usage: ConversationUsage?
+    var rateLimit: ConversationRateLimit?
+    var mcpServers: [ConversationMcpServer]?
+    var account: ConversationAccount?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: ConversationSessionKeys.self)
+        title = try? c.decodeIfPresent(String.self, forKey: .title)
+        commands = try? c.decodeIfPresent([ConversationCommand].self, forKey: .commands)
+        models = try? c.decodeIfPresent([ConversationOption].self, forKey: .models)
+        currentModel = try? c.decodeIfPresent(String.self, forKey: .currentModel)
+        modes = try? c.decodeIfPresent([ConversationOption].self, forKey: .modes)
+        currentMode = try? c.decodeIfPresent(String.self, forKey: .currentMode)
+        usage = try? c.decodeIfPresent(ConversationUsage.self, forKey: .usage)
+        rateLimit = try? c.decodeIfPresent(ConversationRateLimit.self, forKey: .rateLimit)
+        mcpServers = try? c.decodeIfPresent([ConversationMcpServer].self, forKey: .mcpServers)
+        account = try? c.decodeIfPresent(ConversationAccount.self, forKey: .account)
+    }
+}
+
+/// A message sent while a turn was running, waiting its turn.
+nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable, Sendable {
+    let id: String
+    let text: String
+    /// `held` while the daemon holds it, `handed_over` once the agent queued
+    /// it itself (removing it then asks the agent to cancel it).
+    let state: String
+
+    private enum CodingKeys: String, CodingKey { case id, text, state }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        text = try c.decode(String.self, forKey: .text)
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "held"
     }
 }
 
@@ -324,11 +660,15 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var turn: ConversationTurn?
     var items: [ConversationItem]
     var requests: [ConversationRequest]
+    /// Title, commands, models, modes, usage and account, as far as the agent said.
+    var session: ConversationSessionInfo
+    /// Messages waiting for the running turn to end, oldest first.
+    var queued: [ConversationQueuedMessage]
     /// Older items not in `items`: the daemon was asked for only the newest.
     var omittedItems: Int
 
     private enum CodingKeys: String, CodingKey {
-        case revision, thread, capabilities, turn, items, requests
+        case revision, thread, capabilities, turn, items, requests, session, queued
         case agentId = "agent_id"
         case omittedItems = "omitted_items"
     }
@@ -342,6 +682,8 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
         turn = try c.decodeIfPresent(ConversationTurn.self, forKey: .turn)
         items = try c.decode([ConversationItem].self, forKey: .items)
         requests = try c.decode([ConversationRequest].self, forKey: .requests)
+        session = (try? c.decodeIfPresent(ConversationSessionInfo.self, forKey: .session)) ?? ConversationSessionInfo()
+        queued = (try? c.decodeIfPresent([ConversationQueuedMessage].self, forKey: .queued)) ?? []
         omittedItems = (try? c.decodeIfPresent(Int.self, forKey: .omittedItems)) ?? 0
     }
 
@@ -352,34 +694,46 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
 /// One change to a conversation.
 nonisolated enum ConversationEvent: Decodable, Sendable {
     case thread(ConversationThread)
-    case turnStarted(turnId: String)
+    case turnStarted(turnId: String, startedAtMs: Int64? = nil)
     case turnAcknowledged(turnId: String)
-    case turnEnded(turnId: String, status: String, error: String?, failure: String?, retryAtMs: Int64?)
+    case turnEnded(
+        turnId: String, status: String, error: String?, failure: String?, retryAtMs: Int64?,
+        usage: ConversationUsage? = nil, endedAtMs: Int64? = nil)
     case capabilities(ConversationCapabilities)
     case item(ConversationItem)
     case textDelta(itemId: String, text: String)
     case request(ConversationRequest)
+    case sessionInfo(ConversationSessionInfoUpdate)
+    case queued(ConversationQueuedMessage)
+    case unqueued(id: String)
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, thread, item, request, status, error, text, failure, capabilities
+        case type, thread, item, request, status, error, text, failure, capabilities, usage, session, message, id
         case turnId = "turn_id"
         case itemId = "item_id"
         case retryAtMs = "retry_at_ms"
+        case startedAtMs = "started_at_ms"
+        case endedAtMs = "ended_at_ms"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
         case "thread": self = .thread(try c.decode(ConversationThread.self, forKey: .thread))
-        case "turn_started": self = .turnStarted(turnId: try c.decode(String.self, forKey: .turnId))
+        case "turn_started":
+            self = .turnStarted(
+                turnId: try c.decode(String.self, forKey: .turnId),
+                startedAtMs: try c.decodeIfPresent(Int64.self, forKey: .startedAtMs))
         case "turn_ended":
             self = .turnEnded(
                 turnId: try c.decode(String.self, forKey: .turnId),
                 status: try c.decode(String.self, forKey: .status),
                 error: try c.decodeIfPresent(String.self, forKey: .error),
                 failure: try? c.decodeIfPresent(String.self, forKey: .failure),
-                retryAtMs: try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs))
+                retryAtMs: try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs),
+                usage: try? c.decodeIfPresent(ConversationUsage.self, forKey: .usage),
+                endedAtMs: try c.decodeIfPresent(Int64.self, forKey: .endedAtMs))
         case "turn_acknowledged":
             self = .turnAcknowledged(turnId: try c.decode(String.self, forKey: .turnId))
         case "capabilities":
@@ -389,44 +743,71 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
             self = .textDelta(
                 itemId: try c.decode(String.self, forKey: .itemId), text: try c.decode(String.self, forKey: .text))
         case "request": self = .request(try c.decode(ConversationRequest.self, forKey: .request))
+        case "session_info":
+            self = .sessionInfo(try c.decode(ConversationSessionInfoUpdate.self, forKey: .session))
+        case "queued": self = .queued(try c.decode(ConversationQueuedMessage.self, forKey: .message))
+        case "unqueued": self = .unqueued(id: try c.decode(String.self, forKey: .id))
         default: self = .unknown
         }
     }
 }
 
 extension ConversationSnapshot {
+    /// Now, in milliseconds since 1970.
+    nonisolated static func nowMs() -> Int64 { Int64((Date().timeIntervalSince1970 * 1000).rounded()) }
+
     /// Apply one event. The same fold as the daemon's reducer
     /// (crates/pu-core/src/conversation/reduce.rs), so a client that applies
-    /// every update holds the daemon's state.
+    /// every update holds the daemon's state. Times come from daemon events.
     nonisolated mutating func apply(_ event: ConversationEvent) {
         switch event {
         case .thread(let thread):
             self.thread = thread
-        case .turnStarted(let turnId):
+        case .turnStarted(let turnId, let startedAtMs):
             if turn?.id == turnId, turn?.status == "running" { return }
-            turn = ConversationTurn(id: turnId, status: "running", acknowledged: false)
+            turn = ConversationTurn(id: turnId, status: "running", acknowledged: false, startedAtMs: startedAtMs ?? 0)
         case .turnAcknowledged(let turnId):
             guard turn?.id == turnId, turn?.status == "running" else { return }
             turn?.acknowledged = true
         case .capabilities(let capabilities):
             self.capabilities = capabilities
-        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs):
+        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs, let usage, let endedAtMs):
             guard turn?.id == turnId, turn?.status == "running" else { return }
             turn?.status = status
             turn?.error = error
             turn?.failure = failure
             turn?.retryAtMs = retryAtMs
+            turn?.endedAtMs = endedAtMs
+            turn?.usage = usage
             let closed: ConversationItemStatus = status == "completed" ? .completed : .cancelled
             for index in items.indices where items[index].status == .running {
                 items[index].status = closed
+                items[index].endedAtMs = items[index].endedAtMs ?? endedAtMs
             }
             requests.removeAll()
-        case .item(let item):
-            if let index = items.lastIndex(where: { $0.id == item.id }) {
+        case .item(var item):
+            // The held item may already know a time that a later sparse upsert omits.
+            let index = items.lastIndex(where: { $0.id == item.id })
+            let held = index.map { items[$0] }
+            item.startedAtMs = item.startedAtMs ?? held?.startedAtMs
+            if item.status != .running {
+                item.endedAtMs = item.endedAtMs ?? held?.endedAtMs
+            }
+            if let index {
                 items[index] = item
             } else {
                 items.append(item)
             }
+        case .sessionInfo(let update):
+            session.merge(update)
+        case .queued(let message):
+            if let index = queued.firstIndex(where: { $0.id == message.id }) {
+                queued[index] = message
+            } else {
+                queued.append(message)
+            }
+        case .unqueued(let id):
+            queued.removeAll { $0.id == id }
         case .textDelta(let itemId, let text):
             guard let index = items.lastIndex(where: { $0.id == itemId }) else { return }
             switch items[index].body {
@@ -439,7 +820,7 @@ extension ConversationSnapshot {
             case .tool(let name, let category, let title, let input, let output):
                 items[index].body = .tool(
                     name: name, category: category, title: title, input: input, output: output + text)
-            case .fileChange, .plan, .unknown:
+            case .fileChange, .plan, .webSearch, .compaction, .subagent, .unknown:
                 break
             }
         case .request(let request):

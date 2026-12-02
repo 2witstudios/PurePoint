@@ -9,6 +9,7 @@ pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod driver;
+pub mod input;
 mod reduce;
 #[cfg(test)]
 mod replay;
@@ -17,7 +18,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use driver::{Driver, DriverError, Effect, OpenOptions, PermissionMode, SendIds};
+pub use driver::{
+    Driver, DriverError, Effect, OpenOptions, PermissionMode, PreparedAttachment, SendIds,
+};
+pub use input::{Attachment, Mention, UserMessage};
 pub use reduce::Conversation;
 
 pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
@@ -115,6 +119,31 @@ pub struct FileChange {
     pub path: String,
     pub kind: FileChangeKind,
     pub diff: String,
+    /// The same change with line numbers, when the agent gave them. Empty
+    /// when it did not; `diff` is always there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hunks: Vec<Hunk>,
+}
+
+/// One contiguous part of a file change, as a unified diff's `@@ -old_start,old_lines
+/// +new_start,new_lines @@` header says. `lines` are prefixed `+`, `-` or a
+/// space; line numbers start at 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Hunk {
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub lines: Vec<String>,
+}
+
+/// One page a web search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct WebResult {
+    pub title: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +178,12 @@ pub enum NoticeLevel {
 pub enum ItemBody {
     UserMessage {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        attachments: Option<Vec<Attachment>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        mentions: Option<Vec<Mention>>,
     },
     AssistantMessage {
         text: String,
@@ -181,6 +216,26 @@ pub enum ItemBody {
         level: NoticeLevel,
         text: String,
     },
+    WebSearch {
+        query: String,
+        #[serde(default)]
+        results: Vec<WebResult>,
+    },
+    /// The agent summarized the conversation so far to free its context.
+    Compaction {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        summary: Option<String>,
+    },
+    /// Work handed to another agent. Its own items name this one in
+    /// `parent_item_id`.
+    Subagent {
+        title: String,
+        /// Which kind of agent, when the agent says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        agent: Option<String>,
+    },
     /// An item type added after this client was built (CONV-006): read so
     /// the rest of the conversation still decodes, and shown as nothing.
     /// Never sent.
@@ -199,8 +254,40 @@ pub struct Item {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub turn_id: Option<String>,
     pub status: ItemStatus,
+    /// The subagent item this one was done under, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub parent_item_id: Option<String>,
+    /// When the item was first seen. The reducer stamps it if the driver did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub started_at_ms: Option<i64>,
+    /// When the item stopped running. The reducer stamps it if the driver did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub ended_at_ms: Option<i64>,
     #[serde(flatten)]
     pub body: ItemBody,
+}
+
+impl Item {
+    /// An item with no parent and no times yet.
+    pub fn new(
+        id: impl Into<String>,
+        turn_id: Option<String>,
+        status: ItemStatus,
+        body: ItemBody,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            turn_id,
+            status,
+            parent_item_id: None,
+            started_at_ms: None,
+            ended_at_ms: None,
+            body,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,7 +416,7 @@ pub enum FailureKind {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Turn {
     pub id: String,
@@ -353,6 +440,10 @@ pub struct Turn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ended_at_ms: Option<i64>,
+    /// What this turn used, when the agent said at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub usage: Option<Usage>,
 }
 
 /// Facts about the agent's own session.
@@ -392,9 +483,318 @@ pub struct Capabilities {
     /// The session can be reopened after the process exits.
     #[serde(default)]
     pub resume: bool,
+    /// The model can be changed during the session.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub set_model: bool,
+    /// The mode (such as the permission mode) can be changed during the session.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub set_mode: bool,
+    /// Images can be sent with a message.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub attachments: bool,
+    /// A queued message can be sent into the running turn.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub steer: bool,
+    /// The conversation can be compacted on request.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub compact: bool,
+    /// The agent reports what the session cost.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub cost: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CommandKind {
+    Command,
+    Skill,
+    Agent,
+}
+
+/// Something the person can invoke with `/`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionCommand {
+    /// Without the leading `/`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// What to type after the name, e.g. `<file>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub argument_hint: Option<String>,
+    pub kind: CommandKind,
+}
+
+/// A model the agent offers. `id` is what a model change sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub description: Option<String>,
+}
+
+/// A mode the agent offers, such as a permission mode. `id` is what a mode change sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ModeOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub description: Option<String>,
+}
+
+/// Tokens one span of work used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct TokenCounts {
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub input_tokens: u64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub output_tokens: u64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub cache_write_tokens: u64,
+    /// Output spent on reasoning, when the agent counts it apart (Codex).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub reasoning_tokens: u64,
+}
+
+/// An amount of money in the agent's own currency, such as `USD`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// Tokens used, how full the context is, and what it cost.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Usage {
+    /// Everything so far in the session (Claude's `result`, Codex `total`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub total: Option<TokenCounts>,
+    /// The most recent model call or turn (Codex `last`, Claude per message).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub last: Option<TokenCounts>,
+    /// Tokens now in the context.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub context_used: u64,
+    /// The context's size, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub context_window: Option<u64>,
+    /// What the session has cost so far, only when the agent reports cost
+    /// (`Capabilities::cost`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cost: Option<Cost>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum RateLimitStatus {
+    Ok,
+    /// Close to the limit.
+    Warning,
+    /// At the limit: turns are refused until it resets.
+    Limited,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct RateLimit {
+    pub status: RateLimitStatus,
+    /// How much of the limit is used, from 0 to 1, when the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub utilization: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub resets_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerStatus {
+    Connected,
+    Failed,
+    Pending,
+    Disabled,
+    /// Waiting for the person to sign the server in.
+    NeedsAuth,
+    /// Any status this build does not know.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct McpServer {
+    pub name: String,
+    pub status: McpServerStatus,
+}
+
+/// The account the agent is signed into.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Account {
+    /// What to show for it, such as an email address.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub plan: Option<String>,
+}
+
+/// What the agent has said about its session: title, what can be invoked,
+/// models, modes, usage and account. Every field is empty until it says.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<SessionCommand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub current_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<ModeOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub current_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rate_limit: Option<RateLimit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<McpServer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account: Option<Account>,
+}
+
+impl SessionInfo {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A change to [`SessionInfo`]: fields left out keep their old value.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct SessionInfoUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub commands: Option<Vec<SessionCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub models: Option<Vec<ModelOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub current_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub modes: Option<Vec<ModeOption>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub current_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub rate_limit: Option<RateLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub mcp_servers: Option<Vec<McpServer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub account: Option<Account>,
+}
+
+impl SessionInfo {
+    /// Apply an update field by field. Returns whether anything changed.
+    pub fn merge(&mut self, update: &SessionInfoUpdate) -> bool {
+        let before = self.clone();
+        fn set<T: Clone>(field: &mut T, value: &Option<T>) {
+            if let Some(value) = value {
+                *field = value.clone();
+            }
+        }
+        fn set_some<T: Clone>(field: &mut Option<T>, value: &Option<T>) {
+            if value.is_some() {
+                field.clone_from(value);
+            }
+        }
+        set_some(&mut self.title, &update.title);
+        set(&mut self.commands, &update.commands);
+        set(&mut self.models, &update.models);
+        set_some(&mut self.current_model, &update.current_model);
+        set(&mut self.modes, &update.modes);
+        set_some(&mut self.current_mode, &update.current_mode);
+        set_some(&mut self.usage, &update.usage);
+        set_some(&mut self.rate_limit, &update.rate_limit);
+        set(&mut self.mcp_servers, &update.mcp_servers);
+        set_some(&mut self.account, &update.account);
+        *self != before
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum QueueState {
+    /// The daemon still holds it: removing it just drops it.
+    #[default]
+    Held,
+    /// Given to the agent, which queued it itself (Claude): removing it asks
+    /// the agent to cancel it.
+    HandedOver,
+}
+
+/// A message the person sent while a turn was running, waiting its turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct QueuedMessage {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub state: QueueState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Snapshot {
     pub schema_version: u32,
@@ -411,6 +811,11 @@ pub struct Snapshot {
     pub items: Vec<Item>,
     /// Requests still waiting for an answer.
     pub requests: Vec<RuntimeRequest>,
+    #[serde(default, skip_serializing_if = "SessionInfo::is_empty")]
+    pub session: SessionInfo,
+    /// Messages waiting for the running turn to end, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<QueuedMessage>,
     /// Older items left out because the client asked for the newest only.
     #[serde(default, skip_serializing_if = "crate::conversation::is_zero")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
@@ -440,7 +845,7 @@ impl Snapshot {
 }
 
 /// One change to a conversation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -449,6 +854,9 @@ pub enum Event {
     },
     TurnStarted {
         turn_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        started_at_ms: Option<i64>,
     },
     /// The agent has taken the turn's message: it is now working on it.
     TurnAcknowledged {
@@ -458,6 +866,9 @@ pub enum Event {
         turn_id: String,
         status: TurnStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        ended_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         error: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,6 +877,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
         retry_at_ms: Option<i64>,
+        /// What the turn used, when the agent said.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        usage: Option<Usage>,
     },
     /// What the agent supports, once it has said (some only say after a handshake).
     Capabilities {
@@ -483,6 +898,18 @@ pub enum Event {
     /// Insert or replace a request. One that is no longer pending is removed.
     Request {
         request: RuntimeRequest,
+    },
+    /// Merge into the session info: fields left out keep their old value.
+    SessionInfo {
+        session: Box<SessionInfoUpdate>,
+    },
+    /// Add a message to the end of the queue, or replace the one with its ID.
+    Queued {
+        message: QueuedMessage,
+    },
+    /// The queued message left the queue: sent, steered in or withdrawn.
+    Unqueued {
+        id: String,
     },
     /// An event type added after this client was built (CONV-006): read so
     /// the rest of the stream still decodes, and ignored. Never sent.
@@ -523,7 +950,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
             }
         };
         match &item.body {
-            ItemBody::UserMessage { text } => out.push(rec(&item.id, RecordKind::User, text)),
+            ItemBody::UserMessage { text, .. } => out.push(rec(&item.id, RecordKind::User, text)),
             ItemBody::AssistantMessage { text } => {
                 out.push(rec(&item.id, RecordKind::Assistant, text))
             }
@@ -557,6 +984,21 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
                 out.push(rec(&item.id, RecordKind::Notice, &text.join("\n")));
             }
             ItemBody::Notice { text, .. } => out.push(rec(&item.id, RecordKind::Notice, text)),
+            ItemBody::WebSearch { query, results } => {
+                let found: Vec<String> = results
+                    .iter()
+                    .map(|r| format!("{} {}", r.title, r.url))
+                    .collect();
+                tool("web_search", query, &found.join("\n"));
+            }
+            ItemBody::Compaction { summary } => out.push(rec(
+                &item.id,
+                RecordKind::Notice,
+                summary.as_deref().unwrap_or("Conversation compacted"),
+            )),
+            ItemBody::Subagent { title, agent } => {
+                tool(agent.as_deref().unwrap_or("subagent"), title, "")
+            }
         }
     }
     out

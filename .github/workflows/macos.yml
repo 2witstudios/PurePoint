@@ -118,6 +118,8 @@ jobs:
           printf 'POINT_GUARD_LOCK_HELPER_PATH=%s/mobile-lock-cargo/debug/pu-point-guard-lock\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Shared chat Markdown parser tests
         run: python3 ../shared/ChatMarkdown/check-markdown.py
+      - name: Shared agent chat tests (composer, highlighter, tokens)
+        run: python3 ../shared/AgentChat/check-agent-chat.py
       - name: Swift domain and recovery checks
         run: |
           swiftc PurePoint/ChatDomain.swift verification/LogicChecks.swift -o "$RUNNER_TEMP/mobile-logic"
@@ -131,9 +133,15 @@ jobs:
           sh verification/check-trust-rollback.sh
           python3 verification/check-machine-network.py
           python3 verification/check-trust.py
-          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift PurePoint/PairingSecret.swift PurePoint/AgentControlDomain.swift PurePoint/AgentControlModel.swift PurePoint/ChatModel.swift
+          swiftc -typecheck -strict-concurrency=complete -warnings-as-errors PurePoint/ChatDomain.swift PurePoint/PairingSecret.swift PurePoint/AgentControlDomain.swift PurePoint/AgentControlModel.swift PurePoint/PhoneConversation.swift ../shared/AgentChat/AgentConversationControls.swift ../purepoint-macos/purepoint-macos/Models/Conversation.swift PurePoint/ChatModel.swift
           swiftc -frontend -parse PurePoint/*.swift PurePointTests/*.swift
           plutil -lint PurePoint.xcodeproj/project.pbxproj PurePoint/Info.plist
+      - name: Prepare pinned iPhone tree-sitter grammars
+        working-directory: .
+        run: |
+          bash .github/scripts/checkout-tree-sitter.sh
+          bash .github/scripts/prepare-tree-sitter-packages.sh
+          python3 apps/purepoint-mobile/verification/check-xcode-project.py
       - name: iOS simulator tests
         run: |
           xcrun simctl list devices available --json > "$RUNNER_TEMP/mobile-simulators.json"
@@ -205,39 +213,7 @@ jobs:
         run: bash .github/scripts/checkout-tree-sitter.sh
 
       - name: Prepare local packages for Xcode
-        run: |
-          # Xcode 26 ignores the explicit `sources` parameter in local SPM packages,
-          # so restructure each package to use path-based auto-discovery instead.
-          for pkg in apps/purepoint-macos/LocalPackages/tree-sitter-*; do
-            lib=$(sed -n 's/.*name: "\(TreeSitter[^"]*\)".*/\1/p' "$pkg/Package.swift" | head -1)
-            # Copy public header into src/include/
-            mkdir -p "$pkg/src/include"
-            find "$pkg/bindings/swift" -name '*.h' -exec cp {} "$pkg/src/include/" \;
-            # Copy queries into src/ so resources path works with path: "src"
-            cp -r "$pkg/queries" "$pkg/src/queries" 2>/dev/null || true
-            # Remove non-C/H files from src/ (JSON metadata confuses SPM)
-            find "$pkg/src" -type f -not -name '*.c' -not -name '*.h' -not -name '*.scm' -delete
-            find "$pkg/src" -type d -empty -delete 2>/dev/null || true
-            # Rewrite Package.swift: use path "src" so SPM auto-discovers all .c files
-            cat > "$pkg/Package.swift" << PKGEOF
-          // swift-tools-version:5.3
-          import PackageDescription
-          let package = Package(
-              name: "$lib",
-              products: [.library(name: "$lib", targets: ["$lib"])],
-              targets: [
-                  .target(
-                      name: "$lib",
-                      path: "src",
-                      resources: [.copy("queries")],
-                      publicHeadersPath: "include",
-                      cSettings: [.headerSearchPath(".")]
-                  ),
-              ],
-              cLanguageStandard: .c11
-          )
-          PKGEOF
-          done
+        run: bash .github/scripts/prepare-tree-sitter-packages.sh
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -293,6 +269,43 @@ jobs:
         with:
           name: macos-diagnostics
           path: ${{ runner.temp }}/macos-diagnostics
+          if-no-files-found: warn
+          retention-days: 7
+
+  ipad:
+    name: iPad Build
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout pinned local tree-sitter packages
+        run: bash .github/scripts/checkout-tree-sitter.sh
+      - name: Prepare local packages for Xcode
+        run: bash .github/scripts/prepare-tree-sitter-packages.sh
+      # The iPad target compiles the macOS sources and apps/shared (ChatMarkdown, AgentChat) for
+      # iOS; building its test bundle also compiles the shared AgentChat tests for iOS.
+      - name: Compile iPad app and test bundles
+        timeout-minutes: 25
+        run: |
+          python3 .github/scripts/log_macos_command.py "$RUNNER_TEMP/ipad-diagnostics/compile" \
+            xcodebuild build-for-testing \
+            -project apps/purepoint-macos/purepoint-macos.xcodeproj \
+            -scheme purepoint-ipad \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/ipad-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM=""
+      - name: Retain iPad failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ipad-diagnostics
+          path: ${{ runner.temp }}/ipad-diagnostics
           if-no-files-found: warn
           retention-days: 7
 
@@ -566,7 +579,7 @@ jobs:
   build-and-test:
     name: Build & Test
     if: always()
-    needs: [changes, macos, release-archive, mobile-bridge, mobile-swift, runtime-package, runtime-universal, runtime-rust, runtime-linux]
+    needs: [changes, macos, ipad, release-archive, mobile-bridge, mobile-swift, runtime-package, runtime-universal, runtime-rust, runtime-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

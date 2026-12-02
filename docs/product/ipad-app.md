@@ -86,7 +86,7 @@ Alternatives considered:
 
 ! [IPAD-014] Local notifications only — agent-signal notifications and the app badge are posted with `UNUserNotificationCenter` while the app is running or suspended (DEC-10); delivery after termination needs APNs and stays in the iOS notifications plan.
 
-! [IPAD-015] Legacy chat guarded — `ChatState`, `SessionListState`, `StreamAccumulator`, `ChatAreaView`, `ChatInputView` and `ConversationSidebarView` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9); removing them is a separate Mac cleanup.
+! [IPAD-015] Legacy chat guarded — `SessionListState`, `StreamAccumulator` and `ConversationSidebarView` are unused in the Mac app and are guarded `#if os(macOS)`, not ported (DEC-9). `ChatState`, `ChatAreaView`, `ChatInputView` and the views only they reached were deleted in CHAT-3.1; the iPad shows chat agents in the shared `apps/shared/AgentChat` views.
 
 ! [IPAD-016] iPadOS 26 minimum, multiple scenes — matches the macOS 26.1 baseline for the menu bar, windowing and SwiftUI parity (DEC-7); each window gets its own shell like the Mac `WindowGroup`.
 
@@ -257,7 +257,7 @@ These Mac features are excluded on iPad:
 - **Installers and updates.** No CLI install (`CLIInstaller`) and no Sparkle updates (`CheckForUpdatesViewModel`, About/updates rows).
 - **Point Guard hosting.** No hosting Point Guard (`PointGuardServiceModel`, `PointGuardApplicationDelegate`), no `PointGuardTailnet` setup, and no pairing phones to the iPad or managing devices. The Point Guard local workspace's terminals, agents and files are also excluded (IPAD-013).
 - **Local conversation indexes.** No Claude, Codex or OpenCode indexes over `~/.claude`, `~/.codex` or `~/.local/share/opencode`, and no `ClaudeProcess`.
-- **Legacy chat (DEC-9).** `ChatState`, `SessionListState`, `StreamAccumulator`, `ChatAreaView`, `ChatInputView` and `ConversationSidebarView` are excluded.
+- **Legacy chat (DEC-9).** `SessionListState`, `StreamAccumulator` and `ConversationSidebarView` are excluded (`ChatState`, `ChatAreaView` and `ChatInputView` were deleted in CHAT-3.1).
 - **Local-only features.** Excluded: the system ssh, ssh config aliases, the ssh agent, and the `ssh -L` forward with its `forward.lock`. Also excluded: `HotkeyMonitor` global hotkeys (replaced by `UIKeyCommand`) and Reveal in Finder (replaced by share sheet or Quick Look).
 - **Belongs to other plans.** MESH peer-daemon federation, APNs or background notifications after termination, and syncing the machine registry with a Mac.
 - **The iPhone app.** No changes to the iPhone app's UI.

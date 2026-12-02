@@ -7,6 +7,7 @@ import editorThemeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/
 import purePointThemeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/PurePointTheme.swift?raw';
 import terminalThemeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/TerminalTheme.swift?raw';
 import themeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/Theme.swift?raw';
+import agentChatThemeSwift from '../../../../shared/AgentChat/AgentChatTheme.swift?raw';
 import tokensCss from './tokens.css?raw';
 import {
   EXCLUDED_SWIFT_TOKENS,
@@ -22,6 +23,7 @@ const tokens = extractSwiftTokens([
   { file: 'Theme.swift', text: themeSwift },
   { file: 'TerminalTheme.swift', text: terminalThemeSwift },
   { file: 'EditorTheme.swift', text: editorThemeSwift },
+  { file: 'AgentChatTheme.swift', text: agentChatThemeSwift },
 ]);
 const ported = tokens.filter((t) => !(t.id in EXCLUDED_SWIFT_TOKENS));
 
@@ -47,7 +49,7 @@ const valueIn = (appearance: 'light' | 'dark', name: string) =>
   appearance === 'dark' ? (dark.get(name) ?? light.get(name)) : light.get(name);
 
 describe('Swift theme tokens', () => {
-  it('extracts every token kind from the four theme files', () => {
+  it('extracts every token kind from the five theme files', () => {
     const kinds = new Set(tokens.map((t) => t.kind));
     expect(kinds).toEqual(new Set(['metric', 'font', 'color']));
     expect(tokens.filter((t) => t.kind === 'unknown').map((t) => t.id)).toEqual([]);
@@ -93,6 +95,63 @@ describe('Swift theme tokens', () => {
       }
     },
   );
+});
+
+describe('agent chat tokens (CHAT-3.1)', () => {
+  const chat = (name: string) => tokens.find((t) => t.id === `AgentChatTheme.${name}`);
+  const metric = (name: string) => {
+    const token = chat(name);
+    return token?.kind === 'metric' ? token.value : undefined;
+  };
+
+  it('ports the design scale: spacing, radii and type', () => {
+    expect([4, 8, 12, 16, 20, 24, 32].map((n) => metric(`space${String(n)}`))).toEqual([
+      4, 8, 12, 16, 20, 24, 32,
+    ]);
+    expect([8, 10, 12, 14, 16, 20].map((n) => metric(`radius${String(n)}`))).toEqual([
+      8, 10, 12, 14, 16, 20,
+    ]);
+    expect(metric('radiusPill')).toBe(999);
+    expect(metric('bodyLineHeight')).toBe(15 * 1.55);
+    const fonts = ['bodyFont', 'smallFont', 'captionFont', 'titleFont', 'heroFont'].map((name) => {
+      const token = chat(name);
+      return token?.kind === 'font' ? [token.size, token.weight] : undefined;
+    });
+    expect(fonts).toEqual([
+      [15, 'regular'],
+      [13, 'regular'],
+      [12, 'regular'],
+      [14, 'semibold'],
+      [30, 'semibold'],
+    ]);
+    expect(light.get('--pp-agent-chat-body-line-height')).toBe('23.25px');
+    expect(light.get('--pp-agent-chat-radius-pill')).toBe('999px');
+  });
+
+  it('uses the design colors in dark', () => {
+    for (const [name, value] of [
+      ['background', '#141416'],
+      ['surface', '#1b1b1f'],
+      ['raised', '#1e1e23'],
+      ['border', '#2a2a30'],
+      ['border-strong', '#2e2e35'],
+      ['text-primary', '#ededef'],
+      ['text-secondary', '#b4b4bc'],
+      ['text-tertiary', '#9a9aa3'],
+      ['add-text', '#56d364'],
+      ['remove-text', '#f47067'],
+      ['warning', '#f2b84b'],
+      ['error', '#f47067'],
+    ])
+      expect(valueIn('dark', `--pp-agent-chat-${name ?? ''}`)).toBe(value);
+  });
+
+  it('keeps the accent equal to the app accent in both appearances', () => {
+    for (const appearance of ['light', 'dark'] as const)
+      expect(valueIn(appearance, '--pp-agent-chat-accent')).toBe(
+        valueIn(appearance, '--pp-point-guard-accent'),
+      );
+  });
 });
 
 describe('tokens.css', () => {

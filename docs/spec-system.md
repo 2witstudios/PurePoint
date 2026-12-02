@@ -76,7 +76,7 @@ What PurePoint does. Each domain captures behavior, requirements, and interfaces
 | iPad App | IPAD | SPECIFIED |
 | Windows App | WINAPP | SPECIFIED |
 | Browser | BROWSER | SPECIFIED |
-| Chat Agents & Conversation | CONV | SPECIFIED (chat redesign scope; CONV-012–014 open) |
+| Chat Agents & Conversation | CONV | SPECIFIED (chat redesign scope; CONV-014 open) |
 | Chat UI | CHATUI | SPECIFIED |
 
 ### Reference (Inventory)

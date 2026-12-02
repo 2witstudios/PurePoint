@@ -10,6 +10,7 @@ enum Theme {
     static let ground = Color(hex: 0x18181B)
     static let chrome = Color(hex: 0x121214)
     static let surface = Color(hex: 0x222226)
+    static let cardBackground = surface
     static let raised = Color(hex: 0x2A2A2F)
     static let bubble = Color(hex: 0x26262B)
     static let ink = Color(hex: 0xECECEE)
@@ -830,7 +831,20 @@ struct AgentScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             if siblings.count > 1 || target != nil { tabStrip }
-            AgentControlView(model: model, screen: model.screenToken)
+            if let conversation = model.conversation {
+                let token = model.screenToken
+                let root = machine?.worktrees?.first { $0.id == model.agent?.worktreeId }?.path
+                    ?? model.agent?.projectRoot
+                AgentConversationView(
+                    conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
+                    agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
+                    projectRoot: root,
+                    onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
+                    onClose: { model.closeScreen(screen: token) })
+                .id(conversation.scope)
+            } else {
+                AgentControlView(model: model, screen: model.screenToken)
+            }
         }
         .background(Theme.ground)
         .toolbarBackground(Theme.chrome, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -867,10 +881,12 @@ struct AgentScreen: View {
             if let context = model.destinationContext {
                 Section("\(context.projectLabel) · \(context.worktreeLabel)") {
                     Text(context.status)
-                    Text(model.hasSize ? "Terminal \(model.cols) × \(model.rows)" : "Agent size unavailable")
+                    if model.conversation == nil {
+                        Text(model.hasSize ? "Terminal \(model.cols) × \(model.rows)" : "Agent size unavailable")
+                    }
                 }
             }
-            if model.permission == .control {
+            if model.permission == .control && model.conversation == nil {
                 Toggle(isOn: Binding(get: { model.rawTyping }, set: { model.setRawTyping($0, screen: token) })) {
                     Label("Raw typing", systemImage: "keyboard")
                 }.disabled(!model.controlEnabled)

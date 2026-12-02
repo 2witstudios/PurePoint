@@ -17,6 +17,8 @@ final class AgentConversation {
     @ObservationIgnored private var subscription: DaemonConversationSubscription?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var client: DaemonClient?
+    /// Where the agent works, for the composer's files, saved prompts and uploads.
+    @ObservationIgnored var workspace: AgentChatWorkspace?
 
     /// Newest items asked for; older ones are counted in `omittedItems`.
     static let itemLimit = 400
@@ -47,6 +49,8 @@ final class AgentConversation {
         task = Task { [weak self] in
             await subscription.start(
                 onSnapshot: { snapshot in
+                    var snapshot = snapshot
+                    snapshot.retainHistory(from: self?.snapshot)
                     self?.snapshot = snapshot
                     self?.error = nil
                 },
@@ -74,18 +78,80 @@ final class AgentConversation {
         subscription = nil
     }
 
-    func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        draft = ""
-        perform(.conversationSend(agentId: agentId, text: text)) { [weak self] in
-            // Nothing was sent: give the text back rather than lose it.
-            if self?.draft.isEmpty == true { self?.draft = text }
+    func loadOlder(before cursor: String) async -> Bool {
+        guard snapshot?.historyCursor == cursor, let client,
+            case .conversation(let page)? = try? await client.send(
+                .conversationGet(agentId: agentId, limit: Self.itemLimit, beforeItemId: cursor)),
+            !Task.isCancelled, self.client?.socketPath == client.socketPath,
+            var current = snapshot
+        else { return false }
+        let count = current.items.count
+        guard current.prependHistory(page, before: cursor) else { return false }
+        snapshot = current
+        return current.items.count > count
+    }
+
+    func fetchAttachment(itemId: String, index: Int) async -> Data? {
+        guard let client else { return nil }
+        return await AgentChatAttachmentPreview.download { offset in
+            guard self.client?.socketPath == client.socketPath,
+                case .conversationAttachmentData(let chunk)? = try? await client.send(
+                    .conversationAttachmentRead(agentId: agentId, itemId: itemId, attachmentIndex: index, offset: offset))
+            else { return nil }
+            return chunk
         }
+    }
+
+    /// Submit a message with files uploaded by `attach_file` and files named with `@`.
+    /// It waits in `snapshot.queued` while a turn runs.
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return false }
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return false
+        }
+        let request = DaemonRequest.conversationSend(agentId: agentId, text: text, attachments: attachments, mentions: mentions)
+        guard let response = await transmit(request, via: client) else { return false }
+        guard case .conversationSent(let id, _) = response, id == agentId else {
+            error = "PurePoint sent an unexpected reply."
+            return false
+        }
+        return true
     }
 
     func interrupt() {
         perform(.conversationInterrupt(agentId: agentId))
+    }
+
+    /// Shown once the agent confirms it (`capabilities.setModel`).
+    func setModel(_ model: String) {
+        perform(.conversationSetModel(agentId: agentId, model: model))
+    }
+
+    /// Shown once the agent confirms it (`capabilities.setMode`).
+    func setMode(_ mode: String) {
+        perform(.conversationSetMode(agentId: agentId, mode: mode))
+    }
+
+    /// Hand a queued message to the agent now (`capabilities.steer`).
+    func sendNow(queuedId: String) {
+        perform(.conversationSteer(agentId: agentId, queuedId: queuedId))
+    }
+
+    /// Remove a queued message so it is never sent.
+    func unqueue(queuedId: String) {
+        perform(.conversationUnqueue(agentId: agentId, queuedId: queuedId))
+    }
+
+    /// Compact the conversation as a turn of its own (`capabilities.compact`).
+    func compact() {
+        perform(.conversationCompact(agentId: agentId))
+    }
+
+    /// Send the last failed or stopped turn's message again.
+    func retry() {
+        perform(.conversationRetry(agentId: agentId))
     }
 
     func respond(to request: ConversationRequest, decision: ConversationDecision) {
@@ -103,18 +169,23 @@ final class AgentConversation {
             return
         }
         Task { [weak self] in
-            do {
-                let response = try await client.send(request)
-                if case .error(_, let message) = response {
-                    self?.error = message
-                    onFailure?()
-                } else {
-                    self?.error = nil
-                }
-            } catch {
-                self?.error = error.localizedDescription
-                onFailure?()
+            guard let self else { return }
+            if await self.transmit(request, via: client) == nil { onFailure?() }
+        }
+    }
+
+    private func transmit(_ request: DaemonRequest, via client: DaemonClient) async -> DaemonResponse? {
+        do {
+            let response = try await client.send(request)
+            if case .error(_, let message) = response {
+                error = message
+                return nil
             }
+            error = nil
+            return response
+        } catch {
+            self.error = error.localizedDescription
+            return nil
         }
     }
 }
@@ -142,9 +213,7 @@ final class AgentConversationStore {
     }
 }
 
-/// Whether a new agent opens as a chat. The app only says it would like a
-/// chat; the daemon decides whether this agent can be one on that machine and
-/// opens a terminal when it cannot, so the app keeps no list of agents.
+/// The daemon chooses the default mode. A saved opt-out requests a terminal.
 nonisolated enum AgentChatPreference {
     static let defaultsKey = "PP_openAgentsAsChat"
 
@@ -152,8 +221,7 @@ nonisolated enum AgentChatPreference {
         UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
     }
 
-    /// The `prefer_chat` to send with a spawn.
-    static func prefersChat(command: String?, enabled: Bool = isEnabled) -> Bool {
-        enabled && (command?.isEmpty ?? true)
+    static func spawnMode(enabled: Bool = isEnabled) -> String? {
+        enabled ? nil : "terminal"
     }
 }

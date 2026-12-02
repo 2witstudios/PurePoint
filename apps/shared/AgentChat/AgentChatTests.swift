@@ -1,0 +1,171 @@
+import SwiftUI
+import XCTest
+
+@testable import PurePoint
+
+/// The shared agent chat's pure rules (CHAT-3.1): composer keys, `/` and `@` triggers, the
+/// regex highlighter and the token scale. Compiled into the macOS, iPad and iPhone test
+/// bundles, and run on its own by `apps/shared/AgentChat/check-agent-chat.py`.
+final class AgentChatComposerKeyTests: XCTestCase {
+    private func action(
+        _ key: ChatComposerKey, _ modifiers: ChatComposerModifiers = [], marked: Bool = false, menu: Bool = false
+    ) -> ChatComposerKeyAction {
+        ChatComposerKeyHandling.action(for: key, modifiers: modifiers, hasMarkedText: marked, completionOpen: menu)
+    }
+
+    func testReturnSends() {
+        XCTAssertEqual(action(.returnKey), .send)
+        XCTAssertEqual(action(.returnKey, .command), .send)
+    }
+
+    func testShiftOrOptionReturnInsertsNewline() {
+        XCTAssertEqual(action(.returnKey, .shift), .insertNewline)
+        XCTAssertEqual(action(.returnKey, .option), .insertNewline)
+        XCTAssertEqual(action(.returnKey, [.shift, .command]), .insertNewline)
+    }
+
+    func testInputMethodCompositionOwnsEveryKey() {
+        for key in [ChatComposerKey.returnKey, .tab, .escape, .upArrow, .downArrow] {
+            XCTAssertEqual(action(key, marked: true), .passThrough)
+            XCTAssertEqual(action(key, marked: true, menu: true), .passThrough)
+        }
+    }
+
+    func testOpenMenuTakesReturnTabArrowsAndEscape() {
+        XCTAssertEqual(action(.returnKey, menu: true), .acceptCompletion)
+        XCTAssertEqual(action(.tab, menu: true), .acceptCompletion)
+        XCTAssertEqual(action(.upArrow, menu: true), .moveCompletion(-1))
+        XCTAssertEqual(action(.downArrow, menu: true), .moveCompletion(1))
+        XCTAssertEqual(action(.escape, menu: true), .dismissCompletion)
+        XCTAssertEqual(action(.returnKey, .shift, menu: true), .insertNewline)
+        XCTAssertEqual(action(.other, menu: true), .passThrough)
+    }
+
+    func testOtherKeysPassThroughWithoutAMenu() {
+        for key in [ChatComposerKey.tab, .escape, .upArrow, .downArrow, .other] {
+            XCTAssertEqual(action(key), .passThrough)
+        }
+    }
+}
+
+final class AgentChatTriggerTests: XCTestCase {
+    private func find(_ text: String, _ cursor: Int? = nil) -> ChatComposerTrigger? {
+        ChatComposerTrigger.find(in: text, cursor: cursor ?? (text as NSString).length)
+    }
+
+    func testSlashOpensOnlyAtTheStartOfTheMessage() {
+        XCTAssertEqual(find("/"), ChatComposerTrigger(kind: .command, query: "", range: NSRange(location: 0, length: 1)))
+        XCTAssertEqual(find("/rev")?.query, "rev")
+        XCTAssertEqual(find("/rev")?.kind, .command)
+        XCTAssertNil(find("see /rev"))
+        XCTAssertNil(find("a/b"))
+        XCTAssertNil(find("/review now"), "a finished command with an argument is no longer completing")
+    }
+
+    func testAtOpensAtTheStartOfAWord() {
+        XCTAssertEqual(find("@"), ChatComposerTrigger(kind: .mention, query: "", range: NSRange(location: 0, length: 1)))
+        let mention = find("look at @src/ma")
+        XCTAssertEqual(mention?.kind, .mention)
+        XCTAssertEqual(mention?.query, "src/ma")
+        XCTAssertEqual(mention?.range, NSRange(location: 8, length: 7))
+        XCTAssertEqual(find("line\n@Read")?.query, "Read")
+        XCTAssertNil(find("me@example.com"), "an email address is not a mention")
+        XCTAssertNil(find("@src/main.rs "), "a space ends the mention")
+    }
+
+    func testTriggerFollowsTheCursorNotTheEnd() {
+        XCTAssertEqual(find("@ab and more", 3)?.query, "ab")
+        XCTAssertNil(find("text", 0))
+        XCTAssertNil(find("text", 99))
+    }
+
+    func testCursorIsAUTF16Offset() {
+        let text = "😀 @fi"
+        XCTAssertEqual(find(text)?.query, "fi")
+        XCTAssertEqual(find(text)?.range, NSRange(location: 3, length: 3))
+    }
+
+    func testApplyingReplacesTheTriggerAndAddsASpace() {
+        let trigger = find("check @src/ma please", 13)!
+        let result = trigger.applying("@src/main.rs ", to: "check @src/ma please")
+        XCTAssertEqual(result.text, "check @src/main.rs  please")
+        XCTAssertEqual(result.cursor, 19)
+        let command = find("/re")!.applying("/review ", to: "/re")
+        XCTAssertEqual(command.text, "/review ")
+        XCTAssertEqual(command.cursor, 8)
+    }
+}
+
+final class AgentChatHighlighterTests: XCTestCase {
+    private func kinds(_ code: String, _ language: String) -> [(ChatRegexHighlighter.Kind, String)] {
+        ChatRegexHighlighter.tokens(in: code, language: language).map {
+            ($0.kind, (code as NSString).substring(with: $0.range))
+        }
+    }
+
+    func testSwiftKeywordsStringsNumbersAndComments() {
+        let tokens = kinds("let x = \"if\" // return 1\nreturn 42", "swift")
+        XCTAssertEqual(tokens.map(\.0), [.keyword, .string, .comment, .keyword, .number])
+        XCTAssertEqual(tokens.map(\.1), ["let", "\"if\"", "// return 1", "return", "42"])
+    }
+
+    func testHashCommentsInScriptingLanguages() {
+        XCTAssertEqual(kinds("echo $# # done", "sh").map(\.1), ["echo", "# done"])
+        XCTAssertEqual(kinds("def f(): # note", "python").first?.1, "def")
+        XCTAssertEqual(kinds("def f(): # note", "python").last?.0, .comment)
+    }
+
+    func testRustLifetimesAreNotStrings() {
+        XCTAssertFalse(kinds("fn f<'a>(x: &'a str)", "rust").contains { $0.0 == .string })
+    }
+
+    func testTokensDoNotOverlapAndAreOrdered() {
+        let code = "/* if */ let s = 'a // b' + 0x1F"
+        let tokens = ChatRegexHighlighter.tokens(in: code, language: "ts")
+        for (a, b) in zip(tokens, tokens.dropFirst()) {
+            XCTAssertLessThanOrEqual(NSMaxRange(a.range), b.range.location)
+        }
+        XCTAssertEqual(tokens.map(\.kind), [.comment, .keyword, .string, .number])
+    }
+
+    func testUnknownLanguageStillGetsStringsAndNoKeywords() {
+        XCTAssertEqual(kinds("let \"x\"", "brainfart").map(\.0), [.string])
+    }
+
+    func testOversizedOrEmptyCodeStaysPlain() {
+        XCTAssertTrue(ChatRegexHighlighter.tokens(in: "", language: "swift").isEmpty)
+        let huge = String(repeating: "let ", count: ChatRegexHighlighter.maxLength)
+        XCTAssertTrue(ChatRegexHighlighter.tokens(in: huge, language: "swift").isEmpty)
+        XCTAssertNil(ChatRegexHighlighter.attributed("plain words", language: "other"))
+    }
+
+    func testAttributedKeepsTheText() {
+        let attributed = ChatRegexHighlighter.attributed("let a = 1", language: "swift")
+        XCTAssertEqual(attributed.map { String($0.characters) }, "let a = 1")
+    }
+}
+
+final class AgentChatThemeTests: XCTestCase {
+    func testSpacingAndRadiusScale() {
+        XCTAssertEqual(
+            [
+                AgentChatTheme.space4, AgentChatTheme.space8, AgentChatTheme.space12, AgentChatTheme.space16,
+                AgentChatTheme.space20, AgentChatTheme.space24, AgentChatTheme.space32,
+            ], [4, 8, 12, 16, 20, 24, 32])
+        XCTAssertEqual(
+            [
+                AgentChatTheme.radius8, AgentChatTheme.radius10, AgentChatTheme.radius12, AgentChatTheme.radius14,
+                AgentChatTheme.radius16, AgentChatTheme.radius20,
+            ], [8, 10, 12, 14, 16, 20])
+        XCTAssertGreaterThan(AgentChatTheme.radiusPill, 100)
+    }
+
+    func testBodyLineHeightIsFifteenAtOnePointFiveFive() {
+        XCTAssertEqual(AgentChatTheme.bodyLineHeight, 15 * 1.55, accuracy: 0.001)
+        XCTAssertEqual(AgentChatTheme.bodyLineSpacing, 8.25, accuracy: 0.001)
+    }
+
+    func testWelcomeLogoFitsItsCircle() {
+        XCTAssertLessThan(AgentChatTheme.welcomeLogoSize, AgentChatTheme.welcomeLogoFrame)
+    }
+}

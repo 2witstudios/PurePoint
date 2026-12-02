@@ -29,7 +29,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
             }
         }
     }
-    @Published var conversations: [Conversation] = []
+    @Published var conversations: [PointGuardConversation] = []
     @Published var browsing: History?
     @Published var editorOffer: String?
     @Published var changingSession = false
@@ -656,11 +656,11 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
     func loadConversations(selection: Int? = nil) async {
         if let selection, !isSelected(selection) { return }
         let current = generation
-        if demo { conversations = [Conversation(id: "previous", title: "A previous thought", date: nil)]; return }
+        if demo { conversations = [PointGuardConversation(id: "previous", title: "A previous thought", date: nil)]; return }
         guard chatGrant.canRead else { error = chatGrant.explanation; return }
-        do { let value = try await call("sessions")["sessions"]; let result = try await Task.detached(priority: .userInitiated) { try value.decode([Conversation].self) }.value; guard current == generation else { return }; conversations = result } catch { if current == generation { self.error = error.localizedDescription } }
+        do { let value = try await call("sessions")["sessions"]; let result = try await Task.detached(priority: .userInitiated) { try value.decode([PointGuardConversation].self) }.value; guard current == generation else { return }; conversations = result } catch { if current == generation { self.error = error.localizedDescription } }
     }
-    func browse(_ conversation: Conversation, selection: Int? = nil) async {
+    func browse(_ conversation: PointGuardConversation, selection: Int? = nil) async {
         if let selection, !isSelected(selection) { return }
         let current = generation
         guard chatGrant.canRead else { error = chatGrant.explanation; return }

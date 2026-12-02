@@ -345,18 +345,34 @@ nonisolated enum DaemonRequest: Encodable {
         projectRoot: String, prompt: String, agent: String = "claude",
         name: String? = nil, base: String? = nil, root: Bool = false,
         worktree: String? = nil, command: String? = nil, placement: SpawnPlacement? = nil,
-        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses its configured mode.
+        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses the configured mode or the daemon default.
         mode: String? = nil,
-        /// When neither `mode` nor the agent's config says: a chat if this agent can be driven as
-        /// one on that machine, else a terminal. The daemon knows which agents can; the app does not.
+        /// Legacy hint for older daemons that required clients to ask for the chat default.
         preferChat: Bool = false)
-    case conversationGet(agentId: String)
+    case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
+    case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
     case agentHealth(projectRoot: String)
-    case conversationSend(agentId: String, text: String)
+    /// A message, waiting in `queued` while a turn runs. Attachments and mentions are left
+    /// out of the request when empty, so a text-only message reads as it always has.
+    case conversationSend(
+        agentId: String, text: String,
+        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [])
     case conversationInterrupt(agentId: String)
+    /// Needs `capabilities.setModel`; the snapshot shows the model once the agent confirms it.
+    case conversationSetModel(agentId: String, model: String)
+    /// Needs `capabilities.setMode`.
+    case conversationSetMode(agentId: String, mode: String)
+    /// Send a queued message now. Needs `capabilities.steer`.
+    case conversationSteer(agentId: String, queuedId: String)
+    /// Remove a queued message so it is never sent.
+    case conversationUnqueue(agentId: String, queuedId: String)
+    /// Needs `capabilities.compact`.
+    case conversationCompact(agentId: String)
+    /// Send the last failed or stopped turn's message again.
+    case conversationRetry(agentId: String)
     case conversationRespond(agentId: String, requestId: String, decision: ConversationDecision)
     case spawnShell(cwd: String)
     case kill(projectRoot: String, target: KillTarget)
@@ -513,9 +529,17 @@ nonisolated enum DaemonRequest: Encodable {
             if let placement { try container.encode(placement, forKey: .key("placement")) }
             if let mode { try container.encode(mode, forKey: .key("mode")) }
             if preferChat { try container.encode(true, forKey: .key("prefer_chat")) }
-        case .conversationGet(let agentId):
+        case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encodeIfPresent(limit, forKey: .key("limit"))
+            try container.encodeIfPresent(beforeItemId, forKey: .key("before_item_id"))
+        case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
+            try container.encode("conversation_attachment_read", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(itemId, forKey: .key("item_id"))
+            try container.encode(attachmentIndex, forKey: .key("attachment_index"))
+            try container.encode(offset, forKey: .key("offset"))
         case .conversationSubscribe(let agentId, let limit):
             try container.encode("conversation_subscribe", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -523,12 +547,36 @@ nonisolated enum DaemonRequest: Encodable {
         case .agentHealth(let projectRoot):
             try container.encode("agent_health", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
-        case .conversationSend(let agentId, let text):
+        case .conversationSend(let agentId, let text, let attachments, let mentions):
             try container.encode("conversation_send", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(text, forKey: .key("text"))
+            if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
+            if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
         case .conversationInterrupt(let agentId):
             try container.encode("conversation_interrupt", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationSetModel(let agentId, let model):
+            try container.encode("conversation_set_model", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(model, forKey: .key("model"))
+        case .conversationSetMode(let agentId, let mode):
+            try container.encode("conversation_set_mode", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(mode, forKey: .key("mode"))
+        case .conversationSteer(let agentId, let queuedId):
+            try container.encode("conversation_steer", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(queuedId, forKey: .key("queued_id"))
+        case .conversationUnqueue(let agentId, let queuedId):
+            try container.encode("conversation_unqueue", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(queuedId, forKey: .key("queued_id"))
+        case .conversationCompact(let agentId):
+            try container.encode("conversation_compact", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationRetry(let agentId):
+            try container.encode("conversation_retry", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
         case .conversationRespond(let agentId, let requestId, let decision):
             try container.encode("conversation_respond", forKey: .key("type"))
@@ -831,6 +879,7 @@ nonisolated enum DaemonResponse: Decodable {
     case attachFileResult(received: UInt64, path: String?)
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
+    case conversationAttachmentData(AgentChatAttachmentChunk)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
@@ -997,6 +1046,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "attach_file_result":
             let p = try AttachFileResultPayload(from: decoder)
             self = .attachFileResult(received: p.received, path: p.path)
+        case "conversation_attachment_data":
+            self = .conversationAttachmentData(try AgentChatAttachmentChunk(from: decoder))
         case "conversation":
             self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
         case "conversation_subscribed":
@@ -1448,7 +1499,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 16
+    static let version = 17
 }
 
 nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {

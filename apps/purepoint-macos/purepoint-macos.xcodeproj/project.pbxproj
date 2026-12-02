@@ -7,6 +7,46 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
+		C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C0A70000000000000001 /* AgentConversationControls.swift */; };
+		BB11223344556677889900A1 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
+		C3B600000000000000000802 /* AgentChatScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000801 /* AgentChatScreen.swift */; };
+		C3B600000000000000000702 /* AgentChatComposerBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000701 /* AgentChatComposerBox.swift */; };
+		C3B600000000000000000602 /* AgentChatHeaderBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000601 /* AgentChatHeaderBar.swift */; };
+		C3B600000000000000000502 /* AgentChatApprovalCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000501 /* AgentChatApprovalCards.swift */; };
+		C3B600000000000000000402 /* AgentChatComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000401 /* AgentChatComposerModel.swift */; };
+		C3B600000000000000000302 /* AgentChatHeaderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000301 /* AgentChatHeaderModel.swift */; };
+		C3B600000000000000000202 /* AgentChatApprovalModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000201 /* AgentChatApprovalModel.swift */; };
+		C3B600000000000000000102 /* ChatFuzzyMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000101 /* ChatFuzzyMatch.swift */; };
+		C3A2B0C1000000000000F021 /* AgentChatTranscriptViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */; };
+		C3A2B0C1000000000000F011 /* AgentChatTranscriptModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */; };
+		BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
+		BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
+		BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A5 /* ChatImagePicker.swift */; };
+		BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A6 /* ChatRegexHighlighter.swift */; };
+		FBAD00A02F80000000000000 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
+		C0A7C0A70000000000000003 /* AgentConversationControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C0A70000000000000001 /* AgentConversationControls.swift */; };
+		FBAD00A12F80000000000000 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
+		C3B600000000000000000803 /* AgentChatScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000801 /* AgentChatScreen.swift */; };
+		C3B600000000000000000703 /* AgentChatComposerBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000701 /* AgentChatComposerBox.swift */; };
+		C3B600000000000000000603 /* AgentChatHeaderBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000601 /* AgentChatHeaderBar.swift */; };
+		C3B600000000000000000503 /* AgentChatApprovalCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000501 /* AgentChatApprovalCards.swift */; };
+		C3B600000000000000000403 /* AgentChatComposerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000401 /* AgentChatComposerModel.swift */; };
+		C3B600000000000000000303 /* AgentChatHeaderModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000301 /* AgentChatHeaderModel.swift */; };
+		C3B600000000000000000203 /* AgentChatApprovalModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000201 /* AgentChatApprovalModel.swift */; };
+		C3B600000000000000000103 /* ChatFuzzyMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000101 /* ChatFuzzyMatch.swift */; };
+		C3A2B0C1000000000000F022 /* AgentChatTranscriptViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */; };
+		C3A2B0C1000000000000F012 /* AgentChatTranscriptModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */; };
+		FBAD00A32F80000000000000 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
+		FBAD00A42F80000000000000 /* ChatComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A4 /* ChatComposerTextView.swift */; };
+		FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A5 /* ChatImagePicker.swift */; };
+		FBAD00A62F80000000000000 /* ChatRegexHighlighter.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A6 /* ChatRegexHighlighter.swift */; };
+		BB11223344556677889900A8 /* AgentChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A8 /* AgentChatTests.swift */; };
+		C3A2B0C1000000000000F041 /* AgentChatTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */; };
+		FBAD00A82F80000000000000 /* AgentChatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A8 /* AgentChatTests.swift */; };
+		C3A2B0C1000000000000F042 /* AgentChatTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */; };
+		C3B600000000000000000902 /* AgentChatControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000901 /* AgentChatControlsTests.swift */; };
+		C3B600000000000000000903 /* AgentChatControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B600000000000000000901 /* AgentChatControlsTests.swift */; };
 		BB1122334455667788990000 /* ChatMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990000 /* ChatMarkdown.swift */; };
 		BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990001 /* ChatMarkdownView.swift */; };
 		BB1122334455667788990002 /* ChatBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1122334455667788990002 /* ChatBubble.swift */; };
@@ -89,6 +129,26 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
+		C0A7C0A70000000000000001 /* AgentConversationControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentConversationControls.swift; path = ../shared/AgentChat/AgentConversationControls.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A1 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatView.swift; path = ../shared/AgentChat/AgentChatView.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000801 /* AgentChatScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatScreen.swift; path = ../shared/AgentChat/AgentChatScreen.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000701 /* AgentChatComposerBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatComposerBox.swift; path = ../shared/AgentChat/AgentChatComposerBox.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000601 /* AgentChatHeaderBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatHeaderBar.swift; path = ../shared/AgentChat/AgentChatHeaderBar.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000501 /* AgentChatApprovalCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatApprovalCards.swift; path = ../shared/AgentChat/AgentChatApprovalCards.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000401 /* AgentChatComposerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatComposerModel.swift; path = ../shared/AgentChat/AgentChatComposerModel.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000301 /* AgentChatHeaderModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatHeaderModel.swift; path = ../shared/AgentChat/AgentChatHeaderModel.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000201 /* AgentChatApprovalModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatApprovalModel.swift; path = ../shared/AgentChat/AgentChatApprovalModel.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000101 /* ChatFuzzyMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatFuzzyMatch.swift; path = ../shared/AgentChat/ChatFuzzyMatch.swift; sourceTree = SOURCE_ROOT; };
+		C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptViews.swift; path = ../shared/AgentChat/AgentChatTranscriptViews.swift; sourceTree = SOURCE_ROOT; };
+		C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptModel.swift; path = ../shared/AgentChat/AgentChatTranscriptModel.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A3 /* ChatComposerInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerInput.swift; path = ../shared/AgentChat/ChatComposerInput.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A4 /* ChatComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerTextView.swift; path = ../shared/AgentChat/ChatComposerTextView.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A5 /* ChatImagePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatImagePicker.swift; path = ../shared/AgentChat/ChatImagePicker.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A6 /* ChatRegexHighlighter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatRegexHighlighter.swift; path = ../shared/AgentChat/ChatRegexHighlighter.swift; sourceTree = SOURCE_ROOT; };
+		AA11223344556677889900A8 /* AgentChatTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTests.swift; path = ../shared/AgentChat/AgentChatTests.swift; sourceTree = SOURCE_ROOT; };
+		C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTranscriptTests.swift; path = ../shared/AgentChat/AgentChatTranscriptTests.swift; sourceTree = SOURCE_ROOT; };
+		C3B600000000000000000901 /* AgentChatControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatControlsTests.swift; path = ../shared/AgentChat/AgentChatControlsTests.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990000 /* ChatMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatMarkdown.swift; path = ../shared/ChatMarkdown/ChatMarkdown.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990001 /* ChatMarkdownView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatMarkdownView.swift; path = ../shared/ChatMarkdown/ChatMarkdownView.swift; sourceTree = SOURCE_ROOT; };
 		AA1122334455667788990002 /* ChatBubble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatBubble.swift; path = ../shared/ChatMarkdown/ChatBubble.swift; sourceTree = SOURCE_ROOT; };
@@ -106,7 +166,6 @@
 			membershipExceptions = (
 				ActiveProjectRoutingTests.swift,
 				AttachmentUploadTests.swift,
-				ChatStateTests.swift,
 				ClaudeConversationIndexTests.swift,
 				ClaudeProcessTests.swift,
 				CommandPaletteNamingTests.swift,
@@ -235,9 +294,37 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		AA11223344556677889900AF /* AgentChat */ = {
+			isa = PBXGroup;
+			children = (
+				AA11223344556677889900A0 /* AgentChatTheme.swift */,
+				C0A7C0A70000000000000001 /* AgentConversationControls.swift */,
+				AA11223344556677889900A1 /* AgentChatView.swift */,
+				C3B600000000000000000801 /* AgentChatScreen.swift */,
+				C3B600000000000000000701 /* AgentChatComposerBox.swift */,
+				C3B600000000000000000601 /* AgentChatHeaderBar.swift */,
+				C3B600000000000000000501 /* AgentChatApprovalCards.swift */,
+				C3B600000000000000000401 /* AgentChatComposerModel.swift */,
+				C3B600000000000000000301 /* AgentChatHeaderModel.swift */,
+				C3B600000000000000000201 /* AgentChatApprovalModel.swift */,
+				C3B600000000000000000101 /* ChatFuzzyMatch.swift */,
+				C3A2B0C1000000000000F020 /* AgentChatTranscriptViews.swift */,
+				C3A2B0C1000000000000F010 /* AgentChatTranscriptModel.swift */,
+				AA11223344556677889900A3 /* ChatComposerInput.swift */,
+				AA11223344556677889900A4 /* ChatComposerTextView.swift */,
+				AA11223344556677889900A5 /* ChatImagePicker.swift */,
+				AA11223344556677889900A6 /* ChatRegexHighlighter.swift */,
+				AA11223344556677889900A8 /* AgentChatTests.swift */,
+				C3A2B0C1000000000000F040 /* AgentChatTranscriptTests.swift */,
+				C3B600000000000000000901 /* AgentChatControlsTests.swift */,
+			);
+			name = AgentChat;
+			sourceTree = "<group>";
+		};
 		FBC7CFB12F53F1FD00F8E0A1 = {
 			isa = PBXGroup;
 			children = (
+				AA11223344556677889900AF /* AgentChat */,
 				AA1122334455667788990001 /* ChatMarkdownView.swift */,
 				AA1122334455667788990002 /* ChatBubble.swift */,
 				AA1122334455667788990000 /* ChatMarkdown.swift */,
@@ -581,6 +668,23 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBAD00A02F80000000000000 /* AgentChatTheme.swift in Sources */,
+				C0A7C0A70000000000000003 /* AgentConversationControls.swift in Sources */,
+				FBAD00A12F80000000000000 /* AgentChatView.swift in Sources */,
+				C3B600000000000000000803 /* AgentChatScreen.swift in Sources */,
+				C3B600000000000000000703 /* AgentChatComposerBox.swift in Sources */,
+				C3B600000000000000000603 /* AgentChatHeaderBar.swift in Sources */,
+				C3B600000000000000000503 /* AgentChatApprovalCards.swift in Sources */,
+				C3B600000000000000000403 /* AgentChatComposerModel.swift in Sources */,
+				C3B600000000000000000303 /* AgentChatHeaderModel.swift in Sources */,
+				C3B600000000000000000203 /* AgentChatApprovalModel.swift in Sources */,
+				C3B600000000000000000103 /* ChatFuzzyMatch.swift in Sources */,
+				C3A2B0C1000000000000F022 /* AgentChatTranscriptViews.swift in Sources */,
+				C3A2B0C1000000000000F012 /* AgentChatTranscriptModel.swift in Sources */,
+				FBAD00A32F80000000000000 /* ChatComposerInput.swift in Sources */,
+				FBAD00A42F80000000000000 /* ChatComposerTextView.swift in Sources */,
+				FBAD00A52F80000000000000 /* ChatImagePicker.swift in Sources */,
+				FBAD00A62F80000000000000 /* ChatRegexHighlighter.swift in Sources */,
 				FBAD00182F80000000000000 /* ChatMarkdownView.swift in Sources */,
 				FBAD00192F80000000000000 /* ChatBubble.swift in Sources */,
 				FBAD001A2F80000000000000 /* ChatMarkdown.swift in Sources */,
@@ -592,6 +696,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBAD00A82F80000000000000 /* AgentChatTests.swift in Sources */,
+				C3A2B0C1000000000000F042 /* AgentChatTranscriptTests.swift in Sources */,
+				C3B600000000000000000903 /* AgentChatControlsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -599,6 +706,23 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
+				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
+				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
+				C3B600000000000000000802 /* AgentChatScreen.swift in Sources */,
+				C3B600000000000000000702 /* AgentChatComposerBox.swift in Sources */,
+				C3B600000000000000000602 /* AgentChatHeaderBar.swift in Sources */,
+				C3B600000000000000000502 /* AgentChatApprovalCards.swift in Sources */,
+				C3B600000000000000000402 /* AgentChatComposerModel.swift in Sources */,
+				C3B600000000000000000302 /* AgentChatHeaderModel.swift in Sources */,
+				C3B600000000000000000202 /* AgentChatApprovalModel.swift in Sources */,
+				C3B600000000000000000102 /* ChatFuzzyMatch.swift in Sources */,
+				C3A2B0C1000000000000F021 /* AgentChatTranscriptViews.swift in Sources */,
+				C3A2B0C1000000000000F011 /* AgentChatTranscriptModel.swift in Sources */,
+				BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */,
+				BB11223344556677889900A4 /* ChatComposerTextView.swift in Sources */,
+				BB11223344556677889900A5 /* ChatImagePicker.swift in Sources */,
+				BB11223344556677889900A6 /* ChatRegexHighlighter.swift in Sources */,
 				BB1122334455667788990001 /* ChatMarkdownView.swift in Sources */,
 				BB1122334455667788990002 /* ChatBubble.swift in Sources */,
 				BB1122334455667788990000 /* ChatMarkdown.swift in Sources */,
@@ -609,6 +733,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BB11223344556677889900A8 /* AgentChatTests.swift in Sources */,
+				C3A2B0C1000000000000F041 /* AgentChatTranscriptTests.swift in Sources */,
+				C3B600000000000000000902 /* AgentChatControlsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

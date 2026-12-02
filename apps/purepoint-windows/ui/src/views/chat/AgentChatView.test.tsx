@@ -1,8 +1,15 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import type { Request, Response, Snapshot } from '../../protocol';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Item, Request, Response, Snapshot } from '../../protocol';
+import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
-import { AgentChatView } from './AgentChatView.tsx';
+import * as conversationState from '../../state/agentConversation.ts';
+import { AgentChatBanners } from './AgentChatBanners.tsx';
+import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const snapshot: Snapshot = {
   schema_version: 1,
@@ -52,11 +59,30 @@ const snapshot: Snapshot = {
   ],
 };
 
-function daemon(current: () => Snapshot) {
+const idle = (extra: Partial<Snapshot> = {}): Snapshot => ({
+  ...snapshot,
+  turn: { id: 't1', status: 'completed', acknowledged: true, started_at_ms: 1, ended_at_ms: 2 },
+  requests: [],
+  ...extra,
+});
+
+/** A chat with no messages and no turn yet. */
+function fresh(): Snapshot {
+  const chat = idle({ items: [] });
+  delete chat.turn;
+  return chat;
+}
+
+function daemon(
+  current: () => Snapshot,
+  answer?: (request: Request) => Response | Promise<Response> | undefined,
+) {
   const sent: Request[] = [];
   const client: DaemonRequester = {
     send: vi.fn((request: Request): Promise<Response> => {
       sent.push(request);
+      const custom = answer?.(request);
+      if (custom !== undefined) return Promise.resolve(custom);
       if (request.type === 'conversation_get') {
         return Promise.resolve({ type: 'conversation', snapshot: current() });
       }
@@ -77,157 +103,303 @@ function daemon(current: () => Snapshot) {
   return { client, sent };
 }
 
-function renderChat(client: DaemonRequester) {
+function renderChat(client: DaemonRequester, host?: AgentChatHost) {
   return render(
-    <AgentChatView agentId="ag-1" agentName="Chris" agentType="claude" client={client} />,
+    <AgentChatView
+      agentId="ag-1"
+      agentName="Chris"
+      agentType="claude"
+      client={client}
+      host={host}
+    />,
   );
 }
 
-describe('AgentChatView', () => {
-  it('given a conversation should show its message, command and edit', async () => {
+async function typeInto(box: HTMLElement, value: string) {
+  await act(async () => {
+    fireEvent.change(box, { target: { value, selectionStart: value.length } });
+    await Promise.resolve();
+  });
+}
+
+describe('AgentChatView: transcript', () => {
+  it('given a conversation should show the bubble, the grouped command and the edit', async () => {
     const { client } = daemon(() => snapshot);
 
     renderChat(client);
 
     expect(await screen.findByText('fix the test')).toBeInTheDocument();
-    expect(screen.getByText('cargo test')).toBeInTheDocument();
-    expect(screen.getByText('src/lib.rs')).toBeInTheDocument();
-    expect(screen.getByText('+new')).toBeInTheDocument();
+    const group = screen.getByRole('button', { name: 'Ran 1' });
+    expect(group).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('cargo test')).not.toBeInTheDocument();
+    fireEvent.click(group);
+    const command = screen.getByRole('button', { name: /Ran cargo test/ });
+    expect(command).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('ok')).not.toBeInTheDocument();
+    fireEvent.click(command);
+    expect(screen.getByText('ok')).toBeInTheDocument();
+    const card = screen.getByTestId('agent-chat-file-change');
+    expect(within(card).getByText('Edited')).toBeInTheDocument();
+    expect(within(card).getByText('src/lib.rs')).toBeInTheDocument();
+    expect(within(card).queryByText('new')).not.toBeInTheDocument();
+    expect(within(card).getByText('+1')).toBeInTheDocument();
+    expect(within(card).getByText('−1')).toBeInTheDocument();
   });
 
-  it('given a pending approval should send the chosen option back to the daemon', async () => {
-    const { client, sent } = daemon(() => snapshot);
-    renderChat(client);
+  it('given no messages should show the welcome: logo, heading and composer, with New chat in the header', async () => {
+    const { client } = daemon(() => fresh());
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Allow once' }));
+    renderChat(client, { projectName: 'purepoint', branch: 'pu/chat-redesign' });
 
-    await waitFor(() => {
-      expect(sent).toContainEqual({
-        type: 'conversation_respond',
-        agent_id: 'ag-1',
-        request_id: 'r1',
-        decision: { option_id: 'allow' },
-      });
-    });
-  });
-
-  it('given a typed message and Enter should send it and clear the box', async () => {
-    const { client, sent } = daemon(() => ({ ...snapshot, requests: [] }));
-    renderChat(client);
-    const box = await screen.findByRole('textbox', { name: 'Message Chris' });
-
-    fireEvent.change(box, { target: { value: 'also update the docs' } });
-    await act(async () => {
-      fireEvent.keyDown(box, { key: 'Enter' });
-      await Promise.resolve();
-    });
-
-    expect(sent).toContainEqual({
-      type: 'conversation_send',
-      agent_id: 'ag-1',
-      text: 'also update the docs',
-    });
-    expect(box).toHaveValue('');
-  });
-
-  it('given a running turn and an empty box should offer Stop, which interrupts the turn', async () => {
-    const { client, sent } = daemon(() => ({ ...snapshot, requests: [] }));
-    renderChat(client);
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
-
-    await waitFor(() => {
-      expect(sent).toContainEqual({ type: 'conversation_interrupt', agent_id: 'ag-1' });
-    });
-  });
-
-  it('given a question should answer with the picked choice', async () => {
-    const question: Snapshot = {
-      ...snapshot,
-      requests: [
-        {
-          id: 'r2',
-          kind: 'question',
-          title: 'Question',
-          status: 'pending',
-          questions: [
-            {
-              id: 'q0',
-              question: 'Where should focus go?',
-              options: [{ label: 'Stay' }, { label: 'Move' }],
-              multi_select: false,
-              allow_custom: false,
-            },
-          ],
-        },
-      ],
-    };
-    const { client, sent } = daemon(() => question);
-    renderChat(client);
-
-    fireEvent.click(await screen.findByRole('radio', { name: /Move/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
-
-    await waitFor(() => {
-      expect(sent).toContainEqual({
-        type: 'conversation_respond',
-        agent_id: 'ag-1',
-        request_id: 'r2',
-        decision: { answers: { q0: ['Move'] } },
-      });
-    });
-  });
-
-  it('given a daemon that refuses should show its reason', async () => {
-    const client: DaemonRequester = {
-      send: () => Promise.resolve({ type: 'error', code: 'AGENT_NOT_FOUND', message: 'gone' }),
-    };
-
-    renderChat(client);
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('gone');
-  });
-
-  it('given a message the agent has not taken yet should say it is starting, not working', async () => {
-    const { client } = daemon(() => ({
-      ...snapshot,
-      requests: [],
-      turn: { id: 't1', status: 'running', acknowledged: false, started_at_ms: 1 },
-    }));
-
-    renderChat(client);
-
-    expect(await screen.findByRole('status')).toHaveTextContent('Starting Claude Code…');
-  });
-
-  it('given a turn that failed for lack of a sign-in should say how to fix it', async () => {
-    const { client } = daemon(() => ({
-      ...snapshot,
-      requests: [],
-      turn: {
-        id: 't1',
-        status: 'failed',
-        acknowledged: true,
-        started_at_ms: 1,
-        error: '401 Unauthorized',
-        failure: 'auth',
-      },
-    }));
-
-    renderChat(client);
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Claude Code is not signed in. Sign in from a terminal, then send the message again.',
+    expect(
+      await screen.findByRole('heading', { name: 'What are we working on?' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'PurePoint' })).toBeInTheDocument();
+    expect(screen.getByText('New chat · Claude')).toBeInTheDocument();
+    expect(screen.getByText('purepoint · pu/chat-redesign')).toBeInTheDocument();
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveAttribute(
+      'placeholder',
+      'Message Claude',
     );
   });
 
-  it('given a long conversation cut to its newest items should say how many are not shown', async () => {
-    const { client, sent } = daemon(() => ({ ...snapshot, omitted_items: 12 }));
+  it('given a conversation should head it with the title and "Claude · project · branch"', async () => {
+    const { client } = daemon(() => idle({ session: { title: 'Fix stale daemon after update' } }));
+
+    renderChat(client, { projectName: 'purepoint', branch: 'pu/daemon-update-race' });
+
+    expect(await screen.findByText('Fix stale daemon after update')).toBeInTheDocument();
+    expect(screen.getByText('Claude · purepoint · pu/daemon-update-race')).toBeInTheDocument();
+  });
+
+  it('given reads, searches and a reasoning item should show "Thought · 12s" and the summary with meta', async () => {
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'why?' },
+      {
+        id: 'r',
+        status: 'completed',
+        type: 'reasoning',
+        text: '',
+        started_at_ms: 1_000,
+        ended_at_ms: 13_000,
+      },
+      {
+        id: 'a',
+        status: 'completed',
+        type: 'tool',
+        name: 'Read',
+        category: 'read',
+        title: '/repo/Services/DaemonLifecycle.swift',
+        input: '',
+        output: 'a\nb\nc',
+      },
+      {
+        id: 'b',
+        status: 'completed',
+        type: 'tool',
+        name: 'Grep',
+        category: 'search',
+        title: 'PROTOCOL_VERSION',
+        input: '',
+        output: 'x\ny',
+      },
+    ];
+    const { client } = daemon(() => idle({ items }));
+
+    renderChat(client, { root: '/repo' });
+
+    expect(await screen.findByText('Thought · 12s')).toBeInTheDocument();
+    // No reasoning text: the line does not expand.
+    expect(screen.queryByRole('button', { name: /Thought/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Read 1 file, searched 1/ }));
+    expect(screen.getByText('Services/DaemonLifecycle.swift')).toBeInTheDocument();
+    expect(screen.getByText('3 lines')).toBeInTheDocument();
+    expect(screen.getByText('2 matches')).toBeInTheDocument();
+  });
+
+  it('given a running command should show its duration with output closed until clicked', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: 20_000 });
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'test it' },
+      {
+        id: 'c',
+        status: 'running',
+        type: 'command',
+        command: 'cargo test -p pu-core',
+        output: 'running 42 tests',
+        started_at_ms: 6_000,
+      },
+    ];
+    const { client } = daemon(() => ({ ...snapshot, requests: [], items }));
 
     renderChat(client);
 
-    expect(await screen.findByRole('note')).toHaveTextContent('12 earlier items are not shown');
-    expect(sent[0]).toEqual({ type: 'conversation_get', agent_id: 'ag-1', limit: 400 });
+    const line = await screen.findByRole('button', { name: /Running cargo test -p pu-core/ });
+    expect(line).toHaveTextContent('0:14');
+    expect(line).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('running 42 tests')).not.toBeInTheDocument();
+    fireEvent.click(line);
+    expect(screen.getByText('running 42 tests')).toBeInTheDocument();
+  });
+
+  it('given a fenced code block should highlight it and copy its exact text', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.assign(navigator, { clipboard: { writeText } });
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'show me' },
+      {
+        id: 'a',
+        status: 'completed',
+        type: 'assistant_message',
+        text: 'Here:\n\n```swift\nlet x = 1\n```',
+      },
+    ];
+    const { client } = daemon(() => idle({ items }));
+
+    renderChat(client);
+
+    const code = await screen.findByTestId('agent-chat-code');
+    expect(within(code).getByText('swift')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(code).getByRole('button', { name: 'Copy' }));
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith('let x = 1');
+    expect(within(code).getByRole('button', { name: 'Copy' })).toHaveAttribute(
+      'data-copied',
+      'true',
+    );
+  });
+
+  it('given a diff with hunks should show its header first, then all numbered lines on click', async () => {
+    const lines = ['-old', '+new1', '+new2', '+new3', '+new4', ' tail'];
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'edit' },
+      {
+        id: 'f',
+        status: 'completed',
+        type: 'file_change',
+        changes: [
+          {
+            path: '/repo/Services/DaemonLifecycle.swift',
+            kind: 'modify',
+            diff: '',
+            hunks: [{ old_start: 108, old_lines: 2, new_start: 108, new_lines: 5, lines }],
+          },
+        ],
+      },
+    ];
+    const openFile = vi.fn();
+    const { client } = daemon(() => idle({ items }));
+
+    renderChat(client, { root: '/repo', openFile });
+
+    const card = await screen.findByTestId('agent-chat-file-change');
+    const toggle = within(card).getByRole('button', {
+      name: /Edited Services\/DaemonLifecycle.swift/,
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('+4');
+    expect(toggle).toHaveTextContent('−1');
+    expect(within(card).queryByText('@@ -108,2 +108,5 @@')).not.toBeInTheDocument();
+    expect(within(card).queryByText('old')).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(within(card).getByText('@@ -108,2 +108,5 @@')).toBeInTheDocument();
+    expect(within(card).getAllByText('108')).toHaveLength(2);
+    expect(within(card).getByText('new4')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Open' }));
+    expect(openFile).toHaveBeenCalledWith('/repo/Services/DaemonLifecycle.swift');
+    fireEvent.click(toggle);
+    expect(within(card).queryByText('new4')).not.toBeInTheDocument();
+  });
+
+  it('given a running subagent should show its live duration and keep nested items closed until clicked', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: 20_000 });
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'map it' },
+      {
+        id: 's',
+        status: 'running',
+        type: 'subagent',
+        title: 'Map the chat UI',
+        agent: 'explore',
+        started_at_ms: 0,
+      },
+      {
+        id: 'k',
+        status: 'completed',
+        type: 'tool',
+        name: 'Read',
+        category: 'read',
+        title: 'views/chat/AgentChatView.tsx',
+        input: '',
+        output: '',
+        parent_item_id: 's',
+      },
+      {
+        id: 'm',
+        status: 'completed',
+        type: 'assistant_message',
+        text: 'Chat agents render everywhere.',
+        parent_item_id: 's',
+      },
+      {
+        id: 'nested',
+        status: 'running',
+        type: 'subagent',
+        title: 'Inspect scroll handling',
+        parent_item_id: 's',
+      },
+      {
+        id: 'nested-reply',
+        status: 'completed',
+        type: 'assistant_message',
+        text: 'Scrolling follows new output.',
+        parent_item_id: 'nested',
+      },
+    ];
+    const { client } = daemon(() => ({ ...snapshot, requests: [], items }));
+
+    renderChat(client);
+
+    const toggle = await screen.findByRole('button', { name: /Explore agent/ });
+    const card = screen.getByTestId('agent-chat-subagent');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('20s');
+    expect(within(card).queryByText('Chat agents render everywhere.')).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(toggle).toHaveTextContent('21s');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    const nested = within(card).getByTestId('agent-chat-subagent');
+    const nestedToggle = within(nested).getByRole('button', { name: 'Inspect scroll handling' });
+    expect(nestedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(nested).queryByText('Scrolling follows new output.')).not.toBeInTheDocument();
+    fireEvent.click(nestedToggle);
+    expect(within(nested).getByText('Scrolling follows new output.')).toBeInTheDocument();
+    expect(within(card).getByText('Explore agent · Map the chat UI')).toBeInTheDocument();
+    expect(within(card).getByText('views/chat/AgentChatView.tsx')).toBeInTheDocument();
+    expect(within(card).getByText('Chat agents render everywhere.')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-chat-activity')).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(within(card).queryByText('Chat agents render everywhere.')).not.toBeInTheDocument();
+  });
+
+  it('given compaction and a notice should draw the divider and a muted line', async () => {
+    const items: Item[] = [
+      { id: 'c', status: 'completed', type: 'compaction' },
+      { id: 'n', status: 'completed', type: 'notice', level: 'info', text: 'Session restarted' },
+    ];
+    const { client } = daemon(() => idle({ items }));
+
+    renderChat(client);
+
+    expect(await screen.findByRole('separator')).toHaveTextContent('Earlier messages summarized');
+    expect(screen.getByText('Session restarted')).toBeInTheDocument();
   });
 
   it('given changes since the revision it holds should apply them without refetching', async () => {
@@ -265,11 +437,856 @@ describe('AgentChatView', () => {
 
     expect(await screen.findByText('All green.', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(sent.filter((request) => request.type === 'conversation_get')).toHaveLength(1);
+    expect(sent[0]).toEqual({ type: 'conversation_get', agent_id: 'ag-1', limit: 400 });
     expect(sent).toContainEqual({
       type: 'conversation_poll',
       agent_id: 'ag-1',
       after_revision: 5,
       limit: 400,
     });
+  });
+
+  it('loads older messages at the top, keeps the reader anchored, and stops at the first message', async () => {
+    const newest: Item = {
+      type: 'user_message',
+      id: 'new',
+      status: 'completed',
+      text: 'Recent message',
+    };
+    const older: Item = {
+      type: 'user_message',
+      id: 'old',
+      status: 'completed',
+      text: 'Earlier message',
+    };
+    const initial = idle({ items: [newest], omitted_items: 1, session: { title: 'Live title' } });
+    let finishPage!: (response: Response) => void;
+    const page = new Promise<Response>((resolve) => {
+      finishPage = resolve;
+    });
+    const { client, sent } = daemon(
+      () => initial,
+      (request) => {
+        if (request.type === 'conversation_get' && 'before_item_id' in request) return page;
+      },
+    );
+    renderChat(client);
+    await screen.findByText('Recent message');
+    const scroll = screen.getByRole('main').closest('.agent-chat-scroll');
+    if (!(scroll instanceof HTMLDivElement)) throw new Error('Missing transcript scroller');
+    Object.defineProperties(scroll, {
+      scrollHeight: { get: () => screen.getAllByTestId('agent-chat-user').length * 400 },
+      clientHeight: { value: 200 },
+    });
+    scroll.scrollTop = 100;
+    fireEvent.scroll(scroll);
+    expect(sent.filter((request) => request.type === 'conversation_get')).toHaveLength(1);
+
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+    fireEvent.scroll(scroll);
+    expect(sent.filter((request) => request.type === 'conversation_get')).toEqual([
+      { type: 'conversation_get', agent_id: 'ag-1', limit: 400 },
+      { type: 'conversation_get', agent_id: 'ag-1', limit: 400, before_item_id: 'new' },
+    ]);
+    await act(async () => {
+      finishPage({
+        type: 'conversation',
+        snapshot: {
+          ...initial,
+          items: [older],
+          omitted_items: 0,
+          session: { title: 'Page metadata' },
+        },
+      });
+      await page;
+    });
+    expect(screen.getAllByTestId('agent-chat-user').map((item) => item.textContent)).toEqual([
+      'Earlier message',
+      'Recent message',
+    ]);
+    expect(screen.getByText('Live title')).toBeInTheDocument();
+    expect(scroll.scrollTop).toBe(400);
+
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+    expect(sent.filter((request) => request.type === 'conversation_get')).toHaveLength(2);
+  });
+
+  it('shows a sent image thumbnail in an image-only user bubble', async () => {
+    const path = '/home/u/.pu/attachments/upload/shot.png';
+    const data =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip9sAAAAASUVORK5CYII=';
+    const bytes = atob(data);
+    const firstChunk = 32;
+    const { client, sent } = daemon(
+      () =>
+        idle({
+          items: [
+            {
+              type: 'user_message',
+              id: 'image',
+              status: 'completed',
+              text: '',
+              attachments: [
+                { path: '/home/u/notes.txt', mime: 'text/plain' },
+                { path, mime: 'image/png' },
+              ],
+            },
+          ],
+        }),
+      (request) => {
+        if (request.type !== 'conversation_attachment_read') return;
+        const done = request.offset !== 0;
+        return {
+          type: 'conversation_attachment_data',
+          data_base64: btoa(done ? bytes.slice(firstChunk) : bytes.slice(0, firstChunk)),
+          done,
+        };
+      },
+    );
+    renderChat(client);
+    const bubble = await screen.findByTestId('agent-chat-user');
+    expect(await within(bubble).findByRole('img', { name: 'shot.png' })).toHaveAttribute(
+      'src',
+      `data:image/png;base64,${data}`,
+    );
+    expect(bubble).toHaveTextContent('');
+    expect(sent.filter((request) => request.type === 'conversation_attachment_read')).toEqual(
+      [0, firstChunk].map((offset) => ({
+        type: 'conversation_attachment_read',
+        agent_id: 'ag-1',
+        item_id: 'image',
+        attachment_index: 1,
+        offset,
+      })),
+    );
+  });
+});
+
+describe('AgentChatView: header and usage', () => {
+  const usage = {
+    context_used: 76_000,
+    context_window: 200_000,
+    total: {
+      input_tokens: 48_200,
+      output_tokens: 6_100,
+      cache_read_tokens: 21_600,
+      cache_write_tokens: 0,
+      reasoning_tokens: 0,
+    },
+    cost: { amount: 0.42, currency: 'USD' },
+  };
+
+  it('given a running turn should say Working with the time since it started', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: 49_000 });
+    const { client } = daemon(() => ({
+      ...snapshot,
+      requests: [],
+      turn: { id: 't1', status: 'running', acknowledged: false, started_at_ms: 1_000 },
+    }));
+
+    renderChat(client);
+
+    expect(await screen.findByText('Working · 0:48')).toBeInTheDocument();
+  });
+
+  it('given usage and the cost capability should show the ring, cost and the popover', async () => {
+    const { client, sent } = daemon(() =>
+      idle({
+        capabilities: { ...snapshot.capabilities, cost: true, compact: true },
+        session: {
+          usage,
+          models: [{ id: 'opus', label: 'Opus 5.5' }],
+          current_model: 'opus',
+          mcp_servers: [
+            { name: 'a', status: 'connected' },
+            { name: 'b', status: 'connected' },
+            { name: 'c', status: 'connected' },
+          ],
+          account: { label: 'someone@example.com', plan: 'Max plan' },
+        },
+      }),
+    );
+
+    renderChat(client);
+
+    const ring = await screen.findByRole('button', {
+      name: 'Context used: 38 percent of 200k tokens',
+    });
+    expect(ring).toHaveTextContent('38%');
+    expect(screen.getByText('$0.42')).toBeInTheDocument();
+    fireEvent.click(ring);
+    const popover = screen.getByTestId('agent-chat-usage');
+    for (const text of ['76k of 200k', 'context used', '48.2k', '21.6k', '6.1k', 'Cost this chat'])
+      expect(within(popover).getByText(text)).toBeInTheDocument();
+    expect(within(popover).getByText('Opus 5.5')).toBeInTheDocument();
+    expect(within(popover).getByText('3 connected')).toBeInTheDocument();
+    expect(within(popover).getByText('Max plan')).toBeInTheDocument();
+    expect(within(popover).queryByText('someone@example.com')).not.toBeInTheDocument();
+    fireEvent.click(within(popover).getByRole('button', { name: 'Compact now' }));
+    expect(sent).toContainEqual({ type: 'conversation_compact', agent_id: 'ag-1' });
+  });
+
+  it('given no cost or compact capability should show neither', async () => {
+    const { client } = daemon(() => idle({ session: { usage } }));
+
+    renderChat(client);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Context used/ }));
+    expect(screen.queryByText('$0.42')).not.toBeInTheDocument();
+    expect(screen.queryByText('Cost this chat')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Compact now' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
+  });
+
+  it('given no usage should show no ring', async () => {
+    const { client } = daemon(() => idle());
+    renderChat(client);
+    await screen.findByText('fix the test');
+    expect(screen.queryByRole('button', { name: /Context used/ })).not.toBeInTheDocument();
+  });
+
+  it('given a plan and a narrow pane should offer the plan chip that opens the panel', async () => {
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'go' },
+      {
+        id: 'p',
+        status: 'completed',
+        type: 'plan',
+        entries: [
+          { text: 'Find why', status: 'completed' },
+          { text: 'Run tests', status: 'in_progress' },
+          { text: 'Open the PR', status: 'pending' },
+        ],
+      },
+    ];
+    const { client } = daemon(() => idle({ items }));
+
+    renderChat(client);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Plan · 1 of 3' }));
+    const plan = screen.getByTestId('agent-chat-plan');
+    expect(within(plan).getByText('1 of 3')).toBeInTheDocument();
+    expect(within(plan).getByText('Run tests')).toBeInTheDocument();
+  });
+});
+
+describe('AgentChatView: banners', () => {
+  const failed = (failure: 'usage_limit' | 'auth' | 'other', extra = {}): Snapshot => ({
+    ...snapshot,
+    requests: [],
+    turn: { id: 't1', status: 'failed', acknowledged: true, started_at_ms: 1, failure, ...extra },
+  });
+
+  it('given a usage limit with a reset time should offer Notify me, which schedules the reminder', async () => {
+    const post = vi.fn(() => Promise.resolve());
+    const timers: (() => void)[] = [];
+    const host: ReminderHost = {
+      post,
+      setTimer: (run) => timers.push(run),
+      now: () => Date.now(),
+    };
+    const reminders = new ChatReminders(host);
+    const at = Date.now() + 3_600_000;
+    const { client } = daemon(() => failed('usage_limit', { retry_at_ms: at }));
+
+    renderChat(client, { reminders });
+
+    const banner = await screen.findByText(/^Usage limit reached · resets at /);
+    expect(banner).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Notify me' }));
+    expect(screen.queryByRole('button', { name: 'Notify me' })).not.toBeInTheDocument();
+    expect(reminders.has('ag-1', at)).toBe(true);
+    expect(timers).toHaveLength(1);
+  });
+
+  it('given a failure for another reason should say the connection was lost and Retry when it can', async () => {
+    const { client, sent } = daemon(() => failed('other'));
+
+    renderChat(client);
+
+    expect(await screen.findByText('Lost connection to Claude')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(sent).toContainEqual({ type: 'conversation_retry', agent_id: 'ag-1' });
+  });
+
+  it('given a new reset time should offer a reminder again', () => {
+    const notify = vi.fn();
+    const now = Date.now();
+    const reset = now + 3_600_000;
+    const { rerender } = render(
+      <AgentChatBanners
+        agent="Claude"
+        now={now}
+        banners={[{ kind: 'usageLimit', resetsAtMs: reset }]}
+        actions={{ notify }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Notify me' }));
+    expect(notify).toHaveBeenCalledWith(reset);
+    expect(screen.queryByRole('button', { name: 'Notify me' })).not.toBeInTheDocument();
+
+    rerender(
+      <AgentChatBanners
+        agent="Claude"
+        now={now}
+        banners={[{ kind: 'usageLimit', resetsAtMs: reset + 3_600_000 }]}
+        actions={{ notify }}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Notify me' })).toBeInTheDocument();
+  });
+
+  it('given a sign-in failure should offer Sign in, which runs the agent’s login command', async () => {
+    const signIn = vi.fn();
+    const { client } = daemon(() => failed('auth'));
+
+    renderChat(client, { signIn });
+
+    expect(await screen.findByText('Claude isn’t signed in')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(signIn).toHaveBeenCalledWith('claude /login');
+  });
+
+  it('given the agent reports it is signed out should show the sign-in banner before any message', async () => {
+    const { client } = daemon(
+      () => fresh(),
+      (request) =>
+        request.type === 'agent_health'
+          ? {
+              type: 'agent_health_report',
+              agents: [{ agent: 'claude', installed: true, signed_in: false, chat: 'supported' }],
+            }
+          : undefined,
+    );
+
+    renderChat(client, { projectRoot: '/repo' });
+
+    expect(await screen.findByText('Claude isn’t signed in')).toBeInTheDocument();
+  });
+
+  it('given a daemon that refuses should show its reason', async () => {
+    const client: DaemonRequester = {
+      send: () => Promise.resolve({ type: 'error', code: 'AGENT_NOT_FOUND', message: 'gone' }),
+    };
+
+    renderChat(client);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('gone');
+  });
+});
+
+describe('AgentChatView: approvals', () => {
+  it('given a command approval should show the command and send the chosen option', async () => {
+    const { client, sent } = daemon(() => snapshot);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Run this command?')).toBeInTheDocument();
+    expect(within(card).getByText('git push')).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Deny' })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Allow' }));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'r1',
+        decision: { option_id: 'allow' },
+      });
+    });
+  });
+
+  it('given an edit approval should preview the diff and offer Apply', async () => {
+    const items: Item[] = [
+      { id: 'u', status: 'completed', type: 'user_message', text: 'edit' },
+      {
+        id: 'f',
+        status: 'running',
+        type: 'file_change',
+        changes: [
+          {
+            path: 'Services/CLIInstaller.swift',
+            kind: 'modify',
+            diff: '',
+            hunks: [
+              {
+                old_start: 31,
+                old_lines: 1,
+                new_start: 31,
+                new_lines: 2,
+                lines: ['-a()', '+b()', '+c()'],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const { client } = daemon(() => ({
+      ...snapshot,
+      items,
+      requests: [
+        {
+          id: 'r',
+          kind: 'file_change',
+          title: 'Edit',
+          item_id: 'f',
+          status: 'pending',
+          options: [
+            { id: 'y', label: 'Yes', kind: 'allow_once' },
+            { id: 's', label: 'Yes, all', kind: 'allow_session' },
+            { id: 'n', label: 'No', kind: 'deny' },
+          ],
+        },
+      ],
+    }));
+
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Edit')).toBeInTheDocument();
+    expect(within(card).getByText('+2')).toBeInTheDocument();
+    expect(within(card).getByText('c()')).toBeInTheDocument();
+    expect(
+      within(card)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['Apply', 'Apply all edits this session', 'Deny']);
+  });
+
+  it('given a question should answer with the picked choice', async () => {
+    const question: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r2',
+          kind: 'question',
+          title: 'Question',
+          status: 'pending',
+          questions: [
+            {
+              id: 'q0',
+              question: 'Where should focus go?',
+              options: [{ label: 'Stay' }, { label: 'Move' }],
+              multi_select: false,
+              allow_custom: true,
+            },
+          ],
+        },
+      ],
+    };
+    const { client, sent } = daemon(() => question);
+    renderChat(client);
+
+    const answer = await screen.findByRole('button', { name: 'Answer' });
+    expect(answer).toBeDisabled();
+    expect(screen.getByPlaceholderText('Something else…')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /Move/ }));
+    fireEvent.click(answer);
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'r2',
+        decision: { answers: { q0: ['Move'] } },
+      });
+    });
+  });
+
+  it('given a plan to sign off should list its steps with Start building and Keep planning', async () => {
+    const { client } = daemon(() => ({
+      ...snapshot,
+      requests: [
+        {
+          id: 'rp',
+          kind: 'plan',
+          title: 'Plan',
+          detail: '1. Split the view\n2. Group tool calls',
+          status: 'pending',
+          options: [
+            { id: 'y', label: 'Yes', kind: 'allow_once' },
+            { id: 'n', label: 'No', kind: 'deny' },
+          ],
+        },
+      ],
+    }));
+
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getAllByRole('listitem')).toHaveLength(2);
+    expect(within(card).getByRole('button', { name: 'Start building' })).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Keep planning' })).toBeInTheDocument();
+  });
+});
+
+describe('AgentChatView: composer', () => {
+  it('given a typed message and Enter should send it and clear the box', async () => {
+    const { client, sent } = daemon(() => idle());
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, 'also update the docs');
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await Promise.resolve();
+    });
+
+    expect(sent).toContainEqual({
+      type: 'conversation_send',
+      agent_id: 'ag-1',
+      text: 'also update the docs',
+    });
+    expect(box).toHaveValue('');
+  });
+
+  it('given Shift+Enter or an input method composing should not send', async () => {
+    const { client, sent } = daemon(() => idle());
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, 'line one');
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+
+    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
+  });
+
+  it('given a running turn and an empty box should offer Stop, which interrupts the turn', async () => {
+    const { client, sent } = daemon(() => ({ ...snapshot, requests: [] }));
+    renderChat(client);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop Claude' }));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({ type: 'conversation_interrupt', agent_id: 'ag-1' });
+    });
+  });
+
+  it('given Esc in an empty composer while the agent works should stop it', async () => {
+    const { client, sent } = daemon(() => ({ ...snapshot, requests: [] }));
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    fireEvent.keyDown(box, { key: 'Escape' });
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({ type: 'conversation_interrupt', agent_id: 'ag-1' });
+    });
+  });
+
+  it('given text while the agent works should offer send, which queues it', async () => {
+    const { client } = daemon(() => ({ ...snapshot, requests: [] }));
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, 'next');
+
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Stop Claude' })).not.toBeInTheDocument();
+  });
+
+  it('given / at the start should list commands, skills and saved prompts and insert the choice', async () => {
+    const { client } = daemon(
+      () =>
+        idle({
+          session: {
+            commands: [
+              { name: 'review', description: 'Review the changes on this branch', kind: 'command' },
+              { name: 'rust-skills', description: 'Rust guidelines', kind: 'skill' },
+            ],
+          },
+        }),
+      (request) =>
+        request.type === 'list_templates'
+          ? {
+              type: 'template_list',
+              templates: [
+                {
+                  name: 'refactor',
+                  description: '',
+                  agent: 'claude',
+                  source: 'local',
+                  variables: [],
+                },
+              ],
+            }
+          : request.type === 'get_template'
+            ? {
+                type: 'template_detail',
+                name: 'refactor',
+                description: '',
+                agent: 'claude',
+                body: 'Refactor this for clarity.',
+                source: 'local',
+                variables: [],
+              }
+            : undefined,
+    );
+    renderChat(client, { projectRoot: '/repo' });
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, '/');
+
+    const menu = await screen.findByRole('listbox');
+    expect(within(menu).getByRole('group', { name: 'Commands' })).toBeInTheDocument();
+    expect(within(menu).getByRole('group', { name: 'Skills' })).toBeInTheDocument();
+    expect(await within(menu).findByText('PurePoint · refactor.md')).toBeInTheDocument();
+    expect(within(menu).getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
+
+    const command = within(menu).getByRole('option', { name: /^\/review/ });
+    const skill = within(menu).getByRole('option', { name: /rust-skills/ });
+    const scrollIntoView = vi.fn();
+    Object.assign(command, { scrollIntoView: vi.fn() });
+    Object.assign(skill, { scrollIntoView });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(skill).toHaveAttribute('aria-selected', 'true');
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box).toHaveValue('/review ');
+
+    await typeInto(box, '/ref');
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Tab' });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(box).toHaveValue('Refactor this for clarity.');
+    });
+  });
+
+  it('given Esc with the menu open should close it and keep the text', async () => {
+    const { client } = daemon(() =>
+      idle({ session: { commands: [{ name: 'review', kind: 'command' }] } }),
+    );
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, '/re');
+    expect(await screen.findByRole('listbox')).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: 'Escape' });
+
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    expect(box).toHaveValue('/re');
+  });
+
+  it('given @ should list project files and send the chosen one as a mention', async () => {
+    const listFiles = vi.fn(() =>
+      Promise.resolve([
+        {
+          relativePath: 'apps/ui/AgentChatView.tsx',
+          absolutePath: '/repo/apps/ui/AgentChatView.tsx',
+        },
+        { relativePath: 'README.md', absolutePath: '/repo/README.md' },
+      ]),
+    );
+    const { client, sent } = daemon(() => idle());
+    renderChat(client, { listFiles });
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, 'Look at @agent');
+    const option = await screen.findByRole('option', { name: /AgentChatView\.tsx/ });
+    expect(within(option).getByText('apps/ui')).toBeInTheDocument();
+    fireEvent.click(option);
+    expect(box).toHaveValue('Look at @apps/ui/AgentChatView.tsx ');
+
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await Promise.resolve();
+    });
+    expect(sent).toContainEqual({
+      type: 'conversation_send',
+      agent_id: 'ag-1',
+      text: 'Look at @apps/ui/AgentChatView.tsx',
+      mentions: [{ path: 'apps/ui/AgentChatView.tsx' }],
+    });
+  });
+
+  it('given queued messages should show each with Send now and remove', async () => {
+    const { client, sent } = daemon(() => ({
+      ...snapshot,
+      requests: [],
+      capabilities: { ...snapshot.capabilities, steer: true },
+      queued: [{ id: 'q1', text: 'Also update the Linux guide', state: 'held' }],
+    }));
+
+    renderChat(client);
+
+    const chip = await screen.findByTestId('agent-chat-queued');
+    expect(chip).toHaveTextContent('“Also update the Linux guide”');
+    fireEvent.click(within(chip).getByRole('button', { name: 'Send now' }));
+    expect(sent).toContainEqual({ type: 'conversation_steer', agent_id: 'ag-1', queued_id: 'q1' });
+    fireEvent.click(within(chip).getByRole('button', { name: 'Remove queued message' }));
+    expect(sent).toContainEqual({
+      type: 'conversation_unqueue',
+      agent_id: 'ag-1',
+      queued_id: 'q1',
+    });
+  });
+
+  it('given no steer capability should not offer Send now', async () => {
+    const { client } = daemon(() => ({
+      ...snapshot,
+      requests: [],
+      queued: [{ id: 'q1', text: 'later', state: 'held' }],
+    }));
+    renderChat(client);
+    const chip = await screen.findByTestId('agent-chat-queued');
+    expect(within(chip).queryByRole('button', { name: 'Send now' })).not.toBeInTheDocument();
+  });
+
+  it('given the mode and model capabilities should show the confirmed values and change them', async () => {
+    const { client, sent } = daemon(() =>
+      idle({
+        capabilities: { ...snapshot.capabilities, set_mode: true, set_model: true },
+        session: {
+          modes: [
+            { id: 'default', label: 'Ask first' },
+            { id: 'acceptEdits', label: 'Accept edits' },
+          ],
+          current_mode: 'default',
+          models: [
+            { id: 'opus', label: 'Opus 5.5' },
+            { id: 'sonnet', label: 'Sonnet 5.5' },
+          ],
+          current_model: 'opus',
+        },
+      }),
+    );
+
+    renderChat(client);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Ask first/ }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Accept edits/ }));
+    expect(sent).toContainEqual({
+      type: 'conversation_set_mode',
+      agent_id: 'ag-1',
+      mode: 'acceptEdits',
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Opus 5\.5/ }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Sonnet 5\.5/ }));
+    expect(sent).toContainEqual({
+      type: 'conversation_set_model',
+      agent_id: 'ag-1',
+      model: 'sonnet',
+    });
+  });
+
+  it('given no mode or model capability should show neither chip, nor attach without attachments', async () => {
+    const { client } = daemon(() =>
+      idle({
+        session: {
+          modes: [{ id: 'default', label: 'Ask first' }],
+          current_mode: 'default',
+          models: [{ id: 'opus', label: 'Opus 5.5' }],
+          current_model: 'opus',
+        },
+      }),
+    );
+    renderChat(client);
+    await screen.findByText('fix the test');
+    expect(screen.queryByRole('button', { name: /Ask first/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Opus 5\.5/ })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Attach files or images' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])(
+    'follows attachments=%s even when Retry and the other unrelated actions are absent',
+    async (attachments) => {
+      const useConversation = conversationState.useAgentConversation;
+      const unrelatedActions = new Set([
+        'retry',
+        'compact',
+        'setModel',
+        'setMode',
+        'sendNow',
+        'unqueue',
+      ]);
+      const hook = vi
+        .spyOn(conversationState, 'useAgentConversation')
+        .mockImplementation(function useConversationWithoutActions(agentId, client) {
+          return new Proxy(useConversation(agentId, client), {
+            get(target, property, receiver): unknown {
+              return typeof property === 'string' && unrelatedActions.has(property)
+                ? undefined
+                : Reflect.get(target, property, receiver);
+            },
+          });
+        });
+      try {
+        const { client } = daemon(() =>
+          idle({
+            capabilities: { ...snapshot.capabilities, attachments },
+          }),
+        );
+        renderChat(client);
+        await screen.findByText('fix the test');
+        const attach = screen.queryByRole('button', { name: 'Attach files or images' });
+        if (attachments) expect(attach).toBeEnabled();
+        else expect(attach).not.toBeInTheDocument();
+      } finally {
+        hook.mockRestore();
+      }
+    },
+  );
+
+  it('given the attachments capability should upload a pasted image and send it with its path', async () => {
+    let finishUpload!: (response: Response) => void;
+    const upload = new Promise<Response>((resolve) => {
+      finishUpload = resolve;
+    });
+    const { client, sent } = daemon(
+      () => idle({ capabilities: { ...snapshot.capabilities, attachments: true } }),
+      (request) => (request.type === 'attach_file' ? upload : undefined),
+    );
+    const prepareImage = vi.fn((file: File) =>
+      Promise.resolve({ id: 'img1', name: file.name, mimeType: 'image/jpeg', data: 'AAEC' }),
+    );
+    renderChat(client, { prepareImage });
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    expect(screen.getByRole('button', { name: 'Attach files or images' })).toBeInTheDocument();
+
+    const image = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
+    await act(async () => {
+      fireEvent.paste(box, { clipboardData: { files: [image], getData: () => '' } });
+      await Promise.resolve();
+    });
+    expect(await screen.findByText('shot.png')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeInTheDocument();
+
+    await typeInto(box, 'What is this?');
+    const sendButton = screen.getByRole('button', { name: 'Send message' });
+    expect(sendButton).toBeDisabled();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box).toHaveValue('What is this?');
+    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
+
+    finishUpload({
+      type: 'attach_file_result',
+      received: 3,
+      path: '/home/u/.pu/attachments/shot.jpg',
+    });
+    await waitFor(() => {
+      expect(sendButton).toBeEnabled();
+    });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_send',
+        agent_id: 'ag-1',
+        text: 'What is this?',
+        attachments: [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],
+      });
+    });
+    expect(sent.some((request) => request.type === 'attach_file')).toBe(true);
   });
 });

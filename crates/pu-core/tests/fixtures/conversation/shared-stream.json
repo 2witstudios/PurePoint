@@ -3,14 +3,22 @@
     "agent_id": "ag-shared",
     "capabilities": {
       "approvals": true,
+      "attachments": true,
+      "compact": true,
+      "cost": true,
       "interrupt": true,
       "questions": false,
       "resume": true,
+      "set_mode": true,
+      "set_model": true,
+      "steer": true,
       "streaming": true
     },
     "items": [
       {
+        "ended_at_ms": 1010,
         "id": "user-p1",
+        "started_at_ms": 1010,
         "status": "completed",
         "text": "Create the file note.txt containing the single word hello, then reply done.",
         "turn_id": "turn-p1",
@@ -24,20 +32,26 @@
             "path": "/work/note.txt"
           }
         ],
+        "ended_at_ms": 1100,
         "id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+        "started_at_ms": 1070,
         "status": "completed",
         "turn_id": "turn-p1",
         "type": "file_change"
       },
       {
+        "ended_at_ms": 1130,
         "id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+        "started_at_ms": 1110,
         "status": "completed",
         "text": "done",
         "turn_id": "turn-p1",
         "type": "assistant_message"
       },
       {
+        "ended_at_ms": 1160,
         "id": "user-p2",
+        "started_at_ms": 1160,
         "status": "completed",
         "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
         "turn_id": "turn-p2",
@@ -45,56 +59,281 @@
       },
       {
         "category": "other",
+        "ended_at_ms": 1250,
         "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
         "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
         "name": "AskUserQuestion",
         "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
+        "started_at_ms": 1220,
         "status": "completed",
         "title": "",
         "turn_id": "turn-p2",
         "type": "tool"
       },
       {
+        "ended_at_ms": 1280,
         "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+        "started_at_ms": 1260,
         "status": "completed",
         "text": "Spaces",
         "turn_id": "turn-p2",
         "type": "assistant_message"
       },
       {
+        "ended_at_ms": 1310,
         "id": "user-p3",
+        "started_at_ms": 1310,
         "status": "completed",
         "text": "Write a 600 word essay about rivers.",
         "turn_id": "turn-p3",
         "type": "user_message"
+      },
+      {
+        "ended_at_ms": 1430,
+        "id": "user-v17",
+        "started_at_ms": 1430,
+        "status": "completed",
+        "text": "Clean up the parser.",
+        "turn_id": "turn-v17",
+        "type": "user_message"
+      },
+      {
+        "agent": "Explore",
+        "ended_at_ms": 1570,
+        "id": "v17:agent",
+        "started_at_ms": 1460,
+        "status": "completed",
+        "title": "Explore the parser",
+        "turn_id": "turn-v17",
+        "type": "subagent"
+      },
+      {
+        "category": "read",
+        "ended_at_ms": 1480,
+        "id": "v17:read",
+        "input": "{\"file_path\":\"src/parser.rs\"}",
+        "name": "Read",
+        "output": "",
+        "parent_item_id": "v17:agent",
+        "started_at_ms": 1470,
+        "status": "completed",
+        "title": "src/parser.rs",
+        "turn_id": "turn-v17",
+        "type": "tool"
+      },
+      {
+        "ended_at_ms": 1500,
+        "id": "v17:search",
+        "query": "tree-sitter incremental parsing",
+        "results": [
+          {
+            "title": "Result 0",
+            "url": "https://example.com/0"
+          },
+          {
+            "title": "Result 1",
+            "url": "https://example.com/1"
+          }
+        ],
+        "started_at_ms": 1490,
+        "status": "completed",
+        "turn_id": "turn-v17",
+        "type": "web_search"
+      },
+      {
+        "changes": [
+          {
+            "diff": "-let x = 1;\n+let x = 2;\n",
+            "hunks": [
+              {
+                "lines": [
+                  " fn parse() {",
+                  "-let x = 1;",
+                  "+let x = 2;"
+                ],
+                "new_lines": 2,
+                "new_start": 12,
+                "old_lines": 2,
+                "old_start": 12
+              }
+            ],
+            "kind": "modify",
+            "path": "/work/src/parser.rs"
+          }
+        ],
+        "ended_at_ms": 1510,
+        "id": "v17:edit",
+        "started_at_ms": 500,
+        "status": "completed",
+        "turn_id": "turn-v17",
+        "type": "file_change"
+      },
+      {
+        "ended_at_ms": 1550,
+        "id": "v17:compact",
+        "started_at_ms": 1550,
+        "status": "completed",
+        "summary": "Parser work so far",
+        "turn_id": "turn-v17",
+        "type": "compaction"
+      },
+      {
+        "ended_at_ms": 1570,
+        "id": "v17:think",
+        "started_at_ms": 1560,
+        "status": "completed",
+        "text": "Checking the tests",
+        "turn_id": "turn-v17",
+        "type": "reasoning"
+      }
+    ],
+    "queued": [
+      {
+        "id": "q2",
+        "state": "handed_over",
+        "text": "then run the linter"
       }
     ],
     "requests": [],
-    "revision": 34,
+    "revision": 54,
     "schema_version": 1,
+    "session": {
+      "account": {
+        "label": "dev@example.com",
+        "plan": "Max"
+      },
+      "commands": [
+        {
+          "argument_hint": "<branch>",
+          "description": "Review the current changes",
+          "kind": "command",
+          "name": "review"
+        },
+        {
+          "kind": "skill",
+          "name": "pdf"
+        },
+        {
+          "description": "Fast codebase search",
+          "kind": "agent",
+          "name": "Explore"
+        }
+      ],
+      "current_mode": "default",
+      "current_model": "claude-sonnet-5-5",
+      "mcp_servers": [
+        {
+          "name": "pagespace",
+          "status": "connected"
+        },
+        {
+          "name": "sentry",
+          "status": "failed"
+        },
+        {
+          "name": "linear",
+          "status": "needs_auth"
+        }
+      ],
+      "models": [
+        {
+          "description": "Most capable",
+          "id": "claude-opus-5-5",
+          "label": "Opus 5.5"
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "label": "Sonnet 5.5"
+        }
+      ],
+      "modes": [
+        {
+          "id": "default",
+          "label": "Ask"
+        },
+        {
+          "description": "Edits without asking",
+          "id": "acceptEdits",
+          "label": "Auto-edit"
+        }
+      ],
+      "rate_limit": {
+        "resets_at_ms": 1800000000000,
+        "status": "warning",
+        "utilization": 0.93
+      },
+      "title": "Parser cleanup",
+      "usage": {
+        "context_used": 17200,
+        "context_window": 200000,
+        "cost": {
+          "amount": 0.061,
+          "currency": "USD"
+        },
+        "last": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 3500,
+          "output_tokens": 225,
+          "reasoning_tokens": 0
+        },
+        "total": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 14000,
+          "output_tokens": 900,
+          "reasoning_tokens": 0
+        }
+      }
+    },
     "thread": {
       "driver": "claude",
       "model": "claude-opus-5-5",
       "native_session_id": "923361d8-7552-4b58-a40a-fc62b1663b37"
     },
     "turn": {
-      "acknowledged": false,
-      "ended_at_ms": 1000,
-      "error": "You've hit your limit",
-      "failure": "usage_limit",
-      "id": "turn-limit",
-      "retry_at_ms": 1800000000000,
-      "started_at_ms": 1000,
-      "status": "failed"
+      "acknowledged": true,
+      "ended_at_ms": 1570,
+      "id": "turn-v17",
+      "started_at_ms": 1420,
+      "status": "completed",
+      "usage": {
+        "context_used": 17200,
+        "context_window": 200000,
+        "cost": {
+          "amount": 0.019,
+          "currency": "USD"
+        },
+        "last": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 1000,
+          "output_tokens": 100,
+          "reasoning_tokens": 0
+        },
+        "total": {
+          "cache_read_tokens": 2000,
+          "cache_write_tokens": 300,
+          "input_tokens": 4000,
+          "output_tokens": 400,
+          "reasoning_tokens": 0
+        }
+      }
     }
   },
   "initial": {
     "agent_id": "ag-shared",
     "capabilities": {
       "approvals": true,
+      "attachments": true,
+      "compact": true,
+      "cost": true,
       "interrupt": true,
       "questions": true,
       "resume": true,
+      "set_mode": true,
+      "set_model": true,
+      "steer": false,
       "streaming": true
     },
     "items": [],
@@ -109,7 +348,9 @@
     {
       "event": {
         "item": {
+          "ended_at_ms": 1010,
           "id": "user-p1",
+          "started_at_ms": 1010,
           "status": "completed",
           "text": "Create the file note.txt containing the single word hello, then reply done.",
           "turn_id": "turn-p1",
@@ -117,14 +358,40 @@
         },
         "type": "item"
       },
+      "now_ms": 1010,
       "revision": 1
     },
     {
       "event": {
+        "started_at_ms": 1020,
         "turn_id": "turn-p1",
         "type": "turn_started"
       },
+      "now_ms": 1020,
       "revision": 2
+    },
+    {
+      "event": {
+        "session": {
+          "modes": [
+            {
+              "id": "default",
+              "label": "Ask first"
+            },
+            {
+              "id": "acceptEdits",
+              "label": "Accept edits"
+            },
+            {
+              "id": "plan",
+              "label": "Plan"
+            }
+          ]
+        },
+        "type": "session_info"
+      },
+      "now_ms": 1030,
+      "revision": 3
     },
     {
       "event": {
@@ -135,14 +402,27 @@
         },
         "type": "thread"
       },
-      "revision": 3
+      "now_ms": 1040,
+      "revision": 4
+    },
+    {
+      "event": {
+        "session": {
+          "current_mode": "default",
+          "current_model": "claude-opus-5-5"
+        },
+        "type": "session_info"
+      },
+      "now_ms": 1050,
+      "revision": 5
     },
     {
       "event": {
         "turn_id": "turn-p1",
         "type": "turn_acknowledged"
       },
-      "revision": 4
+      "now_ms": 1060,
+      "revision": 6
     },
     {
       "event": {
@@ -155,13 +435,15 @@
             }
           ],
           "id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+          "started_at_ms": 1070,
           "status": "running",
           "turn_id": "turn-p1",
           "type": "file_change"
         },
         "type": "item"
       },
-      "revision": 5
+      "now_ms": 1070,
+      "revision": 7
     },
     {
       "event": {
@@ -193,7 +475,8 @@
         },
         "type": "request"
       },
-      "revision": 6
+      "now_ms": 1080,
+      "revision": 8
     },
     {
       "event": {
@@ -225,7 +508,8 @@
         },
         "type": "request"
       },
-      "revision": 7
+      "now_ms": 1090,
+      "revision": 9
     },
     {
       "event": {
@@ -237,19 +521,23 @@
               "path": "/work/note.txt"
             }
           ],
+          "ended_at_ms": 1100,
           "id": "p1:toolu_01WGN4E732jZBLkueGHd5wp5",
+          "started_at_ms": 1070,
           "status": "completed",
           "turn_id": "turn-p1",
           "type": "file_change"
         },
         "type": "item"
       },
-      "revision": 8
+      "now_ms": 1100,
+      "revision": 10
     },
     {
       "event": {
         "item": {
           "id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+          "started_at_ms": 1110,
           "status": "running",
           "text": "",
           "turn_id": "turn-p1",
@@ -257,7 +545,8 @@
         },
         "type": "item"
       },
-      "revision": 9
+      "now_ms": 1110,
+      "revision": 11
     },
     {
       "event": {
@@ -265,12 +554,15 @@
         "text": "done",
         "type": "text_delta"
       },
-      "revision": 10
+      "now_ms": 1120,
+      "revision": 12
     },
     {
       "event": {
         "item": {
+          "ended_at_ms": 1130,
           "id": "p1:msg_011ChaHfmZm6XQSTiexA58zJ:0",
+          "started_at_ms": 1110,
           "status": "completed",
           "text": "done",
           "turn_id": "turn-p1",
@@ -278,15 +570,18 @@
         },
         "type": "item"
       },
-      "revision": 11
+      "now_ms": 1130,
+      "revision": 13
     },
     {
       "event": {
+        "ended_at_ms": 1140,
         "status": "completed",
         "turn_id": "turn-p1",
         "type": "turn_ended"
       },
-      "revision": 12
+      "now_ms": 1140,
+      "revision": 14
     },
     {
       "event": {
@@ -295,12 +590,15 @@
         },
         "type": "thread"
       },
-      "revision": 13
+      "now_ms": 1150,
+      "revision": 15
     },
     {
       "event": {
         "item": {
+          "ended_at_ms": 1160,
           "id": "user-p2",
+          "started_at_ms": 1160,
           "status": "completed",
           "text": "Use the AskUserQuestion tool to ask me whether I prefer tabs or spaces (two options), then reply with just my choice.",
           "turn_id": "turn-p2",
@@ -308,14 +606,17 @@
         },
         "type": "item"
       },
-      "revision": 14
+      "now_ms": 1160,
+      "revision": 16
     },
     {
       "event": {
+        "started_at_ms": 1170,
         "turn_id": "turn-p2",
         "type": "turn_started"
       },
-      "revision": 15
+      "now_ms": 1170,
+      "revision": 17
     },
     {
       "event": {
@@ -326,14 +627,16 @@
         },
         "type": "thread"
       },
-      "revision": 16
+      "now_ms": 1190,
+      "revision": 18
     },
     {
       "event": {
         "turn_id": "turn-p2",
         "type": "turn_acknowledged"
       },
-      "revision": 17
+      "now_ms": 1210,
+      "revision": 19
     },
     {
       "event": {
@@ -343,6 +646,7 @@
           "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
           "name": "AskUserQuestion",
           "output": "",
+          "started_at_ms": 1220,
           "status": "running",
           "title": "",
           "turn_id": "turn-p2",
@@ -350,7 +654,8 @@
         },
         "type": "item"
       },
-      "revision": 18
+      "now_ms": 1220,
+      "revision": 20
     },
     {
       "event": {
@@ -383,7 +688,8 @@
         },
         "type": "request"
       },
-      "revision": 19
+      "now_ms": 1230,
+      "revision": 21
     },
     {
       "event": {
@@ -416,16 +722,19 @@
         },
         "type": "request"
       },
-      "revision": 20
+      "now_ms": 1240,
+      "revision": 22
     },
     {
       "event": {
         "item": {
           "category": "other",
+          "ended_at_ms": 1250,
           "id": "p2:toolu_01D1pSyQt6dMh3kc2knJntuE",
           "input": "{\n  \"questions\": [\n    {\n      \"header\": \"Indentation\",\n      \"multiSelect\": false,\n      \"options\": [\n        {\n          \"description\": \"Indent with tab characters.\",\n          \"label\": \"Tabs\"\n        },\n        {\n          \"description\": \"Indent with space characters.\",\n          \"label\": \"Spaces\"\n        }\n      ],\n      \"question\": \"Do you prefer tabs or spaces?\"\n    }\n  ]\n}",
           "name": "AskUserQuestion",
           "output": "Your questions have been answered: \"Do you prefer tabs or spaces?\"=\"Spaces\". You can now continue with these answers in mind.",
+          "started_at_ms": 1220,
           "status": "completed",
           "title": "",
           "turn_id": "turn-p2",
@@ -433,12 +742,14 @@
         },
         "type": "item"
       },
-      "revision": 21
+      "now_ms": 1250,
+      "revision": 23
     },
     {
       "event": {
         "item": {
           "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+          "started_at_ms": 1260,
           "status": "running",
           "text": "",
           "turn_id": "turn-p2",
@@ -446,7 +757,8 @@
         },
         "type": "item"
       },
-      "revision": 22
+      "now_ms": 1260,
+      "revision": 24
     },
     {
       "event": {
@@ -454,12 +766,15 @@
         "text": "Spaces",
         "type": "text_delta"
       },
-      "revision": 23
+      "now_ms": 1270,
+      "revision": 25
     },
     {
       "event": {
         "item": {
+          "ended_at_ms": 1280,
           "id": "p2:msg_011ChaHigmrVZgdaA2H8GNhT:0",
+          "started_at_ms": 1260,
           "status": "completed",
           "text": "Spaces",
           "turn_id": "turn-p2",
@@ -467,15 +782,18 @@
         },
         "type": "item"
       },
-      "revision": 24
+      "now_ms": 1280,
+      "revision": 26
     },
     {
       "event": {
+        "ended_at_ms": 1290,
         "status": "completed",
         "turn_id": "turn-p2",
         "type": "turn_ended"
       },
-      "revision": 25
+      "now_ms": 1290,
+      "revision": 27
     },
     {
       "event": {
@@ -484,12 +802,15 @@
         },
         "type": "thread"
       },
-      "revision": 26
+      "now_ms": 1300,
+      "revision": 28
     },
     {
       "event": {
         "item": {
+          "ended_at_ms": 1310,
           "id": "user-p3",
+          "started_at_ms": 1310,
           "status": "completed",
           "text": "Write a 600 word essay about rivers.",
           "turn_id": "turn-p3",
@@ -497,14 +818,17 @@
         },
         "type": "item"
       },
-      "revision": 27
+      "now_ms": 1310,
+      "revision": 29
     },
     {
       "event": {
+        "started_at_ms": 1320,
         "turn_id": "turn-p3",
         "type": "turn_started"
       },
-      "revision": 28
+      "now_ms": 1320,
+      "revision": 30
     },
     {
       "event": {
@@ -515,32 +839,39 @@
         },
         "type": "thread"
       },
-      "revision": 29
+      "now_ms": 1340,
+      "revision": 31
     },
     {
       "event": {
         "turn_id": "turn-p3",
         "type": "turn_acknowledged"
       },
-      "revision": 30
-    },
-    {
-      "event": {
-        "status": "interrupted",
-        "turn_id": "turn-p3",
-        "type": "turn_ended"
-      },
-      "revision": 31
-    },
-    {
-      "event": {
-        "turn_id": "turn-limit",
-        "type": "turn_started"
-      },
+      "now_ms": 1360,
       "revision": 32
     },
     {
       "event": {
+        "ended_at_ms": 1370,
+        "status": "interrupted",
+        "turn_id": "turn-p3",
+        "type": "turn_ended"
+      },
+      "now_ms": 1370,
+      "revision": 33
+    },
+    {
+      "event": {
+        "started_at_ms": 1380,
+        "turn_id": "turn-limit",
+        "type": "turn_started"
+      },
+      "now_ms": 1380,
+      "revision": 34
+    },
+    {
+      "event": {
+        "ended_at_ms": 1390,
         "error": "You've hit your limit",
         "failure": "usage_limit",
         "retry_at_ms": 1800000000000,
@@ -548,20 +879,433 @@
         "turn_id": "turn-limit",
         "type": "turn_ended"
       },
-      "revision": 33
+      "now_ms": 1390,
+      "revision": 35
+    },
+    {
+      "event": {
+        "session": {
+          "account": {
+            "label": "dev@example.com",
+            "plan": "Max"
+          },
+          "commands": [
+            {
+              "argument_hint": "<branch>",
+              "description": "Review the current changes",
+              "kind": "command",
+              "name": "review"
+            },
+            {
+              "kind": "skill",
+              "name": "pdf"
+            },
+            {
+              "description": "Fast codebase search",
+              "kind": "agent",
+              "name": "Explore"
+            }
+          ],
+          "current_mode": "default",
+          "current_model": "claude-opus-5-5",
+          "mcp_servers": [
+            {
+              "name": "pagespace",
+              "status": "connected"
+            },
+            {
+              "name": "sentry",
+              "status": "failed"
+            },
+            {
+              "name": "linear",
+              "status": "needs_auth"
+            }
+          ],
+          "models": [
+            {
+              "description": "Most capable",
+              "id": "claude-opus-5-5",
+              "label": "Opus 5.5"
+            },
+            {
+              "id": "claude-sonnet-5-5",
+              "label": "Sonnet 5.5"
+            }
+          ],
+          "modes": [
+            {
+              "id": "default",
+              "label": "Ask"
+            },
+            {
+              "description": "Edits without asking",
+              "id": "acceptEdits",
+              "label": "Auto-edit"
+            }
+          ],
+          "rate_limit": {
+            "status": "ok"
+          },
+          "title": "Parser cleanup",
+          "usage": {
+            "context_used": 12800,
+            "context_window": 200000,
+            "cost": {
+              "amount": 0.042,
+              "currency": "USD"
+            },
+            "last": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 2500,
+              "output_tokens": 125,
+              "reasoning_tokens": 0
+            },
+            "total": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 10000,
+              "output_tokens": 500,
+              "reasoning_tokens": 0
+            }
+          }
+        },
+        "type": "session_info"
+      },
+      "now_ms": 1400,
+      "revision": 36
+    },
+    {
+      "event": {
+        "message": {
+          "id": "q1",
+          "state": "held",
+          "text": "also add tests"
+        },
+        "type": "queued"
+      },
+      "now_ms": 1410,
+      "revision": 37
+    },
+    {
+      "event": {
+        "started_at_ms": 1420,
+        "turn_id": "turn-v17",
+        "type": "turn_started"
+      },
+      "now_ms": 1420,
+      "revision": 38
+    },
+    {
+      "event": {
+        "item": {
+          "ended_at_ms": 1430,
+          "id": "user-v17",
+          "started_at_ms": 1430,
+          "status": "completed",
+          "text": "Clean up the parser.",
+          "turn_id": "turn-v17",
+          "type": "user_message"
+        },
+        "type": "item"
+      },
+      "now_ms": 1430,
+      "revision": 39
+    },
+    {
+      "event": {
+        "turn_id": "turn-v17",
+        "type": "turn_acknowledged"
+      },
+      "now_ms": 1440,
+      "revision": 40
+    },
+    {
+      "event": {
+        "message": {
+          "id": "q2",
+          "state": "held",
+          "text": "then run linter"
+        },
+        "type": "queued"
+      },
+      "now_ms": 1450,
+      "revision": 41
+    },
+    {
+      "event": {
+        "item": {
+          "agent": "Explore",
+          "id": "v17:agent",
+          "started_at_ms": 1460,
+          "status": "running",
+          "title": "Explore the parser",
+          "turn_id": "turn-v17",
+          "type": "subagent"
+        },
+        "type": "item"
+      },
+      "now_ms": 1460,
+      "revision": 42
+    },
+    {
+      "event": {
+        "item": {
+          "category": "read",
+          "id": "v17:read",
+          "input": "{\"file_path\":\"src/parser.rs\"}",
+          "name": "Read",
+          "output": "",
+          "parent_item_id": "v17:agent",
+          "started_at_ms": 1470,
+          "status": "running",
+          "title": "src/parser.rs",
+          "turn_id": "turn-v17",
+          "type": "tool"
+        },
+        "type": "item"
+      },
+      "now_ms": 1470,
+      "revision": 43
+    },
+    {
+      "event": {
+        "item": {
+          "category": "read",
+          "ended_at_ms": 1480,
+          "id": "v17:read",
+          "input": "{\"file_path\":\"src/parser.rs\"}",
+          "name": "Read",
+          "output": "",
+          "parent_item_id": "v17:agent",
+          "started_at_ms": 1470,
+          "status": "completed",
+          "title": "src/parser.rs",
+          "turn_id": "turn-v17",
+          "type": "tool"
+        },
+        "type": "item"
+      },
+      "now_ms": 1480,
+      "revision": 44
+    },
+    {
+      "event": {
+        "item": {
+          "id": "v17:search",
+          "query": "tree-sitter incremental parsing",
+          "results": [],
+          "started_at_ms": 1490,
+          "status": "running",
+          "turn_id": "turn-v17",
+          "type": "web_search"
+        },
+        "type": "item"
+      },
+      "now_ms": 1490,
+      "revision": 45
+    },
+    {
+      "event": {
+        "item": {
+          "ended_at_ms": 1500,
+          "id": "v17:search",
+          "query": "tree-sitter incremental parsing",
+          "results": [
+            {
+              "title": "Result 0",
+              "url": "https://example.com/0"
+            },
+            {
+              "title": "Result 1",
+              "url": "https://example.com/1"
+            }
+          ],
+          "started_at_ms": 1490,
+          "status": "completed",
+          "turn_id": "turn-v17",
+          "type": "web_search"
+        },
+        "type": "item"
+      },
+      "now_ms": 1500,
+      "revision": 46
+    },
+    {
+      "event": {
+        "item": {
+          "changes": [
+            {
+              "diff": "-let x = 1;\n+let x = 2;\n",
+              "hunks": [
+                {
+                  "lines": [
+                    " fn parse() {",
+                    "-let x = 1;",
+                    "+let x = 2;"
+                  ],
+                  "new_lines": 2,
+                  "new_start": 12,
+                  "old_lines": 2,
+                  "old_start": 12
+                }
+              ],
+              "kind": "modify",
+              "path": "/work/src/parser.rs"
+            }
+          ],
+          "ended_at_ms": 1510,
+          "id": "v17:edit",
+          "started_at_ms": 500,
+          "status": "completed",
+          "turn_id": "turn-v17",
+          "type": "file_change"
+        },
+        "type": "item"
+      },
+      "now_ms": 1510,
+      "revision": 47
+    },
+    {
+      "event": {
+        "session": {
+          "current_model": "claude-sonnet-5-5",
+          "rate_limit": {
+            "resets_at_ms": 1800000000000,
+            "status": "warning",
+            "utilization": 0.93
+          },
+          "usage": {
+            "context_used": 17200,
+            "context_window": 200000,
+            "cost": {
+              "amount": 0.061,
+              "currency": "USD"
+            },
+            "last": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 3500,
+              "output_tokens": 225,
+              "reasoning_tokens": 0
+            },
+            "total": {
+              "cache_read_tokens": 2000,
+              "cache_write_tokens": 300,
+              "input_tokens": 14000,
+              "output_tokens": 900,
+              "reasoning_tokens": 0
+            }
+          }
+        },
+        "type": "session_info"
+      },
+      "now_ms": 1520,
+      "revision": 48
+    },
+    {
+      "event": {
+        "message": {
+          "id": "q2",
+          "state": "handed_over",
+          "text": "then run the linter"
+        },
+        "type": "queued"
+      },
+      "now_ms": 1530,
+      "revision": 49
+    },
+    {
+      "event": {
+        "id": "q1",
+        "type": "unqueued"
+      },
+      "now_ms": 1540,
+      "revision": 50
+    },
+    {
+      "event": {
+        "item": {
+          "ended_at_ms": 1550,
+          "id": "v17:compact",
+          "started_at_ms": 1550,
+          "status": "completed",
+          "summary": "Parser work so far",
+          "turn_id": "turn-v17",
+          "type": "compaction"
+        },
+        "type": "item"
+      },
+      "now_ms": 1550,
+      "revision": 51
+    },
+    {
+      "event": {
+        "item": {
+          "id": "v17:think",
+          "started_at_ms": 1560,
+          "status": "running",
+          "text": "Checking the tests",
+          "turn_id": "turn-v17",
+          "type": "reasoning"
+        },
+        "type": "item"
+      },
+      "now_ms": 1560,
+      "revision": 52
+    },
+    {
+      "event": {
+        "ended_at_ms": 1570,
+        "status": "completed",
+        "turn_id": "turn-v17",
+        "type": "turn_ended",
+        "usage": {
+          "context_used": 17200,
+          "context_window": 200000,
+          "cost": {
+            "amount": 0.019,
+            "currency": "USD"
+          },
+          "last": {
+            "cache_read_tokens": 2000,
+            "cache_write_tokens": 300,
+            "input_tokens": 1000,
+            "output_tokens": 100,
+            "reasoning_tokens": 0
+          },
+          "total": {
+            "cache_read_tokens": 2000,
+            "cache_write_tokens": 300,
+            "input_tokens": 4000,
+            "output_tokens": 400,
+            "reasoning_tokens": 0
+          }
+        }
+      },
+      "now_ms": 1570,
+      "revision": 53
     },
     {
       "event": {
         "capabilities": {
           "approvals": true,
+          "attachments": true,
+          "compact": true,
+          "cost": true,
           "interrupt": true,
           "questions": false,
           "resume": true,
+          "set_mode": true,
+          "set_model": true,
+          "steer": true,
           "streaming": true
         },
         "type": "capabilities"
       },
-      "revision": 34
+      "now_ms": 1580,
+      "revision": 54
     }
   ]
 }

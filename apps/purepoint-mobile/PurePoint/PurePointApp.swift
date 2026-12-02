@@ -7,5 +7,11 @@ enum LaunchLog {
 }
 @main struct PurePointApp: App {
     init() { LaunchLog.logger.notice("SwiftUI App initialized") }
-    var body: some Scene { WindowGroup { ChatView().tint(Theme.accentText).preferredColorScheme(.dark) } }
+    var body: some Scene {
+        WindowGroup {
+            ChatView().tint(Theme.accentText).preferredColorScheme(.dark)
+                // The iPhone has no tree-sitter grammars; fenced code uses the shared regex highlighter.
+                .environment(\.chatCodeHighlighter, .regex)
+        }
+    }
 }

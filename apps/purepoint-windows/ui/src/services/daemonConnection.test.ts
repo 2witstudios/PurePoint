@@ -29,6 +29,14 @@ function expectType<K extends ParsedResponse['type']>(
 }
 
 describe('DaemonClientParseTests', () => {
+  it('decodes a conversation attachment chunk from the daemon', () => {
+    expect(
+      parseDaemonResponse(
+        '{"type":"conversation_attachment_data","data_base64":"aGk=","done":true}',
+      ),
+    ).toEqual({ type: 'conversation_attachment_data', data_base64: 'aGk=', done: true });
+  });
+
   it('testParseHealthReport', () => {
     const response = expectType(
       parseDaemonResponse(

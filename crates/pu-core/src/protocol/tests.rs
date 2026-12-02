@@ -592,7 +592,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 16);
+    assert_eq!(PROTOCOL_VERSION, 17);
 }
 
 // --- GridCommand round-trips ---
@@ -2817,6 +2817,125 @@ fn given_a_conversation_with_an_item_type_this_client_does_not_know_should_read_
     );
 }
 
+#[test]
+fn given_a_protocol_16_snapshot_should_decode_with_empty_session_queue_and_new_capabilities_off() {
+    // given: what a protocol 16 daemon stored and sent
+    let json = r#"{"type":"conversation","snapshot":{"schema_version":1,"agent_id":"ag-1","revision":4,
+        "thread":{"driver":"claude"},
+        "capabilities":{"streaming":true,"interrupt":true,"approvals":true,"questions":true,"resume":true},
+        "turn":{"id":"t1","status":"completed","started_at_ms":1,"ended_at_ms":2},
+        "items":[{"id":"e1","turn_id":"t1","status":"completed","type":"file_change",
+                  "changes":[{"path":"/a","kind":"add","diff":"+x\n"}]}],
+        "requests":[]}}"#;
+
+    // when
+    let parsed = serde_json::from_str::<Response>(json);
+
+    // then
+    let Ok(Response::Conversation { snapshot }) = parsed else {
+        panic!("{parsed:?}");
+    };
+    assert!(snapshot.session.is_empty());
+    assert!(snapshot.queued.is_empty());
+    let caps = snapshot.capabilities;
+    assert!(caps.streaming && caps.resume);
+    assert!(
+        !(caps.set_model
+            || caps.set_mode
+            || caps.attachments
+            || caps.steer
+            || caps.compact
+            || caps.cost)
+    );
+    let item = &snapshot.items[0];
+    assert_eq!(
+        (
+            item.parent_item_id.as_ref(),
+            item.started_at_ms,
+            item.ended_at_ms
+        ),
+        (None, None, None)
+    );
+    let crate::conversation::ItemBody::FileChange { changes } = &item.body else {
+        panic!("{item:?}");
+    };
+    assert!(changes[0].hunks.is_empty());
+    assert_eq!(snapshot.turn.unwrap().usage, None);
+}
+
+#[test]
+fn given_protocol_17_shapes_should_write_the_names_clients_read() {
+    // given
+    use crate::conversation::{
+        CommandKind, Event, Item, ItemBody, ItemStatus, McpServerStatus, QueuedMessage,
+        RateLimitStatus, SessionCommand, SessionInfoUpdate,
+    };
+    let mut item = Item::new(
+        "s1:read",
+        None,
+        ItemStatus::Running,
+        ItemBody::Subagent {
+            title: "Explore".into(),
+            agent: None,
+        },
+    );
+    item.parent_item_id = Some("s1".into());
+    let session = Event::SessionInfo {
+        session: Box::new(SessionInfoUpdate {
+            commands: Some(vec![SessionCommand {
+                name: "review".into(),
+                description: String::new(),
+                argument_hint: None,
+                kind: CommandKind::Skill,
+            }]),
+            ..Default::default()
+        }),
+    };
+
+    // when
+    let written = [
+        serde_json::to_value(Event::Item { item }).unwrap(),
+        serde_json::to_value(session).unwrap(),
+        serde_json::to_value(Event::Queued {
+            message: QueuedMessage {
+                id: "q1".into(),
+                text: "hi".into(),
+                state: crate::conversation::QueueState::HandedOver,
+            },
+        })
+        .unwrap(),
+        serde_json::to_value(Event::Unqueued { id: "q1".into() }).unwrap(),
+        serde_json::to_value(ItemBody::Compaction { summary: None }).unwrap(),
+        serde_json::to_value(RateLimitStatus::Limited).unwrap(),
+    ];
+
+    // then
+    assert_eq!(
+        written[0],
+        serde_json::json!({"type":"item","item":{"id":"s1:read","status":"running",
+            "parent_item_id":"s1","type":"subagent","title":"Explore"}})
+    );
+    assert_eq!(
+        written[1],
+        serde_json::json!({"type":"session_info","session":{"commands":[{"name":"review","kind":"skill"}]}})
+    );
+    assert_eq!(
+        written[2],
+        serde_json::json!({"type":"queued","message":{"id":"q1","text":"hi","state":"handed_over"}})
+    );
+    assert_eq!(written[3], serde_json::json!({"type":"unqueued","id":"q1"}));
+    assert_eq!(written[4], serde_json::json!({"type":"compaction"}));
+    assert_eq!(written[5], "limited");
+    let unknown: McpServerStatus = serde_json::from_str(r#""tunnelling""#).unwrap();
+    assert_eq!(unknown, McpServerStatus::Other);
+    let held: QueuedMessage = serde_json::from_str(r#"{"id":"q","text":"t"}"#).unwrap();
+    assert_eq!(
+        held.state,
+        crate::conversation::QueueState::Held,
+        "held unless the daemon says"
+    );
+}
+
 // --- Clients that hard-code the version ---
 
 /// The macOS app declares the protocol it speaks in Swift; it must be this one, or
@@ -2833,4 +2952,81 @@ fn given_macos_app_source_should_speak_this_protocol_version() {
         .map(|value| value.trim().parse().expect("a number"))
         .collect();
     assert_eq!(declared, vec![PROTOCOL_VERSION], "in {}", path.display());
+}
+
+#[test]
+fn given_a_text_only_send_should_read_with_no_attachments_or_mentions_and_write_none() {
+    // given: a client from before attachments
+    let json = r#"{"type":"conversation_send","agent_id":"ag-1","text":"hi"}"#;
+
+    // when
+    let parsed: Request = serde_json::from_str(json).unwrap();
+
+    // then
+    let Request::ConversationSend {
+        attachments,
+        mentions,
+        ..
+    } = &parsed
+    else {
+        panic!("{parsed:?}");
+    };
+    assert!(attachments.is_empty() && mentions.is_empty());
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+}
+
+#[test]
+fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
+    // given
+    let cases = [
+        (
+            r#"{"type":"conversation_send","agent_id":"ag-1","text":"see","attachments":[{"path":"/u/a.png","mime":"image/png"}],"mentions":[{"path":"src/lib.rs"}]}"#,
+            "conversation_send",
+        ),
+        (
+            r#"{"type":"conversation_set_model","agent_id":"ag-1","model":"opus"}"#,
+            "conversation_set_model",
+        ),
+        (
+            r#"{"type":"conversation_set_mode","agent_id":"ag-1","mode":"acceptEdits"}"#,
+            "conversation_set_mode",
+        ),
+        (
+            r#"{"type":"conversation_steer","agent_id":"ag-1","queued_id":"user-1"}"#,
+            "conversation_steer",
+        ),
+        (
+            r#"{"type":"conversation_unqueue","agent_id":"ag-1","queued_id":"user-1"}"#,
+            "conversation_unqueue",
+        ),
+        (
+            r#"{"type":"conversation_compact","agent_id":"ag-1"}"#,
+            "conversation_compact",
+        ),
+        (
+            r#"{"type":"conversation_retry","agent_id":"ag-1"}"#,
+            "conversation_retry",
+        ),
+    ];
+
+    for (json, name) in cases {
+        // when
+        let parsed: Request = serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}"));
+
+        // then
+        assert_eq!(serde_json::to_string(&parsed).unwrap(), json, "{name}");
+    }
+}
+
+#[test]
+fn given_a_conversation_attachment_preview_should_round_trip_chunk_requests_and_replies() {
+    let request = r#"{"type":"conversation_attachment_read","agent_id":"ag-a","item_id":"user-a","attachment_index":2,"offset":65536}"#;
+    let response = r#"{"type":"conversation_attachment_data","data_base64":"YQ==","done":true}"#;
+    let request: Request = serde_json::from_str(request).unwrap();
+    let response: Response = serde_json::from_str(response).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap()["offset"], 65536);
+    assert_eq!(
+        serde_json::to_value(response).unwrap()["data_base64"],
+        "YQ=="
+    );
 }

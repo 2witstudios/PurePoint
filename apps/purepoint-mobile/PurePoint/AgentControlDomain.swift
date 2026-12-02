@@ -63,6 +63,10 @@ struct ControlledAgent: Codable, Identifiable, Sendable {
     let idleSeconds: Double?
     let startedAt: String?
     var signal: AgentSignalSnapshot? = nil
+    /// `chat` for a chat agent, which opens as a conversation; terminals otherwise. Older
+    /// bridges list no mode.
+    var mode: String? = nil
+    var isChat: Bool { mode == "chat" }
 
     func signalPresentation(available: Bool = true, now: Date = Date()) -> AgentSignalPresentation {
         guard available else { return .unknown }
@@ -586,7 +590,7 @@ nonisolated struct AgentSignalSnapshot: Codable, Equatable, Sendable {
 
 extension ControlledAgent {
     enum CodingKeys: String, CodingKey {
-        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal
+        case id, name, agentType, state, projectRoot, worktreeId, screenAware, phase, idleSeconds, startedAt, signal, mode
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -601,5 +605,6 @@ extension ControlledAgent {
         idleSeconds = try c.decodeIfPresent(Double.self, forKey: .idleSeconds)
         startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt)
         signal = try? c.decodeIfPresent(AgentSignalSnapshot.self, forKey: .signal)
+        mode = try? c.decodeIfPresent(String.self, forKey: .mode)
     }
 }

@@ -52,7 +52,7 @@ struct PaneCellView: View {
             if let agent = appState.agent(byId: agentId) {
                 if agent.isChat {
                     // The daemon drives this agent: render its conversation, not a terminal.
-                    AgentChatView(agent: agent, isFocused: isFocused, onFocus: focus)
+                    AgentChatPane(agent: agent, isFocused: isFocused, onFocus: focus, onOpenFile: openFile)
                         .id(agent.id)
                 } else {
                     TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
@@ -107,6 +107,18 @@ struct PaneCellView: View {
 
     private func focus() {
         registry.setFocus(workspaceId: workspaceId, leafId: leafId)
+    }
+
+    /// "Open" on a chat's diff card: the file in a new tab of this pane (macOS); iPad and iPhone
+    /// have no editor beside the chat, so their cards show no "Open".
+    private var openFile: ((String) -> Void)? {
+        #if os(macOS)
+        return { path in
+            _ = registry.newTab(workspaceId: workspaceId, leafId: leafId, content: .file(path: path))
+        }
+        #else
+        return nil
+        #endif
     }
 }
 

@@ -354,8 +354,19 @@ struct HealthProbeTests {
 // MARK: - Daemon file and git requests (protocol 9)
 
 struct DaemonProjectHostRequestTests {
-    @Test func givenProtocolShouldBeCurrentVersion() {
-        #expect(DaemonProtocol.version == 16)
+    /// The engine's version is read from its source, so a bump there without
+    /// one here (or the other way round) fails and this never needs editing.
+    @Test func givenProtocolShouldBeCurrentVersion() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // purepoint-macosTests
+            .deletingLastPathComponent()  // purepoint-macos
+            .deletingLastPathComponent()  // apps
+            .deletingLastPathComponent()
+        let source = try String(
+            contentsOf: repo.appendingPathComponent("crates/pu-core/src/protocol/mod.rs"), encoding: .utf8)
+        let prefix = "pub const PROTOCOL_VERSION: u32 = "
+        let line = try #require(source.split(separator: "\n").first { $0.hasPrefix(prefix) })
+        #expect(Int(line.dropFirst(prefix.count).prefix { $0.isNumber }) == DaemonProtocol.version)
     }
 
     @Test func givenReorderProjectsShouldSendTheWholeOrder() throws {

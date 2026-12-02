@@ -11,6 +11,7 @@ import { AttachTap } from '../fixtures/attachTap.ts';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { agentRow, agentRowSelector } from '../fixtures/sidebar.ts';
 import { workspace } from '../fixtures/paths.ts';
+import { enableTerminalTestHooks } from '../fixtures/terminalTestHooks.ts';
 
 const echoScript = join(workspace.appDir, 'ui', 'e2e', 'fixtures', 'echo-bytes.mjs');
 
@@ -28,7 +29,6 @@ interface Probe {
 }
 
 interface HookWindow {
-  __PU_TERMINAL_STATS__?: boolean;
   __puTerminals: {
     list(): Probe[];
     text(agentId: string): string | null;
@@ -221,18 +221,15 @@ describe('Terminal pane', () => {
   }
 
   before(async () => {
-    await browser.execute(() => {
-      const w = window as unknown as HookWindow;
-      w.__PU_TERMINAL_STATS__ = true;
-      // Ctrl+click reaches the opener service, which hands the URL to this spy, not a browser.
-      w.__PU_OPENER_SPY__ = [];
-    });
     agentId = await fixture.spawnTerminal(`node ${echoScript} echo ${log}`);
     await waitForAgentRow(agentId);
+    await showAgents(fixture, [agentId]);
+    await browser.waitUntil(() => browser.execute(enableTerminalTestHooks), {
+      timeoutMsg: 'the app did not install the terminal probe',
+    });
   });
 
   it('shows the selected agent in an xterm.js terminal on WebGL', async () => {
-    await showAgents(fixture, [agentId]);
     await waitForText(agentId, 'ECHO READY');
     const row = await probe(agentId);
     expect(row?.renderer).toBe('webgl');

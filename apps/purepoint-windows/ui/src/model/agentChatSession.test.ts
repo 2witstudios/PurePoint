@@ -1,0 +1,374 @@
+import { describe, expect, it } from 'vitest';
+import type { RuntimeRequest, Snapshot } from '../protocol';
+import {
+  accountPlan,
+  agentDisplayName,
+  agentLoginCommand,
+  approvalCard,
+  chatBanners,
+  chatCost,
+  chatStatus,
+  currentModeLabel,
+  currentModelLabel,
+  headerText,
+  mcpSummary,
+  planSteps,
+  queuedChipText,
+  usageSummary,
+} from './agentChatSession.ts';
+
+const base: Snapshot = {
+  schema_version: 1,
+  agent_id: 'ag',
+  revision: 1,
+  thread: { driver: 'claude', model: 'claude-opus-5-5' },
+  capabilities: {
+    streaming: true,
+    interrupt: true,
+    approvals: true,
+    questions: true,
+    resume: true,
+  },
+  items: [],
+  requests: [],
+};
+
+describe('names', () => {
+  it('given an agent type should use its short display name, else the configured name', () => {
+    expect(agentDisplayName('claude', 'ag-1')).toBe('Claude');
+    expect(agentDisplayName('codex', '')).toBe('Codex');
+    expect(agentDisplayName('opencode', '')).toBe('OpenCode');
+    expect(agentDisplayName('gemini', 'Gem')).toBe('Gem');
+    expect(agentDisplayName('gemini', '')).toBe('Gemini');
+  });
+
+  it('given a known agent should name its own login command', () => {
+    expect(agentLoginCommand('codex')).toBe('codex login');
+    expect(agentLoginCommand('custom')).toBeNull();
+  });
+});
+
+describe('headerText', () => {
+  it('given a new chat should say "New chat · Claude" over the project and branch', () => {
+    expect(
+      headerText({
+        agent: 'Claude',
+        title: undefined,
+        project: 'purepoint',
+        branch: 'pu/x',
+        welcome: true,
+      }),
+    ).toEqual({ title: 'New chat · Claude', subtitle: 'purepoint · pu/x' });
+  });
+
+  it('given a conversation should show its title, or the agent, over agent · project · branch', () => {
+    expect(
+      headerText({
+        agent: 'Claude',
+        title: 'Fix stale daemon',
+        project: 'purepoint',
+        branch: null,
+        welcome: false,
+      }),
+    ).toEqual({ title: 'Fix stale daemon', subtitle: 'Claude · purepoint' });
+    expect(
+      headerText({ agent: 'Codex', title: '  ', project: 'p', branch: 'b', welcome: false }).title,
+    ).toBe('Codex');
+  });
+});
+
+describe('chatStatus', () => {
+  it('given no turn or a finished one should be Ready', () => {
+    expect(chatStatus(null, 0).label).toBe('Ready');
+    expect(
+      chatStatus(
+        { ...base, turn: { id: 't', status: 'completed', acknowledged: true, started_at_ms: 0 } },
+        9,
+      ).label,
+    ).toBe('Ready');
+  });
+
+  it('given a running turn should tick Working from its start', () => {
+    expect(
+      chatStatus(
+        {
+          ...base,
+          turn: { id: 't', status: 'running', acknowledged: false, started_at_ms: 1_000 },
+        },
+        49_500,
+      ),
+    ).toEqual({ kind: 'working', label: 'Working · 0:48' });
+  });
+});
+
+describe('usage', () => {
+  const usage = (extra: Partial<NonNullable<NonNullable<Snapshot['session']>['usage']>> = {}) => ({
+    context_used: 76_000,
+    context_window: 200_000,
+    total: {
+      input_tokens: 48_200,
+      output_tokens: 6_100,
+      cache_read_tokens: 21_600,
+      cache_write_tokens: 0,
+      reasoning_tokens: 0,
+    },
+    cost: { amount: 0.42, currency: 'USD' },
+    ...extra,
+  });
+
+  it('given usage with a window and cost should fill the ring, label and rows', () => {
+    const snapshot = {
+      ...base,
+      capabilities: { ...base.capabilities, cost: true },
+      session: { usage: usage() },
+    };
+    expect(usageSummary(snapshot)).toEqual({
+      used: 76_000,
+      window: 200_000,
+      percent: 38,
+      badge: '38%',
+      label: 'Context used: 38 percent of 200k tokens',
+      headline: '76k of 200k',
+      rows: [
+        { label: 'Input', value: '48.2k' },
+        { label: 'Cached', value: '21.6k' },
+        { label: 'Output', value: '6.1k' },
+        { label: 'Cost this chat', value: '$0.42' },
+      ],
+    });
+    expect(chatCost(snapshot)).toBe('$0.42');
+  });
+
+  it('given no cost capability should show no cost anywhere', () => {
+    const snapshot = { ...base, session: { usage: usage() } };
+    expect(chatCost(snapshot)).toBeNull();
+    expect(usageSummary(snapshot)?.rows.map((r) => r.label)).not.toContain('Cost this chat');
+  });
+
+  it('given usage before the window should show the token count without a ring', () => {
+    const summary = usageSummary({ ...base, session: { usage: { context_used: 48_200 } } });
+    expect(summary).toMatchObject({ percent: null, badge: '48.2k', headline: '48.2k', rows: [] });
+  });
+
+  it('given no usage should show nothing', () => {
+    expect(usageSummary(base)).toBeNull();
+  });
+});
+
+describe('popover rows', () => {
+  it('given models and modes should label the current ones as the agent names them', () => {
+    const snapshot: Snapshot = {
+      ...base,
+      session: {
+        models: [{ id: 'opus', label: 'Opus 5.5' }],
+        current_model: 'opus',
+        modes: [{ id: 'default', label: 'Ask first' }],
+        current_mode: 'default',
+      },
+    };
+    expect(currentModelLabel(snapshot)).toBe('Opus 5.5');
+    expect(currentModeLabel(snapshot)).toBe('Ask first');
+    expect(currentModelLabel(base)).toBe('claude-opus-5-5');
+    expect(currentModeLabel(base)).toBeNull();
+  });
+
+  it('given MCP servers should count the connected ones', () => {
+    const servers = (statuses: ('connected' | 'failed')[]) => ({
+      ...base,
+      session: { mcp_servers: statuses.map((status, i) => ({ name: String(i), status })) },
+    });
+    expect(mcpSummary(servers(['connected', 'connected', 'connected']))).toEqual({
+      text: '3 connected',
+      health: 'all',
+    });
+    expect(mcpSummary(servers(['connected', 'connected', 'failed']))?.text).toBe(
+      '2 of 3 connected',
+    );
+    expect(mcpSummary(base)).toBeNull();
+  });
+
+  it('given an account should show its plan and never its email', () => {
+    expect(
+      accountPlan({ ...base, session: { account: { label: 'a@b.c', plan: 'Max plan' } } }),
+    ).toBe('Max plan');
+    expect(accountPlan({ ...base, session: { account: { label: 'a@b.c' } } })).toBeNull();
+  });
+});
+
+describe('chatBanners', () => {
+  const failed = (
+    failure: 'usage_limit' | 'auth' | 'other' | undefined,
+    retry?: number,
+  ): Snapshot => ({
+    ...base,
+    turn: {
+      id: 't',
+      status: 'failed',
+      acknowledged: true,
+      started_at_ms: 0,
+      ...(failure === undefined ? {} : { failure }),
+      ...(retry === undefined ? {} : { retry_at_ms: retry }),
+    },
+  });
+
+  it('given a usage-limit failure should show the banner with the reset time while ahead', () => {
+    expect(chatBanners(failed('usage_limit', 5_000), null, 1_000)).toEqual([
+      { kind: 'usageLimit', resetsAtMs: 5_000 },
+    ]);
+    expect(chatBanners(failed('usage_limit', 500), null, 1_000)).toEqual([
+      { kind: 'usageLimit', resetsAtMs: null },
+    ]);
+  });
+
+  it('given a reached rate limit should show the usage banner', () => {
+    expect(
+      chatBanners(
+        { ...base, session: { rate_limit: { status: 'limited', resets_at_ms: 9_000 } } },
+        null,
+        1_000,
+      ),
+    ).toEqual([{ kind: 'usageLimit', resetsAtMs: 9_000 }]);
+  });
+
+  it('given an auth failure or a signed-out agent should show the sign-in banner', () => {
+    expect(chatBanners(failed('auth'), null, 0)).toEqual([{ kind: 'signIn' }]);
+    const health = {
+      agent: 'claude',
+      installed: true,
+      signed_in: false,
+      chat: 'supported' as const,
+    };
+    expect(chatBanners(base, health, 0)).toEqual([{ kind: 'signIn' }]);
+  });
+
+  it('given any other failure should show lost connection', () => {
+    expect(chatBanners(failed('other'), null, 0)).toEqual([{ kind: 'lostConnection' }]);
+    expect(chatBanners(failed(undefined), null, 0)).toEqual([{ kind: 'lostConnection' }]);
+  });
+
+  it('given the condition clears should drop the banner', () => {
+    const done: Snapshot = {
+      ...base,
+      turn: { id: 't2', status: 'completed', acknowledged: true, started_at_ms: 0 },
+    };
+    const health = {
+      agent: 'claude',
+      installed: true,
+      signed_in: false,
+      chat: 'supported' as const,
+    };
+    expect(chatBanners(done, health, 0)).toEqual([]);
+    expect(chatBanners(base, null, 0)).toEqual([]);
+  });
+});
+
+describe('approvalCard', () => {
+  const request = (extra: Partial<RuntimeRequest>): RuntimeRequest => ({
+    id: 'r',
+    kind: 'command',
+    title: 'Bash',
+    status: 'pending',
+    ...extra,
+  });
+
+  it('given a command approval should offer Allow, the always-allow label and Deny at the right', () => {
+    const card = approvalCard(
+      request({
+        detail: 'cargo test',
+        options: [
+          { id: 'deny', label: 'No', kind: 'deny' },
+          { id: 'always', label: 'Always allow cargo test', kind: 'allow_always' },
+          { id: 'once', label: 'Yes', kind: 'allow_once' },
+        ],
+      }),
+    );
+    expect(card.title).toBe('Run this command?');
+    expect(card.buttons.map((b) => [b.label, b.role])).toEqual([
+      ['Allow', 'primary'],
+      ['Always allow cargo test', 'secondary'],
+      ['Deny', 'deny'],
+    ]);
+  });
+
+  it('given an edit approval should offer Apply, Apply all edits this session and Deny', () => {
+    const card = approvalCard(
+      request({
+        kind: 'file_change',
+        options: [
+          { id: 'once', label: 'Yes', kind: 'allow_once' },
+          { id: 'session', label: 'Yes, for the session', kind: 'allow_session' },
+          { id: 'no', label: 'No', kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.title).toBe('Edit');
+    expect(card.buttons.map((b) => b.label)).toEqual([
+      'Apply',
+      'Apply all edits this session',
+      'Deny',
+    ]);
+  });
+
+  it('given another tool should ask "{Tool}?" with one primary', () => {
+    const card = approvalCard(
+      request({
+        kind: 'tool',
+        title: 'WebFetch',
+        options: [
+          { id: 'a', label: 'Allow for this site', kind: 'allow_always' },
+          { id: 'd', label: 'Reject', kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.title).toBe('WebFetch?');
+    expect(card.buttons.filter((b) => b.role === 'primary')).toHaveLength(1);
+    expect(card.buttons.map((b) => b.label)).toEqual(['Allow for this site', 'Deny']);
+  });
+
+  it('given a plan should offer Start building and Keep planning', () => {
+    const card = approvalCard(
+      request({
+        kind: 'plan',
+        options: [
+          { id: 'y', label: 'Yes', kind: 'allow_once' },
+          { id: 'n', label: 'No', kind: 'deny' },
+        ],
+      }),
+    );
+    expect(card.title).toBe('Plan');
+    expect(card.buttons.map((b) => b.label)).toEqual(['Start building', 'Keep planning']);
+  });
+
+  it('given a question should title the card with the question', () => {
+    const card = approvalCard(
+      request({
+        kind: 'question',
+        questions: [
+          {
+            id: 'q',
+            question: 'Which apps first?',
+            options: [],
+            multi_select: false,
+            allow_custom: true,
+          },
+        ],
+      }),
+    );
+    expect(card).toMatchObject({ kind: 'question', title: 'Which apps first?', buttons: [] });
+  });
+});
+
+describe('planSteps', () => {
+  it('given a numbered or bulleted plan should list its steps', () => {
+    expect(
+      planSteps('Plan:\n1. Split the view\n2. Group tool calls\n   per burst\n- Ship'),
+    ).toEqual(['Split the view', 'Group tool calls per burst', 'Ship']);
+    expect(planSteps('Just a paragraph.')).toBeNull();
+  });
+});
+
+describe('queuedChipText', () => {
+  it('given a queued message should quote it on one line', () => {
+    expect(queuedChipText('Also update\nthe Linux guide ')).toBe('“Also update the Linux guide”');
+  });
+});

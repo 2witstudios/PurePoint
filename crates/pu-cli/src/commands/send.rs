@@ -2,7 +2,8 @@ use crate::client;
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
-use pu_core::protocol::Request;
+use pu_core::protocol::{Request, Response};
+use pu_core::types::AgentMode;
 use std::path::Path;
 
 pub async fn run(
@@ -15,24 +16,26 @@ pub async fn run(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
-    let (data, submit) = if let Some(key_name) = keys {
-        (translate_keys(&key_name)?, false)
-    } else if let Some(t) = text {
-        (t.into_bytes(), !no_enter)
-    } else {
-        return Err(CliError::Other("provide text or --keys".into()));
-    };
-
-    let resp = client::send_request(
-        socket,
-        &Request::Input {
-            agent_id: agent_id.to_string(),
-            data,
-            submit,
-            cancel_on_disconnect: false,
-        },
-    )
-    .await?;
+    // The daemon can route Input straight to a live PTY without consulting
+    // the manifest. It also accepts submitted text on the legacy chat route.
+    let request = input_request(
+        agent_id,
+        AgentMode::Terminal,
+        text.as_deref(),
+        no_enter,
+        keys.as_deref(),
+    )?;
+    let mut resp = client::send_request(socket, &request).await?;
+    if matches!(&resp, Response::Error { code, .. } if code == "NOT_A_TERMINAL") {
+        let request = input_request(
+            agent_id,
+            AgentMode::Chat,
+            text.as_deref(),
+            no_enter,
+            keys.as_deref(),
+        )?;
+        resp = client::send_request(socket, &request).await?;
+    }
 
     output::check_response(resp, json)?;
 
@@ -45,6 +48,43 @@ pub async fn run(
         println!("Sent to {agent_id}");
     }
     Ok(())
+}
+
+fn input_request(
+    agent_id: &str,
+    mode: AgentMode,
+    text: Option<&str>,
+    no_enter: bool,
+    keys: Option<&str>,
+) -> Result<Request, CliError> {
+    let agent_id = agent_id.to_owned();
+    match (mode, keys.map(str::trim), text) {
+        (AgentMode::Chat, Some("C-c" | "ctrl-c"), _) => {
+            Ok(Request::ConversationInterrupt { agent_id })
+        }
+        (AgentMode::Chat, Some(_), _) => Err(CliError::Other(
+            "chat agents accept only --keys C-c; send a message as text".into(),
+        )),
+        (AgentMode::Chat, None, Some(text)) => Ok(Request::ConversationSend {
+            agent_id,
+            text: text.to_owned(),
+            attachments: vec![],
+            mentions: vec![],
+        }),
+        (AgentMode::Terminal, Some(keys), _) => Ok(Request::Input {
+            agent_id,
+            data: translate_keys(keys)?,
+            submit: false,
+            cancel_on_disconnect: false,
+        }),
+        (AgentMode::Terminal, None, Some(text)) => Ok(Request::Input {
+            agent_id,
+            data: text.as_bytes().to_vec(),
+            submit: !no_enter,
+            cancel_on_disconnect: false,
+        }),
+        (_, None, None) => Err(CliError::Other("provide text or --keys".into())),
+    }
 }
 
 fn translate_keys(keys: &str) -> Result<Vec<u8>, CliError> {
@@ -81,4 +121,55 @@ fn translate_keys(keys: &str) -> Result<Vec<u8>, CliError> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_chat_should_send_text_as_a_message_even_without_enter() {
+        let request = input_request("ag-chat", AgentMode::Chat, Some("hello"), true, None);
+        assert!(matches!(
+            request.unwrap(),
+            Request::ConversationSend { agent_id, text, attachments, mentions }
+                if agent_id == "ag-chat" && text == "hello"
+                    && attachments.is_empty() && mentions.is_empty()
+        ));
+    }
+
+    #[test]
+    fn given_chat_keys_should_interrupt_or_report_an_unsupported_key() {
+        let interrupt = input_request("ag-chat", AgentMode::Chat, None, false, Some("C-c"));
+        assert!(
+            matches!(interrupt.unwrap(), Request::ConversationInterrupt { agent_id } if agent_id == "ag-chat")
+        );
+
+        let unsupported = input_request("ag-chat", AgentMode::Chat, None, false, Some("Enter"));
+        assert!(
+            unsupported
+                .unwrap_err()
+                .to_string()
+                .contains("only --keys C-c")
+        );
+    }
+
+    #[test]
+    fn given_a_terminal_should_preserve_keystrokes_and_submit_flag() {
+        let keys = input_request(
+            "ag-pty",
+            AgentMode::Terminal,
+            None,
+            false,
+            Some("C-c Enter"),
+        );
+        assert!(
+            matches!(keys.unwrap(), Request::Input { data, submit: false, .. } if data == [3, 13])
+        );
+
+        let text = input_request("ag-pty", AgentMode::Terminal, Some("hello"), true, None);
+        assert!(
+            matches!(text.unwrap(), Request::Input { data, submit: false, .. } if data == b"hello")
+        );
+    }
 }

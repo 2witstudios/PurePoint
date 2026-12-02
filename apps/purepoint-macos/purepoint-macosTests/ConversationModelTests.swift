@@ -42,6 +42,17 @@ struct ConversationModelTests {
         #expect(snapshot.requests[0].options[0].isAllow)
     }
 
+    @Test func givenAUserMessageShouldKeepItsAttachmentsAndMentions() throws {
+        let item = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"user","status":"completed","type":"user_message","text":"look","attachments":[{"path":"/uploads/shot.png","mime":"image/png"}],"mentions":[{"path":"src/main.rs"}]}"#.utf8))
+
+        #expect(item.body == .userMessage(text: "look"))
+        #expect(item.attachments == [ConversationAttachment(path: "/uploads/shot.png", mime: "image/png", name: "shot.png")])
+        #expect(item.mentions == [ConversationMention(path: "src/main.rs")])
+    }
+
     @Test func givenOutputDeltasShouldAppendToTheCommandTheyName() throws {
         var snapshot = try decodeSnapshot()
 
@@ -113,6 +124,66 @@ struct ConversationModelTests {
         #expect(String(decoding: answer, as: UTF8.self) == #"{"answers":{"q0":["Stay"]}}"#)
     }
 
+    private func wire(_ request: DaemonRequest) throws -> NSDictionary {
+        let data = try JSONEncoder().encode(request)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? NSDictionary)
+    }
+
+    @Test func givenATextOnlyMessageShouldSendNoAttachmentsOrMentions() throws {
+        let sent = try wire(.conversationSend(agentId: "ag-1", text: "hi"))
+
+        #expect(sent == ["type": "conversation_send", "agent_id": "ag-1", "text": "hi"] as NSDictionary)
+    }
+
+    @Test func givenAttachmentsAndMentionsShouldSendThemWithoutTheChipName() throws {
+        let sent = try wire(
+            .conversationSend(
+                agentId: "ag-1", text: "see this",
+                attachments: [ConversationAttachment(path: "/u/.pu/attachments/a/shot.png", mime: "image/png", name: "shot.png")],
+                mentions: [ConversationMention(path: "src/lib.rs")]))
+
+        let expected: NSDictionary = [
+            "type": "conversation_send", "agent_id": "ag-1", "text": "see this",
+            "attachments": [["path": "/u/.pu/attachments/a/shot.png", "mime": "image/png"]],
+            "mentions": [["path": "src/lib.rs"]],
+        ]
+        #expect(sent == expected)
+    }
+
+    @Test func givenEachConversationControlShouldEncodeTheDaemonsRequest() throws {
+        let cases: [(DaemonRequest, NSDictionary)] = [
+            (.conversationSetModel(agentId: "ag-1", model: "opus"),
+             ["type": "conversation_set_model", "agent_id": "ag-1", "model": "opus"]),
+            (.conversationSetMode(agentId: "ag-1", mode: "acceptEdits"),
+             ["type": "conversation_set_mode", "agent_id": "ag-1", "mode": "acceptEdits"]),
+            (.conversationSteer(agentId: "ag-1", queuedId: "user-1"),
+             ["type": "conversation_steer", "agent_id": "ag-1", "queued_id": "user-1"]),
+            (.conversationUnqueue(agentId: "ag-1", queuedId: "user-2"),
+             ["type": "conversation_unqueue", "agent_id": "ag-1", "queued_id": "user-2"]),
+            (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),
+            (.conversationRetry(agentId: "ag-1"), ["type": "conversation_retry", "agent_id": "ag-1"]),
+        ]
+
+        for (request, expected) in cases {
+            #expect(try wire(request) == expected)
+        }
+    }
+
+    @MainActor
+    @Test func givenADisconnectedSendShouldReportFailureWithoutChangingTheDraft() async {
+        let conversation = AgentConversation(agentId: "ag-1")
+        let original = "  Read @notes.md "
+        conversation.draft = original
+
+        let accepted = await conversation.send(
+            text: original, attachments: [ConversationAttachment(path: "/u/a.png", mime: "image/png", name: "a.png")],
+            mentions: [.init(path: "notes.md")])
+
+        #expect(!accepted)
+        #expect(conversation.draft == original)
+        #expect(conversation.error == "Not connected to PurePoint.")
+    }
+
     @Test func givenConversationResponsesShouldParseThroughTheDaemonClient() {
         let subscribed = DaemonClient.parse(Data(#"{"type":"conversation_subscribed","snapshot":\#(Self.snapshot)}"#.utf8))
         let update = DaemonClient.parse(
@@ -123,7 +194,7 @@ struct ConversationModelTests {
             return
         }
         #expect(snapshot.agentId == "ag-1")
-        guard case .conversationUpdate(let agentId, let revision, .turnStarted(let turnId)) = update else {
+        guard case .conversationUpdate(let agentId, let revision, .turnStarted(let turnId, _)) = update else {
             Issue.record("expected conversationUpdate, got \(update)")
             return
         }
@@ -153,7 +224,12 @@ struct ConversationModelTests {
     private struct SharedStream: Decodable {
         struct Update: Decodable {
             let revision: Int
+            /// When the daemon applied it: the client stamps what the daemon stamps.
             let event: ConversationEvent
+
+            private enum CodingKeys: String, CodingKey {
+                case revision, event
+            }
         }
         let initial: ConversationSnapshot
         let updates: [Update]
@@ -178,9 +254,142 @@ struct ConversationModelTests {
         }
 
         #expect(snapshot == stream.final)
-        #expect(snapshot.turn?.failure == "usage_limit")
-        #expect(snapshot.turn?.retryAtMs == 1_800_000_000_000)
+        #expect(snapshot.turn?.id == "turn-v17")
+        #expect(snapshot.turn?.usage?.total?.outputTokens == 400)
+        #expect(snapshot.turn?.endedAtMs != nil)
         #expect(!snapshot.capabilities.questions)
+        #expect(snapshot.capabilities.setModel && snapshot.capabilities.steer && snapshot.capabilities.cost)
+    }
+
+    @Test func givenTheSharedStreamShouldHoldEveryProtocol17Shape() throws {
+        let stream = try sharedStream()
+        let final = stream.final
+
+        #expect(final.thread.agentVersion == nil)
+        #expect(final.session.title == "Parser cleanup")
+        #expect(final.session.currentModel == "claude-sonnet-5-5")
+        #expect(final.session.commands.map(\.kind) == ["command", "skill", "agent"])
+        #expect(final.session.commands[0].argumentHint == "<branch>")
+        #expect(final.session.models.map(\.id) == ["claude-opus-5-5", "claude-sonnet-5-5"])
+        #expect(final.session.modes.count == 2)
+        #expect(final.session.usage?.contextWindow == 200_000)
+        #expect(final.session.usage?.cost == ConversationCost(amount: 0.061, currency: "USD"))
+        #expect(final.session.usage?.last?.outputTokens == 225)
+        #expect(final.session.rateLimit?.status == "warning")
+        #expect(final.session.rateLimit?.utilization == 0.93)
+        #expect(final.session.mcpServers.map(\.status) == ["connected", "failed", "needs_auth"])
+        #expect(final.session.account?.plan == "Max")
+        #expect(final.queued.map(\.text) == ["then run the linter"])
+        #expect(final.queued.map(\.state) == ["handed_over"])
+        let child = try #require(final.items.first { $0.parentItemId != nil })
+        #expect(child.parentItemId == "v17:agent")
+        let edit = try #require(final.items.first { $0.id == "v17:edit" })
+        #expect(edit.startedAtMs == 500)
+        guard case .fileChange(let changes) = edit.body else {
+            Issue.record("expected a file change, got \(edit.body)")
+            return
+        }
+        #expect(changes[0].hunks[0].oldStart == 12)
+        #expect(changes[0].hunks[0].oldLines == 2 && changes[0].hunks[0].newLines == 2)
+        let bodies = final.items.map(\.body)
+        #expect(bodies.contains(.compaction(summary: "Parser work so far")))
+        #expect(bodies.contains(.subagent(title: "Explore the parser", agent: "Explore")))
+        #expect(
+            bodies.contains {
+                if case .webSearch(_, let results) = $0 { results.count == 2 } else { false }
+            })
+        #expect(final.turn?.startedAtMs ?? 0 > 0)
+    }
+
+    // MARK: - Protocol 17
+
+    @Test func givenAProtocol16SnapshotShouldDecodeWithNoSessionQueueOrNewerCapabilities() throws {
+        let snapshot = try decodeSnapshot()
+
+        #expect(snapshot.session == ConversationSessionInfo())
+        #expect(snapshot.queued.isEmpty)
+        #expect(!snapshot.capabilities.setModel && !snapshot.capabilities.attachments)
+        #expect(snapshot.items[0].startedAtMs == nil)
+        #expect(snapshot.turn?.startedAtMs == 1)
+    }
+
+    @Test func givenAPartialSessionUpdateShouldChangeOnlyTheFieldsItNames() throws {
+        var snapshot = try decodeSnapshot()
+
+        snapshot.apply(
+            try event(
+                #"{"type":"session_info","session":{"title":"Fix it","current_model":"opus","models":[{"id":"opus","label":"Opus"}]}}"#
+            ))
+        snapshot.apply(try event(#"{"type":"session_info","session":{"current_model":"sonnet"}}"#))
+
+        #expect(snapshot.session.title == "Fix it")
+        #expect(snapshot.session.currentModel == "sonnet")
+        #expect(snapshot.session.models.map(\.label) == ["Opus"])
+    }
+
+    @Test func givenQueuedMessagesShouldKeepOrderReplaceByIdAndDropUnqueued() throws {
+        var snapshot = try decodeSnapshot()
+
+        snapshot.apply(try event(#"{"type":"queued","message":{"id":"q1","text":"one"}}"#))
+        snapshot.apply(try event(#"{"type":"queued","message":{"id":"q2","text":"two"}}"#))
+        snapshot.apply(
+            try event(#"{"type":"queued","message":{"id":"q1","text":"one, edited","state":"handed_over"}}"#))
+        snapshot.apply(try event(#"{"type":"unqueued","id":"q2"}"#))
+
+        #expect(snapshot.queued.map(\.id) == ["q1"])
+        #expect(snapshot.queued[0].text == "one, edited")
+        #expect(snapshot.queued[0].state == "handed_over")
+    }
+
+    @Test func givenASparseItemUpdateShouldPreserveOnlyTheDaemonTimesItAlreadyReceived() throws {
+        var snapshot = try decodeSnapshot()
+        let item = { (text: String, status: String, timing: String) in
+            try self.event(
+                #"{"type":"item","item":{"id":"m1","status":"\#(status)","type":"assistant_message","#
+                    + #""text":"\#(text)"\#(timing)}}"#)
+        }
+
+        snapshot.apply(try item("he", "running", #","started_at_ms":10"#))
+        snapshot.apply(try item("hel", "running", ""))
+        let running = try #require(snapshot.items.last)
+        snapshot.apply(try item("hello", "completed", #","ended_at_ms":30"#))
+        snapshot.apply(try item("hello!", "completed", ""))
+
+        #expect(running.startedAtMs == 10)
+        #expect(running.endedAtMs == nil)
+        #expect(snapshot.items.last?.startedAtMs == 10)
+        #expect(snapshot.items.last?.endedAtMs == 30)
+    }
+
+    @Test func givenATurnThatEndsShouldStampTheItemsItClosesAndKeepItsUsage() throws {
+        var snapshot = try decodeSnapshot()
+
+        snapshot.apply(
+            try event(
+                #"{"type":"turn_ended","turn_id":"turn-1","status":"completed","ended_at_ms":9,"usage":{"total":{"output_tokens":2},"#
+                    + #""context_used":3,"cost":{"amount":0.5,"currency":"USD"}}}"#
+            ))
+
+        #expect(snapshot.items[1].status == .completed)
+        #expect(snapshot.items[1].endedAtMs == 9)
+        #expect(snapshot.turn?.endedAtMs == 9)
+        #expect(snapshot.turn?.usage?.cost?.amount == 0.5)
+        #expect(snapshot.turn?.usage?.total?.outputTokens == 2)
+    }
+
+    @Test func givenTheNewerItemBodiesShouldDecodeAndIgnoreText() throws {
+        var snapshot = try decodeSnapshot()
+
+        snapshot.apply(
+            try event(
+                #"{"type":"item","item":{"id":"w","status":"running","type":"web_search","query":"serde","results":[{"title":"Serde","url":"https://serde.rs"}]}}"#
+            ))
+        snapshot.apply(try event(#"{"type":"text_delta","item_id":"w","text":"x"}"#))
+
+        #expect(
+            snapshot.items.last?.body
+                == .webSearch(
+                    query: "serde", results: [ConversationWebResult(title: "Serde", url: "https://serde.rs")]))
     }
 
     @Test func givenTheSharedStreamShouldKnowEveryEventInIt() throws {
@@ -284,11 +493,13 @@ struct ConversationModelTests {
         #expect(plain["prefer_chat"] == nil)
     }
 
-    @Test func givenATerminalCommandOrThePreferenceOffShouldNotPreferAChat() {
-        #expect(AgentChatPreference.prefersChat(command: nil, enabled: true))
-        #expect(AgentChatPreference.prefersChat(command: "", enabled: true))
-        #expect(!AgentChatPreference.prefersChat(command: "npm test", enabled: true))
-        #expect(!AgentChatPreference.prefersChat(command: nil, enabled: false))
+    @Test func givenAStoredOptOutShouldEncodeAnExplicitTerminalMode() throws {
+        let enabled = AgentChatPreference.spawnMode(enabled: true)
+        let disabled = AgentChatPreference.spawnMode(enabled: false)
+        #expect(enabled == nil)
+        #expect(disabled == "terminal")
+        let request = try encoded(.spawn(projectRoot: "/project", prompt: "", mode: disabled))
+        #expect(request["mode"] as? String == "terminal")
     }
 
     @Test func givenASubscriptionWithALimitShouldAskForOnlyTheNewestItems() throws {

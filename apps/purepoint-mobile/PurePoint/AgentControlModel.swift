@@ -25,6 +25,8 @@ import UserNotifications
     @Published private(set) var composer = AgentComposer()
     @Published private(set) var recoveries: [AgentPromptRecovery] = []
     @Published private(set) var attachState = AgentAttachState.idle
+    /// The open chat agent's conversation (CHAT-5.2); chat agents have no terminal stream.
+    @Published private(set) var conversation: PhoneConversation?
     /// The upload `attachState` describes; closing the agent screen lets it finish quietly.
     private var attachUpload: UUID?
     @Published var error: String?
@@ -190,7 +192,7 @@ import UserNotifications
     }
 
     func setInventoryVisible(_ value: Bool) { guard inventoryVisible != value else { return }; inventoryVisible = value; if !value { inputRefreshTask?.cancel() }; restartVisibleInventory() }
-    func setInventoryForeground(_ value: Bool) { guard inventoryForeground != value else { return }; inventoryForeground = value; updateSignalBadge(); if !value { inputRefreshTask?.cancel() }; restartVisibleInventory() }
+    func setInventoryForeground(_ value: Bool) { guard inventoryForeground != value else { return }; inventoryForeground = value; conversation?.setForeground(value); updateSignalBadge(); if !value { inputRefreshTask?.cancel() }; restartVisibleInventory() }
     private func restartVisibleInventory() {
         visibleRefreshTask?.cancel(); visibleRefreshTask = nil
         guard inventoryVisible, inventoryForeground, connected, permission != .off else { return }
@@ -333,6 +335,7 @@ import UserNotifications
         let previous = permission
         if previous != value { terminalPermissionRevision += 1 }
         permission = value
+        conversation?.setAccess(PhoneConversationAccess(value))
         restartVisibleInventory()
         if value != .control { rawTyping = false; rawText = "" }
         if value == .off {
@@ -400,6 +403,18 @@ import UserNotifications
         let scope = AgentScope(host: host, machine: machine.id, agent: agent.id)
         // A lifecycle reopen is not a navigation choice, so it never touches Recents or hidden entries.
         if interactive { recordInteraction(scope) }
+        if agent.isChat {
+            // Chat agents open as conversations over the bridge relay, under the same grant.
+            selected = scope; error = nil
+            let conversation = PhoneConversation(
+                scope: scope, access: PhoneConversationAccess(permission), draft: drafts[scope.storageKey] ?? "",
+                request: request,
+                onDraftChange: { [weak self] text in self?.saveConversationDraft(text, scope: scope) })
+            self.conversation = conversation
+            conversation.setForeground(inventoryForeground)
+            conversation.start()
+            return
+        }
         selected = scope; composer = composers[scope] ?? AgentComposer(text: drafts[scope.storageKey] ?? "")
         recoveries = savedRecoveries[scope.storageKey] ?? []
         screenMayBeInexact = machine.screenMayBeInexact
@@ -435,6 +450,21 @@ import UserNotifications
         }
     }
 
+    func openSignInTerminal(agentId: String, from scope: AgentScope) async {
+        for attempt in 0..<4 {
+            guard selected == scope, permission == .control else { return }
+            await refresh()
+            guard selected == scope, permission == .control else { return }
+            if let machine = machines.first(where: { $0.id == scope.machine }),
+                let agent = machine.agents.first(where: { $0.id == agentId && !$0.isChat })
+            {
+                open(machine: machine, agent: agent, context: generation)
+                return
+            }
+            if attempt < 3 { try? await Task.sleep(for: .milliseconds(250)) }
+        }
+    }
+
     private func resumeAfterReconnect() {
         guard let scope = resumeScope else { return }
         resumeScope = nil
@@ -458,14 +488,21 @@ import UserNotifications
                 reason: "Agent screen closed before confirmation. Inspect the terminal before sending again.")
         }
         saveComposer(); screen += 1; pendingOpen = nil
+        conversation?.stop(); conversation = nil
         if let id = streamId, let request { Task { _ = try? await request("terminal.close", ["streamId": id]) } }
         selected = nil; streamId = nil; claimedSize = nil; rawTyping = false; rawText = ""; composer = AgentComposer(); recoveries = []
         attachUpload = nil; attachState = .idle
         cols = 80; rows = 24; hasSize = false; resetTerminal()
     }
 
+    private func saveConversationDraft(_ text: String, scope: AgentScope) {
+        drafts[scope.storageKey] = text
+        defaults.set(drafts, forKey: "pi.agentDrafts.v1")
+    }
+
     private func saveComposer() {
-        guard let selected else { return }
+        // A chat agent's draft lives in its conversation and is saved as it changes.
+        guard let selected, conversation == nil else { return }
         composers[selected] = composer
         drafts[selected.storageKey] = composer.text
         defaults.set(drafts, forKey: "pi.agentDrafts.v1")

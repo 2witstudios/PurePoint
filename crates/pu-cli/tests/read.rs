@@ -206,3 +206,72 @@ async fn given_native_sources_should_read_all_runtimes_through_real_cli_and_ipc_
     task.abort();
     let _ = task.await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_live_terminal_with_an_unreadable_manifest_should_still_send() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonical().unwrap();
+    let root_s = root.to_str().unwrap();
+    let socket = root.join("test.sock");
+    let server = IpcServer::bind(&socket, Engine::new()).unwrap();
+    let task = tokio::spawn(async move { server.run().await.unwrap() });
+
+    json(&socket, &["--project", root_s, "init", "--json"]).await;
+    let terminal = json(
+        &socket,
+        &[
+            "--project",
+            root_s,
+            "spawn",
+            "--root",
+            "--agent",
+            "terminal",
+            "--command",
+            ECHO_COMMAND,
+            "--json",
+        ],
+    )
+    .await;
+    let id = terminal["agent_id"].as_str().unwrap();
+    let manifest = pu_core::paths::manifest_path(&root);
+    let original = std::fs::read(&manifest).unwrap();
+    std::fs::write(&manifest, "{").unwrap();
+
+    let write = cli(&socket, &["send", id, "still live", "--no-enter", "--json"]).await;
+    let enter = cli(
+        &socket,
+        &["--project", root_s, "send", id, "--keys", "Enter", "--json"],
+    )
+    .await;
+    let echoed = if write.status.success() && enter.status.success() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let logs = json(&socket, &["logs", id, "--json"]).await;
+                if logs["data"].as_str().unwrap().contains("still live") {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    } else {
+        false
+    };
+    std::fs::write(&manifest, original).unwrap();
+    json(
+        &socket,
+        &["--project", root_s, "kill", "--agent", id, "--json"],
+    )
+    .await;
+    task.abort();
+
+    for reply in [write, enter] {
+        assert!(
+            reply.status.success(),
+            "{}",
+            String::from_utf8_lossy(&reply.stderr)
+        );
+    }
+    assert!(echoed, "terminal should echo text sent before Enter");
+}

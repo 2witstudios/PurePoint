@@ -13,7 +13,7 @@ Maps every product domain to its architecture dependencies, API operations, stor
 | Scheduling | — | Schedule CRUD, Enable/Disable | schedules | schedule list/show/create/delete/enable/disable | ScheduleView, calendar views, ScheduleEventSheet |
 | Chat Agents & Conversation | Agent Execution, IPC & API | Spawn (mode), ConversationGet, ConversationSubscribe, ConversationPoll, ConversationSend (attachments, mentions), ConversationInterrupt, ConversationRespond, ConversationSetModel, ConversationSetMode, ConversationSteer, ConversationUnqueue, ConversationCompact, ConversationRetry, AttachFile, ListTemplates | `.pu/conversations/<agent>.json` (snapshot with session info and queue) | spawn --chat, read --follow, chat, wait, stop, approve, deny, answer | AgentChatView (macOS, iPad, Windows, iPhone), per `chat-ui.md` |
 | Chat UI | (via Chat Agents & Conversation) | as Chat Agents & Conversation; the iPhone through the Point Guard bridge | — | — | Shared `apps/shared/AgentChat` (macOS, iPad, iPhone), `apps/purepoint-windows/ui/src/views/chat` |
-| Output & Streaming | Agent Execution | Logs, Stream Output, Attach | output chunks, summaries | logs, attach, aggregate | Terminal panes, ChatAreaView |
+| Output & Streaming | Agent Execution | Logs, Stream Output, Attach | output chunks, summaries | logs, attach, aggregate | Terminal panes, AgentChatView (`apps/shared/AgentChat`) |
 | Memory | — | Get/Set Memory | memory | — | — |
 | Recovery | Daemon Engine | Recover | agents, worktrees | recover | — |
 | Desktop App | Desktop App Integration | Watch Project, Stream Output | dashboard state, layout | ui | All views, CommandPalette, Settings, HotkeySystem |

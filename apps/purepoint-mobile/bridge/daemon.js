@@ -14,6 +14,7 @@ export function connectDaemon(
     signal = undefined,
     timeout = 5000,
     platform = process.platform,
+    maxFrameBytes = 2 * 1024 * 1024,
   },
 ) {
   // Unix: the socket itself. Windows: the daemon pipe named from it (WINAPP-003).
@@ -47,10 +48,18 @@ export function connectDaemon(
   socket.on("error", finish);
   socket.on("close", () => finish(new Error("Daemon disconnected")));
   socket.on("data", (data) => {
-    pending += decoder.write(data);
+    const chunk = decoder.write(data);
+    pending += chunk;
     // Legacy replay is chunked too; no single frame should approach this bound.
-    if (pending.length > 2 * 1024 * 1024)
-      return finish(new Error("Daemon frame too large"));
+    if (pending.length > maxFrameBytes)
+      return finish(
+        Object.assign(new Error("Daemon frame too large"), {
+          frameTooLarge: true,
+        }),
+      );
+    // Earlier chunks contained no pending newline. Scanning the whole buffer
+    // on each chunk makes large conversation frames quadratic to read.
+    if (!chunk.includes("\n")) return;
     let end;
     while (!closed && (end = pending.indexOf("\n")) !== -1) {
       const line = pending.slice(0, end);
@@ -85,12 +94,13 @@ export function connectDaemon(
 export function daemonRequest(
   socketPath,
   request,
-  { signal = undefined, timeout = 5000 } = {},
+  { signal = undefined, timeout = 5000, maxFrameBytes = undefined } = {},
 ) {
   return new Promise((resolve, reject) => {
     const connection = connectDaemon(socketPath, {
       signal,
       timeout,
+      maxFrameBytes,
       onFrame(frame) {
         connection.close();
         if (frame.type === "error")

@@ -5,6 +5,7 @@ task_dir=$(mktemp -d /tmp/pu-native-signals-XXXXXX)
 trap 'rm -rf "$task_dir"' EXIT HUP INT TERM
 mac="$repo/apps/purepoint-macos/purepoint-macos"
 checks="$repo/apps/purepoint-macos/verification"
+controls="$repo/apps/shared/AgentChat/AgentConversationControls.swift"
 swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors \
  "$mac/Models/AgentSignalPolicy.swift" "$mac/Models/AgentSignalSnapshot.swift" "$mac/Models/AgentSignalRouting.swift" "$checks/SignalPolicyChecks.swift" -o "$task_dir/policy"
 "$task_dir/policy"
@@ -24,6 +25,8 @@ swiftc -parse-as-library -strict-concurrency=complete -warnings-as-errors \
  "$repo/apps/purepoint-mobile/PurePoint/ChatDomain.swift" \
  "$repo/apps/purepoint-mobile/PurePoint/AgentControlDomain.swift" \
  "$repo/apps/purepoint-mobile/PurePoint/AgentControlModel.swift" \
+ "$repo/apps/purepoint-mobile/PurePoint/PhoneConversation.swift" \
+ "$mac/Models/Conversation.swift" "$controls" \
  "$checks/SignalPhoneModelChecks.swift" -o "$task_dir/phone-model"
 "$task_dir/phone-model" "$repo"
 

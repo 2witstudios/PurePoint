@@ -10,6 +10,13 @@ from pathlib import Path
 RUST_ROOT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
 LOCK_HELPER = {"crates/pu-cli/Cargo.toml", "crates/pu-cli/src/bin/point_guard_lock.rs"}
 MOBILE = "apps/purepoint-mobile/"
+# macOS sources the iPhone app also compiles (CHAT-3.1: the conversation model).
+MOBILE_SHARED_MAC = {
+    "apps/purepoint-macos/purepoint-macos/" + path for path in (
+        "Models/Conversation.swift", "Models/EditorTab.swift", "Platform/AppKitShims+iOS.swift",
+        "Services/ChatSyntaxHighlighting.swift", "Services/SyntaxHighlightManager.swift", "Theme/EditorTheme.swift",
+    )
+}
 RUNTIME_TARGETS = [
     {"runner": "macos-26", "architecture": "arm64"},
     {"runner": "macos-26-intel", "architecture": "x64"},
@@ -25,7 +32,7 @@ def components(paths, full=False):
             "linux_phone": True, "runtime_targets": RUNTIME_TARGETS,
         }
     shared = any(
-        path in {".github/workflows/macos.yml", ".github/workflows/release-proof.yml", ".github/workflows/release.yml"} or path.startswith((".github/scripts/", "apps/shared/ChatMarkdown/"))
+        path in {".github/workflows/macos.yml", ".github/workflows/release-proof.yml", ".github/workflows/release.yml"} or path.startswith((".github/scripts/", "apps/shared/"))
         for path in paths
     )
     packaged_rust = any(path.startswith("crates/") or path in RUST_ROOT for path in paths)
@@ -37,7 +44,7 @@ def components(paths, full=False):
         or path in {
             MOBILE + "package.json", MOBILE + "package-lock.json",
             MOBILE + "runtime/verify-simulator-signing.py",
-        } | LOCK_HELPER | RUST_ROOT
+        } | LOCK_HELPER | RUST_ROOT | MOBILE_SHARED_MAC
         for path in paths
     )
     # Inputs staged into the packaged runtime, including the lock helper it
@@ -97,6 +104,7 @@ def changed_paths(event):
 
 CHECKS = (
     ("macos", "macos"),
+    ("ipad", "macos"),
     ("release-archive", "release_archive"),
     ("mobile-bridge", "mobile"),
     ("mobile-swift", "mobile_swift"),

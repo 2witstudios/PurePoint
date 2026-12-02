@@ -4,6 +4,12 @@ Source snapshot of the approved design canvas (https://claude.ai/artifact/CtZJTF
 
 The requirements these screens define are in `docs/product/chat-ui.md`.
 
+On every client, activity groups, commands, live tools, file diffs, and subagents start closed
+with a one-line header. A diff shows its action, path, and counts. A running command or
+subagent shows its live duration. Readers activate a header to reveal output, diff lines,
+or child activity. The expanded cards on the artboards show what readers see after opening them.
+Approval and question cards show their answer controls immediately.
+
 | File | Screen |
 |---|---|
 | `Main.dc.html` | 1 · Welcome — a new chat: the logo centrepiece, "What are we working on?", the composer with attach, mode chip ("Ask first") and model chip |

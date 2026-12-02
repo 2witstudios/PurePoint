@@ -1,233 +1,420 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use pu_core::conversation::{SendIds, UserMessage};
 use pu_core::manifest;
-use pu_core::types::AgentStatus;
+use pu_core::types::{AgentEntry, AgentLocation, AgentMode, AgentStatus, Manifest, TriggerState};
 
 use super::Engine;
+use crate::chat::ChatTriggerEvent;
+
+#[derive(Debug)]
+enum TriggerDelivery {
+    Terminal,
+    Chat(SendIds),
+}
+
+enum TriggerProgress {
+    Stop,
+    Next,
+    WaitForTurn(PendingTriggerTurn),
+}
+
+struct PendingTriggerTurn {
+    ids: SendIds,
+    /// A gate retry stays at the current step.
+    advance: Option<(TriggerState, u32)>,
+}
+
+fn trigger_candidate(
+    manifest: &Manifest,
+    agent: &AgentEntry,
+) -> Option<(String, u32, Option<PathBuf>)> {
+    if agent.no_trigger || agent.trigger_state != Some(TriggerState::Active) {
+        return None;
+    }
+    let name = agent.trigger_name.clone()?;
+    let cwd = match manifest.find_agent(&agent.id) {
+        Some(AgentLocation::Worktree { worktree, .. }) => Some(PathBuf::from(&worktree.path)),
+        _ => None,
+    };
+    Some((name, agent.trigger_seq_index.unwrap_or(0), cwd))
+}
 
 impl Engine {
-    /// Check all agents with active trigger sequences and advance them when idle.
-    pub(super) async fn evaluate_idle_triggers(&self, project_root: &str) {
-        let manifest = match self.read_manifest_async(project_root).await {
-            Ok(m) => m,
-            Err(_) => return,
+    /// Each chat handles its turn completions in order, independently of other
+    /// agents and the scheduler. The callback only enqueues under the chat lock.
+    pub(super) fn watch_chat_triggers(&self, chat: &crate::chat::ChatSession) {
+        let Some(engine) = self.chat_trigger_engine.get().cloned() else {
+            return;
         };
-
-        // Collect candidate agents with their trigger name, seq index, and worktree path.
-        // Briefly hold the sessions lock to check live status, then release before I/O.
-        let candidates: Vec<(String, String, u32, Option<std::path::PathBuf>)> = {
-            let sessions = self.sessions.lock().await;
-            let mut result = Vec::new();
-            for agent in manifest.all_agents() {
-                if agent.trigger_state != Some(pu_core::types::TriggerState::Active) {
-                    continue;
-                }
-                let trigger_name = match &agent.trigger_name {
-                    Some(name) => name.clone(),
-                    None => continue, // No bound trigger, skip
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        if !chat.on_trigger_event(Arc::new(move |event| {
+            let _ = tx.send(event);
+        })) {
+            return;
+        }
+        let project_root = chat.project_root.clone();
+        let agent_id = chat.agent_id.clone();
+        tokio::spawn(async move {
+            let mut pending: Option<PendingTriggerTurn> = None;
+            while let Some(event) = rx.recv().await {
+                let Some(engine) = engine.upgrade() else {
+                    break;
                 };
-                let seq_index = agent.trigger_seq_index.unwrap_or(0);
-                let (status, _, idle_seconds) =
-                    self.live_agent_status_sync(&agent.id, agent, &sessions);
-                if status != AgentStatus::Running {
-                    continue;
-                }
-                // Only fire idle triggers after 30s of content idle time
-                if idle_seconds.unwrap_or(0) < 30 {
-                    continue;
-                }
-                let wt_path = match manifest.find_agent(&agent.id) {
-                    Some(pu_core::types::AgentLocation::Worktree { worktree, .. }) => {
-                        Some(std::path::PathBuf::from(&worktree.path))
+                let failed_delivery = match event {
+                    ChatTriggerEvent::Unqueued(id) => {
+                        let Some(turn) = pending.as_mut().filter(|turn| turn.ids.message_id == id)
+                        else {
+                            continue;
+                        };
+                        let Some(chat) = engine.live_chat(&agent_id) else {
+                            break;
+                        };
+                        match chat.delivered_message_turn(&id).await {
+                            Some((receiving_turn, _)) if receiving_turn == turn.ids.turn_id => {
+                                continue;
+                            }
+                            Some((receiving_turn, running)) => {
+                                // Codex can acknowledge a steer after the receiving turn ended.
+                                // Its end event may already have been ignored under the old ID.
+                                turn.ids.turn_id = receiving_turn;
+                                if running {
+                                    continue;
+                                }
+                                false
+                            }
+                            None => true,
+                        }
                     }
-                    _ => None,
+                    ChatTriggerEvent::TurnEnded {
+                        turn_id,
+                        undelivered,
+                    } => match &pending {
+                        Some(turn) if turn.ids.turn_id != turn_id => continue,
+                        Some(_) => undelivered,
+                        None => false,
+                    },
                 };
-                result.push((agent.id.clone(), trigger_name, seq_index, wt_path));
+                if failed_delivery {
+                    pending = None;
+                    engine
+                        .update_trigger_state(
+                            &project_root,
+                            &agent_id,
+                            TriggerState::Failed,
+                            None,
+                            None,
+                        )
+                        .await;
+                    continue;
+                }
+                if let Some((state, index)) = pending.take().and_then(|turn| turn.advance) {
+                    let updated = engine
+                        .update_trigger_state(&project_root, &agent_id, state, Some(index), Some(0))
+                        .await;
+                    if !updated || state == TriggerState::Completed {
+                        continue;
+                    }
+                }
+                pending = engine.evaluate_chat_trigger(&project_root, &agent_id).await;
             }
-            result
-            // sessions lock dropped here
-        };
+        });
+    }
 
+    async fn evaluate_chat_trigger(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+    ) -> Option<PendingTriggerTurn> {
+        while !self
+            .chat_shutdown
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let manifest = self.read_manifest_async(project_root).await.ok()?;
+            let agent = manifest
+                .find_agent(agent_id)
+                .map(|location| match location {
+                    AgentLocation::Root(agent) | AgentLocation::Worktree { agent, .. } => agent,
+                })?;
+            if agent.suspended || !agent.mode.is_chat() || self.live_chat(agent_id).is_none() {
+                return None;
+            }
+            let (trigger, index, cwd) = trigger_candidate(&manifest, agent)?;
+            let triggers = Self::load_idle_triggers(project_root).await?;
+            let trigger = triggers.iter().find(|t| t.name == trigger);
+            let cwd = cwd.as_deref().unwrap_or_else(|| Path::new(project_root));
+
+            match self
+                .advance_idle_trigger(project_root, agent_id, trigger, index, cwd, AgentMode::Chat)
+                .await
+            {
+                TriggerProgress::Next => continue,
+                TriggerProgress::Stop => return None,
+                TriggerProgress::WaitForTurn(turn) => return Some(turn),
+            }
+        }
+        None
+    }
+
+    /// Scan terminal agents for the existing PTY idle threshold.
+    pub(super) async fn evaluate_idle_triggers(&self, project_root: &str) {
+        let Ok(manifest) = self.read_manifest_async(project_root).await else {
+            return;
+        };
+        let candidates: Vec<_> = {
+            let sessions = self.sessions.lock().await;
+            manifest
+                .all_agents()
+                .into_iter()
+                .filter_map(|agent| {
+                    if agent.mode.is_chat() {
+                        return None;
+                    }
+                    let candidate = trigger_candidate(&manifest, agent)?;
+                    let (status, _, idle_seconds) =
+                        self.live_agent_status_sync(&agent.id, agent, &sessions);
+                    (status == AgentStatus::Running && idle_seconds.unwrap_or(0) >= 30)
+                        .then_some((agent.id.clone(), candidate))
+                })
+                .collect()
+        };
         if candidates.is_empty() {
             return;
         }
+        let Some(triggers) = Self::load_idle_triggers(project_root).await else {
+            return;
+        };
+        for (agent_id, (name, index, cwd)) in candidates {
+            let trigger = triggers.iter().find(|t| t.name == name);
+            let cwd = cwd.as_deref().unwrap_or_else(|| Path::new(project_root));
+            self.advance_idle_trigger(
+                project_root,
+                &agent_id,
+                trigger,
+                index,
+                cwd,
+                AgentMode::Terminal,
+            )
+            .await;
+        }
+    }
 
-        // Load trigger defs once for this project
+    async fn load_idle_triggers(
+        project_root: &str,
+    ) -> Option<Vec<pu_core::trigger_def::TriggerDef>> {
         let pr = project_root.to_string();
-        let idle_triggers = match tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             pu_core::trigger_def::triggers_for_event(
                 Path::new(&pr),
                 &pu_core::trigger_def::TriggerEvent::AgentIdle,
             )
         })
         .await
-        {
-            Ok(t) => t,
-            Err(_) => return,
+        .ok()
+    }
+
+    /// Run one step. A gate-only success can immediately advance a chat.
+    async fn advance_idle_trigger(
+        &self,
+        project_root: &str,
+        agent_id: &str,
+        trigger: Option<&pu_core::trigger_def::TriggerDef>,
+        index: u32,
+        cwd: &Path,
+        mode: AgentMode,
+    ) -> TriggerProgress {
+        let Some(trigger) = trigger else {
+            self.update_trigger_state(project_root, agent_id, TriggerState::Failed, None, None)
+                .await;
+            return TriggerProgress::Stop;
+        };
+        let Some(action) = trigger.sequence.get(index as usize) else {
+            self.update_trigger_state(project_root, agent_id, TriggerState::Completed, None, None)
+                .await;
+            return TriggerProgress::Stop;
         };
 
-        // Index triggers by name for O(1) lookup
-        let trigger_map: std::collections::HashMap<&str, &pu_core::trigger_def::TriggerDef> =
-            idle_triggers.iter().map(|t| (t.name.as_str(), t)).collect();
+        // If action has a gate, evaluate it first (no lock held)
+        if let Some(ref gate) = action.gate {
+            let resolved_run =
+                pu_core::trigger_def::substitute_variables(&gate.run, &trigger.variables);
 
-        for (agent_id, trigger_name, seq_index, wt_path) in &candidates {
-            let trigger = match trigger_map.get(trigger_name.as_str()) {
-                Some(t) => t,
-                None => {
-                    // Trigger was removed since spawn — mark failed
-                    self.update_trigger_state(
-                        project_root,
-                        agent_id,
-                        pu_core::types::TriggerState::Failed,
-                        None,
-                        None,
-                    )
-                    .await;
-                    continue;
-                }
-            };
-
-            let sequence = &trigger.sequence;
-            let seq_index = *seq_index as usize;
-            if seq_index >= sequence.len() {
-                self.update_trigger_state(
-                    project_root,
-                    agent_id,
-                    pu_core::types::TriggerState::Completed,
-                    None,
-                    None,
-                )
-                .await;
-                continue;
+            // Mark as Gating while the command runs
+            if !self
+                .update_trigger_state(project_root, agent_id, TriggerState::Gating, None, None)
+                .await
+            {
+                return TriggerProgress::Stop;
             }
 
-            let action = &sequence[seq_index];
-            let cwd = wt_path
-                .as_deref()
-                .unwrap_or_else(|| Path::new(project_root));
-
-            // If action has a gate, evaluate it first (no lock held)
-            if let Some(ref gate) = action.gate {
-                let resolved_run =
-                    pu_core::trigger_def::substitute_variables(&gate.run, &trigger.variables);
-
-                // Mark as Gating while the command runs
-                self.update_trigger_state(
-                    project_root,
-                    agent_id,
-                    pu_core::types::TriggerState::Gating,
-                    None,
-                    None,
-                )
-                .await;
-
-                match crate::gate::run_gate_command(&resolved_run, cwd).await {
-                    Ok((exit_code, stdout, stderr)) => {
-                        let expect_exit = gate.expect_exit.unwrap_or(0);
-                        if exit_code != expect_exit {
-                            let max_retries = action
-                                .max_retries
-                                .unwrap_or(crate::gate::DEFAULT_GATE_MAX_RETRIES);
-                            let manifest = self.read_manifest_async(project_root).await;
-                            let attempts = manifest
-                                .ok()
-                                .and_then(|m| {
-                                    m.find_agent(agent_id).map(|loc| match loc {
-                                        pu_core::types::AgentLocation::Root(a) => a.gate_attempts,
-                                        pu_core::types::AgentLocation::Worktree {
-                                            agent, ..
-                                        } => agent.gate_attempts,
-                                    })
+            match crate::gate::run_gate_command(&resolved_run, cwd).await {
+                Ok((exit_code, stdout, stderr)) => {
+                    let expect_exit = gate.expect_exit.unwrap_or(0);
+                    if exit_code != expect_exit {
+                        let max_retries = action
+                            .max_retries
+                            .unwrap_or(crate::gate::DEFAULT_GATE_MAX_RETRIES);
+                        let manifest = self.read_manifest_async(project_root).await;
+                        let attempts = manifest
+                            .ok()
+                            .and_then(|m| {
+                                m.find_agent(agent_id).map(|loc| match loc {
+                                    pu_core::types::AgentLocation::Root(a) => a.gate_attempts,
+                                    pu_core::types::AgentLocation::Worktree { agent, .. } => {
+                                        agent.gate_attempts
+                                    }
                                 })
-                                .flatten()
-                                .unwrap_or(0);
+                            })
+                            .flatten()
+                            .unwrap_or(0);
 
-                            if attempts < max_retries {
-                                let failure_msg = format!(
-                                    "\n\nGate '{resolved_run}' failed (exit {exit_code}, expected {expect_exit}):\n{stdout}{stderr}\nPlease fix the issues and try again.\n"
+                        if attempts < max_retries {
+                            let failure_msg = format!(
+                                "\n\nGate '{resolved_run}' failed (exit {exit_code}, expected {expect_exit}):\n{stdout}{stderr}\nPlease fix the issues and try again.\n"
+                            );
+                            let delivery =
+                                self.inject_trigger_text(agent_id, &failure_msg, mode).await;
+                            if !matches!(&delivery, Ok(Some(_))) {
+                                tracing::warn!(
+                                    agent_id,
+                                    ?delivery,
+                                    "failed to inject gate failure"
                                 );
-                                if let Err(e) = self.inject_text(agent_id, &failure_msg).await {
-                                    tracing::warn!(agent_id, "failed to inject gate failure: {e}");
-                                }
-                                self.update_trigger_state(
+                            }
+                            let state = if delivery.as_ref().is_ok_and(Option::is_some)
+                                || !mode.is_chat()
+                            {
+                                TriggerState::Active
+                            } else {
+                                TriggerState::Failed
+                            };
+                            let updated = self
+                                .update_trigger_state(
                                     project_root,
                                     agent_id,
-                                    pu_core::types::TriggerState::Active,
+                                    state,
                                     None,
                                     Some(attempts + 1),
                                 )
                                 .await;
-                            } else {
-                                self.update_trigger_state(
-                                    project_root,
-                                    agent_id,
-                                    pu_core::types::TriggerState::Failed,
-                                    None,
-                                    None,
-                                )
-                                .await;
+                            if updated && let Ok(Some(TriggerDelivery::Chat(ids))) = delivery {
+                                return TriggerProgress::WaitForTurn(PendingTriggerTurn {
+                                    ids,
+                                    advance: None,
+                                });
                             }
-                            continue;
+                        } else {
+                            self.update_trigger_state(
+                                project_root,
+                                agent_id,
+                                TriggerState::Failed,
+                                None,
+                                None,
+                            )
+                            .await;
                         }
-                    }
-                    Err(e) => {
-                        tracing::warn!(agent_id, gate = %resolved_run, "gate command error: {e}");
-                        self.update_trigger_state(
-                            project_root,
-                            agent_id,
-                            pu_core::types::TriggerState::Failed,
-                            None,
-                            None,
-                        )
-                        .await;
-                        continue;
+                        return TriggerProgress::Stop;
                     }
                 }
-            }
-
-            // Inject text if present — only advance on success
-            if let Some(ref inject_text) = action.inject {
-                let resolved =
-                    pu_core::trigger_def::substitute_variables(inject_text, &trigger.variables);
-                match self.inject_text(agent_id, &resolved).await {
-                    Ok(true) => {} // success, proceed to advance
-                    Ok(false) => {
-                        tracing::warn!(agent_id, "inject_text: session not found, marking failed");
-                        self.update_trigger_state(
-                            project_root,
-                            agent_id,
-                            pu_core::types::TriggerState::Failed,
-                            None,
-                            None,
-                        )
-                        .await;
-                        continue;
-                    }
-                    Err(e) => {
-                        tracing::warn!(agent_id, "inject_text failed: {e}, marking failed");
-                        self.update_trigger_state(
-                            project_root,
-                            agent_id,
-                            pu_core::types::TriggerState::Failed,
-                            None,
-                            None,
-                        )
-                        .await;
-                        continue;
-                    }
+                Err(e) => {
+                    tracing::warn!(agent_id, gate = %resolved_run, "gate command error: {e}");
+                    self.update_trigger_state(
+                        project_root,
+                        agent_id,
+                        TriggerState::Failed,
+                        None,
+                        None,
+                    )
+                    .await;
+                    return TriggerProgress::Stop;
                 }
             }
-
-            // Advance sequence index
-            let new_index = seq_index as u32 + 1;
-            let new_state = if new_index >= sequence.len() as u32 {
-                pu_core::types::TriggerState::Completed
-            } else {
-                pu_core::types::TriggerState::Active
-            };
-            self.update_trigger_state(project_root, agent_id, new_state, Some(new_index), Some(0))
-                .await;
         }
+
+        let new_index = index + 1;
+        let new_state = if new_index >= trigger.sequence.len() as u32 {
+            TriggerState::Completed
+        } else {
+            TriggerState::Active
+        };
+        if let Some(ref inject_text) = action.inject {
+            let resolved =
+                pu_core::trigger_def::substitute_variables(inject_text, &trigger.variables);
+            match self.inject_trigger_text(agent_id, &resolved, mode).await {
+                Ok(Some(TriggerDelivery::Chat(ids))) => {
+                    if action.gate.is_some()
+                        && !self
+                            .update_trigger_state(
+                                project_root,
+                                agent_id,
+                                TriggerState::Active,
+                                None,
+                                None,
+                            )
+                            .await
+                    {
+                        return TriggerProgress::Stop;
+                    }
+                    return TriggerProgress::WaitForTurn(PendingTriggerTurn {
+                        ids,
+                        advance: Some((new_state, new_index)),
+                    });
+                }
+                Ok(Some(TriggerDelivery::Terminal)) => {}
+                delivery => {
+                    tracing::warn!(agent_id, ?delivery, "failed to inject trigger message");
+                    self.update_trigger_state(
+                        project_root,
+                        agent_id,
+                        TriggerState::Failed,
+                        None,
+                        None,
+                    )
+                    .await;
+                    return TriggerProgress::Stop;
+                }
+            }
+        }
+        let updated = self
+            .update_trigger_state(project_root, agent_id, new_state, Some(new_index), Some(0))
+            .await;
+        if updated && new_state == TriggerState::Active {
+            TriggerProgress::Next
+        } else {
+            TriggerProgress::Stop
+        }
+    }
+
+    async fn inject_trigger_text(
+        &self,
+        agent_id: &str,
+        text: &str,
+        mode: AgentMode,
+    ) -> std::io::Result<Option<TriggerDelivery>> {
+        if !mode.is_chat() {
+            return self
+                .inject_text(agent_id, text)
+                .await
+                .map(|sent| sent.then_some(TriggerDelivery::Terminal));
+        }
+        if self
+            .chat_shutdown
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(None);
+        }
+        let Some(chat) = self.live_chat(agent_id) else {
+            return Ok(None);
+        };
+        let message = UserMessage {
+            text: text.to_owned(),
+            ..Default::default()
+        };
+        self.send_chat_message(&chat, message)
+            .await
+            .map(|ids| Some(TriggerDelivery::Chat(ids)))
+            .map_err(std::io::Error::other)
     }
 
     /// Inject text into an agent's PTY using chunked typing + Enter submission.
@@ -245,14 +432,14 @@ impl Engine {
             })
     }
 
-    pub(super) async fn update_trigger_state(
+    async fn update_trigger_state(
         &self,
         project_root: &str,
         agent_id: &str,
-        state: pu_core::types::TriggerState,
+        state: TriggerState,
         seq_index: Option<u32>,
         gate_attempts: Option<u32>,
-    ) {
+    ) -> bool {
         let agent_id = agent_id.to_string();
         let pr = project_root.to_string();
         let result = tokio::task::spawn_blocking(move || {
@@ -273,12 +460,15 @@ impl Engine {
         match result {
             Ok(Ok(_)) => {
                 self.notify_status_change(project_root).await;
+                true
             }
             Ok(Err(e)) => {
                 tracing::warn!("failed to update trigger state in manifest: {e}");
+                false
             }
             Err(e) => {
                 tracing::warn!("trigger state update task panicked: {e}");
+                false
             }
         }
     }

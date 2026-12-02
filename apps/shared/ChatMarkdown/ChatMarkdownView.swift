@@ -8,6 +8,7 @@ import AppKit
 /// Native, selectable Markdown with the same hierarchy on phone and desktop.
 struct ChatMarkdownView: View, Equatable {
     let text: String
+    @Environment(\.chatMarkdownStyle) private var style
     @State private var document: Document?
     @State private var requestedImages: Set<URL> = []
     private struct Document { let blocks: [ChatMarkdownBlock]; let inlineContent: [String: AttributedString] }
@@ -111,14 +112,16 @@ struct ChatMarkdownView: View, Equatable {
     private func alignment(_ value: ChatTableAlignment) -> Alignment { switch value { case .leading: .leading; case .center: .center; case .trailing: .trailing } }
     private func horizontalAlignment(_ value: ChatTableAlignment) -> HorizontalAlignment { switch value { case .leading: .leading; case .center: .center; case .trailing: .trailing } }
     private func selectable(_ text: String) -> some View {
-        Text(inline(text)).font(bodyFont).lineSpacing(5).textSelection(.enabled)
+        Text(inline(text)).font(bodyFont).lineSpacing(style.lineSpacing ?? 5).textSelection(.enabled)
+            .chatMarkdownForeground(style.textColor)
             .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
     }
     private var bodyFont: Font {
+        if let font = style.bodyFont { return font }
         #if os(iOS)
-        .body
+        return .body
         #else
-        .system(size: 15)
+        return .system(size: 15)
         #endif
     }
     private func headingFont(_ level: Int) -> Font {
@@ -131,8 +134,11 @@ struct ChatMarkdownView: View, Equatable {
         var result = content
         for run in result.runs {
             if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.code) == true {
-                result[run.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .system(.callout, design: .monospaced)
-                result[run.range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = Color.primary.opacity(0.075)
+                result[run.range][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = style.inlineCodeFont ?? .system(.callout, design: .monospaced)
+                result[run.range][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = style.inlineCodeBackground ?? Color.primary.opacity(0.075)
+            }
+            if let linkColor = style.linkColor, run[AttributeScopes.FoundationAttributes.LinkAttribute.self] != nil {
+                result[run.range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = linkColor
             }
             if let url = run[AttributeScopes.FoundationAttributes.LinkAttribute.self], !["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { result[run.range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil }
         }
@@ -140,14 +146,87 @@ struct ChatMarkdownView: View, Equatable {
     }
 }
 
+/// How a host dresses Markdown: the agent chat (CHAT-3.2) uses its design tokens; every field
+/// left nil keeps the standard look the other chats use.
+nonisolated struct ChatMarkdownStyle: Sendable {
+    var bodyFont: Font?
+    var textColor: Color?
+    var lineSpacing: CGFloat?
+    var linkColor: Color?
+    var inlineCodeFont: Font?
+    var inlineCodeBackground: Color?
+    var codeFont: Font?
+    var codeBackground: Color?
+    var codeBorder: Color?
+    var codeHeaderText: Color?
+    var codeText: Color?
+    /// The code header's label when the fence names no language.
+    var unlabeledCode = "Code"
+
+    static let standard = ChatMarkdownStyle()
+}
+
+extension View {
+    /// The style's color when it sets one; otherwise the color the view inherits (a quote's
+    /// secondary text stays secondary).
+    @ViewBuilder
+    fileprivate func chatMarkdownForeground(_ color: Color?) -> some View {
+        if let color { foregroundStyle(color) } else { self }
+    }
+}
+
+nonisolated private struct ChatMarkdownStyleKey: EnvironmentKey {
+    static let defaultValue = ChatMarkdownStyle.standard
+}
+
+extension EnvironmentValues {
+    var chatMarkdownStyle: ChatMarkdownStyle {
+        get { self[ChatMarkdownStyleKey.self] }
+        set { self[ChatMarkdownStyleKey.self] = newValue }
+    }
+}
+
+/// Colors fenced code for `ChatMarkdownCodeView`. Hosts inject one with
+/// `.environment(\.chatCodeHighlighter, ...)` or pass it to the view. Apple agent chats use
+/// Tree-sitter (`SyntaxHighlightManager.highlightRuns`). Returning nil leaves the code plain.
+nonisolated struct ChatCodeHighlighter: Sendable {
+    let highlight: @MainActor @Sendable (_ code: String, _ language: String) -> AttributedString?
+
+    init(_ highlight: @escaping @MainActor @Sendable (_ code: String, _ language: String) -> AttributedString?) {
+        self.highlight = highlight
+    }
+
+    /// No highlighting.
+    static let plain = ChatCodeHighlighter { _, _ in nil }
+}
+
+nonisolated private struct ChatCodeHighlighterKey: EnvironmentKey {
+    static let defaultValue = ChatCodeHighlighter.plain
+}
+
+extension EnvironmentValues {
+    var chatCodeHighlighter: ChatCodeHighlighter {
+        get { self[ChatCodeHighlighterKey.self] }
+        set { self[ChatCodeHighlighterKey.self] = newValue }
+    }
+}
+
 struct ChatMarkdownCodeView: View {
     let language: String
     let code: String
+    /// Overrides the environment's highlighter.
+    var highlighter: ChatCodeHighlighter? = nil
+    @Environment(\.chatCodeHighlighter) private var environmentHighlighter
+    @Environment(\.chatMarkdownStyle) private var style
     @State private var copied = false
+    /// The last highlight, with what it was made from: a streaming block shows plain text until
+    /// its new content is highlighted, never an older highlight.
+    @State private var highlighted: (input: HighlightInput, text: AttributedString)?
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language.isEmpty ? "Code" : language).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(language.isEmpty ? style.unlabeledCode : language).font(.caption.weight(.medium))
+                    .foregroundStyle(style.codeHeaderText ?? Color.secondary)
                 Spacer()
                 Button {
                     #if os(iOS)
@@ -157,21 +236,45 @@ struct ChatMarkdownCodeView: View {
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code, forType: .string)
                     #endif
                     copied = true
-                } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(.caption) }
+                } label: { Label("Copy", systemImage: copied ? "checkmark" : "doc.on.doc").font(.caption) }
+                .foregroundStyle(style.codeHeaderText ?? Color.secondary)
                 .buttonStyle(.plain).accessibilityLabel(copied ? "Code copied" : "Copy code")
                 #if os(iOS)
                 .frame(minWidth: 44, minHeight: 44)
                 #endif
             }.padding(.horizontal, 14).padding(.vertical, 8)
-            Divider().opacity(0.5)
+            Group {
+                if let border = style.codeBorder { Rectangle().fill(border).frame(height: 1) } else { Divider().opacity(0.5) }
+            }
             ScrollView(.horizontal) {
-                Text(code).font(.system(.callout, design: .monospaced)).lineSpacing(4)
+                Text(highlightedText).font(style.codeFont ?? .system(.callout, design: .monospaced)).lineSpacing(4)
+                    .chatMarkdownForeground(style.codeText)
                     .textSelection(.enabled).fixedSize(horizontal: true, vertical: true)
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.09), lineWidth: 1) }
+        .background(style.codeBackground ?? Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).stroke(style.codeBorder ?? Color.primary.opacity(0.09), lineWidth: 1) }
         .onChange(of: code) { _, _ in copied = false }
+        // The check mark stays two seconds, then the copy icon returns (REQ-CHATUI-011).
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+        .task(id: input) {
+            let input = self.input
+            let highlight = (highlighter ?? environmentHighlighter).highlight
+            highlighted = highlight(code, language).map { (input, $0) }
+        }
     }
+
+    private var input: HighlightInput { HighlightInput(code: code, language: language) }
+
+    private var highlightedText: AttributedString {
+        if let highlighted, highlighted.input == input { return highlighted.text }
+        return AttributedString(code)
+    }
+
+    private struct HighlightInput: Equatable { let code: String; let language: String }
 }

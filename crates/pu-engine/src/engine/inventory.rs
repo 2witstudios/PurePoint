@@ -753,6 +753,28 @@ impl Engine {
         id: &str,
         project_root: Option<String>,
     ) -> Result<(Option<String>, Option<String>), Response> {
+        if let Some(scope) = &project_root {
+            let live = self
+                .sessions
+                .lock()
+                .await
+                .get(id)
+                .filter(|handle| handle.exit_rx.borrow().is_none())
+                .map(|handle| (handle.project_root.clone(), handle.worktree_id.clone()));
+            if let Some((owner, worktree)) = live {
+                let scope = PathBuf::from(scope);
+                let scope = tokio::task::spawn_blocking(move || scope.canonical().unwrap_or(scope))
+                    .await
+                    .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?;
+                if owner.as_ref().is_some_and(|root| same_path(root, &scope)) {
+                    return Ok((owner, worktree));
+                }
+                return Err(Self::inventory_error(
+                    "AGENT_OWNERSHIP_CONFLICT",
+                    format!("agent '{id}' has a live session owned by another scope"),
+                ));
+            }
+        }
         let report = self
             .inventory(project_root, InventoryKind::Agents, None)
             .await;

@@ -1,4 +1,4 @@
-// Port of apps/purepoint-macos/purepoint-macos/Views/Chat/ToolCallCardView.swift (WIN-9.5): one
+// Port of the Mac legacy chat's ToolCallCardView.swift (WIN-9.5; the Swift file was deleted in CHAT-3.1): one
 // tool call as a disclosure — its name and status, expanding to its input and output in a
 // horizontally scrolling monospaced block. `PiToolDetail` (the Point Guard transcript's per-tool
 // row, from PiPointGuardChatView.swift) is the same card over a bridge tool activity.

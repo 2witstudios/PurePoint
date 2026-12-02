@@ -5,13 +5,14 @@
 // app uses on its stream, or a whole snapshot when the daemon no longer holds that far back.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyConversationEvent, isConversationRunning } from '../model/conversation.ts';
-import type { Decision, Request, Snapshot } from '../protocol';
+import type { Attachment, Decision, Mention, Request, Snapshot } from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection.ts';
 
 export const CONVERSATION_POLL_RUNNING_MS = 400;
 export const CONVERSATION_POLL_IDLE_MS = 2500;
 /** Newest items asked for; older ones are counted in `omitted_items`. */
 export const CONVERSATION_ITEM_LIMIT = 400;
+const noRefresh = () => Promise.resolve();
 
 export interface AgentConversation {
   snapshot: Snapshot | null;
@@ -19,10 +20,27 @@ export interface AgentConversation {
   error: string | null;
   /** Requests being answered, until the daemon confirms. */
   answering: ReadonlySet<string>;
-  /** Submit a message. Resolves false when nothing was sent. */
-  send: (text: string) => Promise<boolean>;
+  /** Load the next older page. The callback runs immediately before the transcript is prepended. */
+  loadOlder: (beforePrepend: () => void) => Promise<void>;
+  /**
+   * Submit a message, with files uploaded by `attach_file` and files named with `@`.
+   * It waits in `snapshot.queued` while a turn runs. Resolves false when nothing was sent.
+   */
+  send: (text: string, attachments?: Attachment[], mentions?: Mention[]) => Promise<boolean>;
   interrupt: () => void;
   respond: (requestId: string, decision: Decision) => void;
+  /** Change the model (`capabilities.set_model`); the snapshot shows it once the agent confirms. */
+  setModel: (model: string) => Promise<boolean>;
+  /** Change the mode (`capabilities.set_mode`). */
+  setMode: (mode: string) => Promise<boolean>;
+  /** Hand a queued message to the agent now (`capabilities.steer`). */
+  sendNow: (queuedId: string) => Promise<boolean>;
+  /** Remove a queued message so it is never sent. */
+  unqueue: (queuedId: string) => Promise<boolean>;
+  /** Compact the conversation (`capabilities.compact`). */
+  compact: () => Promise<boolean>;
+  /** Send the last failed or stopped turn's message again. */
+  retry: () => Promise<boolean>;
 }
 
 function message(error: unknown): string {
@@ -40,71 +58,172 @@ export function useAgentConversation(
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [answering, setAnswering] = useState<ReadonlySet<string>>(new Set());
-  const refreshRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const refreshRef = useRef<() => Promise<void>>(noRefresh);
+  const loadOlderRef = useRef<AgentConversation['loadOlder']>(noRefresh);
 
   useEffect(() => {
     if (client === null) return;
-    let cancelled = false;
+    const lifetime = new AbortController();
+    const isCancelled = () => lifetime.signal.aborted;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let running = false;
     let held: Snapshot | null = null;
+    let inFlight: Promise<void> | null = null;
+    let refreshAgain = false;
+    let historyRequest: symbol | null = null;
+    const needsRefresh = () => refreshAgain && !isCancelled();
 
-    const refresh = async (): Promise<void> => {
-      clearTimeout(timer);
+    const publish = (shown: Snapshot) => {
+      held = shown;
+      setSnapshot(shown);
+      setAnswering((previous) => {
+        const pending = new Set(shown.requests.map((request) => request.id));
+        const kept = [...previous].filter((id) => pending.has(id));
+        return kept.length === previous.size ? previous : new Set(kept);
+      });
+    };
+
+    const poll = async (): Promise<void> => {
+      const baseRevision = held?.revision;
       try {
         const response = await client.send(
-          held === null
+          baseRevision === undefined
             ? { type: 'conversation_get', agent_id: agentId, limit: CONVERSATION_ITEM_LIMIT }
             : {
                 type: 'conversation_poll',
                 agent_id: agentId,
-                after_revision: held.revision,
+                after_revision: baseRevision,
                 limit: CONVERSATION_ITEM_LIMIT,
               },
         );
-        if (cancelled) return;
-        let next: Snapshot | null = null;
+        if (isCancelled()) return;
         if (response.type === 'conversation') {
-          next = response.snapshot;
+          if (response.snapshot.agent_id !== agentId) return;
+          const latest = response.snapshot;
+          // A full reply to this poll is authoritative. A daemon restart can restore
+          // an earlier revision, or reach the same revision with different history.
+          const recovered = held !== null && latest.revision <= held.revision;
+          if (recovered) historyRequest = null;
+          const previous = recovered ? null : held;
+          const first = latest.items[0]?.id;
+          const overlap = previous?.items.findIndex((item) => item.id === first) ?? -1;
+          if (previous !== null && overlap > 0) {
+            // A resync returns a fresh tail. Keep the older prefix when the windows overlap.
+            publish({
+              ...latest,
+              items: [...previous.items.slice(0, overlap), ...latest.items],
+              omitted_items: Math.max(0, (latest.omitted_items ?? 0) - overlap),
+            });
+          } else {
+            publish(latest);
+          }
+          setError(null);
         } else if (response.type === 'conversation_updates' && held !== null) {
-          next =
-            response.events.length === 0
-              ? held
-              : {
-                  ...response.events.reduce(applyConversationEvent, held),
-                  revision: response.revision,
-                };
-        }
-        if (next !== null) {
-          const shown = next;
-          held = shown;
-          running = isConversationRunning(shown);
-          setSnapshot((previous) => (previous?.revision === shown.revision ? previous : shown));
-          setAnswering((previous) => {
-            const pending = new Set(shown.requests.map((request) => request.id));
-            const kept = [...previous].filter((id) => pending.has(id));
-            return kept.length === previous.size ? previous : new Set(kept);
-          });
+          if (response.agent_id !== agentId || baseRevision !== held.revision) return;
+          if (response.revision < held.revision) return;
+          if (response.revision > held.revision) {
+            publish({
+              ...response.events.reduce(
+                (current, event) => applyConversationEvent(current, event),
+                held,
+              ),
+              revision: response.revision,
+            });
+          }
           setError(null);
         } else if (response.type === 'error') {
           setError(response.message);
         }
       } catch (failure) {
-        if (cancelled) return;
+        if (isCancelled()) return;
         setError(message(failure));
       }
-      timer = setTimeout(
-        () => void refresh(),
-        running ? CONVERSATION_POLL_RUNNING_MS : CONVERSATION_POLL_IDLE_MS,
-      );
     };
+
+    const refresh = (): Promise<void> => {
+      if (isCancelled()) return Promise.resolve();
+      if (inFlight !== null) {
+        // An action may have completed after the active poll was sent.
+        refreshAgain = true;
+        return inFlight;
+      }
+      clearTimeout(timer);
+      inFlight = (async () => {
+        do {
+          refreshAgain = false;
+          await poll();
+        } while (needsRefresh());
+      })().finally(() => {
+        inFlight = null;
+        if (!isCancelled()) {
+          timer = setTimeout(
+            () => void refresh(),
+            isConversationRunning(held) ? CONVERSATION_POLL_RUNNING_MS : CONVERSATION_POLL_IDLE_MS,
+          );
+        }
+      });
+      return inFlight;
+    };
+
+    const loadOlder: AgentConversation['loadOlder'] = async (beforePrepend) => {
+      if (
+        isCancelled() ||
+        historyRequest !== null ||
+        held === null ||
+        (held.omitted_items ?? 0) === 0
+      )
+        return;
+      const before = held.items[0]?.id;
+      if (before === undefined) return;
+      const revision = held.revision;
+      const pageRequest = Symbol();
+      historyRequest = pageRequest;
+      const isCurrentPage = () => !isCancelled() && historyRequest === pageRequest;
+      try {
+        const response = await client.send({
+          type: 'conversation_get',
+          agent_id: agentId,
+          limit: CONVERSATION_ITEM_LIMIT,
+          before_item_id: before,
+        });
+        if (!isCurrentPage() || held.items[0]?.id !== before) return;
+        if (response.type === 'error') {
+          setError(response.message);
+          return;
+        }
+        if (response.type !== 'conversation' || response.snapshot.agent_id !== agentId) return;
+        const page = response.snapshot;
+        if (page.revision < revision || page.items.some((item) => item.id === before)) return;
+        const present = new Set(held.items.map((item) => item.id));
+        const older = page.items.filter((item) => !present.has(item.id));
+        if (older.length > 0) beforePrepend();
+        publish({
+          ...held,
+          items: [...older, ...held.items],
+          omitted_items: page.omitted_items ?? 0,
+        });
+        setError(null);
+      } catch (failure) {
+        if (isCurrentPage()) setError(message(failure));
+      } finally {
+        if (isCurrentPage()) historyRequest = null;
+      }
+    };
+
     refreshRef.current = refresh;
+    loadOlderRef.current = loadOlder;
     void refresh();
     return () => {
-      cancelled = true;
+      lifetime.abort();
       clearTimeout(timer);
+      refreshRef.current = noRefresh;
+      loadOlderRef.current = noRefresh;
     };
   }, [agentId, client]);
+
+  const loadOlder = useCallback<AgentConversation['loadOlder']>(
+    (beforePrepend) => loadOlderRef.current(beforePrepend),
+    [],
+  );
 
   const perform = useCallback(
     async (request: Request): Promise<boolean> => {
@@ -112,17 +231,19 @@ export function useAgentConversation(
         setError('Not connected to PurePoint.');
         return false;
       }
+      const refresh = refreshRef.current;
       try {
         const response = await client.send(request);
+        if (refresh !== refreshRef.current) return false;
         if (response.type === 'error') {
           setError(response.message);
           return false;
         }
         setError(null);
-        await refreshRef.current();
+        await refresh();
         return true;
       } catch (failure) {
-        setError(message(failure));
+        if (refresh === refreshRef.current) setError(message(failure));
         return false;
       }
     },
@@ -130,7 +251,41 @@ export function useAgentConversation(
   );
 
   const send = useCallback(
-    (text: string) => perform({ type: 'conversation_send', agent_id: agentId, text }),
+    (text: string, attachments: Attachment[] = [], mentions: Mention[] = []) =>
+      perform({
+        type: 'conversation_send',
+        agent_id: agentId,
+        text,
+        // Left out when empty, so a text-only message reads as it always has.
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(mentions.length > 0 ? { mentions } : {}),
+      }),
+    [agentId, perform],
+  );
+  const setModel = useCallback(
+    (model: string) => perform({ type: 'conversation_set_model', agent_id: agentId, model }),
+    [agentId, perform],
+  );
+  const setMode = useCallback(
+    (mode: string) => perform({ type: 'conversation_set_mode', agent_id: agentId, mode }),
+    [agentId, perform],
+  );
+  const sendNow = useCallback(
+    (queuedId: string) =>
+      perform({ type: 'conversation_steer', agent_id: agentId, queued_id: queuedId }),
+    [agentId, perform],
+  );
+  const unqueue = useCallback(
+    (queuedId: string) =>
+      perform({ type: 'conversation_unqueue', agent_id: agentId, queued_id: queuedId }),
+    [agentId, perform],
+  );
+  const compact = useCallback(
+    () => perform({ type: 'conversation_compact', agent_id: agentId }),
+    [agentId, perform],
+  );
+  const retry = useCallback(
+    () => perform({ type: 'conversation_retry', agent_id: agentId }),
     [agentId, perform],
   );
   const interrupt = useCallback(() => {
@@ -156,5 +311,19 @@ export function useAgentConversation(
     [agentId, perform],
   );
 
-  return { snapshot, error, answering, send, interrupt, respond };
+  return {
+    snapshot,
+    error,
+    answering,
+    loadOlder,
+    send,
+    interrupt,
+    respond,
+    setModel,
+    setMode,
+    sendNow,
+    unqueue,
+    compact,
+    retry,
+  };
 }

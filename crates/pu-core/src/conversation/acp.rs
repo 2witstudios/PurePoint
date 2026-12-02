@@ -5,35 +5,79 @@
 //! through unchanged and nothing it does not advertise is emulated.
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use base64::Engine as _;
 use serde_json::{Value, json};
 
+use super::PreparedAttachment;
 use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 
 /// An option this driver adds when the agent offers no way to say no. The
 /// protocol always accepts a cancelled outcome, so every request can be declined.
 const DECLINE: &str = "pu:decline";
 use super::{
-    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
-    FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
-    PlanEntry, PlanStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds,
-    Thread, ToolCategory, TurnStatus,
+    Capabilities, CommandKind, Cost, Decision, Driver, DriverError, DriverKind, Effect, Event,
+    FailureKind, FileChange, FileChangeKind, Item, ItemBody, ItemStatus, ModeOption, ModelOption,
+    NoticeLevel, OpenOptions, OptionKind, PermissionMode, PlanEntry, PlanStatus, RequestKind,
+    RequestOption, RequestStatus, RuntimeRequest, SendIds, SessionCommand, SessionInfoUpdate,
+    Thread, TokenCounts, ToolCategory, TurnStatus, Usage, UserMessage,
 };
+
+/// The agent's own name for its compaction metadata (OpenCode).
+const COMPACTION_META: &str = "opencode/compaction";
 
 enum Call {
     Initialize,
-    OpenSession { loading: bool },
+    OpenSession {
+        loading: bool,
+    },
     Prompt,
+    Setting {
+        setting: Setting,
+        legacy_value: Option<String>,
+        startup_plan: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    Model,
+    Mode,
+}
+
+impl Setting {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Mode => "mode",
+        }
+    }
+}
+
+/// How the agent takes a model or mode change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Control {
+    /// `session/set_config_option` with this config ID: the agent answers
+    /// with every option's new value.
+    Config(String),
+    /// The older `session/set_model` / `session/set_mode` (Gemini): the
+    /// agent answers `{}`, so success confirms the value asked for.
+    Legacy,
 }
 
 #[derive(Default)]
 struct Tool {
+    name: String,
     title: String,
     kind: String,
     status: String,
     raw_input: Value,
     raw_output: Value,
     content: Value,
+    /// The `diff` content blocks last sent: the result that follows an edit
+    /// replaces the content with text and must not lose them.
+    diffs: Vec<Value>,
     locations: Value,
     turn_id: Option<String>,
 }
@@ -60,7 +104,27 @@ pub struct AcpDriver {
     /// True while the agent replays an earlier session's history on load.
     replaying: bool,
     /// The current turn's message, held until the session is open.
-    unsent: Option<String>,
+    unsent: Option<(UserMessage, Vec<PreparedAttachment>)>,
+    /// Images and mentions sent with a message, by turn ID. Made into
+    /// prompt parts only when sent: before the handshake it is not known
+    /// whether the agent takes images.
+    extras: HashMap<String, (UserMessage, Vec<PreparedAttachment>)>,
+    /// Messages this driver numbered itself (`send_message`, `compact`).
+    own_sends: u64,
+    /// The agent takes image prompt parts.
+    prompt_image: bool,
+    prompt_embedded: bool,
+    model_control: Option<Control>,
+    mode_control: Option<Control>,
+    models: Vec<ModelOption>,
+    modes: Vec<ModeOption>,
+    commands: Vec<SessionCommand>,
+    usage: Usage,
+    /// Model and mode changes asked for before the session was open.
+    held_settings: Vec<(Setting, String)>,
+    /// The capabilities last reported, so a change is reported once.
+    reported: Option<Capabilities>,
+    notices: u64,
     next_id: u64,
     calls: HashMap<u64, Call>,
     tools: HashMap<String, Tool>,
@@ -87,6 +151,19 @@ impl AcpDriver {
             auth_hint: String::new(),
             replaying: false,
             unsent: None,
+            extras: HashMap::new(),
+            own_sends: 0,
+            prompt_image: false,
+            prompt_embedded: false,
+            model_control: None,
+            mode_control: None,
+            models: Vec::new(),
+            modes: Vec::new(),
+            commands: Vec::new(),
+            usage: Usage::default(),
+            held_settings: Vec::new(),
+            reported: None,
+            notices: 0,
             next_id: 0,
             calls: HashMap::new(),
             tools: HashMap::new(),
@@ -109,12 +186,15 @@ impl AcpDriver {
     }
 
     fn notice(&self, id: &str, level: NoticeLevel, text: String) -> Effect {
-        Effect::Event(Event::Item {
+        Effect::event(Event::Item {
             item: Item {
                 id: id.to_owned(),
                 turn_id: None,
                 status: ItemStatus::Completed,
                 body: ItemBody::Notice { level, text },
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         })
     }
@@ -122,26 +202,32 @@ impl AcpDriver {
     fn pump(&mut self, out: &mut Vec<Effect>) {
         if let Some(error) = self.open_error.clone() {
             self.unsent = None;
+            self.extras.clear();
             if let Some(turn_id) = self.turns.finish() {
-                out.push(Effect::Event(Event::TurnEnded {
+                out.push(Effect::event(Event::TurnEnded {
+                    ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
+                    usage: None,
                 }));
             }
             while let Some((turn_id, _)) = self.turns.next() {
-                out.push(Effect::Event(Event::TurnStarted {
+                out.push(Effect::event(Event::TurnStarted {
+                    started_at_ms: None,
                     turn_id: turn_id.clone(),
                 }));
                 self.turns.finish();
-                out.push(Effect::Event(Event::TurnEnded {
+                out.push(Effect::event(Event::TurnEnded {
+                    ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Failed,
                     error: Some(error.clone()),
+                    usage: None,
                 }));
             }
             return;
@@ -149,8 +235,13 @@ impl AcpDriver {
         if self.unsent.is_none()
             && let Some((turn_id, text)) = self.turns.next()
         {
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
-            self.unsent = Some(text);
+            let (mut message, attachments) = self.extras.remove(&turn_id).unwrap_or_default();
+            message.text = text;
+            out.push(Effect::event(Event::TurnStarted {
+                turn_id,
+                started_at_ms: None,
+            }));
+            self.unsent = Some((message, attachments));
         }
         let Some(session_id) = self.session_id.clone() else {
             return;
@@ -159,21 +250,30 @@ impl AcpDriver {
         if self.unsent.is_some() && self.turns.interrupting {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
-                out.push(Effect::Event(Event::TurnEnded {
+                out.push(Effect::event(Event::TurnEnded {
+                    ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
                     turn_id,
                     status: TurnStatus::Interrupted,
                     error: None,
+                    usage: None,
                 }));
             }
             return self.pump(out);
         }
-        if let Some(text) = self.unsent.take() {
-            let params = json!({
-                "sessionId": session_id,
-                "prompt": [{"type": "text", "text": text}],
-            });
+        // Wait for any settings requested before this prompt. RPC writes are
+        // ordered, but an agent can handle the requests concurrently.
+        if self
+            .calls
+            .values()
+            .any(|call| matches!(call, Call::Setting { .. }))
+        {
+            return;
+        }
+        if let Some((message, attachments)) = self.unsent.take() {
+            let prompt = self.prompt(&message, &attachments, out);
+            let params = json!({"sessionId": session_id, "prompt": prompt});
             out.push(self.call(Call::Prompt, "session/prompt", params));
         }
     }
@@ -204,12 +304,15 @@ impl AcpDriver {
                 text: open.text.clone(),
             }
         };
-        Effect::Event(Event::Item {
+        Effect::event(Event::Item {
             item: Item {
                 id: open.id.clone(),
                 turn_id: self.turn(),
                 status,
                 body,
+                parent_item_id: None,
+                started_at_ms: None,
+                ended_at_ms: None,
             },
         })
     }
@@ -226,7 +329,7 @@ impl AcpDriver {
         if continues {
             let open = self.message.as_mut().expect("checked above");
             open.text.push_str(&text);
-            out.push(Effect::Event(Event::TextDelta {
+            out.push(Effect::event(Event::TextDelta {
                 item_id: open.id.clone(),
                 text,
             }));
@@ -264,6 +367,7 @@ impl AcpDriver {
             ..Tool::default()
         });
         for (key, slot) in [
+            ("name", &mut tool.name),
             ("title", &mut tool.title),
             ("kind", &mut tool.kind),
             ("status", &mut tool.status),
@@ -286,7 +390,18 @@ impl AcpDriver {
                 Some(value) => *slot = value.clone(),
             }
         }
-        out.push(Effect::Event(Event::Item {
+        let diffs: Vec<Value> = tool
+            .content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| str_at(block, "type") == "diff")
+            .cloned()
+            .collect();
+        if !diffs.is_empty() {
+            tool.diffs = diffs;
+        }
+        out.push(Effect::event(Event::Item {
             item: tool_item(&scoped(&self.options.id_scope, &id), tool),
         }));
         if matches!(tool.status.as_str(), "completed" | "failed") {
@@ -295,10 +410,45 @@ impl AcpDriver {
     }
 
     fn update(&mut self, params: &Value, out: &mut Vec<Effect>) {
-        if self.replaying || self.session_id.as_deref() != Some(str_at(params, "sessionId")) {
+        // While loading, the session is the one being reopened.
+        let session_id = match &self.session_id {
+            Some(id) => Some(id),
+            None if self.replaying => self.options.resume.as_ref(),
+            None => None,
+        };
+        if session_id.map(String::as_str) != Some(str_at(params, "sessionId")) {
             return;
         }
         let update = &params["update"];
+        // Facts about the session, kept even while an earlier session's
+        // history is replayed on load. None of them shows the prompt was taken.
+        match str_at(update, "sessionUpdate") {
+            "available_commands_update" => return self.commands_update(update, out),
+            "usage_update" => return self.usage_update(update, out),
+            "config_option_update" => return self.config_options(&update["configOptions"], out),
+            "current_mode_update" => {
+                let mode = str_at(update, "currentModeId");
+                if !mode.is_empty() {
+                    self.confirm(Setting::Mode, mode, out);
+                }
+                return;
+            }
+            "session_info_update" => {
+                if let Some(title) = update["title"].as_str() {
+                    out.push(session(SessionInfoUpdate {
+                        title: Some(title.to_owned()),
+                        ..Default::default()
+                    }));
+                }
+                if update["_meta"].get(COMPACTION_META).is_none() {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        if self.replaying {
+            return;
+        }
         // The first update after a prompt shows the agent has taken it.
         if let Some((event, stop_held)) = self.turns.acknowledge() {
             out.push(event);
@@ -310,6 +460,7 @@ impl AcpDriver {
             "agent_message_chunk" => self.chunk(update, false, out),
             "agent_thought_chunk" => self.chunk(update, true, out),
             "tool_call" | "tool_call_update" => self.tool_update(update, out),
+            "session_info_update" => self.compaction(&update["_meta"][COMPACTION_META], out),
             "plan" => {
                 let Some(turn_id) = self.turn() else { return };
                 self.close_message(out);
@@ -329,16 +480,449 @@ impl AcpDriver {
                             .collect()
                     })
                     .unwrap_or_default();
-                out.push(Effect::Event(Event::Item {
+                out.push(Effect::event(Event::Item {
                     item: Item {
                         id: format!("plan:{turn_id}"),
                         turn_id: Some(turn_id),
                         status: ItemStatus::Completed,
                         body: ItemBody::Plan { entries },
+                        parent_item_id: None,
+                        started_at_ms: None,
+                        ended_at_ms: None,
                     },
                 }));
             }
             _ => {}
+        }
+    }
+
+    /// OpenCode's compaction metadata: `started`, then `completed`, under
+    /// the message that holds the summary. One divider item for both.
+    fn compaction(&mut self, meta: &Value, out: &mut Vec<Effect>) {
+        let status = match str_at(meta, "status") {
+            "started" => ItemStatus::Running,
+            "completed" => ItemStatus::Completed,
+            "failed" | "error" => ItemStatus::Failed,
+            _ => return,
+        };
+        self.close_message(out);
+        let native = str_at(meta, "messageId");
+        let id = if native.is_empty() {
+            format!("compaction:{}", self.turn().unwrap_or_default())
+        } else {
+            format!("compaction:{native}")
+        };
+        out.push(Effect::event(Event::Item {
+            item: Item::new(
+                scoped(&self.options.id_scope, &id),
+                self.turn(),
+                status,
+                ItemBody::Compaction { summary: None },
+            ),
+        }));
+    }
+
+    fn commands_update(&mut self, update: &Value, out: &mut Vec<Effect>) {
+        self.commands = update["availableCommands"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| !str_at(c, "name").is_empty())
+            .map(|c| SessionCommand {
+                name: str_at(c, "name").trim_start_matches('/').to_owned(),
+                description: str_at(c, "description").to_owned(),
+                argument_hint: Some(str_at(&c["input"], "hint"))
+                    .filter(|h| !h.is_empty())
+                    .map(str::to_owned),
+                kind: CommandKind::Command,
+            })
+            .collect();
+        out.push(session(SessionInfoUpdate {
+            commands: Some(self.commands.clone()),
+            ..Default::default()
+        }));
+        self.report_capabilities(out);
+    }
+
+    /// `usage_update {used, size, cost}`: how full the context is and what
+    /// the session has cost.
+    fn usage_update(&mut self, update: &Value, out: &mut Vec<Effect>) {
+        if let Some(used) = update["used"].as_u64() {
+            self.usage.context_used = used;
+        }
+        if let Some(size) = update["size"].as_u64() {
+            self.usage.context_window = Some(size);
+        }
+        let cost = &update["cost"];
+        if let Some(amount) = cost["amount"].as_f64() {
+            self.usage.cost = Some(Cost {
+                amount,
+                currency: Some(str_at(cost, "currency"))
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or("USD")
+                    .to_owned(),
+            });
+        }
+        out.push(session(SessionInfoUpdate {
+            usage: Some(self.usage.clone()),
+            ..Default::default()
+        }));
+        self.report_capabilities(out);
+    }
+
+    /// The agent's `configOptions` (from `session/new`, `session/load`,
+    /// `session/set_config_option` or `config_option_update`). The `model`
+    /// and `mode` categories become the models and modes; other options,
+    /// such as the effort level, have no place in the session info.
+    fn config_options(&mut self, options: &Value, out: &mut Vec<Effect>) {
+        let Some(options) = options.as_array() else {
+            return;
+        };
+        let mut update = SessionInfoUpdate::default();
+        let mut current_model = None;
+        for option in options {
+            let category = match str_at(option, "category") {
+                "" => str_at(option, "id"),
+                category => category,
+            };
+            let setting = match category {
+                "model" => Setting::Model,
+                "mode" => Setting::Mode,
+                _ => continue,
+            };
+            let id = str_at(option, "id");
+            if id.is_empty() {
+                continue;
+            }
+            let choices = select_options(&option["options"]);
+            let current = Some(str_at(option, "currentValue"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned);
+            match setting {
+                Setting::Model => {
+                    self.model_control = Some(Control::Config(id.to_owned()));
+                    self.models = choices
+                        .into_iter()
+                        .map(|(id, label, description)| ModelOption {
+                            id,
+                            label,
+                            description,
+                        })
+                        .collect();
+                    update.models = Some(self.models.clone());
+                    update.current_model.clone_from(&current);
+                    current_model = current;
+                }
+                Setting::Mode => {
+                    self.mode_control = Some(Control::Config(id.to_owned()));
+                    self.modes = choices
+                        .into_iter()
+                        .map(|(id, label, description)| ModeOption {
+                            id,
+                            label,
+                            description,
+                        })
+                        .collect();
+                    update.modes = Some(self.modes.clone());
+                    update.current_mode = current;
+                }
+            }
+        }
+        if update != SessionInfoUpdate::default() {
+            out.push(session(update));
+        }
+        if let Some(model) = current_model {
+            self.set_thread_model(model, out);
+        }
+        self.report_capabilities(out);
+    }
+
+    /// The older `modes` / `models` objects on `session/new` (Gemini), read
+    /// only when the agent sent no config option for the same thing.
+    fn legacy_settings(&mut self, result: &Value, out: &mut Vec<Effect>) {
+        let mut update = SessionInfoUpdate::default();
+        let modes = &result["modes"];
+        if self.mode_control.is_none() && modes["availableModes"].is_array() {
+            self.mode_control = Some(Control::Legacy);
+            self.modes = modes["availableModes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| !str_at(m, "id").is_empty())
+                .map(|m| ModeOption {
+                    id: str_at(m, "id").to_owned(),
+                    label: label(m, "id"),
+                    description: description(m),
+                })
+                .collect();
+            update.modes = Some(self.modes.clone());
+            let current = str_at(modes, "currentModeId");
+            if !current.is_empty() {
+                update.current_mode = Some(current.to_owned());
+            }
+        }
+        let models = &result["models"];
+        if self.model_control.is_none() && models["availableModels"].is_array() {
+            self.model_control = Some(Control::Legacy);
+            self.models = models["availableModels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| !str_at(m, "modelId").is_empty())
+                .map(|m| ModelOption {
+                    id: str_at(m, "modelId").to_owned(),
+                    label: label(m, "modelId"),
+                    description: description(m),
+                })
+                .collect();
+            update.models = Some(self.models.clone());
+            let current = str_at(models, "currentModelId");
+            if !current.is_empty() {
+                update.current_model = Some(current.to_owned());
+            }
+        }
+        if update != SessionInfoUpdate::default() {
+            out.push(session(update));
+        }
+    }
+
+    /// The agent confirmed a model or mode.
+    fn confirm(&mut self, setting: Setting, value: &str, out: &mut Vec<Effect>) {
+        match setting {
+            Setting::Model => {
+                out.push(session(SessionInfoUpdate {
+                    current_model: Some(value.to_owned()),
+                    ..Default::default()
+                }));
+                self.set_thread_model(value.to_owned(), out);
+            }
+            Setting::Mode => {
+                out.push(session(SessionInfoUpdate {
+                    current_mode: Some(value.to_owned()),
+                    ..Default::default()
+                }));
+            }
+        }
+    }
+
+    fn set_thread_model(&mut self, model: String, out: &mut Vec<Effect>) {
+        if self.thread.model.as_deref() != Some(model.as_str()) {
+            self.thread.model = Some(model);
+            out.push(Effect::event(Event::Thread {
+                thread: self.thread.clone(),
+            }));
+        }
+    }
+
+    /// Report the capabilities if they changed: some are only known once
+    /// the agent has said (its commands, its first cost, its options).
+    fn report_capabilities(&mut self, out: &mut Vec<Effect>) {
+        let capabilities = self.capabilities();
+        if self.reported != Some(capabilities) {
+            self.reported = Some(capabilities);
+            out.push(Effect::event(Event::Capabilities { capabilities }));
+        }
+    }
+
+    fn warn(&mut self, text: String) -> Effect {
+        self.notices += 1;
+        let id = scoped(&self.options.id_scope, &format!("notice:{}", self.notices));
+        Effect::event(Event::Item {
+            item: Item::new(
+                id,
+                None,
+                ItemStatus::Completed,
+                ItemBody::Notice {
+                    level: NoticeLevel::Warning,
+                    text,
+                },
+            ),
+        })
+    }
+
+    /// The frame that asks for a model or mode, or nothing if the agent
+    /// offers no way to change it. A value the agent did not list is the
+    /// host's to refuse (REQ-CONV-026); the agent refuses it too, and the
+    /// lists OpenCode sends can be long, so it is passed through.
+    fn setting(&mut self, setting: Setting, value: &str, startup_plan: bool) -> Vec<Effect> {
+        let control = match setting {
+            Setting::Model => self.model_control.clone(),
+            Setting::Mode => self.mode_control.clone(),
+        };
+        if value.is_empty() {
+            return Vec::new();
+        }
+        let Some(session_id) = self.session_id.clone() else {
+            // Not open yet: what it offers is not known. Asked again once it is.
+            if self.open_error.is_none() {
+                self.held_settings.retain(|(s, _)| *s != setting);
+                self.held_settings.push((setting, value.to_owned()));
+            }
+            return Vec::new();
+        };
+        let Some(control) = control else {
+            return Vec::new();
+        };
+        let legacy_value = (control == Control::Legacy).then(|| value.to_owned());
+        let (method, params) = match (control, setting) {
+            (Control::Config(config_id), _) => (
+                "session/set_config_option",
+                json!({"sessionId": session_id, "configId": config_id, "value": value}),
+            ),
+            (Control::Legacy, Setting::Model) => (
+                "session/set_model",
+                json!({"sessionId": session_id, "modelId": value}),
+            ),
+            (Control::Legacy, Setting::Mode) => (
+                "session/set_mode",
+                json!({"sessionId": session_id, "modeId": value}),
+            ),
+        };
+        let call = Call::Setting {
+            setting,
+            legacy_value,
+            startup_plan,
+        };
+        vec![self.call(call, method, params)]
+    }
+
+    /// Change the model through the agent's own control
+    /// (`session/set_config_option`). The snapshot shows the new model
+    /// only when the agent confirms it.
+    pub fn set_model(&mut self, model: &str) -> Vec<Effect> {
+        self.setting(Setting::Model, model, false)
+    }
+
+    /// Change the mode (such as OpenCode's build / plan) through the
+    /// agent's own control. Shown once the agent confirms it.
+    pub fn set_mode(&mut self, mode: &str) -> Vec<Effect> {
+        self.setting(Setting::Mode, mode, false)
+    }
+
+    /// Run the agent's own `compact` command, when it lists one. It is
+    /// sent as a message and queued like one.
+    pub fn compact(&mut self) -> Vec<Effect> {
+        if !self.commands.iter().any(|c| c.name == "compact") {
+            return Vec::new();
+        }
+        self.send_message(
+            &UserMessage {
+                text: "/compact".into(),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap_or_default()
+    }
+
+    /// Submit a message with its images and file mentions, numbering it
+    /// and its turn here. Queued like [`Driver::send`].
+    pub fn send_message(
+        &mut self,
+        msg: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.own_sends += 1;
+        let n = self.own_sends;
+        let ids = SendIds {
+            message_id: scoped(&self.options.id_scope, &format!("user-{n}")),
+            turn_id: scoped(&self.options.id_scope, &format!("turn-{n}")),
+        };
+        self.send_with_ids(ids, msg, attachments)
+    }
+
+    /// Submit a message under IDs the host chose. Images become `image`
+    /// prompt parts, other attachments become embedded resources when supported,
+    /// and mentions remain resource links.
+    pub fn send_with_ids(
+        &mut self,
+        ids: SendIds,
+        msg: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        if msg.attachments.len() != attachments.len()
+            || attachments
+                .iter()
+                .any(|attachment| !matches!(attachment, PreparedAttachment::Bytes(_)))
+        {
+            return Err(DriverError::InvalidDecision(
+                "attachment content is missing".into(),
+            ));
+        }
+        let turn_id = ids.turn_id.clone();
+        let mut out = vec![self.turns.submit_message(ids, msg)?];
+        if !msg.attachments.is_empty() || !msg.mentions.is_empty() {
+            self.extras
+                .insert(turn_id, (msg.clone(), attachments.to_vec()));
+        }
+        self.pump(&mut out);
+        Ok(out)
+    }
+
+    /// The prompt for a message: its text, then each image as an `image`
+    /// part (when the agent takes images), embedded files, and mention links.
+    fn prompt(
+        &mut self,
+        msg: &UserMessage,
+        attachments: &[PreparedAttachment],
+        out: &mut Vec<Effect>,
+    ) -> Vec<Value> {
+        let mut parts = Vec::new();
+        if !msg.text.is_empty() {
+            parts.push(json!({"type": "text", "text": msg.text}));
+        }
+        for (attachment, prepared) in msg.attachments.iter().zip(attachments) {
+            let path = self.absolute(&attachment.path);
+            if !attachment.mime.starts_with("image/") {
+                if self.prompt_embedded
+                    && let PreparedAttachment::Bytes(bytes) = prepared
+                {
+                    parts.push(json!({
+                        "type": "resource",
+                        "resource": {
+                            "uri": file_uri(&path),
+                            "mimeType": attachment.mime,
+                            "blob": base64::engine::general_purpose::STANDARD.encode(bytes),
+                        },
+                    }));
+                } else {
+                    out.push(self.warn(format!(
+                        "{} was not sent: this agent does not take embedded files.",
+                        file_name(&path)
+                    )));
+                }
+                continue;
+            }
+            if !self.prompt_image {
+                let text = format!(
+                    "{} was not sent: this agent does not take images.",
+                    file_name(&path)
+                );
+                out.push(self.warn(text));
+                continue;
+            }
+            if let PreparedAttachment::Bytes(bytes) = prepared {
+                parts.push(json!({
+                    "type": "image",
+                    "mimeType": attachment.mime,
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }));
+            }
+        }
+        for mention in &msg.mentions {
+            parts.push(resource_link(&self.absolute(&mention.path)));
+        }
+        parts
+    }
+
+    fn absolute(&self, path: &str) -> String {
+        if Path::new(path).is_absolute() || path.starts_with('/') {
+            path.to_owned()
+        } else {
+            Path::new(&self.options.cwd)
+                .join(path)
+                .to_string_lossy()
+                .into_owned()
         }
     }
 
@@ -361,13 +945,16 @@ impl AcpDriver {
                     self.open_failed(format!("The agent could not start: {error}"), out);
                     return;
                 }
-                self.can_load = result["agentCapabilities"]["loadSession"]
+                let agent = &result["agentCapabilities"];
+                self.can_load = agent["loadSession"].as_bool().unwrap_or(false);
+                self.prompt_image = agent["promptCapabilities"]["image"]
+                    .as_bool()
+                    .unwrap_or(false);
+                self.prompt_embedded = agent["promptCapabilities"]["embeddedContext"]
                     .as_bool()
                     .unwrap_or(false);
                 // Only now is it known what this agent can do.
-                out.push(Effect::Event(Event::Capabilities {
-                    capabilities: self.capabilities(),
-                }));
+                self.report_capabilities(out);
                 self.auth_hint = result["authMethods"]
                     .as_array()
                     .and_then(|methods| methods.first())
@@ -437,16 +1024,43 @@ impl AcpDriver {
                 };
                 if thread != self.thread {
                     self.thread = thread.clone();
-                    out.push(Effect::Event(Event::Thread { thread }));
+                    out.push(Effect::event(Event::Thread { thread }));
+                }
+                self.config_options(&result["configOptions"], out);
+                self.legacy_settings(result, out);
+                self.report_capabilities(out);
+                // The configured model, then anything asked for while the
+                // session was opening, before the first prompt.
+                let mut settings = std::mem::take(&mut self.held_settings);
+                if let Some(model) = self.options.model.clone()
+                    && model != model_now(result)
+                    && !settings.iter().any(|(s, _)| *s == Setting::Model)
+                {
+                    settings.insert(0, (Setting::Model, model));
+                }
+                if self.options.permission == PermissionMode::Plan {
+                    let plan = self.setting(Setting::Mode, "plan", true);
+                    if plan.is_empty() {
+                        self.open_failed("The agent does not offer plan mode.".into(), out);
+                        return;
+                    }
+                    settings.retain(|(setting, _)| *setting != Setting::Mode);
+                    out.extend(plan);
+                }
+                for (setting, value) in settings {
+                    out.extend(self.setting(setting, &value, false));
                 }
                 self.pump(out);
             }
             Call::Prompt => {
                 self.close_message(out);
                 let interrupted = self.turns.interrupting;
-                // -32000 is the protocol's "authentication required".
-                let failure = error.as_ref().map(|_| {
-                    if frame["error"]["code"].as_i64() == Some(-32000) {
+                // -32000 is the protocol's "authentication required"; OpenCode
+                // also says so when the model's provider is not signed in.
+                let failure = error.as_ref().map(|message| {
+                    if frame["error"]["code"].as_i64() == Some(-32000)
+                        || message.starts_with("Authentication required")
+                    {
                         FailureKind::Auth
                     } else {
                         FailureKind::Other
@@ -464,8 +1078,23 @@ impl AcpDriver {
                 };
                 self.tools.clear();
                 self.pending.clear();
+                // `PromptResponse.usage`: what this turn used.
+                let usage = token_counts(&result["usage"]).map(|counts| {
+                    self.usage.last = Some(counts);
+                    out.push(session(SessionInfoUpdate {
+                        usage: Some(self.usage.clone()),
+                        ..Default::default()
+                    }));
+                    Usage {
+                        last: Some(counts),
+                        context_used: self.usage.context_used,
+                        context_window: self.usage.context_window,
+                        ..Default::default()
+                    }
+                });
                 if let Some(turn_id) = self.turns.finish() {
-                    out.push(Effect::Event(Event::TurnEnded {
+                    out.push(Effect::event(Event::TurnEnded {
+                        ended_at_ms: None,
                         failure: if status == TurnStatus::Failed {
                             failure.or(Some(FailureKind::Other))
                         } else {
@@ -475,7 +1104,43 @@ impl AcpDriver {
                         turn_id,
                         status,
                         error,
+                        usage,
                     }));
+                }
+                self.pump(out);
+            }
+            Call::Setting {
+                setting,
+                legacy_value,
+                startup_plan,
+            } => {
+                if let Some(error) = error {
+                    if startup_plan {
+                        self.open_failed(
+                            format!("The agent could not enter plan mode: {error}"),
+                            out,
+                        );
+                        return;
+                    }
+                    let text = format!("The {} was not changed: {error}", setting.noun());
+                    out.push(self.warn(text));
+                } else if let Some(value) = legacy_value {
+                    // The legacy RPC confirms the requested value with an empty result.
+                    self.confirm(setting, &value, out);
+                } else {
+                    let options = &result["configOptions"];
+                    self.config_options(options, out);
+                    if startup_plan
+                        && !options.as_array().is_some_and(|options| {
+                            options.iter().any(|option| {
+                                str_at(option, "category") == "mode"
+                                    && str_at(option, "currentValue") == "plan"
+                            })
+                        })
+                    {
+                        self.open_failed("The agent did not confirm plan mode.".into(), out);
+                        return;
+                    }
                 }
                 self.pump(out);
             }
@@ -546,7 +1211,7 @@ impl AcpDriver {
                 kind: OptionKind::Cancel,
             });
         }
-        out.push(Effect::Event(Event::Request {
+        out.push(Effect::event(Event::Request {
             request: request.clone(),
         }));
         self.pending
@@ -566,6 +1231,13 @@ impl Driver for AcpDriver {
             approvals: true,
             questions: false,
             resume: self.can_load,
+            set_model: self.model_control.is_some(),
+            set_mode: self.mode_control.is_some(),
+            attachments: self.prompt_image,
+            // A second prompt while one runs is refused: messages queue.
+            steer: false,
+            compact: self.commands.iter().any(|c| c.name == "compact"),
+            cost: self.usage.cost.is_some(),
         }
     }
 
@@ -587,7 +1259,7 @@ impl Driver for AcpDriver {
             },
         });
         vec![
-            Effect::Event(Event::Thread {
+            Effect::event(Event::Thread {
                 thread: self.thread.clone(),
             }),
             self.call(Call::Initialize, "initialize", params),
@@ -612,9 +1284,43 @@ impl Driver for AcpDriver {
     }
 
     fn send(&mut self, ids: SendIds, text: &str) -> Result<Vec<Effect>, DriverError> {
-        let mut out = vec![self.turns.submit(ids, text)?];
-        self.pump(&mut out);
-        Ok(out)
+        self.send_with_ids(
+            ids,
+            &UserMessage {
+                text: text.to_owned(),
+                ..Default::default()
+            },
+            &[],
+        )
+    }
+
+    fn send_message(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_with_ids(ids, message, &[])
+    }
+
+    fn send_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_with_ids(ids, message, attachments)
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        Ok(AcpDriver::set_model(self, model))
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
+        Ok(AcpDriver::set_mode(self, mode))
+    }
+
+    fn compact(&mut self) -> Result<Vec<Effect>, DriverError> {
+        Ok(AcpDriver::compact(self))
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
@@ -645,7 +1351,7 @@ impl Driver for AcpDriver {
                 "result": {"outcome": {"outcome": "cancelled"}},
             })));
             pending.request.status = RequestStatus::Cancelled;
-            out.push(Effect::Event(Event::Request {
+            out.push(Effect::event(Event::Request {
                 request: pending.request,
             }));
         }
@@ -684,7 +1390,7 @@ impl Driver for AcpDriver {
                     json!({"outcome": {"outcome": "selected", "optionId": option}})
                 },
             })),
-            Effect::Event(Event::Request {
+            Effect::event(Event::Request {
                 request: pending.request,
             }),
         ])
@@ -696,13 +1402,15 @@ impl Driver for AcpDriver {
         self.session_id = None;
         self.pending.clear();
         self.tools.clear();
+        self.held_settings.clear();
         let error = match exit_code {
             Some(code) => format!("The agent exited with code {code}"),
             None => "The agent exited".into(),
         };
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
-            out.push(Effect::Event(Event::TurnEnded {
+            out.push(Effect::event(Event::TurnEnded {
+                ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
                 turn_id,
@@ -712,6 +1420,7 @@ impl Driver for AcpDriver {
                     TurnStatus::Failed
                 },
                 error: (!interrupted).then(|| error.clone()),
+                usage: None,
             }));
         }
         self.open_error = Some(error);
@@ -728,11 +1437,114 @@ impl Driver for AcpDriver {
     }
 }
 
+fn session(update: SessionInfoUpdate) -> Effect {
+    Effect::event(Event::SessionInfo {
+        session: Box::new(update),
+    })
+}
+
+/// The current model a `session/new` or `session/load` result names.
+fn model_now(result: &Value) -> String {
+    result["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|o| str_at(o, "category") == "model")
+        .map(|o| str_at(o, "currentValue"))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| str_at(&result["models"], "currentModelId"))
+        .to_owned()
+}
+
+/// A select option's choices as (value, label, description), with grouped
+/// choices (`{group, name, options}`) flattened.
+fn select_options(options: &Value) -> Vec<(String, String, Option<String>)> {
+    let mut out = Vec::new();
+    for option in options.as_array().into_iter().flatten() {
+        if option["options"].is_array() {
+            out.extend(select_options(&option["options"]));
+            continue;
+        }
+        let value = str_at(option, "value");
+        if !value.is_empty() {
+            out.push((
+                value.to_owned(),
+                label(option, "value"),
+                description(option),
+            ));
+        }
+    }
+    out
+}
+
+fn label(value: &Value, id_key: &str) -> String {
+    first(value, &["name", id_key]).to_owned()
+}
+
+fn description(value: &Value) -> Option<String> {
+    Some(str_at(value, "description"))
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned)
+}
+
+/// ACP's `Usage`: `{inputTokens, outputTokens, totalTokens, thoughtTokens,
+/// cachedReadTokens, cachedWriteTokens}`.
+fn token_counts(usage: &Value) -> Option<TokenCounts> {
+    if !usage.is_object() {
+        return None;
+    }
+    let n = |key: &str| usage[key].as_u64().unwrap_or(0);
+    Some(TokenCounts {
+        input_tokens: n("inputTokens"),
+        output_tokens: n("outputTokens"),
+        cache_read_tokens: n("cachedReadTokens"),
+        cache_write_tokens: n("cachedWriteTokens"),
+        reasoning_tokens: n("thoughtTokens"),
+    })
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// A `resource_link` prompt part for a file on this machine.
+fn resource_link(path: &str) -> Value {
+    json!({"type": "resource_link", "uri": file_uri(path), "name": file_name(path)})
+}
+
+/// A `file://` URI, with anything outside a path's plain characters
+/// percent-encoded. Windows paths (`C:\\x`) get forward slashes.
+fn file_uri(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut uri = String::from("file://");
+    if !path.starts_with('/') {
+        uri.push('/');
+    }
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                uri.push(byte as char)
+            }
+            other => uri.push_str(&format!("%{other:02X}")),
+        }
+    }
+    uri
+}
+
 fn first<'a>(value: &'a Value, keys: &[&str]) -> &'a str {
     keys.iter()
         .map(|k| str_at(value, k))
         .find(|s| !s.is_empty())
         .unwrap_or("")
+}
+
+/// A web search tool (OpenCode `websearch`, Gemini `google_web_search`)
+/// with the query it ran.
+fn is_web_search(tool: &Tool) -> bool {
+    let name = tool.name.to_ascii_lowercase().replace(['_', '-', ' '], "");
+    matches!(tool.kind.as_str(), "search" | "fetch" | "other" | "")
+        && name.ends_with("websearch")
+        && !first(&tool.raw_input, &["query", "q"]).is_empty()
 }
 
 fn tool_item(id: &str, tool: &Tool) -> Item {
@@ -777,13 +1589,11 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
         "edit" | "delete" | "move" => {
             let deleted = tool.kind == "delete";
             let mut changes: Vec<FileChange> = tool
-                .content
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|block| str_at(block, "type") == "diff")
+                .diffs
+                .iter()
                 .map(|block| {
                     let old = block["oldText"].as_str();
+                    let new = str_at(block, "newText");
                     FileChange {
                         path: str_at(block, "path").to_owned(),
                         kind: match old {
@@ -791,7 +1601,8 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
                             None => FileChangeKind::Add,
                             Some(_) => FileChangeKind::Modify,
                         },
-                        diff: replace_diff(old.unwrap_or(""), str_at(block, "newText")),
+                        diff: replace_diff(old.unwrap_or(""), new),
+                        hunks: Vec::new(),
                     }
                 })
                 .collect();
@@ -811,10 +1622,15 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
                         FileChangeKind::Modify
                     },
                     diff: replace_diff(old, new),
+                    hunks: Vec::new(),
                 });
             }
             ItemBody::FileChange { changes }
         }
+        _ if is_web_search(tool) => ItemBody::WebSearch {
+            query: first(&tool.raw_input, &["query", "q"]).to_owned(),
+            results: Vec::new(),
+        },
         kind => ItemBody::Tool {
             name: if tool.title.is_empty() {
                 kind.to_owned()
@@ -838,5 +1654,12 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
         turn_id: tool.turn_id.clone(),
         status,
         body,
+        parent_item_id: None,
+        started_at_ms: None,
+        ended_at_ms: None,
     }
 }
+
+#[cfg(test)]
+#[path = "acp_tests.rs"]
+mod tests;

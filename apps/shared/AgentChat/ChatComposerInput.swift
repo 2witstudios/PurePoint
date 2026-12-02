@@ -1,0 +1,113 @@
+import Foundation
+
+// The composer's keyboard and completion rules as pure functions (CHAT-3.1), so the macOS
+// NSTextView and the iOS UITextView behave the same and the rules are testable without a view.
+
+/// A key the composer acts on. Everything else goes to the text view.
+nonisolated enum ChatComposerKey: Equatable, Sendable {
+    case returnKey, tab, escape, upArrow, downArrow, other
+}
+
+nonisolated struct ChatComposerModifiers: OptionSet, Equatable, Sendable {
+    let rawValue: Int
+    static let shift = ChatComposerModifiers(rawValue: 1 << 0)
+    static let option = ChatComposerModifiers(rawValue: 1 << 1)
+    static let command = ChatComposerModifiers(rawValue: 1 << 2)
+    static let control = ChatComposerModifiers(rawValue: 1 << 3)
+}
+
+/// What a key press does in the composer.
+nonisolated enum ChatComposerKeyAction: Equatable, Sendable {
+    /// Send the draft.
+    case send
+    /// Insert a line break at the cursor.
+    case insertNewline
+    /// Move the open completion menu's selection by this many rows.
+    case moveCompletion(Int)
+    /// Insert the completion menu's selected row.
+    case acceptCompletion
+    /// Close the completion menu, keeping the text.
+    case dismissCompletion
+    /// Not the composer's key: the text view handles it as usual.
+    case passThrough
+}
+
+nonisolated enum ChatComposerKeyHandling {
+    /// The composer's rule for one key press.
+    ///
+    /// - Return sends; Shift-Return or Option-Return inserts a line break.
+    /// - While a `/` or `@` menu is open, Return and Tab insert the selected row, the arrows move
+    ///   through it and Escape closes it.
+    /// - While an input method is composing (`hasMarkedText`), every key belongs to the input
+    ///   method, so Return confirms the composition instead of sending a half-typed word.
+    static func action(
+        for key: ChatComposerKey, modifiers: ChatComposerModifiers, hasMarkedText: Bool, completionOpen: Bool
+    ) -> ChatComposerKeyAction {
+        if hasMarkedText { return .passThrough }
+        let newlineModifiers: ChatComposerModifiers = [.shift, .option]
+        if completionOpen {
+            switch key {
+            case .returnKey where !modifiers.isDisjoint(with: newlineModifiers): return .insertNewline
+            case .returnKey, .tab: return .acceptCompletion
+            case .upArrow: return .moveCompletion(-1)
+            case .downArrow: return .moveCompletion(1)
+            case .escape: return .dismissCompletion
+            case .other: return .passThrough
+            }
+        }
+        guard key == .returnKey else { return .passThrough }
+        return modifiers.isDisjoint(with: newlineModifiers) ? .send : .insertNewline
+    }
+}
+
+/// An open `/` or `@` completion: what the user has typed after the trigger character, and the
+/// span (UTF-16, trigger included) that choosing a row replaces.
+nonisolated struct ChatComposerTrigger: Equatable, Sendable {
+    nonisolated enum Kind: Equatable, Sendable {
+        /// `/` at the start of the message: commands, skills and saved prompts.
+        case command
+        /// `@` at the start of a word: files.
+        case mention
+    }
+
+    let kind: Kind
+    let query: String
+    let range: NSRange
+
+    /// The trigger the cursor is in, if any. `cursor` is a UTF-16 offset, as text views report it.
+    ///
+    /// `/` only opens at the very start of the message (a slash later is a path or a fraction);
+    /// `@` opens at the start of the message or after whitespace (not inside an email address).
+    /// The query runs from the trigger to the cursor and must not contain whitespace.
+    static func find(in text: String, cursor: Int) -> ChatComposerTrigger? {
+        let string = text as NSString
+        guard cursor > 0, cursor <= string.length else { return nil }
+        // The word the cursor ends: back to the previous whitespace or the start.
+        var start = cursor
+        while start > 0, !isWhitespace(string.character(at: start - 1)) { start -= 1 }
+        guard start < cursor else { return nil }
+        let range = NSRange(location: start, length: cursor - start)
+        let query = string.substring(with: NSRange(location: start + 1, length: cursor - start - 1))
+        switch string.character(at: start) {
+        case slash where start == 0: return ChatComposerTrigger(kind: .command, query: query, range: range)
+        case at: return ChatComposerTrigger(kind: .mention, query: query, range: range)
+        default: return nil
+        }
+    }
+
+    /// Replace the trigger with the selected text and move the cursor to the end of the insertion.
+    func applying(_ replacement: String, to text: String) -> (text: String, cursor: Int) {
+        let string = text as NSString
+        guard NSMaxRange(range) <= string.length else { return (text, string.length) }
+        let result = string.replacingCharacters(in: range, with: replacement)
+        return (result, range.location + (replacement as NSString).length)
+    }
+
+    private static let slash = UInt16(UInt8(ascii: "/"))
+    private static let at = UInt16(UInt8(ascii: "@"))
+
+    private static func isWhitespace(_ unit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return false }
+        return CharacterSet.whitespacesAndNewlines.contains(scalar)
+    }
+}

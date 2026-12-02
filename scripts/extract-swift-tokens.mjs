@@ -2,7 +2,7 @@
 // Lists every design token the macOS theme files define (WIN-5.8), as JSON.
 //
 // Reads apps/purepoint-macos/purepoint-macos/Theme/{PurePointTheme,Theme,TerminalTheme,EditorTheme}.swift and
-// reports each `static let`/`static var` (stored or computed) of a theme enum that is a color, font or metric,
+// apps/shared/AgentChat/AgentChatTheme.swift (CHAT-3.1), and reports each `static let`/`static var` (stored or computed) of a theme enum that is a color, font or metric,
 // plus the ANSI palette tuples inside `TerminalTheme.ansiPalette(isDark:)`. A static whose value the parser does
 // not understand is still reported, with `kind: "unknown"`, so ui/src/theme/tokens.test.ts fails on it instead
 // of silently skipping a new token.
@@ -24,6 +24,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const THEME_DIR = 'apps/purepoint-macos/purepoint-macos/Theme';
 export const THEME_FILES = ['PurePointTheme.swift', 'Theme.swift', 'TerminalTheme.swift', 'EditorTheme.swift'];
+/** The agent chat scale (CHAT-3.1), shared by the macOS, iPad and iPhone targets. */
+export const SHARED_THEME_FILES = ['apps/shared/AgentChat/AgentChatTheme.swift'];
 
 const NUM = String.raw`-?\d+(?:\.\d+)?`;
 const WEIGHTS = new Set(['ultraLight', 'thin', 'light', 'regular', 'medium', 'semibold', 'bold', 'heavy', 'black']);
@@ -215,7 +217,10 @@ export function extractSwiftTokens(files) {
 function main(argv) {
   const repoFlag = argv.indexOf('--repo');
   const repo = repoFlag >= 0 ? path.resolve(argv[repoFlag + 1]) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const files = THEME_FILES.map((f) => ({ file: f, text: fs.readFileSync(path.join(repo, THEME_DIR, f), 'utf8') }));
+  const files = [
+    ...THEME_FILES.map((f) => ({ file: f, text: fs.readFileSync(path.join(repo, THEME_DIR, f), 'utf8') })),
+    ...SHARED_THEME_FILES.map((f) => ({ file: path.basename(f), text: fs.readFileSync(path.join(repo, f), 'utf8') })),
+  ];
   const tokens = extractSwiftTokens(files);
   const count = (k) => tokens.filter((t) => t.kind === k).length;
   process.stdout.write(`${JSON.stringify({ counts: { total: tokens.length, color: count('color'), font: count('font'), metric: count('metric'), unknown: count('unknown') }, tokens }, null, 2)}\n`);

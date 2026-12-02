@@ -1,5 +1,12 @@
 // Port of apps/shared/ChatMarkdown/ChatMarkdownView.swift (WIN-9.6).
-import { type CSSProperties, type ReactNode, useMemo, useState } from 'react';
+import {
+  type CSSProperties,
+  createContext,
+  type ReactNode,
+  useContext,
+  useMemo,
+  useState,
+} from 'react';
 import {
   type ChatInline,
   type ChatMarkdownBlock,
@@ -10,14 +17,36 @@ import {
 import { openExternal } from '../../services/opener.ts';
 import './ChatMarkdown.css';
 
+/** Draws a fenced code block in place of the default panel (the agent chat's highlighted card). */
+export type ChatMarkdownCodeRenderer = (language: string, code: string) => ReactNode;
+
+const CodeRendererContext = createContext<ChatMarkdownCodeRenderer | null>(null);
+
 /** Selectable Point Guard chat Markdown with the shared ChatMarkdown rules. */
-export function ChatMarkdown({ text }: { text: string }) {
+export function ChatMarkdown({
+  text,
+  renderCode,
+}: {
+  text: string;
+  renderCode?: ChatMarkdownCodeRenderer;
+}) {
   const prepared = useMemo(() => prepareDocument(text), [text]);
   const inline = (source: string) => prepared.inlineContent.get(source) ?? parseInline(source);
   return (
-    <div className="chat-markdown">
-      <Blocks blocks={prepared.blocks} inline={inline} />
-    </div>
+    <CodeRendererContext.Provider value={renderCode ?? null}>
+      <div className="chat-markdown">
+        <Blocks blocks={prepared.blocks} inline={inline} />
+      </div>
+    </CodeRendererContext.Provider>
+  );
+}
+
+function CodeBlock({ language, code }: { language: string; code: string }) {
+  const render = useContext(CodeRendererContext);
+  return render === null ? (
+    <ChatMarkdownCode language={language} code={code} />
+  ) : (
+    render(language, code)
   );
 }
 
@@ -94,7 +123,7 @@ function Block({ block, inline }: { block: ChatMarkdownBlock; inline: InlineLook
         </blockquote>
       );
     case 'code':
-      return <ChatMarkdownCode language={block.language} code={block.text} />;
+      return <CodeBlock language={block.language} code={block.text} />;
     case 'rule':
       return <hr className="chat-markdown-rule" />;
     case 'table':

@@ -6,8 +6,8 @@ use pu_core::config;
 use pu_core::error::PuError;
 use pu_core::manifest;
 use pu_core::paths;
-use pu_core::protocol::Response;
-use pu_core::types::{AgentEntry, AgentStatus, WorktreeEntry, WorktreeStatus};
+use pu_core::protocol::{ChatSupport, Response};
+use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, WorktreeStatus};
 
 use super::SpawnParams;
 use super::session_repair::inject_initial_prompt;
@@ -15,6 +15,23 @@ use crate::git;
 use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
 use super::Engine;
+
+fn resolve_spawn_mode(
+    requested: Option<AgentMode>,
+    configured: Option<AgentMode>,
+    terminal_only: bool,
+    support: ChatSupport,
+) -> Option<AgentMode> {
+    if terminal_only {
+        return (requested != Some(AgentMode::Chat)).then_some(AgentMode::Terminal);
+    }
+    match (requested.or(configured), support) {
+        (Some(AgentMode::Terminal), _) => Some(AgentMode::Terminal),
+        (_, ChatSupport::Supported) => Some(AgentMode::Chat),
+        (None, _) => Some(AgentMode::Terminal),
+        (Some(AgentMode::Chat), _) => None,
+    }
+}
 
 /// A chat agent ready to be recorded: everything `handle_spawn` resolved
 /// before the point where a terminal agent would get its PTY.
@@ -32,6 +49,9 @@ struct ChatSpawn {
     session_id: Option<String>,
     extra_args: Vec<String>,
     plan_mode: bool,
+    no_trigger: bool,
+    trigger_name: Option<String>,
+    trigger_total: Option<u32>,
     bare_launch: bool,
     placement: Option<pu_core::types::SpawnPlacement>,
 }
@@ -54,6 +74,9 @@ impl Engine {
             session_id,
             extra_args,
             plan_mode,
+            no_trigger,
+            trigger_name,
+            trigger_total,
             bare_launch,
             placement,
         } = spawn;
@@ -101,13 +124,15 @@ impl Engine {
             suspended: false,
             command: None,
             plan_mode,
-            trigger_seq_index: None,
-            trigger_state: None,
-            trigger_total: None,
-            gate_attempts: None,
-            no_trigger: true,
+            trigger_seq_index: trigger_name.as_ref().map(|_| 0),
+            trigger_state: trigger_name
+                .as_ref()
+                .map(|_| pu_core::types::TriggerState::Active),
+            trigger_total,
+            gate_attempts: trigger_name.as_ref().map(|_| 0),
+            no_trigger,
             bare_launch,
-            trigger_name: None,
+            trigger_name,
             placement,
         };
         let launch = match self
@@ -136,7 +161,26 @@ impl Engine {
         };
         // In the map before the manifest names it, so a client that reacts to
         // the manifest write finds the session.
-        let session = self.open_chat(&project_root, &agent_id, launch, None);
+        let session = match self.open_chat(
+            &project_root,
+            &agent_id,
+            launch,
+            None,
+            agent_entry.trigger_name.is_some(),
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                if created_worktree {
+                    self.rollback_worktree(
+                        root_path,
+                        worktree_id.as_deref(),
+                        rollback_branch.as_deref(),
+                    )
+                    .await;
+                }
+                return error;
+            }
+        };
 
         let wt_id_for_manifest = worktree_id.clone();
         let agent_id_clone = agent_id.clone();
@@ -281,7 +325,6 @@ impl Engine {
             trigger: trigger_param,
             placement,
             mode,
-            prefer_chat,
         } = params;
         let root_path = Path::new(&project_root);
 
@@ -313,54 +356,90 @@ impl Engine {
             }
         };
 
-        // Chat or terminal: the request decides, else the agent's configured mode.
+        let terminal_only = agent_type == "terminal"
+            || terminal_command
+                .as_deref()
+                .is_some_and(|command| !command.is_empty());
         let asked = mode.or(agent_cfg.mode);
-        let has_command = terminal_command.as_deref().is_some_and(|c| !c.is_empty());
-        let can_chat = !has_command
-            && agent_type != "terminal"
-            && Self::chat_driver(&agent_cfg, &agent_type).is_ok();
-        // Only look at the agent's program when chat is on the table.
-        let health = if can_chat && (prefer_chat || asked.is_some_and(|m| m.is_chat())) {
-            Some(
-                self.agent_health(&agent_type, &agent_cfg, &project_root)
-                    .await,
-            )
+        let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
+            match Self::chat_driver(&agent_cfg, &agent_type) {
+                Ok(_) => Some(
+                    self.agent_health(&agent_type, &agent_cfg, &project_root)
+                        .await,
+                ),
+                Err(error) if asked == Some(AgentMode::Chat) => return error,
+                Err(_) => None,
+            }
         } else {
             None
         };
-        let unsupported = health
+        let support = health
             .as_ref()
-            .is_some_and(|h| h.chat == pu_core::protocol::ChatSupport::Unsupported);
-        let mode = match asked {
-            Some(mode) => mode,
-            // The client can show chats: use one where this agent can be one
-            // here, and a terminal where its program is too old for it.
-            None if prefer_chat && can_chat && !unsupported => pu_core::types::AgentMode::Chat,
-            None => pu_core::types::AgentMode::Terminal,
-        };
-        if mode.is_chat() && unsupported {
-            let health = health.expect("checked above");
+            .map_or(ChatSupport::None, |health| health.chat);
+        let Some(mode) = resolve_spawn_mode(mode, agent_cfg.mode, terminal_only, support) else {
+            let reason = match health {
+                None => "a terminal agent or command requires a terminal".to_owned(),
+                Some(health) if !health.installed => {
+                    "the agent program is not installed or could not be located".into()
+                }
+                Some(health) if support == ChatSupport::Unsupported => format!(
+                    "the installed program ({}) does not support the chat protocol",
+                    health.version.as_deref().unwrap_or("unknown version")
+                ),
+                Some(_) => "the installed program's chat support could not be confirmed".into(),
+            };
             return Response::Error {
-                code: "SPAWN_FAILED".into(),
+                code: if terminal_only {
+                    "INVALID_ARGUMENT"
+                } else {
+                    "SPAWN_FAILED"
+                }
+                .into(),
                 message: format!(
-                    "{agent_type} {} cannot run as a chat: it lacks the mode PurePoint drives it through. Update it, or spawn it with --terminal.",
-                    health.version.as_deref().unwrap_or("(unknown version)")
+                    "cannot spawn '{agent_type}' as a chat: {reason}. Use --terminal to open a terminal."
                 ),
             };
-        }
-        if mode.is_chat() {
-            if terminal_command.as_deref().is_some_and(|c| !c.is_empty())
-                || agent_type == "terminal"
-            {
-                return Response::Error {
-                    code: "INVALID_ARGUMENT".into(),
-                    message: "a terminal command cannot run as a chat".into(),
-                };
+        };
+
+        // Bind trigger if explicitly specified via --trigger <name>
+        let (trigger_name, trigger_total) = if no_trigger {
+            (None, None)
+        } else if let Some(ref name) = trigger_param {
+            let pr = project_root.to_string();
+            let name_clone = name.clone();
+            let found = tokio::task::spawn_blocking(move || {
+                let triggers = pu_core::trigger_def::triggers_for_event(
+                    Path::new(&pr),
+                    &pu_core::trigger_def::TriggerEvent::AgentIdle,
+                );
+                triggers
+                    .into_iter()
+                    .find(|t| t.name == name_clone)
+                    .map(|t| {
+                        let len = t.sequence.len() as u32;
+                        (t.name, len)
+                    })
+            })
+            .await
+            .unwrap_or(None);
+            match found {
+                Some((tname, total)) if total > 0 => (Some(tname), Some(total)),
+                Some(_) => {
+                    return Response::Error {
+                        code: "INVALID_TRIGGER".into(),
+                        message: format!("trigger '{name}' has empty sequence"),
+                    };
+                }
+                None => {
+                    return Response::Error {
+                        code: "NOT_FOUND".into(),
+                        message: format!("trigger '{name}' not found"),
+                    };
+                }
             }
-            if let Err(e) = Self::chat_driver(&agent_cfg, &agent_type) {
-                return e;
-            }
-        }
+        } else {
+            (None, None)
+        };
 
         let agent_id = pu_core::id::agent_id();
         let creating_new_worktree = !root && worktree.is_none();
@@ -398,6 +477,7 @@ impl Engine {
         // Reject early for terminal agents or terminal_command spawns where the
         // prefix would be meaningless or actively harmful.
         if plan_mode
+            && !mode.is_chat()
             && (prompt.is_empty() || terminal_command.is_some() || agent_type == "terminal")
         {
             return Response::Error {
@@ -409,7 +489,7 @@ impl Engine {
         // When plan_mode is active, prefix the prompt with instructions to enter plan mode.
         // This keeps the configured launch args as the base while guiding the agent into plan mode
         // via its own tool (EnterPlanMode) rather than conflicting CLI flags.
-        let prompt = if plan_mode {
+        let prompt = if plan_mode && !mode.is_chat() {
             format!(
                 "[PLAN MODE] You MUST call the EnterPlanMode tool immediately before doing anything else. \
                  Do not read files, do not explore — call EnterPlanMode first. \
@@ -566,6 +646,9 @@ impl Engine {
                     session_id,
                     extra_args,
                     plan_mode,
+                    no_trigger,
+                    trigger_name,
+                    trigger_total,
                     bare_launch: no_auto,
                     placement,
                 })
@@ -736,46 +819,6 @@ impl Engine {
                 .await;
         }
 
-        // Bind trigger if explicitly specified via --trigger <name>
-        let (trigger_name, trigger_total) = if no_trigger {
-            (None, None)
-        } else if let Some(ref name) = trigger_param {
-            let pr = project_root.to_string();
-            let name_clone = name.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                let triggers = pu_core::trigger_def::triggers_for_event(
-                    Path::new(&pr),
-                    &pu_core::trigger_def::TriggerEvent::AgentIdle,
-                );
-                triggers
-                    .into_iter()
-                    .find(|t| t.name == name_clone)
-                    .map(|t| {
-                        let len = t.sequence.len() as u32;
-                        (t.name, len)
-                    })
-            })
-            .await
-            .unwrap_or(None);
-            match found {
-                Some((tname, total)) if total > 0 => (Some(tname), Some(total)),
-                Some(_) => {
-                    return Response::Error {
-                        code: "INVALID_TRIGGER".into(),
-                        message: format!("trigger '{name}' has empty sequence"),
-                    };
-                }
-                None => {
-                    return Response::Error {
-                        code: "NOT_FOUND".into(),
-                        message: format!("trigger '{name}' not found"),
-                    };
-                }
-            }
-        } else {
-            (None, None)
-        };
-
         // Update manifest
         let agent_entry = AgentEntry {
             mode,
@@ -929,6 +972,31 @@ impl Engine {
 #[cfg(test)]
 mod launch_tests {
     use super::*;
+
+    #[test]
+    fn given_spawn_preferences_should_resolve_mode_with_terminal_fallback() {
+        use AgentMode::{Chat, Terminal};
+        use ChatSupport::{Supported, Unknown, Unsupported};
+        for (requested, configured, terminal_only, support, expected) in [
+            (None, None, false, Supported, Some(Chat)),
+            (Some(Terminal), Some(Chat), false, Supported, Some(Terminal)),
+            (Some(Chat), Some(Terminal), false, Supported, Some(Chat)),
+            (None, Some(Terminal), false, Supported, Some(Terminal)),
+            (None, Some(Chat), false, Supported, Some(Chat)),
+            (None, Some(Chat), true, Supported, Some(Terminal)),
+            (Some(Chat), None, true, Supported, None),
+            (Some(Chat), None, false, Unsupported, None),
+            (None, Some(Chat), false, Unknown, None),
+            (None, None, false, Unknown, Some(Terminal)),
+            (None, None, false, ChatSupport::None, Some(Terminal)),
+        ] {
+            assert_eq!(
+                resolve_spawn_mode(requested, configured, terminal_only, support),
+                expected,
+                "{requested:?}, {configured:?}, {terminal_only}, {support:?}",
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1133,6 +1201,9 @@ mod chat_spawn_tests {
                 session_id: None,
                 extra_args: vec![],
                 plan_mode: false,
+                no_trigger: false,
+                trigger_name: None,
+                trigger_total: None,
                 bare_launch: false,
                 placement: None,
             })
