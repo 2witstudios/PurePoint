@@ -13,6 +13,7 @@ struct Fake {
     handle: AgentHandle,
     log: std::path::PathBuf,
     box_log: std::path::PathBuf,
+    box_draw_release: std::path::PathBuf,
     _tmp: tempfile::TempDir,
 }
 
@@ -20,12 +21,17 @@ async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
     let tmp = tempfile::TempDir::new().unwrap();
     let log = tmp.path().join("submits.jsonl");
     let box_log = tmp.path().join("box.txt");
+    let box_draw_release = tmp.path().join("box-draw.release");
     let mut env: Vec<(String, String)> = env
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     env.push(("SUBMIT_LOG".into(), log.display().to_string()));
     env.push(("BOX_LOG".into(), box_log.display().to_string()));
+    env.push((
+        "BOX_DRAW_RELEASE".into(),
+        box_draw_release.display().to_string(),
+    ));
     env.push(("PYTHONUNBUFFERED".into(), "1".into()));
     #[cfg(unix)]
     let (command, script) = (
@@ -55,6 +61,7 @@ async fn spawn_fake(env: &[(&str, &str)]) -> Fake {
         handle,
         log,
         box_log,
+        box_draw_release,
         _tmp: tmp,
     }
 }
@@ -285,7 +292,7 @@ async fn given_box_unreadable_after_enter_should_report_unobserved_and_not_retry
 enum OtherWrite {
     /// Started and landed before delivery began.
     Before,
-    /// Started and landed while the prompt sat typed in the box.
+    /// Started and landed while the fake held back the full prompt redraw.
     During,
     /// Started before delivery began and still not returned when it ends:
     /// its bytes are in, but the writer is paused before marking it landed.
@@ -325,12 +332,18 @@ async fn deliver_watching(
         if !matches!(other, OtherWrite::During) {
             return;
         }
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while f.input_box() != LONG_PROMPT && std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // The fake logs the full box before drawing it. Delivery cannot send
+        // Enter until the redraw is released, so the editor cannot miss the box.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while f.input_box() != LONG_PROMPT {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the fake never reached the gated redraw");
         other_input.started();
         other_input.landed();
+        std::fs::write(&f.box_draw_release, []).unwrap();
     };
     let (r, ()) = tokio::join!(delivery, editor);
     r
@@ -340,7 +353,12 @@ async fn deliver_watching(
 async fn given_box_emptied_by_other_input_should_report_interfered_not_unconfirmed() {
     // given: Enter is swallowed and the box is emptied without a submit,
     // while other input reached the agent during delivery.
-    let f = spawn_fake(&[("SWALLOW_ENTER", "1"), ("SWALLOW_CLEARS", "1")]).await;
+    let f = spawn_fake(&[
+        ("SWALLOW_ENTER", "1"),
+        ("SWALLOW_CLEARS", "1"),
+        ("HOLD_DRAW_FOR", LONG_PROMPT),
+    ])
+    .await;
     // when
     let r = deliver_watching(&f, OtherWrite::During).await;
     settle().await;
