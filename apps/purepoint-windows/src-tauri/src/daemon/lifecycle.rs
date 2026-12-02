@@ -261,7 +261,7 @@ impl DaemonLifecycle {
     /// installs (WIN-10.3); agents are suspended and resume on the next start.
     pub async fn stop_daemon(&self) {
         let _serial = self.operation.lock().await;
-        self.stop_existing(None).await;
+        self.stop_existing().await;
         *lock(&self.launched_pid) = None;
         self.set_state(ConnectionState::Idle);
     }
@@ -280,13 +280,15 @@ impl DaemonLifecycle {
             Probe::Healthy { pid, .. } => Some(pid),
             _ => None,
         };
-        let (binary, matching_image) = tokio::task::spawn_blocking(move || {
+        let (binary, verified, matching_image) = tokio::task::spawn_blocking(move || {
             let binary = locator.find();
-            let matching_image = healthy_pid
-                .and_then(process::Engine::open)
+            let verified =
+                healthy_pid.and_then(|pid| process::Engine::open(pid).map(|engine| (pid, engine)));
+            let matching_image = verified
+                .as_ref()
                 .zip(locator.bundled())
-                .and_then(|(engine, expected)| engine.matches_image(&expected));
-            (binary, matching_image)
+                .and_then(|((_, engine), expected)| engine.matches_image(&expected));
+            (binary, verified, matching_image)
         })
         .await
         .map_err(|e| DaemonError::Io(format!("Checking the daemon executable failed: {e}")))?;
@@ -294,14 +296,17 @@ impl DaemonLifecycle {
             Decision::Attach => self.adopt(probe, false).map(|()| false),
             Decision::Launch => {
                 let binary = binary.map_err(DaemonError::BinaryNotFound)?;
-                self.stop_existing(None).await;
+                self.stop_existing().await;
                 self.launch(Ok(binary)).await.map(|()| false)
             }
             Decision::Restart => {
-                if !self.stop_existing(healthy_pid).await {
-                    return self.adopt(probe, false).map(|()| false);
+                if let Some((pid, engine)) = verified
+                    && Self::pid_from_file(&self.pid_path()) == Some(pid)
+                    && self.stop_engine(pid, engine).await
+                {
+                    return self.launch(binary).await.map(|()| true);
                 }
-                self.launch(binary).await.map(|()| true)
+                self.adopt(probe, false).map(|()| false)
             }
         }
     }
@@ -380,9 +385,6 @@ impl DaemonLifecycle {
         Probe::Unreachable
     }
 
-    /// Stop the daemon named by the PID file: `Shutdown` first (the clean stop the engine
-    /// handles), then `TerminateProcess` after 3 s. The socket is never touched; only the
-    /// daemon holding the lock may remove it.
     fn pid_from_file(pid_path: &Path) -> Option<u32> {
         std::fs::read_to_string(pid_path)
             .ok()
@@ -390,30 +392,41 @@ impl DaemonLifecycle {
             .filter(|pid| *pid > 0)
     }
 
-    async fn stop_existing(&self, expected_pid: Option<u32>) -> bool {
+    async fn stop_existing(&self) {
         let pid_path = self.pid_path();
-        let pid = Self::pid_from_file(&pid_path);
-        if expected_pid.is_some() && pid != expected_pid {
-            return false;
+        let verified = Self::pid_from_file(&pid_path)
+            .and_then(|pid| process::Engine::open(pid).map(|engine| (pid, engine)));
+        if let Some((pid, engine)) = verified {
+            self.stop_engine(pid, engine).await;
+        } else {
+            let _ = std::fs::remove_file(&pid_path);
         }
-        // Keep the verified process handle for the check, wait and termination.
-        let Some(engine) = pid.and_then(process::Engine::open) else {
-            if expected_pid.is_none() {
-                let _ = std::fs::remove_file(&pid_path);
-            }
-            return false;
-        };
+    }
+
+    /// Use the same verified handle that identified the executable. This prevents PID reuse
+    /// between the identity check and a later shutdown or termination.
+    async fn stop_engine(&self, pid: u32, engine: process::Engine) -> bool {
+        let pid_path = self.pid_path();
         // The pipe connection is pinned to one process. Check the PID file after connecting
         // so a replacement daemon cannot receive this daemon's shutdown request.
         let shutdown = async {
             let (mut reader, mut writer) = self.client.connect().await?;
-            if Self::pid_from_file(&pid_path) == pid {
-                write_request(&mut writer, &Request::Shutdown).await?;
-                let _ = reader.next_response().await;
+            if Self::pid_from_file(&pid_path) != Some(pid) {
+                return Ok(false);
             }
-            Ok::<_, DaemonError>(())
+            let sent = write_request(&mut writer, &Request::Shutdown).await;
+            match reader.next_response().await {
+                Err(DaemonError::Busy(_)) => Ok(false),
+                _ => sent.map(|()| true),
+            }
         };
-        let _ = tokio::time::timeout(PROBE_TIMEOUT, shutdown).await;
+        // The first health probe may have succeeded just before the daemon hit its limit.
+        if matches!(
+            tokio::time::timeout(PROBE_TIMEOUT, shutdown).await,
+            Ok(Ok(false))
+        ) {
+            return false;
+        }
         *lock(&self.launched_pid) = None;
         tokio::task::spawn_blocking(move || {
             if !engine.wait_exit(Duration::from_secs(3)) {
@@ -814,11 +827,13 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let old = tmp.path().join(pu_core::engine_binary::ENGINE_EXE);
         let copy = tmp.path().join("copy.exe");
-        let cmd = std::env::var_os("COMSPEC").expect("COMSPEC points to cmd.exe");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let cmd = system.join("System32").join("cmd.exe");
         std::fs::copy(&cmd, &old).unwrap();
         std::fs::copy(&cmd, &copy).unwrap();
         let running = Child(
             Command::new(&old)
+                .args(["/D", "/K"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -827,6 +842,10 @@ mod tests {
                 .unwrap(),
         );
         let engine = process::Engine::open(running.0.id()).expect("verified engine process");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while engine.matches_image(&old).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(engine.matches_image(&old), Some(true));
         assert_eq!(engine.matches_image(&copy), Some(true));
         std::fs::rename(&old, tmp.path().join("pu-engine.exe.old-1")).unwrap();

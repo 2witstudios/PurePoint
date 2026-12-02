@@ -70,7 +70,11 @@ impl DaemonState {
     /// Wait for the launch install and compatibility check before using the local pipe.
     pub(crate) async fn ready_lifecycle(&self) -> Result<Arc<DaemonLifecycle>, DaemonError> {
         let _ = self.startup.clone().changed().await;
-        self.lifecycle()
+        let lifecycle = self.lifecycle()?;
+        if matches!(lifecycle.state(), ConnectionState::Incompatible { .. }) {
+            lifecycle.ensure_daemon().await?;
+        }
+        Ok(lifecycle)
     }
 }
 
@@ -177,6 +181,24 @@ mod tests {
     use super::*;
     use crate::git::host::{DaemonProjectHost, ProjectHost};
     use crate::git::runner::HostCommand;
+
+    #[tokio::test]
+    async fn local_requests_wait_for_startup_to_complete() {
+        let (installed, startup) = tokio::sync::watch::channel(());
+        let state = DaemonState {
+            lifecycle: Err("fixture has no daemon".into()),
+            startup,
+        };
+        let readiness = state.ready_lifecycle();
+        tokio::pin!(readiness);
+        tokio::select! {
+            biased;
+            _ = &mut readiness => panic!("local daemon became available before startup completed"),
+            () = std::future::ready(()) => {}
+        }
+        drop(installed);
+        assert!(matches!(readiness.await, Err(DaemonError::Io(_))));
+    }
 
     #[test]
     fn given_daemon_git_exec_should_run_git_through_the_daemon() {
