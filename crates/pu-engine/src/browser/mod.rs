@@ -130,7 +130,7 @@ impl Instance {
         }
     }
 
-    /// Preserve handles before closing a tab can make Chromium exit on its own.
+    /// Closing Chromium's last tab can make its browser exit on its own.
     async fn close_target(&self, target_id: &str) -> Result<()> {
         #[cfg(windows)]
         if let Some(child) = self
@@ -139,12 +139,7 @@ impl Instance {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            child.remember_processes().map_err(|error| {
-                BrowserError::new(
-                    "BROWSER_ERROR",
-                    format!("could not track browser shutdown: {error}"),
-                )
-            })?;
+            child.remember_processes();
         }
         self.cdp
             .call(None, "Target.closeTarget", json!({ "targetId": target_id }))
@@ -1139,6 +1134,15 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
         };
         if !instance.cdp.is_alive() {
             return;
+        }
+        #[cfg(windows)]
+        if let Some(child) = instance
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            child.remember_processes();
         }
         if instance.is_idle(idle) {
             tracing::info!(pid = instance.pid, "stopping idle browser");
