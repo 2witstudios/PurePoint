@@ -320,7 +320,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         event.preventDefault();
         const index = Math.min(rowCount - 1, Math.max(0, active + action.by));
         setSelected(index);
-        document.getElementById(optionId(index))?.scrollIntoView?.({ block: 'nearest' });
+        document.getElementById(optionId(index))?.scrollIntoView({ block: 'nearest' });
         break;
       }
       case 'dismissCompletion':

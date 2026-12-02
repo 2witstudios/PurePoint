@@ -928,8 +928,10 @@ describe('AgentChatView: composer', () => {
     expect(await within(menu).findByText('PurePoint · refactor.md')).toBeInTheDocument();
     expect(within(menu).getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
 
+    const command = within(menu).getByRole('option', { name: /^\/review/ });
     const skill = within(menu).getByRole('option', { name: /rust-skills/ });
     const scrollIntoView = vi.fn();
+    Object.assign(command, { scrollIntoView: vi.fn() });
     Object.assign(skill, { scrollIntoView });
     fireEvent.keyDown(box, { key: 'ArrowDown' });
     expect(skill).toHaveAttribute('aria-selected', 'true');
