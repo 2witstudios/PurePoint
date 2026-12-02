@@ -46,6 +46,17 @@ text selection, code copy feedback, image success/failure, streaming, and scroll
 up during a reply without losing your place. Standalone checks do not establish
 complete macOS target compilation or full app interaction.
 
+## Agent references
+
+Rich replies resolve exact `ag-…` tokens using the roster of the conversation's project and host.
+Names are applied to rendered text after Markdown parsing. Code, command snippets, link destinations,
+and transcript data retain their source text. Completed Markdown views reuse their prepared content
+while another item streams. A rename refreshes display text from the same roster.
+
+The agent panes supply their own project roster. Live desktop Point Guard uses its reported local
+folder. Point Guard history and mobile Point Guard replies keep literal IDs when their project and
+host cannot be established from the conversation.
+
 ## Runtime fixtures
 
 Run the actual desktop chat view/model in an isolated native host (only app chrome

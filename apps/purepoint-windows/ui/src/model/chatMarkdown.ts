@@ -32,8 +32,45 @@ export interface ChatMarkdownDocument {
 }
 
 export interface ChatMarkdownOptions {
+  /** The roster of the conversation's project on its daemon host. */
+  agentNames?: ReadonlyMap<string, string>;
   /** Stands in for Swift task cancellation: a canceled streaming revision yields nothing. */
   isCancelled?: () => boolean;
+}
+
+// Keep executable spans and bare URLs literal. A final period can be sentence
+// punctuation, but a file extension is part of its token.
+const agentReference = new RegExp(
+  [
+    /^[ \t]*(?:\$[ \t]+|(?:echo|printf|export|curl|sudo|git|bash|sh|zsh|pwsh|powershell|pu(?:\.exe)?)[ \t]+)[^\r\n]*/u,
+    /(?<![\p{L}\p{N}_-])pu(?:\.exe)?[ \t]+(?:(?:read|send|logs|kill|bench|play|stop|resume|attach|wait)[ \t]+(?:--agent[ \t]+)?|status[ \t]+--agent[ \t]+)[\x22\x27]?ag-[a-z0-9]{8}(?![\p{L}\p{N}_-])/u,
+    /(?<![\p{L}\p{N}_+.-])(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/|mailto:|www\.)[^\s<>]+/u,
+    /`[^\r\n]*/u,
+    /(?<![\p{L}\p{N}_/@\\-])(ag-[a-z0-9]{8})(?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}_])/u,
+  ]
+    .map((pattern) => pattern.source)
+    .join('|'),
+  'gmu',
+);
+
+export function displayAgentNames(text: string, names?: ReadonlyMap<string, string>): string {
+  if (names === undefined || names.size === 0 || !text.includes('ag-')) return text;
+  return text.replace(agentReference, (match: string, id: string | undefined) => {
+    if (id === undefined) return match;
+    return names.get(id) || match;
+  });
+}
+
+export function resolveInlineAgentNames(
+  nodes: ChatInline[],
+  names?: ReadonlyMap<string, string>,
+): ChatInline[] {
+  if (names === undefined || names.size === 0) return nodes;
+  return nodes.map((node) => {
+    if (node.kind === 'text') return { ...node, text: displayAgentNames(node.text, names) };
+    if (node.kind === 'code') return node;
+    return { ...node, children: resolveInlineAgentNames(node.children, names) };
+  });
 }
 
 export const MAX_BLOCKS = 256;
@@ -604,7 +641,7 @@ export function document(source: string, options: ChatMarkdownOptions = {}): Cha
   const inlineContent = new Map<string, ChatInline[]>();
   function prepare(text: string) {
     if (cancelled() || inlineContent.has(text)) return;
-    inlineContent.set(text, parseInline(text));
+    inlineContent.set(text, resolveInlineAgentNames(parseInline(text), options.agentNames));
   }
   function visit(items: ChatMarkdownBlock[]) {
     for (const item of items) {

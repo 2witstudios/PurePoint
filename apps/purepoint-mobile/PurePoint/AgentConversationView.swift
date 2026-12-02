@@ -11,6 +11,7 @@ struct AgentConversationView: View {
     var project: String?
     var branch: String?
     var projectRoot: String?
+    var agentNames: [String: String] = [:]
     var onOpenSignInTerminal: ((String) async -> Void)? = nil
     let onClose: () -> Void
 
@@ -61,7 +62,7 @@ struct AgentConversationView: View {
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: projectRoot, turn: conversation.snapshot?.turn,
-                fetchAttachment: conversation.fetchAttachment))
+                fetchAttachment: conversation.fetchAttachment, agentNames: agentNames))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })

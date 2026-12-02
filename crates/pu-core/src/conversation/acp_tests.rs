@@ -32,6 +32,67 @@ fn options() -> OpenOptions {
     }
 }
 
+#[test]
+fn given_an_acp_handshake_should_send_workspace_context_once_only_to_supported_opencode() {
+    let note = "You are Guard (ag-example).";
+    for (name, version, embedded, supported) in [
+        ("OpenCode", "2.1.3", true, true),
+        ("OpenCode", "1.19.6", true, false),
+        ("OpenCode", "2.1.3", false, false),
+        ("Other", "9.9.9", true, false),
+    ] {
+        let mut h = Harness::new(OpenOptions {
+            workspace_instructions: Some(note.into()),
+            resume: Some(SESSION.into()),
+            ..options()
+        });
+        let init = h.last_write()["id"].clone();
+        h.feed(json!({"jsonrpc": "2.0", "id": init, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": name, "version": version},
+            "agentCapabilities": {
+                "loadSession": true,
+                "promptCapabilities": {"embeddedContext": embedded}
+            }
+        }}));
+        let load = h.last_write().clone();
+        assert_eq!(load["method"], "session/load");
+        assert_eq!(load["params"]["mcpServers"], json!([]));
+        h.feed(json!({"jsonrpc": "2.0", "id": load["id"], "result": {}}));
+        assert!(h.writes.iter().all(|f| f["method"] != "session/prompt"));
+
+        for (index, text) in ["First real message", "Second real message"]
+            .into_iter()
+            .enumerate()
+        {
+            h.send(UserMessage {
+                text: text.into(),
+                ..Default::default()
+            });
+            let prompt = h.last_write().clone();
+            assert_eq!(prompt["method"], "session/prompt");
+            let mut expected = vec![json!({"type": "text", "text": text})];
+            if supported && index == 0 {
+                expected.push(json!({
+                    "type": "text", "text": note, "annotations": {"audience": ["assistant"]}
+                }));
+            }
+            assert_eq!(
+                prompt["params"]["prompt"],
+                json!(expected),
+                "{name} {version}"
+            );
+            h.feed(
+                json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}),
+            );
+        }
+        let shown = serde_json::to_string(&h.snapshot().items).unwrap();
+        assert!(shown.contains("First real message"));
+        assert!(shown.contains("Second real message"));
+        assert!(!shown.contains(note));
+    }
+}
+
 /// A driver, the conversation it folds into, and every frame it wrote.
 struct Harness {
     driver: AcpDriver,
@@ -1093,65 +1154,4 @@ fn given_an_image_sent_before_the_handshake_should_send_it_once_the_agent_says_i
                 if attachments.len() == 1 && attachments[0].mime == "image/png")
     }));
     assert!(h.notices().is_empty());
-}
-
-#[test]
-fn given_an_acp_handshake_should_send_workspace_context_once_only_to_supported_opencode() {
-    let note = "You are Guard (ag-example).";
-    for (name, version, embedded, supported) in [
-        ("OpenCode", "2.1.3", true, true),
-        ("OpenCode", "1.19.6", true, false),
-        ("OpenCode", "2.1.3", false, false),
-        ("Other", "9.9.9", true, false),
-    ] {
-        let mut h = Harness::new(OpenOptions {
-            workspace_instructions: Some(note.into()),
-            resume: Some(SESSION.into()),
-            ..options()
-        });
-        let init = h.last_write()["id"].clone();
-        h.feed(json!({"jsonrpc": "2.0", "id": init, "result": {
-            "protocolVersion": 1,
-            "agentInfo": {"name": name, "version": version},
-            "agentCapabilities": {
-                "loadSession": true,
-                "promptCapabilities": {"embeddedContext": embedded}
-            }
-        }}));
-        let load = h.last_write().clone();
-        assert_eq!(load["method"], "session/load");
-        assert_eq!(load["params"]["mcpServers"], json!([]));
-        h.feed(json!({"jsonrpc": "2.0", "id": load["id"], "result": {}}));
-        assert!(h.writes.iter().all(|f| f["method"] != "session/prompt"));
-
-        for (index, text) in ["First real message", "Second real message"]
-            .into_iter()
-            .enumerate()
-        {
-            h.send(UserMessage {
-                text: text.into(),
-                ..Default::default()
-            });
-            let prompt = h.last_write().clone();
-            assert_eq!(prompt["method"], "session/prompt");
-            let mut expected = vec![json!({"type": "text", "text": text})];
-            if supported && index == 0 {
-                expected.push(json!({
-                    "type": "text", "text": note, "annotations": {"audience": ["assistant"]}
-                }));
-            }
-            assert_eq!(
-                prompt["params"]["prompt"],
-                json!(expected),
-                "{name} {version}"
-            );
-            h.feed(
-                json!({"jsonrpc": "2.0", "id": prompt["id"], "result": {"stopReason": "end_turn"}}),
-            );
-        }
-        let shown = serde_json::to_string(&h.snapshot().items).unwrap();
-        assert!(shown.contains("First real message"));
-        assert!(shown.contains("Second real message"));
-        assert!(!shown.contains(note));
-    }
 }

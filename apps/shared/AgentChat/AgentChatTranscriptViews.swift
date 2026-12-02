@@ -25,6 +25,7 @@ struct AgentChatTranscriptContext {
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
+    var agentNames: [String: String] = [:]
 }
 
 // MARK: - Transcript
@@ -638,7 +639,7 @@ struct AgentChatBlockView: View {
         switch block {
         case .text(let item):
             if case .assistantMessage(let text) = item.body {
-                ChatMarkdownView(text: text).equatable()
+                ChatMarkdownView(text: text, agentNames: context.agentNames).equatable()
                     .modifier(AgentChatMessageActions(text: text))
                     .padding(.vertical, 7)
             }
@@ -1119,7 +1120,7 @@ private struct AgentChatSubagentTool: View {
     }
 
     private func label(nowMs: Int64) -> [AgentChatActivityLabel] {
-        let title = AgentChatSubagent.title(item)
+        let title = AgentChatSubagent.title(item, agentNames: context.agentNames)
         let duration = AgentChatSubagent.duration(item, turn: context.turn, nowMs: nowMs)
         let text = [title, duration].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         return AgentChatActivity.failed(item) ? [.plain(text + ", "), .failure("1 failed")] : [.plain(text)]

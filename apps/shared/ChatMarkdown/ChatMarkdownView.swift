@@ -8,27 +8,41 @@ import AppKit
 /// Native, selectable Markdown with the same hierarchy on phone and desktop.
 struct ChatMarkdownView: View, Equatable {
     let text: String
+    var agentNames: [String: String] = [:]
     @Environment(\.chatMarkdownStyle) private var style
     @State private var document: Document?
     @State private var requestedImages: Set<URL> = []
-    private struct Document { let blocks: [ChatMarkdownBlock]; let inlineContent: [String: AttributedString] }
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
+    private struct Document {
+        let blocks: [ChatMarkdownBlock]
+        let inlineContent: [String: AttributedString]
+        let agentNames: [String: String]
+    }
+    private var scopedDocument: Document? { document?.agentNames == agentNames ? document : nil }
+    private struct Input: Hashable { let text: String; let agentNames: [String: String] }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.agentNames == rhs.agentNames
+    }
     var body: some View {
         Group {
-            if let document { blocksView(document.blocks) }
+            if let scopedDocument { blocksView(scopedDocument.blocks) }
             else { selectable(text) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: text) {
+        .task(id: Input(text: text, agentNames: agentNames)) {
             let source = text
-            let parser = Task.detached(priority: .userInitiated) { await ChatMarkdownPreparation.shared.prepare(source) }
+            let names = agentNames
+            let parser = Task.detached(priority: .userInitiated) {
+                await ChatMarkdownPreparation.shared.prepare(source, agentNames: names)
+            }
             let prepared = await withTaskCancellationHandler {
                 await parser.value
             } onCancel: {
                 parser.cancel()
             }
             guard !Task.isCancelled else { return }
-            document = Document(blocks: prepared.blocks, inlineContent: prepared.inlineContent.mapValues(styledInline))
+            document = Document(
+                blocks: prepared.blocks, inlineContent: prepared.inlineContent.mapValues(styledInline), agentNames: names)
+
         }
     }
     private func blocksView(_ blocks: [ChatMarkdownBlock]) -> some View {
@@ -38,7 +52,8 @@ struct ChatMarkdownView: View, Equatable {
     }
     private func blockView(_ block: ChatMarkdownBlock) -> AnyView {
         switch block {
-        case .image(let alt, let url):
+        case .image(let source, let url):
+            let alt = ChatAgentNameDisplay.prose(source, names: agentNames)
             return AnyView(VStack(alignment: .leading, spacing: 8) {
                 if requestedImages.contains(url) {
                     AsyncImage(url: url) { phase in
@@ -132,7 +147,7 @@ struct ChatMarkdownView: View, Equatable {
         switch level { case 1: .title2.weight(.bold); case 2: .title3.weight(.semibold); default: .headline }
     }
     private func inline(_ text: String) -> AttributedString {
-        document?.inlineContent[text] ?? AttributedString(text)
+        scopedDocument?.inlineContent[text] ?? AttributedString(text)
     }
     private func styledInline(_ content: AttributedString) -> AttributedString {
         var result = content

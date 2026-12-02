@@ -6,8 +6,16 @@ import Observation
 // Excluded from production targets; never starts Pi, Cargo or the daemon.
 @MainActor @Observable final class AppState {
     var showSettings = false
+    var pointGuardRoot: String? = "/preview"
+    func projectState(forRoot root: String) -> PreviewProject? {
+        root == pointGuardRoot ? PreviewProject() : nil
+    }
     func pointGuardPrompts() async -> [PointGuardPrompt]? { [] }
     func pointGuardPrompt(named name: String) async -> PointGuardPrompt? { nil }
+}
+struct PreviewProject {
+    let isUnavailable = false
+    let allAgents = [(id: "ag-f8luidyr", name: "River Price")]
 }
 struct InlineErrorBanner: View {
     let message: String
@@ -26,7 +34,7 @@ struct InlineErrorBanner: View {
             PiChatMessage(id: "assistant", role: "assistant", text: """
             ## A clearer view of the work
             Here's the **release plan**, with `pu status` ready to run.
-            This line stays on its own line.
+            ag-f8luidyr is running the tests. ag-unknown1 is outside this roster.
 
             1. Check the workspace:
                ```sh
