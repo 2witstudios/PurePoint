@@ -44,7 +44,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Spawn an agent in a new worktree
+    /// Spawn an agent (chat by default when supported)
     Spawn {
         /// The prompt for the agent (optional if --template or --file provided)
         prompt: Option<String>,
@@ -82,7 +82,7 @@ enum Commands {
         #[arg(long)]
         agent_args: Option<String>,
         /// Launch agent in plan/architect mode (read-only research)
-        #[arg(long)]
+        #[arg(long, alias = "plan-mode")]
         plan: bool,
         /// Disable event triggers for this agent
         #[arg(long)]
@@ -91,7 +91,7 @@ enum Commands {
         #[arg(long, conflicts_with = "no_trigger")]
         trigger: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
-        #[arg(long, conflicts_with_all = ["terminal", "command"])]
+        #[arg(long, conflicts_with = "terminal")]
         chat: bool,
         /// Run the agent in a terminal even if its configured mode is chat
         #[arg(long)]
@@ -1495,6 +1495,25 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(&args).is_ok(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn given_spawn_flags_should_accept_the_default_and_each_mode_with_plan() {
+        for (flag, expected) in [
+            (None, (false, false)),
+            (Some("--chat"), (true, false)),
+            (Some("--terminal"), (false, true)),
+        ] {
+            let args = ["pu", "spawn", "--root", "--plan"].into_iter().chain(flag);
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(
+                matches!(cli.command, Commands::Spawn { chat, terminal, plan: true, .. }
+                if (chat, terminal) == expected)
+            );
+        }
+
+        assert!(Cli::try_parse_from(["pu", "spawn", "--chat", "--terminal"]).is_err());
+        assert!(Cli::try_parse_from(["pu", "spawn", "--root", "--plan-mode"]).is_ok());
     }
 
     #[test]

@@ -203,6 +203,9 @@ impl Engine {
             Ok(Ok(true)) => {} // proceed
         }
 
+        if let Some(chat) = self.live_chat(agent_id) {
+            self.watch_chat_triggers(&chat);
+        }
         let pr2 = project_root.to_string();
         let aid2 = agent_id.to_string();
         let tn2 = trigger_name.to_string();
@@ -210,6 +213,7 @@ impl Engine {
             manifest::update_manifest(Path::new(&pr2), |mut m| {
                 if let Some(agent) = m.find_agent_mut(&aid2) {
                     agent.trigger_name = Some(tn2.clone());
+                    agent.no_trigger = false;
                     agent.trigger_state = Some(pu_core::types::TriggerState::Active);
                     agent.trigger_seq_index = Some(0);
                     agent.trigger_total = Some(sequence_len);

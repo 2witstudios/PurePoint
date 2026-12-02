@@ -490,22 +490,10 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         let scored =
             items
             .compactMap { item -> (CommandPaletteItem, Int)? in
-                let text = item.searchableText.lowercased()
-                let name = item.displayName.lowercased()
-
-                let score: Int
-                if name.hasPrefix(q) {
-                    score = 100
-                } else if name.contains(q) {
-                    score = 50
-                } else if text.contains(q) {
-                    score = 10
-                } else if item.isQueryOnly, isSubsequence(q, of: text) {
-                    score = 5
-                } else {
-                    return nil
-                }
-                return (item, score)
+                // Letters in order count only for files ("edst" matches "EditorState.swift").
+                ChatFuzzyMatch.score(
+                    query: q, name: item.displayName, text: item.searchableText, allowSubsequence: item.isQueryOnly
+                ).map { (item, $0) }
             }
             .sorted { $0.1 > $1.1 }
             .map(\.0)
@@ -519,15 +507,6 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
     }
 
     private static let maxFileResults = 30
-
-    /// `q` appears in `text` in order, not necessarily contiguously ("edst" matches "EditorState").
-    private static func isSubsequence(_ q: String, of text: String) -> Bool {
-        var it = text.makeIterator()
-        return q.allSatisfy { ch in
-            while let next = it.next() { if next == ch { return true } }
-            return false
-        }
-    }
 
     // MARK: - Highlight
 

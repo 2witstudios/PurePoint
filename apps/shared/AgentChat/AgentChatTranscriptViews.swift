@@ -20,6 +20,8 @@ struct AgentChatTranscriptContext {
     var projectRoot: String? = nil
     /// Its end time also freezes any subagent the daemon left marked as running.
     var turn: ConversationTurn? = nil
+    /// Attachment paths belong to the agent's host.
+    var showsLocalAttachments = false
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
 }
@@ -35,7 +37,7 @@ struct AgentChatTranscriptItems: View {
         ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
             switch entry {
             case .user(let item):
-                AgentChatUserBubble(item: item)
+                AgentChatUserBubble(item: item, showsLocalAttachments: context.showsLocalAttachments)
             case .agent(_, let blocks):
                 AgentChatAgentSection(blocks: blocks, context: context)
             case .compaction:
@@ -364,6 +366,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 /// The person's message: a right-aligned bubble at most 80% of the column (REQ-CHATUI-003).
 struct AgentChatUserBubble: View {
     let item: ConversationItem
+    var showsLocalAttachments = false
 
     private var text: String {
         if case .userMessage(let text) = item.body { return text }
@@ -373,15 +376,32 @@ struct AgentChatUserBubble: View {
     var body: some View {
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
-            Text(text)
-                .font(AgentChatTheme.bodyFont)
-                .lineSpacing(AgentChatTheme.bodyLineSpacing)
-                .foregroundStyle(AgentChatTheme.textPrimary)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+                ForEach(Array(item.attachments.enumerated()), id: \.offset) { _, attachment in
+                    if showsLocalAttachments, attachment.mime.hasPrefix("image/"), attachment.path.hasPrefix("/") {
+                        AgentChatThumbnail(url: URL(fileURLWithPath: attachment.path))
+                            .frame(width: 72, height: 72)
+                            .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
+                            .accessibilityLabel(attachment.name)
+                    } else {
+                        Label(attachment.name, systemImage: "paperclip")
+                            .font(AgentChatTheme.captionFont)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                if !text.isEmpty {
+                    Text(text)
+                        .font(AgentChatTheme.bodyFont)
+                        .lineSpacing(AgentChatTheme.bodyLineSpacing)
+                        .foregroundStyle(AgentChatTheme.textPrimary)
+                        .textSelection(.enabled)
+                        .modifier(AgentChatMessageActions(text: text, isUserMessage: true))
+                }
+            }
                 .padding(.horizontal, AgentChatTheme.space16)
                 .padding(.vertical, AgentChatTheme.space12)
                 .background(AgentChatTheme.chip, in: Self.shape)
-                .modifier(AgentChatMessageActions(text: text, isUserMessage: true))
         }
         .accessibilityElement(children: .combine)
     }

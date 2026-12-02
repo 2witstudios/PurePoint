@@ -278,11 +278,10 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(AgentChatSubagent.endedAtMs(reportedEnd, turn: finished), 300)
     }
 
-    func testFollowKeyChangesAsTextGrowsInPlace() {
-        let before = AgentChatTranscriptBuilder.followKey(items: [text("a", "Hel")], requests: 0)
-        let after = AgentChatTranscriptBuilder.followKey(items: [text("a", "Hello")], requests: 0)
-        XCTAssertNotEqual(before, after)
-        XCTAssertEqual(after, AgentChatTranscriptBuilder.followKey(items: [text("a", "Hello")], requests: 0))
+    func testAttachmentOnlyMessageKeepsTheUserBubble() {
+        var message = item("user", .userMessage(text: ""))
+        message.attachments = [ConversationAttachment(path: "/uploads/shot.png", mime: "image/png", name: "shot.png")]
+        XCTAssertEqual(AgentChatTranscriptBuilder.entries([message]), [.user(message)])
     }
 
     func testLiveActivityHidesTheWorkingIndicator() {

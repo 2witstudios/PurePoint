@@ -4,22 +4,31 @@
 //! `claude` program, so the session runs on whatever login that program has.
 //! Permission prompts arrive as `control_request` frames because the agent is
 //! launched with `--permission-prompt-tool=stdio`.
+//!
+//! What each frame maps to is in `docs/research/chat-parity-findings.md`;
+//! the live captures it cites replay through this driver in `claude/tests.rs`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 
 use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 use super::{
-    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
-    FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
-    PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RequestKind, RequestOption,
-    RequestStatus, RuntimeRequest, SendIds, Thread, ToolCategory, TurnStatus,
+    Account, Capabilities, CommandKind, Cost, Decision, Driver, DriverError, DriverKind, Effect,
+    Event, FailureKind, FileChange, FileChangeKind, Hunk, Item, ItemBody, ItemStatus, McpServer,
+    McpServerStatus, ModeOption, ModelOption, NoticeLevel, OpenOptions, OptionKind, PermissionMode,
+    PlanEntry, PlanStatus, Question, QuestionOption, QueueState, QueuedMessage, RateLimit,
+    RateLimitStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds,
+    SessionCommand, SessionInfo, SessionInfoUpdate, Thread, TokenCounts, ToolCategory, TurnStatus,
+    Usage, UserMessage, WebResult,
 };
 
 const ALLOW: &str = "allow";
 const ALLOW_REMEMBER: &str = "allow_remember";
 const DENY: &str = "deny";
+/// What `compact` sends: Claude's own command, answered without a model call
+/// for the summary's turn (`claude-controls:203–219`).
+const COMPACT: &str = "/compact";
 
 enum Block {
     Text { id: String, text: String },
@@ -27,10 +36,19 @@ enum Block {
     Other,
 }
 
+#[derive(Default)]
+struct Stream {
+    message_id: String,
+    blocks: HashMap<u64, Block>,
+}
+
 struct ToolCall {
     name: String,
     input: Value,
     turn_id: Option<String>,
+    /// The subagent item it ran under.
+    parent: Option<String>,
+    started_at_ms: Option<i64>,
 }
 
 struct Pending {
@@ -41,13 +59,34 @@ struct Pending {
     suggestions: Value,
 }
 
+/// A message waiting for the agent: held until the running turn ends, or
+/// handed to Claude's own queue by "send now".
+struct Outgoing {
+    ids: SendIds,
+    /// As shown in the transcript and the queue.
+    text: String,
+    /// The `message.content` blocks to write.
+    content: Value,
+    /// Whether the person's message item was shown (a compaction has none).
+    shown: bool,
+    queued: bool,
+}
+
+impl Outgoing {
+    fn frame(&self) -> Value {
+        json!({
+            "type": "user",
+            "message": {"role": "user", "content": self.content},
+        })
+    }
+}
+
 pub struct ClaudeDriver {
     options: OpenOptions,
     turns: Turns,
     thread: Thread,
     /// Message the stream events currently belong to.
-    stream_message: Option<String>,
-    blocks: HashMap<u64, Block>,
+    streams: HashMap<Option<String>, Stream>,
     /// Messages whose text arrived as stream events, so the full `assistant`
     /// frame that follows must not add it a second time.
     streamed: HashSet<String>,
@@ -55,10 +94,43 @@ pub struct ClaudeDriver {
     tools: HashMap<String, ToolCall>,
     pending: HashMap<String, Pending>,
     control_seq: u64,
+    /// Control requests this driver sent and is waiting on, by request ID.
+    controls: HashMap<String, Value>,
     /// The last usage-limit notice: whether the request was refused, and when the limit resets.
     limit: Option<(bool, Option<i64>)>,
     /// The agent named a sign-in problem during this turn.
     auth_failed: bool,
+    /// Messages held until the agent is free, oldest first (CONV-007).
+    held: VecDeque<Outgoing>,
+    /// Messages sent with `priority: "now"` that Claude has not started yet.
+    handed: Vec<Outgoing>,
+    compactions: u64,
+    session: SessionInfo,
+    /// `initialize.commands` as Claude listed them.
+    commands: Vec<Value>,
+    slash_commands: Vec<String>,
+    skills: HashSet<String>,
+    agents: Vec<SessionCommand>,
+    /// `initialize.models`: what `set_model` takes, and what it resolves to.
+    models: Vec<(String, String)>,
+    /// The configured or confirmed alias, when several resolve to one model.
+    model_alias: Option<String>,
+    /// The agent's own current model, as it names it.
+    model_resolved: Option<String>,
+    mode: Option<String>,
+    /// The model of the latest call, whose context window applies.
+    call_model: Option<String>,
+    last_call: Option<TokenCounts>,
+    total: Option<TokenCounts>,
+    context_used: u64,
+    context_window: Option<u64>,
+    cost: Option<Cost>,
+    /// Subagent items by the native ID of the tool call that started them.
+    subagents: HashMap<String, Item>,
+    /// `task_id` to the tool call that started the task.
+    tasks: HashMap<String, String>,
+    /// The compaction item still waiting for its summary.
+    compaction: Option<Item>,
 }
 
 impl ClaudeDriver {
@@ -70,29 +142,237 @@ impl ClaudeDriver {
             model: options.model.clone(),
         };
         Self {
+            model_alias: options.model.clone(),
             options,
             turns: Turns::default(),
             thread,
-            stream_message: None,
-            blocks: HashMap::new(),
+            streams: HashMap::new(),
             streamed: HashSet::new(),
             unstreamed: 0,
             tools: HashMap::new(),
             pending: HashMap::new(),
             control_seq: 0,
+            controls: HashMap::new(),
             limit: None,
             auth_failed: false,
+            held: VecDeque::new(),
+            handed: Vec::new(),
+            compactions: 0,
+            session: SessionInfo::default(),
+            commands: Vec::new(),
+            slash_commands: Vec::new(),
+            skills: HashSet::new(),
+            agents: Vec::new(),
+            models: Vec::new(),
+            model_resolved: None,
+            mode: None,
+            call_model: None,
+            last_call: None,
+            total: None,
+            context_used: 0,
+            context_window: None,
+            cost: None,
+            subagents: HashMap::new(),
+            tasks: HashMap::new(),
+            compaction: None,
         }
     }
 
-    fn pump(&mut self, out: &mut Vec<Effect>) {
-        if let Some((turn_id, text)) = self.turns.next() {
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
-            out.push(Effect::Write(json!({
-                "type": "user",
-                "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-            })));
+    // ----- Controls (protocol 17). The `Driver` trait delegates to these.
+
+    /// Submit a message with images and `@` mentions. Images go as base64
+    /// `image` content blocks (`claude-commands:90`); mentions as `@path` in
+    /// the text, which Claude expands itself (`claude-commands:77–88`).
+    pub fn send_message(&mut self, message: &UserMessage) -> Result<Vec<Effect>, DriverError> {
+        self.send_message_with_ids(
+            SendIds {
+                message_id: uuid::Uuid::new_v4().to_string(),
+                turn_id: uuid::Uuid::new_v4().to_string(),
+            },
+            message,
+        )
+    }
+
+    /// Submit a message using IDs already assigned by the conversation host.
+    pub fn send_message_with_ids(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        let text = with_mentions(&message.text, &message.mentions);
+        if text.trim().is_empty() && message.attachments.is_empty() {
+            return Err(DriverError::EmptyMessage);
         }
+        let mut content = Vec::new();
+        if !text.is_empty() {
+            content.push(json!({"type": "text", "text": text}));
+        }
+        for attachment in &message.attachments {
+            content.push(image_block(&attachment.path, &attachment.mime)?);
+        }
+        let item = Item::new(
+            ids.message_id.clone(),
+            Some(ids.turn_id.clone()),
+            ItemStatus::Completed,
+            ItemBody::UserMessage {
+                text: text.clone(),
+                attachments: (!message.attachments.is_empty()).then(|| message.attachments.clone()),
+                mentions: (!message.mentions.is_empty()).then(|| message.mentions.clone()),
+            },
+        );
+        let mut out = vec![Effect::Event(Event::Item { item })];
+        let queued = self.busy();
+        if queued {
+            out.push(Effect::Event(Event::Queued {
+                message: QueuedMessage {
+                    id: ids.message_id.clone(),
+                    text: text.clone(),
+                    state: QueueState::Held,
+                },
+            }));
+        }
+        self.held.push_back(Outgoing {
+            ids,
+            text,
+            content: Value::Array(content),
+            shown: true,
+            queued,
+        });
+        self.pump(&mut out);
+        Ok(out)
+    }
+
+    /// Ask Claude to switch models (`claude-controls:24–27`). The snapshot
+    /// changes when Claude confirms (CONV-029).
+    pub fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        Ok(vec![self.control("set_model", json!({"model": model}))])
+    }
+
+    /// Ask Claude to switch permission mode (`claude-controls:45–47`).
+    pub fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
+        Ok(vec![
+            self.control("set_permission_mode", json!({"mode": mode})),
+        ])
+    }
+
+    /// Send a waiting message now. With a turn running Claude cuts it short
+    /// and runs the message next (`priority: "now"`, `claude-steer:27–36`);
+    /// with none it simply goes next.
+    pub fn send_now(&mut self, queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        let mut out = Vec::new();
+        if let Some(at) = self.held.iter().position(|m| m.ids.message_id == queued_id) {
+            let message = self.held.remove(at).expect("found above");
+            let mut frame = message.frame();
+            frame["uuid"] = json!(queued_id);
+            frame["priority"] = json!("now");
+            out.push(Effect::Write(frame));
+            out.push(Effect::Event(Event::Queued {
+                message: QueuedMessage {
+                    id: queued_id.to_owned(),
+                    text: message.text.clone(),
+                    state: QueueState::HandedOver,
+                },
+            }));
+            self.handed.push(message);
+            return Ok(out);
+        }
+        if self.handed.iter().any(|m| m.ids.message_id == queued_id) {
+            // Already on its way.
+            return Ok(out);
+        }
+        Err(not_queued(queued_id))
+    }
+
+    /// Drop a waiting message: still held, it is simply never sent; handed
+    /// to Claude, Claude is asked to drop it (`cancel_async_message`,
+    /// `claude-controls:180–184`) and it leaves the queue when Claude says so.
+    pub fn cancel_queued(&mut self, queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        if let Some(at) = self.held.iter().position(|m| m.ids.message_id == queued_id) {
+            let message = self.held.remove(at).expect("found above");
+            let mut out = Vec::new();
+            if message.queued {
+                out.push(Effect::Event(Event::Unqueued {
+                    id: message.ids.message_id.clone(),
+                }));
+            }
+            if message.shown {
+                out.push(withdrawn(&message));
+            }
+            return Ok(out);
+        }
+        if self.handed.iter().any(|m| m.ids.message_id == queued_id) {
+            return Ok(vec![self.control(
+                "cancel_async_message",
+                json!({"message_uuid": queued_id}),
+            )]);
+        }
+        Err(not_queued(queued_id))
+    }
+
+    /// Compact the conversation with Claude's own `/compact`, as a turn of
+    /// its own after any running one. Its result is a compaction item.
+    pub fn compact(&mut self) -> Result<Vec<Effect>, DriverError> {
+        self.held.push_back(Outgoing {
+            ids: SendIds {
+                message_id: uuid::Uuid::new_v4().to_string(),
+                turn_id: uuid::Uuid::new_v4().to_string(),
+            },
+            text: COMPACT.into(),
+            content: json!([{"type": "text", "text": COMPACT}]),
+            shown: false,
+            queued: false,
+        });
+        let mut out = Vec::new();
+        self.pump(&mut out);
+        Ok(out)
+    }
+
+    // ----- Internals
+
+    fn control(&mut self, subtype: &str, mut request: Value) -> Effect {
+        self.control_seq += 1;
+        let id = format!("pu-{subtype}-{}", self.control_seq);
+        request["subtype"] = json!(subtype);
+        if matches!(subtype, "set_model" | "set_permission_mode") {
+            self.controls.insert(id.clone(), request.clone());
+        }
+        Effect::Write(json!({
+            "type": "control_request",
+            "request_id": id,
+            "request": request,
+        }))
+    }
+
+    /// Give the agent the next held message, if it is free. Nothing goes
+    /// while a message sent now waits to start: it is the next turn.
+    fn pump(&mut self, out: &mut Vec<Effect>) {
+        if self.turns.current().is_some() || !self.handed.is_empty() {
+            return;
+        }
+        let Some(message) = self.held.pop_front() else {
+            return;
+        };
+        if let Some(turn_id) = self.open_turn(&message) {
+            if message.queued {
+                out.push(Effect::Event(Event::Unqueued {
+                    id: message.ids.message_id.clone(),
+                }));
+            }
+            out.push(Effect::Event(Event::TurnStarted { turn_id }));
+            out.push(Effect::Write(message.frame()));
+        }
+    }
+
+    /// Make the message's turn the current one. Its item was shown when it
+    /// was submitted, so the one `Turns` makes is dropped.
+    fn open_turn(&mut self, message: &Outgoing) -> Option<String> {
+        let text = if message.text.trim().is_empty() {
+            "(image)"
+        } else {
+            &message.text
+        };
+        self.turns.submit(message.ids.clone(), text).ok()?;
+        self.turns.next().map(|(turn_id, _)| turn_id)
     }
 
     fn id(&self, native: &str) -> String {
@@ -103,60 +383,394 @@ impl ClaudeDriver {
         self.turns.current().map(str::to_owned)
     }
 
-    fn message_item(&self, id: &str, text: &str, reasoning: bool, status: ItemStatus) -> Effect {
-        let body = if reasoning {
-            ItemBody::Reasoning {
-                text: text.to_owned(),
-            }
-        } else {
-            ItemBody::AssistantMessage {
-                text: text.to_owned(),
-            }
+    /// Merge into the session info, sending only the fields that changed:
+    /// `system/init` repeats on every turn.
+    fn publish(&mut self, update: SessionInfoUpdate, out: &mut Vec<Effect>) {
+        let s = &self.session;
+        fn keep<T: PartialEq>(new: Option<T>, old: &T) -> Option<T> {
+            new.filter(|v| v != old)
+        }
+        fn keep_some<T: PartialEq>(new: Option<T>, old: &Option<T>) -> Option<T> {
+            new.filter(|v| old.as_ref() != Some(v))
+        }
+        let changed = SessionInfoUpdate {
+            title: keep_some(update.title, &s.title),
+            commands: keep(update.commands, &s.commands),
+            models: keep(update.models, &s.models),
+            current_model: keep_some(update.current_model, &s.current_model),
+            modes: keep(update.modes, &s.modes),
+            current_mode: keep_some(update.current_mode, &s.current_mode),
+            usage: keep_some(update.usage, &s.usage),
+            rate_limit: keep_some(update.rate_limit, &s.rate_limit),
+            mcp_servers: keep(update.mcp_servers, &s.mcp_servers),
+            account: keep_some(update.account, &s.account),
         };
-        Effect::Event(Event::Item {
-            item: Item {
-                id: id.to_owned(),
-                turn_id: self.turn(),
-                status,
-                body,
-                parent_item_id: None,
-                started_at_ms: None,
-                ended_at_ms: None,
-            },
-        })
+        if self.session.merge(&changed) {
+            out.push(Effect::Event(Event::SessionInfo {
+                session: Box::new(changed),
+            }));
+        }
     }
 
-    fn stream_event(&mut self, event: &Value, out: &mut Vec<Effect>) {
-        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
-        match str_at(event, "type") {
-            "message_start" => {
-                let id = str_at(&event["message"], "id").to_owned();
-                self.blocks.clear();
-                if !id.is_empty() {
-                    self.streamed.insert(id.clone());
-                    self.stream_message = Some(id);
+    /// `initialize.commands` with each one's kind: a skill when
+    /// `system/init.skills` names it, an agent when `initialize.agents` does.
+    fn session_commands(&self) -> Vec<SessionCommand> {
+        let kind = |name: &str| {
+            if self.skills.contains(name) {
+                CommandKind::Skill
+            } else if self.agents.iter().any(|agent| agent.name == name) {
+                CommandKind::Agent
+            } else {
+                CommandKind::Command
+            }
+        };
+        let mut commands: Vec<_> = self
+            .commands
+            .iter()
+            .filter_map(|c| {
+                let name = str_at(c, "name");
+                if name.is_empty() {
+                    return None;
+                }
+                let hint = str_at(c, "argumentHint");
+                Some(SessionCommand {
+                    name: name.to_owned(),
+                    description: str_at(c, "description").to_owned(),
+                    argument_hint: (!hint.is_empty()).then(|| hint.to_owned()),
+                    kind: kind(name),
+                })
+            })
+            .collect();
+        for agent in &self.agents {
+            if !commands.iter().any(|command| command.name == agent.name) {
+                commands.push(agent.clone());
+            }
+        }
+        // These commands run locally in stream mode (A2), even when
+        // Claude's command list omits one, as it does for /cost.
+        for name in self
+            .slash_commands
+            .iter()
+            .map(String::as_str)
+            .chain(["context", "cost", "compact"])
+        {
+            if !commands.iter().any(|command| command.name == name) {
+                commands.push(SessionCommand {
+                    name: name.to_owned(),
+                    description: String::new(),
+                    argument_hint: None,
+                    kind: kind(name),
+                });
+            }
+        }
+        commands
+    }
+
+    /// The modes `set_permission_mode` takes, labelled as the design does,
+    /// plus the current one if Claude runs in a mode of its own (`auto`).
+    fn session_modes(&self) -> Vec<ModeOption> {
+        let mut ids = vec!["default", "acceptEdits", "plan"];
+        if self.options.permission == PermissionMode::Auto {
+            ids.push("bypassPermissions");
+        }
+        let mut modes: Vec<ModeOption> = ids
+            .into_iter()
+            .map(|id| ModeOption {
+                id: id.to_owned(),
+                label: mode_label(id),
+                description: None,
+            })
+            .collect();
+        for mode in &self.session.modes {
+            if !modes.iter().any(|m| m.id == mode.id) {
+                modes.push(mode.clone());
+            }
+        }
+        if let Some(current) = &self.mode
+            && !modes.iter().any(|m| m.id == *current)
+        {
+            modes.push(ModeOption {
+                id: current.clone(),
+                label: mode_label(current),
+                description: None,
+            });
+        }
+        modes
+    }
+
+    /// The model option the agent is on: the one asked for when it resolves
+    /// to it, else the first listed that does.
+    fn current_model(&self) -> Option<String> {
+        let resolved = self.model_resolved.as_deref()?;
+        let names = |(value, real): &(String, String)| value == resolved || real == resolved;
+        if let Some(asked) = &self.model_alias
+            && self.models.iter().any(|m| m.0 == *asked && names(m))
+        {
+            return Some(asked.clone());
+        }
+        let found = self
+            .models
+            .iter()
+            .find(|m| m.0 == resolved)
+            .or_else(|| self.models.iter().find(|m| names(m) && m.0 != "default"))
+            .or_else(|| self.models.iter().find(|m| names(m)));
+        Some(found.map_or_else(|| resolved.to_owned(), |m| m.0.clone()))
+    }
+
+    fn usage(&self) -> Usage {
+        Usage {
+            total: self.total,
+            last: self.last_call,
+            context_used: self.context_used,
+            context_window: self.context_window,
+            cost: self.cost.clone(),
+        }
+    }
+
+    /// The `initialize` reply: commands, agents, models, mode and account
+    /// (`claude-startup:10`). Never the account's email.
+    fn initialized(&mut self, reply: &Value, out: &mut Vec<Effect>) {
+        self.commands = reply["commands"].as_array().cloned().unwrap_or_default();
+        self.agents = reply["agents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|agent| {
+                let name = agent.as_str().unwrap_or_else(|| str_at(agent, "name"));
+                (!name.is_empty()).then(|| SessionCommand {
+                    name: name.to_owned(),
+                    description: str_at(agent, "description").to_owned(),
+                    argument_hint: None,
+                    kind: CommandKind::Agent,
+                })
+            })
+            .collect();
+        let listed = reply["models"].as_array().cloned().unwrap_or_default();
+        self.models = listed
+            .iter()
+            .map(|m| {
+                (
+                    str_at(m, "value").to_owned(),
+                    str_at(m, "resolvedModel").to_owned(),
+                )
+            })
+            .filter(|(value, _)| !value.is_empty())
+            .collect();
+        let models: Vec<ModelOption> = listed
+            .iter()
+            .filter(|m| !str_at(m, "value").is_empty())
+            .map(|m| {
+                let label = str_at(m, "displayName");
+                let description = str_at(m, "description");
+                ModelOption {
+                    id: str_at(m, "value").to_owned(),
+                    label: if label.is_empty() {
+                        str_at(m, "value").to_owned()
+                    } else {
+                        label.to_owned()
+                    },
+                    description: (!description.is_empty()).then(|| description.to_owned()),
+                }
+            })
+            .collect();
+        let mode = str_at(reply, "current_permission_mode");
+        if !mode.is_empty() {
+            self.mode = Some(mode.to_owned());
+        }
+        let plan = str_at(&reply["account"], "subscriptionType");
+        let update = SessionInfoUpdate {
+            commands: (reply["commands"].is_array() || !self.agents.is_empty())
+                .then(|| self.session_commands()),
+            models: (!models.is_empty()).then_some(models),
+            current_model: self.current_model(),
+            modes: Some(self.session_modes()),
+            current_mode: self.mode.clone(),
+            account: (!plan.is_empty()).then(|| Account {
+                label: plan.to_owned(),
+                plan: Some(plan.to_owned()),
+            }),
+            ..Default::default()
+        };
+        self.publish(update, out);
+    }
+
+    /// `system/init`, sent on every turn (`claude-startup:22`).
+    fn init(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let session = str_at(frame, "session_id");
+        let model = str_at(frame, "model");
+        let mut thread = self.thread.clone();
+        if !session.is_empty() {
+            thread.native_session_id = Some(session.to_owned());
+        }
+        if !model.is_empty() {
+            thread.model = Some(model.to_owned());
+            self.model_resolved = Some(model.to_owned());
+        }
+        if thread != self.thread {
+            self.thread = thread.clone();
+            out.push(Effect::Event(Event::Thread { thread }));
+        }
+        if frame["skills"].is_array() {
+            self.skills = names(&frame["skills"]);
+        }
+        if let Some(list) = frame["slash_commands"].as_array() {
+            self.slash_commands = list
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        let mode = str_at(frame, "permissionMode");
+        if !mode.is_empty() {
+            self.mode = Some(mode.to_owned());
+        }
+        let mcp = frame["mcp_servers"].as_array().map(|list| {
+            list.iter()
+                .filter_map(|server| {
+                    let name = server["name"].as_str()?;
+                    Some(McpServer {
+                        name: name.to_owned(),
+                        status: mcp_status(str_at(server, "status")),
+                    })
+                })
+                .collect()
+        });
+        let update = SessionInfoUpdate {
+            commands: (!self.commands.is_empty() || frame["slash_commands"].is_array())
+                .then(|| self.session_commands()),
+            current_model: self.current_model(),
+            modes: Some(self.session_modes()),
+            current_mode: self.mode.clone(),
+            mcp_servers: mcp,
+            ..Default::default()
+        };
+        self.publish(update, out);
+    }
+
+    fn control_response(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let response = &frame["response"];
+        let id = str_at(response, "request_id");
+        let ours = self.controls.remove(id);
+        if str_at(response, "subtype") != "success" {
+            return;
+        }
+        let reply = &response["response"];
+        if id == "pu-init" {
+            self.initialized(reply, out);
+            return;
+        }
+        let Some(request) = ours else {
+            return;
+        };
+        match str_at(&request, "subtype") {
+            "set_model" => {
+                let model = str_at(reply, "model");
+                if !model.is_empty() {
+                    self.model_alias = request["model"].as_str().map(str::to_owned);
+                    self.model_resolved = Some(model.to_owned());
+                    let update = SessionInfoUpdate {
+                        current_model: self.current_model(),
+                        ..Default::default()
+                    };
+                    self.publish(update, out);
                 }
             }
-            "content_block_start" => {
-                let Some(message) = self.stream_message.clone() else {
-                    return;
-                };
+            "set_permission_mode" => {
+                let mode = str_at(reply, "mode");
+                if !mode.is_empty() {
+                    self.mode = Some(mode.to_owned());
+                    let update = SessionInfoUpdate {
+                        modes: Some(self.session_modes()),
+                        current_mode: Some(mode.to_owned()),
+                        ..Default::default()
+                    };
+                    self.publish(update, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Claude's report on a message sent with a `uuid` (`claude-controls:113`).
+    fn lifecycle(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let uuid = str_at(frame, "command_uuid");
+        let Some(at) = self.handed.iter().position(|m| m.ids.message_id == uuid) else {
+            return;
+        };
+        match str_at(frame, "state") {
+            "started" => {
+                let message = self.handed.remove(at);
+                out.push(Effect::Event(Event::Unqueued {
+                    id: uuid.to_owned(),
+                }));
+                if self.turns.current().is_none()
+                    && let Some(turn_id) = self.open_turn(&message)
+                {
+                    out.push(Effect::Event(Event::TurnStarted { turn_id }));
+                    if let Some((event, _)) = self.turns.acknowledge() {
+                        out.push(event);
+                    }
+                }
+            }
+            "cancelled" => {
+                let message = self.handed.remove(at);
+                out.push(Effect::Event(Event::Unqueued {
+                    id: uuid.to_owned(),
+                }));
+                out.push(withdrawn(&message));
+                self.pump(out);
+            }
+            _ => {}
+        }
+    }
+
+    fn stream_event(&mut self, event: &Value, parent: Option<String>, out: &mut Vec<Effect>) {
+        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let turn = self.turn();
+        let scope = &self.options.id_scope;
+        let stream = self.streams.entry(parent.clone()).or_default();
+        let item = |id, text, reasoning, status| {
+            let mut item = Item::new(id, turn.clone(), status, message_body(text, reasoning));
+            item.parent_item_id = parent.clone();
+            Effect::Event(Event::Item { item })
+        };
+        match str_at(event, "type") {
+            "message_start" => {
+                let message = &event["message"];
+                stream.blocks.clear();
+                stream.message_id = str_at(message, "id").to_owned();
+                if !stream.message_id.is_empty() {
+                    self.streamed.insert(stream.message_id.clone());
+                }
+                if parent.is_none() {
+                    let model = str_at(message, "model");
+                    if !model.is_empty() {
+                        self.call_model = Some(model.to_owned());
+                    }
+                    self.last_call = None;
+                    self.call_usage(&message["usage"], out);
+                }
+            }
+            "message_delta" if parent.is_none() => self.call_usage(&event["usage"], out),
+            "content_block_start" if !stream.message_id.is_empty() => {
                 let block = &event["content_block"];
-                let id = self.id(&format!("{message}:{index}"));
+                let id = scoped(scope, &format!("{}:{index}", stream.message_id));
                 let entry = match str_at(block, "type") {
                     "text" => {
                         let text = str_at(block, "text").to_owned();
-                        out.push(self.message_item(&id, &text, false, ItemStatus::Running));
+                        out.push(item(id.clone(), text.clone(), false, ItemStatus::Running));
                         Block::Text { id, text }
                     }
                     "thinking" => {
+                        // Empty in stream mode (A7): the item still gives
+                        // the thought its duration.
                         let text = str_at(block, "thinking").to_owned();
-                        out.push(self.message_item(&id, &text, true, ItemStatus::Running));
+                        out.push(item(id.clone(), text.clone(), true, ItemStatus::Running));
                         Block::Reasoning { id, text }
                     }
                     _ => Block::Other,
                 };
-                self.blocks.insert(index, entry);
+                stream.blocks.insert(index, entry);
             }
             "content_block_delta" => {
                 let delta = &event["delta"];
@@ -166,7 +780,7 @@ impl ClaudeDriver {
                     _ => return,
                 };
                 if let Some(Block::Text { id, text } | Block::Reasoning { id, text }) =
-                    self.blocks.get_mut(&index)
+                    stream.blocks.get_mut(&index)
                 {
                     text.push_str(piece);
                     out.push(Effect::Event(Event::TextDelta {
@@ -175,12 +789,12 @@ impl ClaudeDriver {
                     }));
                 }
             }
-            "content_block_stop" => match self.blocks.remove(&index) {
+            "content_block_stop" => match stream.blocks.remove(&index) {
                 Some(Block::Text { id, text }) => {
-                    out.push(self.message_item(&id, &text, false, ItemStatus::Completed));
+                    out.push(item(id, text, false, ItemStatus::Completed));
                 }
                 Some(Block::Reasoning { id, text }) => {
-                    out.push(self.message_item(&id, &text, true, ItemStatus::Completed));
+                    out.push(item(id, text, true, ItemStatus::Completed));
                 }
                 _ => {}
             },
@@ -188,7 +802,26 @@ impl ClaudeDriver {
         }
     }
 
-    fn assistant(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+    /// One model call's usage (`message_start`, `message_delta`): the
+    /// context now holds its input, cache reads and writes, and output.
+    fn call_usage(&mut self, usage: &Value, out: &mut Vec<Effect>) {
+        if !usage.is_object() {
+            return;
+        }
+        let call = counts(usage, self.last_call.unwrap_or_default());
+        self.context_used = call.input_tokens
+            + call.cache_read_tokens
+            + call.cache_write_tokens
+            + call.output_tokens;
+        self.last_call = Some(call);
+        let update = SessionInfoUpdate {
+            usage: Some(self.usage()),
+            ..Default::default()
+        };
+        self.publish(update, out);
+    }
+
+    fn assistant(&mut self, frame: &Value, parent: Option<String>, out: &mut Vec<Effect>) {
         let message = &frame["message"];
         match str_at(frame, "error") {
             "authentication_failed"
@@ -202,6 +835,7 @@ impl ClaudeDriver {
             }
             _ => {}
         }
+        let at = timestamp(frame);
         let message_id = str_at(message, "id").to_owned();
         let streamed = self.streamed.contains(&message_id);
         let Some(blocks) = message["content"].as_array() else {
@@ -209,7 +843,9 @@ impl ClaudeDriver {
         };
         for block in blocks {
             match str_at(block, "type") {
-                "tool_use" => {
+                kind @ ("tool_use" | "server_tool_use")
+                    if kind == "tool_use" || block["name"] == "web_search" =>
+                {
                     let id = str_at(block, "id").to_owned();
                     if id.is_empty() {
                         continue;
@@ -218,72 +854,296 @@ impl ClaudeDriver {
                         name: str_at(block, "name").to_owned(),
                         input: block["input"].clone(),
                         turn_id: self.turn(),
+                        parent: parent.clone(),
+                        started_at_ms: at,
                     };
-                    out.push(Effect::Event(Event::Item {
-                        item: tool_item(&self.id(&id), &call, ItemStatus::Running, ""),
-                    }));
+                    let item_id = self.id(&id);
+                    let mut item =
+                        tool_item(&item_id, &call, ItemStatus::Running, "", &Value::Null);
+                    if let Some(known) = self.subagents.get(&id) {
+                        item.started_at_ms = known.started_at_ms.or(item.started_at_ms);
+                    }
+                    if matches!(item.body, ItemBody::Subagent { .. }) {
+                        self.subagents.insert(id.clone(), item.clone());
+                    }
+                    out.push(Effect::Event(Event::Item { item }));
                     self.tools.insert(id, call);
+                }
+                "web_search_tool_result" => {
+                    let id = str_at(block, "tool_use_id");
+                    let Some(call) = self.tools.remove(id) else {
+                        continue;
+                    };
+                    let status = if block["content"].is_object() {
+                        ItemStatus::Failed
+                    } else {
+                        ItemStatus::Completed
+                    };
+                    let mut item = tool_item(&self.id(id), &call, status, "", block);
+                    item.ended_at_ms = at;
+                    out.push(Effect::Event(Event::Item { item }));
                 }
                 kind @ ("text" | "thinking") if !streamed => {
                     let text = str_at(block, if kind == "text" { "text" } else { "thinking" });
-                    if text.is_empty() {
+                    if text.is_empty() && kind == "text" {
                         continue;
                     }
                     self.unstreamed += 1;
                     let id = self.id(&format!("{message_id}:a{}", self.unstreamed));
-                    out.push(self.message_item(
-                        &id,
-                        text,
-                        kind == "thinking",
+                    let mut item = Item::new(
+                        id,
+                        self.turn(),
                         ItemStatus::Completed,
-                    ));
+                        message_body(text.to_owned(), kind == "thinking"),
+                    );
+                    item.parent_item_id = parent.clone();
+                    item.started_at_ms = at;
+                    item.ended_at_ms = at;
+                    out.push(Effect::Event(Event::Item { item }));
                 }
                 _ => {}
             }
         }
     }
 
+    fn user(&mut self, frame: &Value, root: bool, out: &mut Vec<Effect>) {
+        if let Value::String(text) = &frame["message"]["content"] {
+            if root {
+                self.local_text(frame, text, out);
+            }
+            return;
+        }
+        self.tool_results(frame, out);
+    }
+
+    /// A `user` frame with plain text from Claude itself: the summary after
+    /// a compaction, or a local command's output.
+    fn local_text(&mut self, frame: &Value, text: &str, out: &mut Vec<Effect>) {
+        if frame["isSynthetic"].as_bool() == Some(true)
+            && let Some(mut item) = self.compaction.take()
+        {
+            item.body = ItemBody::Compaction {
+                summary: Some(text.to_owned()),
+            };
+            out.push(Effect::Event(Event::Item { item }));
+            return;
+        }
+        // A replay echoes a control this client sent (set_model, /compact).
+        if frame["isReplay"].as_bool() == Some(true) || self.turns.current().is_none() {
+            return;
+        }
+        let Some(output) = text
+            .trim()
+            .strip_prefix("<local-command-stdout>")
+            .and_then(|t| t.strip_suffix("</local-command-stdout>"))
+        else {
+            return;
+        };
+        let output = output.trim();
+        let uuid = str_at(frame, "uuid");
+        if output.is_empty() || uuid.is_empty() {
+            return;
+        }
+        let at = timestamp(frame);
+        let mut item = Item::new(
+            self.id(uuid),
+            self.turn(),
+            ItemStatus::Completed,
+            ItemBody::AssistantMessage {
+                text: output.to_owned(),
+            },
+        );
+        item.started_at_ms = at;
+        item.ended_at_ms = at;
+        out.push(Effect::Event(Event::Item { item }));
+    }
+
     fn tool_results(&mut self, frame: &Value, out: &mut Vec<Effect>) {
         let Some(blocks) = frame["message"]["content"].as_array() else {
             return;
         };
-        for block in blocks {
-            if str_at(block, "type") != "tool_result" {
-                continue;
-            }
+        let at = timestamp(frame);
+        let results: Vec<&Value> = blocks
+            .iter()
+            .filter(|b| str_at(b, "type") == "tool_result")
+            .collect();
+        // `tool_use_result` describes the frame's one result.
+        let detail = if results.len() == 1 {
+            &frame["tool_use_result"]
+        } else {
+            &Value::Null
+        };
+        for block in results {
             let id = str_at(block, "tool_use_id");
             let Some(call) = self.tools.remove(id) else {
                 continue;
             };
             let failed = block["is_error"].as_bool().unwrap_or(false);
             let output = content_text(&block["content"]);
-            let status = if failed {
+            let status = if detail["interrupted"].as_bool() == Some(true) {
+                ItemStatus::Cancelled
+            } else if failed {
                 ItemStatus::Failed
             } else {
                 ItemStatus::Completed
             };
             let item_id = self.id(id);
-            let item = tool_item(&item_id, &call, status, &output);
+            let mut item = tool_item(&item_id, &call, status, &output, detail);
+            item.ended_at_ms = at;
+            if let Some(known) = self.subagents.remove(id) {
+                item.body = known.body;
+                if known.status != ItemStatus::Running {
+                    item.status = known.status;
+                }
+                item.started_at_ms = known.started_at_ms.or(item.started_at_ms);
+                item.ended_at_ms = known.ended_at_ms.or(item.ended_at_ms);
+            }
             let shows_output =
                 matches!(item.body, ItemBody::Command { .. } | ItemBody::Tool { .. });
             out.push(Effect::Event(Event::Item { item }));
             if failed && !shows_output && !output.is_empty() {
-                out.push(Effect::Event(Event::Item {
-                    item: Item {
-                        id: format!("{item_id}:error"),
-                        turn_id: call.turn_id.clone(),
-                        status: ItemStatus::Completed,
-                        body: ItemBody::Notice {
-                            level: NoticeLevel::Error,
-                            text: output,
-                        },
-                        parent_item_id: None,
-                        started_at_ms: None,
-                        ended_at_ms: None,
+                let mut notice = Item::new(
+                    format!("{item_id}:error"),
+                    call.turn_id.clone(),
+                    ItemStatus::Completed,
+                    ItemBody::Notice {
+                        level: NoticeLevel::Error,
+                        text: output,
                     },
-                }));
+                );
+                notice.parent_item_id = call.parent.clone();
+                out.push(Effect::Event(Event::Item { item: notice }));
             }
         }
+    }
+
+    /// `task_started` / `task_updated` / `task_notification`: a subagent's
+    /// card opens and closes with them (`claude-tools:226–236`). Background
+    /// shell tasks report the same way and are left to their Bash item.
+    fn task(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let task_id = str_at(frame, "task_id").to_owned();
+        let tool_use_id = match str_at(frame, "tool_use_id") {
+            "" => self.tasks.get(&task_id).cloned().unwrap_or_default(),
+            id => id.to_owned(),
+        };
+        match str_at(frame, "subtype") {
+            "task_started" => {
+                let is_agent = str_at(frame, "task_type") == "local_agent"
+                    || !str_at(frame, "subagent_type").is_empty();
+                if !is_agent || tool_use_id.is_empty() {
+                    return;
+                }
+                self.tasks.insert(task_id, tool_use_id.clone());
+                let agent = str_at(frame, "subagent_type");
+                let mut item = self
+                    .subagents
+                    .get(&tool_use_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Item::new(
+                            self.id(&tool_use_id),
+                            self.turn(),
+                            ItemStatus::Running,
+                            ItemBody::Unknown,
+                        )
+                    });
+                if item.parent_item_id.is_none() {
+                    item.parent_item_id =
+                        frame["parent_tool_use_id"].as_str().map(|id| self.id(id));
+                }
+                item.body = ItemBody::Subagent {
+                    title: str_at(frame, "description").to_owned(),
+                    agent: (!agent.is_empty()).then(|| agent.to_owned()),
+                };
+                item.started_at_ms = written_at(frame).or(item.started_at_ms);
+                self.subagents.insert(tool_use_id, item.clone());
+                out.push(Effect::Event(Event::Item { item }));
+            }
+            "task_updated" | "task_notification" => {
+                if str_at(frame, "subtype") == "task_notification" {
+                    self.tasks.remove(&task_id);
+                }
+                let Some(item) = self.subagents.get_mut(&tool_use_id) else {
+                    return;
+                };
+                let (status, ended) = if str_at(frame, "subtype") == "task_updated" {
+                    let patch = &frame["patch"];
+                    (str_at(patch, "status"), patch["end_time"].as_i64())
+                } else {
+                    let ran = frame["usage"]["duration_ms"].as_i64();
+                    let ended = item
+                        .ended_at_ms
+                        .or_else(|| Some(item.started_at_ms? + ran?));
+                    (str_at(frame, "status"), ended)
+                };
+                let status = match status {
+                    "completed" => ItemStatus::Completed,
+                    "failed" | "error" => ItemStatus::Failed,
+                    "killed" | "cancelled" | "stopped" => ItemStatus::Cancelled,
+                    _ => return,
+                };
+                if item.status == status && item.ended_at_ms.is_some() {
+                    return;
+                }
+                item.status = status;
+                item.ended_at_ms = item.ended_at_ms.or(ended);
+                out.push(Effect::Event(Event::Item { item: item.clone() }));
+            }
+            _ => {}
+        }
+    }
+
+    /// `compact_boundary` (`claude-controls:216`): a compaction item, whose
+    /// summary is the synthetic `user` frame that follows.
+    fn compacted(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        self.compactions += 1;
+        let uuid = str_at(frame, "uuid");
+        let native = if uuid.is_empty() {
+            format!("compaction-{}", self.compactions)
+        } else {
+            uuid.to_owned()
+        };
+        let mut item = Item::new(
+            self.id(&native),
+            self.turn(),
+            ItemStatus::Completed,
+            ItemBody::Compaction { summary: None },
+        );
+        item.ended_at_ms = written_at(frame);
+        out.push(Effect::Event(Event::Item { item: item.clone() }));
+        self.compaction = Some(item);
+        if let Some(after) = frame["compact_metadata"]["post_tokens"].as_u64() {
+            self.context_used = after;
+            let update = SessionInfoUpdate {
+                usage: Some(self.usage()),
+                ..Default::default()
+            };
+            self.publish(update, out);
+        }
+    }
+
+    fn rate_limit(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let info = &frame["rate_limit_info"];
+        let status = str_at(info, "status");
+        let resets_at_ms = info["resetsAt"]
+            .as_i64()
+            .and_then(|seconds| seconds.checked_mul(1000));
+        let status = match status {
+            "allowed" => RateLimitStatus::Ok,
+            "allowed_warning" => RateLimitStatus::Warning,
+            "rejected" => RateLimitStatus::Limited,
+            _ => return,
+        };
+        self.limit = Some((status == RateLimitStatus::Limited, resets_at_ms));
+        let update = SessionInfoUpdate {
+            rate_limit: Some(RateLimit {
+                status,
+                utilization: info["utilization"].as_f64(),
+                resets_at_ms,
+            }),
+            ..Default::default()
+        };
+        self.publish(update, out);
     }
 
     fn permission(&mut self, frame: &Value, out: &mut Vec<Effect>) {
@@ -404,7 +1264,52 @@ impl ClaudeDriver {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<Effect>) {
-        let interrupted = self.turns.interrupting;
+        // Cost and window are reported whether or not a turn is open.
+        if let Some(amount) = frame["total_cost_usd"].as_f64() {
+            self.cost = Some(Cost {
+                amount,
+                currency: "USD".into(),
+            });
+        }
+        if let Some(models) = frame["modelUsage"].as_object()
+            && !models.is_empty()
+        {
+            let mut total = TokenCounts::default();
+            for model in models.values() {
+                total.input_tokens += model["inputTokens"].as_u64().unwrap_or(0);
+                total.output_tokens += model["outputTokens"].as_u64().unwrap_or(0);
+                total.cache_read_tokens += model["cacheReadInputTokens"].as_u64().unwrap_or(0);
+                total.cache_write_tokens += model["cacheCreationInputTokens"].as_u64().unwrap_or(0);
+                total.reasoning_tokens += model["thinkingTokens"].as_u64().unwrap_or(0);
+            }
+            self.total = Some(total);
+            let current = self
+                .call_model
+                .as_deref()
+                .or(self.model_resolved.as_deref())
+                .and_then(|m| models.get(m))
+                .or_else(|| {
+                    (models.len() == 1)
+                        .then(|| models.values().next())
+                        .flatten()
+                });
+            if let Some(window) = current.and_then(|m| m["contextWindow"].as_u64()) {
+                self.context_window = Some(window);
+            }
+        }
+        if self.last_call.is_some() || self.total.is_some() || self.cost.is_some() {
+            let update = SessionInfoUpdate {
+                usage: Some(self.usage()),
+                ..Default::default()
+            };
+            self.publish(update, out);
+        }
+
+        // Send now can interrupt Claude without an explicit stop request.
+        let steered = !self.handed.is_empty()
+            && frame.get("stop_reason").is_some_and(Value::is_null)
+            && frame["duration_api_ms"].as_u64() == Some(0);
+        let interrupted = self.turns.interrupting || steered;
         let Some(turn_id) = self.turns.finish() else {
             return;
         };
@@ -439,17 +1344,21 @@ impl ClaudeDriver {
         } else {
             (TurnStatus::Completed, None)
         };
-        self.blocks.clear();
+        self.streams.clear();
         self.streamed.clear();
-        self.stream_message = None;
         self.pending.clear();
+        self.compaction = None;
+        let turn_usage = frame["usage"].is_object().then(|| Usage {
+            total: Some(counts(&frame["usage"], TokenCounts::default())),
+            ..self.usage()
+        });
         out.push(Effect::Event(Event::TurnEnded {
             failure,
             retry_at_ms,
             turn_id,
             status,
             error,
-            usage: None,
+            usage: turn_usage,
         }));
         self.pump(out);
     }
@@ -461,18 +1370,19 @@ impl Driver for ClaudeDriver {
     }
 
     fn capabilities(&self) -> Capabilities {
+        // All proven live (CHAT-1.1, CONV-025).
         Capabilities {
             streaming: true,
             interrupt: true,
             approvals: true,
             questions: true,
             resume: true,
-            set_model: false,
-            set_mode: false,
-            attachments: false,
-            steer: false,
-            compact: false,
-            cost: false,
+            set_model: true,
+            set_mode: true,
+            attachments: true,
+            steer: true,
+            compact: true,
+            cost: true,
         }
     }
 
@@ -499,6 +1409,7 @@ impl Driver for ClaudeDriver {
             PermissionMode::Ask => Some("default"),
             PermissionMode::AcceptEdits => Some("acceptEdits"),
             PermissionMode::Auto => Some("bypassPermissions"),
+            PermissionMode::Plan => Some("plan"),
         };
         if let Some(mode) = mode {
             args.extend(["--permission-mode".into(), mode.into()]);
@@ -510,7 +1421,7 @@ impl Driver for ClaudeDriver {
     }
 
     fn start(&mut self) -> Vec<Effect> {
-        vec![
+        let mut effects = vec![
             Effect::Event(Event::Thread {
                 thread: self.thread.clone(),
             }),
@@ -519,18 +1430,28 @@ impl Driver for ClaudeDriver {
                 "request_id": "pu-init",
                 "request": {"subtype": "initialize"},
             })),
-        ]
+        ];
+        if self.options.permission == PermissionMode::Plan {
+            effects.push(self.control("set_permission_mode", json!({"mode": "plan"})));
+        }
+        effects
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {
         let mut out = Vec::new();
-        // Frames from a subagent carry the tool call that spawned it; only the
-        // root conversation is shown.
-        let root = frame.get("parent_tool_use_id").is_none_or(Value::is_null);
+        // Frames from a subagent carry the tool call that spawned it; their
+        // items nest under that subagent's item.
+        let parent = frame
+            .get("parent_tool_use_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(|id| self.id(id));
+        let root = parent.is_none();
         let kind = str_at(frame, "type");
+        let subtype = str_at(frame, "subtype");
         let working = root
             && (matches!(kind, "stream_event" | "assistant")
-                || (kind == "system" && str_at(frame, "subtype") == "status"));
+                || (kind == "system" && subtype == "status"));
         if working {
             // Output with no turn open is the agent continuing by itself:
             // a background task reporting back, for example.
@@ -546,31 +1467,18 @@ impl Driver for ClaudeDriver {
             }
         }
         match kind {
-            "system" if str_at(frame, "subtype") == "init" => {
-                let session = str_at(frame, "session_id");
-                let model = str_at(frame, "model");
-                let mut thread = self.thread.clone();
-                if !session.is_empty() {
-                    thread.native_session_id = Some(session.to_owned());
-                }
-                if !model.is_empty() {
-                    thread.model = Some(model.to_owned());
-                }
-                if thread != self.thread {
-                    self.thread = thread.clone();
-                    out.push(Effect::Event(Event::Thread { thread }));
-                }
-            }
-            "rate_limit_event" => {
-                let info = &frame["rate_limit_info"];
-                self.limit = Some((
-                    str_at(info, "status") == "rejected",
-                    info["resetsAt"].as_i64().map(|seconds| seconds * 1000),
-                ));
-            }
-            "stream_event" if root => self.stream_event(&frame["event"], &mut out),
-            "assistant" if root => self.assistant(frame, &mut out),
-            "user" if root => self.tool_results(frame, &mut out),
+            "system" => match subtype {
+                "init" => self.init(frame, &mut out),
+                "compact_boundary" => self.compacted(frame, &mut out),
+                "task_started" | "task_updated" | "task_notification" => self.task(frame, &mut out),
+                _ => {}
+            },
+            "rate_limit_event" => self.rate_limit(frame, &mut out),
+            "stream_event" => self.stream_event(&frame["event"], parent, &mut out),
+            "assistant" => self.assistant(frame, parent, &mut out),
+            "user" => self.user(frame, root, &mut out),
+            "command_lifecycle" => self.lifecycle(frame, &mut out),
+            "control_response" => self.control_response(frame, &mut out),
             "control_request" => {
                 if str_at(&frame["request"], "subtype") == "can_use_tool" {
                     self.permission(frame, &mut out);
@@ -602,9 +1510,13 @@ impl Driver for ClaudeDriver {
     }
 
     fn send(&mut self, ids: SendIds, text: &str) -> Result<Vec<Effect>, DriverError> {
-        let mut out = vec![self.turns.submit(ids, text)?];
-        self.pump(&mut out);
-        Ok(out)
+        self.send_message_with_ids(
+            ids,
+            &UserMessage {
+                text: text.to_owned(),
+                ..Default::default()
+            },
+        )
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
@@ -617,12 +1529,7 @@ impl Driver for ClaudeDriver {
             self.turns.stop_held = true;
             return Vec::new();
         }
-        self.control_seq += 1;
-        vec![Effect::Write(json!({
-            "type": "control_request",
-            "request_id": format!("pu-interrupt-{}", self.control_seq),
-            "request": {"subtype": "interrupt"},
-        }))]
+        vec![self.control("interrupt", json!({}))]
     }
 
     fn respond(
@@ -689,7 +1596,8 @@ impl Driver for ClaudeDriver {
     fn closed(&mut self, exit_code: Option<i32>) -> Vec<Effect> {
         let interrupted = self.turns.interrupting;
         self.pending.clear();
-        self.blocks.clear();
+        self.streams.clear();
+        self.controls.clear();
         let reason = match exit_code {
             Some(code) => format!("Claude Code exited with code {code}"),
             None => "Claude Code exited".into(),
@@ -709,9 +1617,23 @@ impl Driver for ClaudeDriver {
                 usage: None,
             }));
         }
-        // Messages still waiting were never given to the agent: say so,
-        // rather than leave them looking as if they will run.
-        for turn_id in self.turns.drain() {
+        // Messages still waiting were never given to the agent, or never
+        // started: say so, rather than leave them looking as if they will run.
+        let mut unsent: Vec<(String, Option<String>)> = Vec::new();
+        for message in self.handed.drain(..) {
+            unsent.push((message.ids.turn_id, Some(message.ids.message_id)));
+        }
+        for message in self.held.drain(..) {
+            unsent.push((
+                message.ids.turn_id,
+                message.queued.then_some(message.ids.message_id),
+            ));
+        }
+        unsent.extend(self.turns.drain().into_iter().map(|turn| (turn, None)));
+        for (turn_id, handed) in unsent {
+            if let Some(id) = handed {
+                out.push(Effect::Event(Event::Unqueued { id }));
+            }
             out.push(Effect::Event(Event::TurnStarted {
                 turn_id: turn_id.clone(),
             }));
@@ -728,8 +1650,168 @@ impl Driver for ClaudeDriver {
     }
 
     fn busy(&self) -> bool {
-        self.turns.busy()
+        self.turns.busy() || !self.held.is_empty() || !self.handed.is_empty()
     }
+}
+
+fn not_queued(id: &str) -> DriverError {
+    DriverError::InvalidDecision(format!("no queued message with id {id}"))
+}
+
+fn message_body(text: String, reasoning: bool) -> ItemBody {
+    if reasoning {
+        ItemBody::Reasoning { text }
+    } else {
+        ItemBody::AssistantMessage { text }
+    }
+}
+
+/// The person's message item again, marked as never sent.
+fn withdrawn(message: &Outgoing) -> Effect {
+    Effect::Event(Event::Item {
+        item: Item::new(
+            message.ids.message_id.clone(),
+            Some(message.ids.turn_id.clone()),
+            ItemStatus::Cancelled,
+            ItemBody::UserMessage {
+                text: message.text.clone(),
+                attachments: None,
+                mentions: None,
+            },
+        ),
+    })
+}
+
+/// The text with each mention as `@path`, unless the text already names it.
+fn with_mentions(text: &str, mentions: &[super::Mention]) -> String {
+    let mut out = text.to_owned();
+    for mention in mentions {
+        let path = &mention.path;
+        let token = if path.contains(char::is_whitespace) {
+            format!("@\"{path}\"")
+        } else {
+            format!("@{path}")
+        };
+        if out.contains(&token) {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        out.push_str(&token);
+    }
+    out
+}
+
+/// An image content block from an uploaded file (`claude-commands:90`). The
+/// media type is the file's own when its bytes say, else the one given.
+fn image_block(path: &str, mime: &str) -> Result<Value, DriverError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| DriverError::InvalidDecision(format!("cannot read {path}: {e}")))?;
+    let media_type = sniff_image(&bytes)
+        .map(str::to_owned)
+        .or_else(|| mime.starts_with("image/").then(|| mime.to_owned()))
+        .ok_or_else(|| DriverError::InvalidDecision(format!("{path} is not an image")))?;
+    Ok(json!({
+        "type": "image",
+        "source": {"type": "base64", "media_type": media_type, "data": base64(&bytes)},
+    }))
+}
+
+/// The image types Claude takes, from their magic bytes.
+fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> shift) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn names(list: &Value) -> HashSet<String> {
+    list.as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().or_else(|| v["name"].as_str()))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn mode_label(id: &str) -> String {
+    match id {
+        "default" => "Ask first",
+        "acceptEdits" => "Accept edits",
+        "plan" => "Plan",
+        "bypassPermissions" | "auto" => "Auto",
+        "dontAsk" => "Don't ask",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn mcp_status(status: &str) -> McpServerStatus {
+    match status {
+        "connected" => McpServerStatus::Connected,
+        "failed" => McpServerStatus::Failed,
+        "pending" => McpServerStatus::Pending,
+        "disabled" => McpServerStatus::Disabled,
+        "needs-auth" | "needs_auth" => McpServerStatus::NeedsAuth,
+        _ => McpServerStatus::Other,
+    }
+}
+
+fn counts(usage: &Value, previous: TokenCounts) -> TokenCounts {
+    let n = |key: &str, previous| usage[key].as_u64().unwrap_or(previous);
+    TokenCounts {
+        input_tokens: n("input_tokens", previous.input_tokens),
+        output_tokens: n("output_tokens", previous.output_tokens),
+        cache_read_tokens: n("cache_read_input_tokens", previous.cache_read_tokens),
+        cache_write_tokens: n("cache_creation_input_tokens", previous.cache_write_tokens),
+        reasoning_tokens: usage["output_tokens_details"]["thinking_tokens"]
+            .as_u64()
+            .unwrap_or(previous.reasoning_tokens),
+    }
+}
+
+fn rfc3339_ms(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+/// The agent's own time on an `assistant` or `user` frame.
+fn timestamp(frame: &Value) -> Option<i64> {
+    rfc3339_ms(str_at(frame, "timestamp"))
+}
+
+/// When Claude wrote a `system` frame.
+fn written_at(frame: &Value) -> Option<i64> {
+    rfc3339_ms(str_at(frame, "written_at"))
 }
 
 fn questions(input: &Value) -> Vec<Question> {
@@ -784,13 +1866,95 @@ fn tool_title(name: &str, input: &Value) -> String {
     str_at(input, key).to_owned()
 }
 
-fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Item {
+/// Hunks from an edit's `tool_use_result` (`claude-tools:122`); a new file
+/// (`type: "create"`, `claude-tools:48`) is one hunk of added lines.
+fn hunks(detail: &Value) -> Vec<Hunk> {
+    let n = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
+    let patch: Vec<Hunk> = detail["structuredPatch"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|h| Hunk {
+                    old_start: n(h, "oldStart"),
+                    old_lines: n(h, "oldLines"),
+                    new_start: n(h, "newStart"),
+                    new_lines: n(h, "newLines"),
+                    lines: h["lines"]
+                        .as_array()
+                        .map(|l| {
+                            l.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !patch.is_empty() || str_at(detail, "type") != "create" {
+        return patch;
+    }
+    let lines: Vec<String> = str_at(detail, "content")
+        .lines()
+        .map(|l| format!("+{l}"))
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    vec![Hunk {
+        old_start: 0,
+        old_lines: 0,
+        new_start: 1,
+        new_lines: lines.len() as u32,
+        lines,
+    }]
+}
+
+/// Pages a WebSearch found, from its `tool_use_result.results`: blocks of
+/// `{title, url}` (strings in the list are the model's own commentary).
+fn web_results(detail: &Value) -> Vec<WebResult> {
+    let mut found = Vec::new();
+    let page = |v: &Value, found: &mut Vec<WebResult>| {
+        let url = str_at(v, "url");
+        if !url.is_empty() {
+            found.push(WebResult {
+                title: str_at(v, "title").to_owned(),
+                url: url.to_owned(),
+            });
+        }
+    };
+    for entry in detail["results"].as_array().into_iter().flatten() {
+        match entry["content"].as_array() {
+            Some(pages) => pages.iter().for_each(|p| page(p, &mut found)),
+            None => page(entry, &mut found),
+        }
+    }
+    for entry in detail["content"].as_array().into_iter().flatten() {
+        page(entry, &mut found);
+    }
+    found
+}
+
+fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str, detail: &Value) -> Item {
     let input = &call.input;
-    let change = |kind, diff| FileChange {
-        path: str_at(input, "file_path").to_owned(),
-        kind,
-        diff,
-        hunks: Vec::new(),
+    let hunks = hunks(detail);
+    let change = |kind, diff: String| {
+        let diff = if hunks.is_empty() {
+            diff
+        } else {
+            hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .map(|l| format!("{l}\n"))
+                .collect()
+        };
+        FileChange {
+            path: str_at(input, "file_path").to_owned(),
+            kind,
+            diff,
+            hunks: hunks.clone(),
+        }
     };
     let body = match call.name.as_str() {
         "Bash" => ItemBody::Command {
@@ -821,7 +1985,11 @@ fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Ite
         },
         "Write" => ItemBody::FileChange {
             changes: vec![change(
-                FileChangeKind::Add,
+                if str_at(detail, "type") == "update" {
+                    FileChangeKind::Modify
+                } else {
+                    FileChangeKind::Add
+                },
                 replace_diff("", str_at(input, "content")),
             )],
         },
@@ -843,13 +2011,23 @@ fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Ite
                 })
                 .unwrap_or_default(),
         },
+        "WebSearch" | "web_search" => ItemBody::WebSearch {
+            query: str_at(input, "query").to_owned(),
+            results: web_results(detail),
+        },
+        "Task" | "Agent" => {
+            let agent = str_at(input, "subagent_type");
+            ItemBody::Subagent {
+                title: str_at(input, "description").to_owned(),
+                agent: (!agent.is_empty()).then(|| agent.to_owned()),
+            }
+        }
         name => ItemBody::Tool {
             name: name.to_owned(),
             category: match name {
                 "Read" => ToolCategory::Read,
                 "Glob" | "Grep" | "LS" => ToolCategory::Search,
-                "WebFetch" | "WebSearch" => ToolCategory::Fetch,
-                "Task" | "Agent" => ToolCategory::Agent,
+                "WebFetch" => ToolCategory::Fetch,
                 "BashOutput" | "KillShell" => ToolCategory::Execute,
                 "NotebookEdit" => ToolCategory::Edit,
                 _ => ToolCategory::Other,
@@ -859,13 +2037,11 @@ fn tool_item(id: &str, call: &ToolCall, status: ItemStatus, output: &str) -> Ite
             output: output.to_owned(),
         },
     };
-    Item {
-        id: id.to_owned(),
-        turn_id: call.turn_id.clone(),
-        status,
-        body,
-        parent_item_id: None,
-        started_at_ms: None,
-        ended_at_ms: None,
-    }
+    let mut item = Item::new(id, call.turn_id.clone(), status, body);
+    item.parent_item_id = call.parent.clone();
+    item.started_at_ms = call.started_at_ms;
+    item
 }
+
+#[cfg(test)]
+mod tests;

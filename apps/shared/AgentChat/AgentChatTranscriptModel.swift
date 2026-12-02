@@ -418,20 +418,6 @@ nonisolated enum AgentChatTranscriptBuilder {
         return nil
     }
 
-    /// Changes whenever what the transcript shows does, text growing in place included: the
-    /// transcript follows on it where it cannot watch its own size (before iOS 18).
-    static func followKey(items: [ConversationItem], requests: Int) -> Int {
-        var hasher = Hasher()
-        hasher.combine(items.count)
-        hasher.combine(requests)
-        if let last = items.last {
-            hasher.combine(last.id)
-            hasher.combine(last.status.rawValue)
-            hasher.combine(contentLength(last))
-        }
-        return hasher.finalize()
-    }
-
     /// Whether the newest item already shows the agent at work (a running line, "Thinking", a
     /// running subagent), so no separate working indicator is needed.
     static func showsLiveActivity(_ items: [ConversationItem]) -> Bool {
@@ -439,18 +425,6 @@ nonisolated enum AgentChatTranscriptBuilder {
         if last.status == .running { return true }
         return items.contains { $0.parentItemId != nil && $0.status == .running }
     }
-
-    private static func contentLength(_ item: ConversationItem) -> Int {
-        switch item.body {
-        case .userMessage(let text), .assistantMessage(let text), .reasoning(let text), .notice(_, let text):
-            return text.utf8.count
-        case .command(_, let output, _), .tool(_, _, _, _, let output):
-            return output.utf8.count
-        default:
-            return 0
-        }
-    }
-
 }
 
 // MARK: - Subagents

@@ -44,7 +44,7 @@ pu init [--json]
 
 ## spawn
 
-Spawn an agent in a new or existing worktree.
+Spawn a supported agent as a chat in the project root or a worktree.
 
 ```sh
 pu spawn [prompt] [options]
@@ -60,11 +60,13 @@ pu spawn [prompt] [options]
 | `-w, --worktree <id>` | Add agent to existing worktree (conflicts with `--root`) |
 | `--template <name>` | Use a saved prompt template (conflicts with `--file`) |
 | `--file <path>` | Read prompt from a file (conflicts with `--template`) |
-| `--command <cmd>` | Command to run (for terminal agents) |
+| `--command <cmd>` | Run a command in a terminal |
+| `--chat` | Request chat mode for a supported agent |
+| `--terminal` | Use the agent’s terminal interface |
 | `--var KEY=VALUE` | Variable substitution (repeatable) |
 | `--no-auto` | Launch the bare agent command, ignoring configured launch args (project and machine); `--agent-args` still apply |
 | `--agent-args <args>` | Extra flags passed to the agent CLI |
-| `--plan` | Launch in plan/architect mode (read-only) |
+| `--plan` | Launch in the agent’s plan/architect mode |
 | `--no-trigger` | Disable event triggers for this agent |
 | `--trigger <name>` | Bind an idle trigger to this agent (conflicts with `--no-trigger`) |
 | `--json` | Machine-readable output |
@@ -162,7 +164,7 @@ Default tail: 500 bytes. Increase for more context: `--tail 5000`.
 
 ## send
 
-Send text or keys to an agent's terminal.
+Send a conversation message or terminal input. Chat messages queue while a turn runs. For chats, `--keys C-c` interrupts a turn, and `--no-enter` has no effect.
 
 ```sh
 pu send <agent_id> [text] [--no-enter] [--keys <sequence>] [--json]
@@ -174,7 +176,7 @@ pu send <agent_id> [text] [--no-enter] [--keys <sequence>] [--json]
 | `--no-enter` | Don't append Enter after text |
 | `--keys <seq>` | Send control key sequence (e.g., `C-c`, `C-d`) |
 
-For Claude agents, delivery is confirmed against the agent's screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. If Enter cleared the input box but the submitted turn was not seen on screen, `pu send` fails with `DELIVERY_UNCONFIRMED` instead: the prompt was probably submitted, so check the agent before sending it again. If the input box could not be read at all after Enter (the agent was redrawing), or it ended up empty while someone else was typing into the agent, it fails with `DELIVERY_UNKNOWN`: the prompt may have been submitted or may still be in the input box, so check the agent before doing anything else. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
+For Claude agents running in a terminal, delivery is confirmed against the agent’s screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. If Enter cleared the input box but the submitted turn was not seen on screen, `pu send` fails with `DELIVERY_UNCONFIRMED` instead: the prompt was probably submitted, so check the agent before sending it again. If the input box could not be read at all after Enter (the agent was redrawing), or it ended up empty while someone else was typing into the agent, it fails with `DELIVERY_UNKNOWN`: the prompt may have been submitted or may still be in the input box, so check the agent before doing anything else. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
 
 ## health
 

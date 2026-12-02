@@ -345,18 +345,33 @@ nonisolated enum DaemonRequest: Encodable {
         projectRoot: String, prompt: String, agent: String = "claude",
         name: String? = nil, base: String? = nil, root: Bool = false,
         worktree: String? = nil, command: String? = nil, placement: SpawnPlacement? = nil,
-        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses its configured mode.
+        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses the configured mode or the daemon default.
         mode: String? = nil,
-        /// When neither `mode` nor the agent's config says: a chat if this agent can be driven as
-        /// one on that machine, else a terminal. The daemon knows which agents can; the app does not.
+        /// Legacy hint for older daemons that required clients to ask for the chat default.
         preferChat: Bool = false)
     case conversationGet(agentId: String)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
     case agentHealth(projectRoot: String)
-    case conversationSend(agentId: String, text: String)
+    /// A message, waiting in `queued` while a turn runs. Attachments and mentions are left
+    /// out of the request when empty, so a text-only message reads as it always has.
+    case conversationSend(
+        agentId: String, text: String,
+        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [])
     case conversationInterrupt(agentId: String)
+    /// Needs `capabilities.setModel`; the snapshot shows the model once the agent confirms it.
+    case conversationSetModel(agentId: String, model: String)
+    /// Needs `capabilities.setMode`.
+    case conversationSetMode(agentId: String, mode: String)
+    /// Send a queued message now. Needs `capabilities.steer`.
+    case conversationSteer(agentId: String, queuedId: String)
+    /// Remove a queued message so it is never sent.
+    case conversationUnqueue(agentId: String, queuedId: String)
+    /// Needs `capabilities.compact`.
+    case conversationCompact(agentId: String)
+    /// Send the last failed or stopped turn's message again.
+    case conversationRetry(agentId: String)
     case conversationRespond(agentId: String, requestId: String, decision: ConversationDecision)
     case spawnShell(cwd: String)
     case kill(projectRoot: String, target: KillTarget)
@@ -523,12 +538,36 @@ nonisolated enum DaemonRequest: Encodable {
         case .agentHealth(let projectRoot):
             try container.encode("agent_health", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
-        case .conversationSend(let agentId, let text):
+        case .conversationSend(let agentId, let text, let attachments, let mentions):
             try container.encode("conversation_send", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(text, forKey: .key("text"))
+            if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
+            if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
         case .conversationInterrupt(let agentId):
             try container.encode("conversation_interrupt", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationSetModel(let agentId, let model):
+            try container.encode("conversation_set_model", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(model, forKey: .key("model"))
+        case .conversationSetMode(let agentId, let mode):
+            try container.encode("conversation_set_mode", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(mode, forKey: .key("mode"))
+        case .conversationSteer(let agentId, let queuedId):
+            try container.encode("conversation_steer", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(queuedId, forKey: .key("queued_id"))
+        case .conversationUnqueue(let agentId, let queuedId):
+            try container.encode("conversation_unqueue", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(queuedId, forKey: .key("queued_id"))
+        case .conversationCompact(let agentId):
+            try container.encode("conversation_compact", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+        case .conversationRetry(let agentId):
+            try container.encode("conversation_retry", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
         case .conversationRespond(let agentId, let requestId, let decision):
             try container.encode("conversation_respond", forKey: .key("type"))

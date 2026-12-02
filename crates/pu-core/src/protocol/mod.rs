@@ -155,12 +155,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<crate::types::SpawnPlacement>,
         /// Host the agent as a chat the daemon drives, or as a terminal.
-        /// Unset uses the agent's configured mode.
+        /// Unset uses the agent's configured mode or the daemon's capability-based default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::types::AgentMode>,
-        /// When neither `mode` nor the agent's config says: open as a chat if
-        /// this agent can be driven as one here, else as a terminal. A client
-        /// that renders chats sets this instead of knowing which agents can.
+        /// Legacy hint from clients that render chat. The daemon now applies
+        /// the same capability-based default even if the hint is absent.
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         prefer_chat: bool,
@@ -195,10 +194,48 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
     },
-    /// Submit a message. It runs as its own turn, after any turn in progress.
+    /// Submit a message. It runs as its own turn, after any turn in progress;
+    /// while one runs it waits in the snapshot's `queued` list.
     ConversationSend {
         agent_id: String,
         text: String,
+        /// Files uploaded with `attach_file`, sent only to an agent that
+        /// reports `attachments`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        attachments: Vec<crate::conversation::Attachment>,
+        /// Files named with `@`, relative to the agent's working directory.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mentions: Vec<crate::conversation::Mention>,
+    },
+    /// Change the agent's model. Needs `set_model`.
+    ConversationSetModel {
+        agent_id: String,
+        model: String,
+    },
+    /// Change the agent's mode, such as its permission mode. Needs `set_mode`.
+    ConversationSetMode {
+        agent_id: String,
+        mode: String,
+    },
+    /// Send a queued message now instead of after the running turn. Needs `steer`.
+    ConversationSteer {
+        agent_id: String,
+        queued_id: String,
+    },
+    /// Remove a queued message so it is never sent.
+    ConversationUnqueue {
+        agent_id: String,
+        queued_id: String,
+    },
+    /// Compact the conversation, as a turn of its own. Needs `compact`.
+    ConversationCompact {
+        agent_id: String,
+    },
+    /// Send the last failed or stopped turn's message again.
+    ConversationRetry {
+        agent_id: String,
     },
     /// Stop the running turn without ending the session.
     ConversationInterrupt {

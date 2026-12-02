@@ -81,11 +81,12 @@ nonisolated enum ChatImageImport {
     }
 
     private static func write(_ data: Data, extension ext: String, name: String? = nil) -> URL? {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chat-attachments", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let base = name ?? "image"
-        let url = folder.appendingPathComponent("\(base)-\(UUID().uuidString.prefix(8)).\(ext)")
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chat-attachments", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = folder.appendingPathComponent("\(name ?? "Image").\(ext)")
         do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
             return url
         } catch {
