@@ -133,7 +133,7 @@ nonisolated struct AgentChatAttachmentChunk: Decodable, Sendable {
     }
 }
 
-/// The attachment path belongs to the agent's host. Fetch remote images by conversation item.
+/// Fetches the daemon's stored copy of a sent image by conversation item.
 nonisolated enum AgentChatAttachmentPreview {
     static let chunkSize = 512 * 1024
     static let byteLimit = 64 * 1024 * 1024

@@ -94,6 +94,30 @@ final class AgentChatHistoryTests: XCTestCase {
 
 final class AgentChatAttachmentPreviewTests: XCTestCase {
     @MainActor
+    func testLocalBubbleUsesStoredPreviewAfterTheOriginalIsReplacedAndRemoved() async throws {
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: original) }
+        let stored = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jInsAAAAASUVORK5CYII=")!
+        try stored.write(to: original)
+
+        var message = item("local-image", .userMessage(text: ""))
+        message.attachments = [ConversationAttachment(path: original.path, mime: "image/png", name: "shot.png")]
+        let bubble = AgentChatUserBubble(item: message) { itemId, index in
+            XCTAssertEqual(itemId, "local-image")
+            XCTAssertEqual(index, 0)
+            return stored
+        }
+
+        try Data([1, 2, 3]).write(to: original, options: .atomic)
+        let afterReplacement = await bubble.storedThumbnail(at: 0)?.loadPreview()
+        XCTAssertEqual(afterReplacement, stored)
+
+        try FileManager.default.removeItem(at: original)
+        let afterExpiry = await bubble.storedThumbnail(at: 0)?.loadPreview()
+        XCTAssertEqual(afterExpiry, stored)
+    }
+
+    @MainActor
     func testRemoteImageUsesTheItemAndAttachmentIndexToFetchPreviewBytes() async {
         var message = item("image-only", .userMessage(text: ""))
         message.attachments = [
