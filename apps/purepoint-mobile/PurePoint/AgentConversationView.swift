@@ -14,23 +14,29 @@ struct AgentConversationView: View {
     let onClose: () -> Void
 
     var body: some View {
-        let banner = AgentChatBanner.derive(
-            turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
-            nowMs: ConversationSnapshot.nowMs())
+        let banner = self.banner
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
             codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner
         ) {
             AgentChatTranscript(followKey: conversation.snapshot?.revision ?? 0) {
                 transcript
-                if let banner {
-                    AgentChatBannerView(
-                        banner: banner, agentName: agentLabel,
-                        onRetry: conversation.canAct ? conversation.retry : nil, canNotify: conversation.canAct)
-                }
+                if let banner { transcriptBanner(banner) }
             }
         }
         .onDisappear(perform: onClose)
+    }
+
+    private var banner: AgentChatBanner? {
+        AgentChatBanner.derive(
+            turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
+            nowMs: ConversationSnapshot.nowMs())
+    }
+
+    private func transcriptBanner(_ banner: AgentChatBanner) -> some View {
+        let retry: (() -> Void)? = conversation.canAct ? { conversation.retry() } : nil
+        return AgentChatBannerView(
+            banner: banner, agentName: agentLabel, onRetry: retry, canNotify: conversation.canAct)
     }
 
     @ViewBuilder private var transcript: some View {
