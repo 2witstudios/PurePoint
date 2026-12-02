@@ -1091,7 +1091,7 @@ impl ChatSession {
                 "{model} is not one of the agent's models"
             )));
         }
-        self.ensure_process(&mut inner, Start::Explicit)?;
+        self.ensure_process(&mut inner, Start::Explicit).await?;
         let process = inner.process.as_mut().expect("ensured above");
         let effects = process.driver.set_listed_model(model)?;
         self.run(&mut inner, effects);
@@ -1111,7 +1111,7 @@ impl ChatSession {
                 "{mode} is not one of the agent's modes"
             )));
         }
-        self.ensure_process(&mut inner, Start::Explicit)?;
+        self.ensure_process(&mut inner, Start::Explicit).await?;
         let process = inner.process.as_mut().expect("ensured above");
         let effects = process.driver.set_mode(mode)?;
         self.run(&mut inner, effects);
@@ -1485,7 +1485,7 @@ impl ChatSession {
             }
             return Ok(());
         }
-        self.ensure_process(inner, Start::Explicit)?;
+        self.ensure_process(inner, Start::Explicit).await?;
         self.hand_over(inner, mine).await
     }
 
@@ -1840,7 +1840,7 @@ impl ChatSession {
         if !std::mem::take(&mut inner.allow_background_start) {
             return None;
         }
-        if let Err(error) = self.ensure_process(&mut inner, start) {
+        if let Err(error) = self.ensure_process(&mut inner, start).await {
             tracing::debug!(agent = %self.agent_id, %error, "chat agent did not open");
             return None;
         }
@@ -1905,7 +1905,11 @@ impl ChatSession {
         }
     }
 
-    fn ensure_process(self: &Arc<Self>, inner: &mut Inner, start: Start) -> Result<(), ChatError> {
+    async fn ensure_process(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        start: Start,
+    ) -> Result<(), ChatError> {
         if inner.shutting_down
             || self
                 .store
