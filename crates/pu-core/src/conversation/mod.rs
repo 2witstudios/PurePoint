@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-pub use driver::{Driver, DriverError, Effect, OpenOptions, PermissionMode, SendIds};
+pub use driver::{
+    Driver, DriverError, Effect, OpenOptions, PermissionMode, PreparedAttachment, SendIds,
+};
 pub use input::{Attachment, Mention, UserMessage};
 pub use reduce::Conversation;
 
@@ -852,6 +854,9 @@ pub enum Event {
     },
     TurnStarted {
         turn_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        started_at_ms: Option<i64>,
     },
     /// The agent has taken the turn's message: it is now working on it.
     TurnAcknowledged {
@@ -860,6 +865,9 @@ pub enum Event {
     TurnEnded {
         turn_id: String,
         status: TurnStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        ended_at_ms: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         error: Option<String>,

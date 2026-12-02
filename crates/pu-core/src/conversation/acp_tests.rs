@@ -11,7 +11,8 @@ use super::AcpDriver;
 use crate::conversation::{
     Attachment, Capabilities, CommandKind, Conversation, Cost, Decision, Driver, DriverKind,
     Effect, Event, FailureKind, FileChangeKind, ItemBody, ItemStatus, Mention, NoticeLevel,
-    OpenOptions, OptionKind, SendIds, Snapshot, Thread, TokenCounts, TurnStatus, UserMessage,
+    OpenOptions, OptionKind, PreparedAttachment, SendIds, Snapshot, Thread, TokenCounts,
+    TurnStatus, UserMessage,
 };
 
 const STARTUP: &str =
@@ -95,7 +96,17 @@ impl Harness {
             message_id: format!("user-{}", self.sends),
             turn_id: format!("turn-{}", self.sends),
         };
-        let effects = Driver::send_message(&mut self.driver, ids, &message).expect("accepted");
+        let prepared: Vec<_> = message
+            .attachments
+            .iter()
+            .map(|attachment| {
+                PreparedAttachment::Bytes(
+                    std::fs::read(&attachment.path).unwrap_or_default().into(),
+                )
+            })
+            .collect();
+        let effects =
+            Driver::send_prepared(&mut self.driver, ids, &message, &prepared).expect("accepted");
         self.absorb(effects);
     }
 
@@ -291,7 +302,7 @@ impl Harness {
 fn opencode_agent() -> Value {
     json!({
         "protocolVersion": 1,
-        "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}},
+        "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "embeddedContext": true}},
     })
 }
 
@@ -869,15 +880,17 @@ fn given_an_image_for_an_agent_that_takes_none_should_warn_and_send_only_the_tex
 }
 
 #[test]
-fn given_a_file_that_is_not_an_image_and_a_mention_should_send_resource_links() {
+fn given_a_file_and_a_mention_should_embed_the_file_and_link_the_mention() {
     // given
     let mut h = Harness::open(options(), opencode_agent(), json!({}));
 
     // when
+    let file = h.files.path().join("notes.txt");
+    std::fs::write(&file, b"notes").unwrap();
     h.send(UserMessage {
         text: "read these".into(),
         attachments: vec![Attachment {
-            path: "/tmp/notes.txt".into(),
+            path: file.to_string_lossy().into_owned(),
             mime: "text/plain".into(),
         }],
         mentions: vec![Mention {
@@ -890,7 +903,7 @@ fn given_a_file_that_is_not_an_image_and_a_mention_should_send_resource_links() 
         h.last_write()["params"]["prompt"],
         json!([
             {"type": "text", "text": "read these"},
-            {"type": "resource_link", "uri": "file:///tmp/notes.txt", "name": "notes.txt"},
+            {"type": "resource", "resource": {"uri": super::file_uri(&file.to_string_lossy()), "mimeType": "text/plain", "blob": "bm90ZXM="}},
             {"type": "resource_link", "uri": "file:///work/docs/my%20notes.md", "name": "my notes.md"},
         ])
     );
@@ -911,10 +924,13 @@ fn given_send_message_should_number_the_message_and_its_turn_itself() {
     // when
     let effects = h
         .driver
-        .send_message(&UserMessage {
-            text: "hi".into(),
-            ..Default::default()
-        })
+        .send_message(
+            &UserMessage {
+                text: "hi".into(),
+                ..Default::default()
+            },
+            &[],
+        )
         .unwrap();
     h.absorb(effects);
 
