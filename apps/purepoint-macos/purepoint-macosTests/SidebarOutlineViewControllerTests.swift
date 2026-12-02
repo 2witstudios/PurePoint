@@ -377,7 +377,7 @@ extension SidebarOutlineViewControllerTests {
         let worktreeNode = try #require(projectNode.children.first)
         func cell(_ node: SidebarNode) throws -> NSView {
             let row = outline.row(forItem: node)
-            #expect(row >= 0)
+            try #require(row >= 0)
             return try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true))
         }
         let projectCell = try cell(projectNode)

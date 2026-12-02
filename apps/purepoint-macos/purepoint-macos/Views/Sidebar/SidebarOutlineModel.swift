@@ -46,12 +46,15 @@ struct SidebarRenderState: Equatable {
     }
 
     struct WorkspaceRenderState: Equatable {
+        enum ProcessState: Equatable {
+            case files, unresolved, running, broken
+        }
+
         let id: String
         let title: String
         let paneCount: Int
         let tabCount: Int
-        /// `nil` for a workspace holding only file tabs — it has no agent to report on.
-        let status: AgentStatus?
+        let process: ProcessState
         let signal: AgentSignalPresentation?
     }
 }
@@ -80,22 +83,32 @@ extension SidebarRenderState {
     /// How a workspace presents itself as one row: named after its first pane's agent,
     /// with the pane count when it holds more than one.
     static func workspace(_ workspace: Workspace, in project: ProjectState, now: Date = Date()) -> WorkspaceRenderState {
-        let agents = workspace.agentIds.compactMap { project.agent(byId: $0) }
+        let agentIds = workspace.agentIds
+        let agents = agentIds.map { project.agent(byId: $0) }
+        let primary = agents.first ?? nil
         let firstFile = workspace.surfaces.lazy.compactMap { entry -> String? in
             guard case .file(let path) = entry.surface.content else { return nil }
             return path.map { ($0 as NSString).lastPathComponent } ?? "Files"
         }.first
-        let title = agents.first?.displayName ?? workspace.primaryAgentId ?? firstFile ?? workspace.id
-        let signals = agents.map { $0.signalPresentation(available: !project.isUnavailable, now: now) }
+        let title = primary?.displayName ?? agentIds.first ?? firstFile ?? workspace.id
+        let signals = agents.map { $0?.signalPresentation(available: !project.isUnavailable, now: now) }
         let attention = ["Permission", "Question", "Error"].lazy.compactMap { label in
-            signals.first { $0.label == label }
+            signals.first { $0?.label == label } ?? nil
         }.first
-        let broken = agents.contains { !$0.status.isAlive }
-        let status: AgentStatus? = workspace.agentIds.isEmpty ? nil : broken ? .broken : .running
-        let signal = attention ?? (broken ? .unknown : signals.first)
+        let process: WorkspaceRenderState.ProcessState
+        if agentIds.isEmpty {
+            process = .files
+        } else if agents.contains(where: { $0?.status.isAlive == false }) {
+            process = .broken
+        } else if agents.contains(where: { $0 == nil }) {
+            process = .unresolved
+        } else {
+            process = .running
+        }
+        let signal = attention ?? (process == .broken ? .unknown : signals.first ?? nil)
         return WorkspaceRenderState(
             id: workspace.id, title: title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
-            status: status, signal: signal)
+            process: process, signal: signal)
     }
 
     private static func projectRenderState(_ project: ProjectState, workspaces: [Workspace], now: Date) -> ProjectRenderState {
@@ -304,7 +317,7 @@ enum SidebarTone {
 }
 
 enum SidebarGlyph: Equatable {
-    case project, worktree, machine, working, attention, error, finished, idle, suspended, stopped, running, document
+    case project, worktree, machine, working, attention, error, finished, idle, suspended, stopped, running, unresolved, document
 
     var symbol: String? {
         switch self {
@@ -318,6 +331,7 @@ enum SidebarGlyph: Equatable {
         case .idle: "circle"
         case .suspended: "pause.fill"
         case .stopped: "square"
+        case .unresolved: "ellipsis"
         case .document: "doc"
         }
     }
@@ -336,7 +350,7 @@ enum SidebarGlyph: Equatable {
         case .running: 5
         case .attention: 7
         case .idle, .stopped: 8
-        case .suspended, .finished, .error: 9
+        case .suspended, .finished, .error, .unresolved: 9
         default: 12
         }
     }
@@ -379,17 +393,17 @@ struct SidebarRowPresentation {
 
 extension SidebarRenderState.WorkspaceRenderState {
     var glyph: SidebarGlyph {
-        guard let status else { return .document }
+        guard process != .files else { return .document }
         switch signal?.label {
         case "Permission", "Question": return .attention
         case "Error": return .error
-        case _ where !status.isAlive: return .error
+        case _ where process == .broken: return .error
         case "Working": return .working
         case "Finished": return .finished
         case "Idle": return .idle
         case "Suspended": return .suspended
         case "Stopped": return .stopped
-        default: return .running
+        default: return process == .unresolved ? .unresolved : .running
         }
     }
 
@@ -414,6 +428,7 @@ extension SidebarRenderState.WorkspaceRenderState {
         switch glyph {
         case .document: word = "Files"
         case .running: word = "Running"
+        case .unresolved: word = "Status unavailable"
         case .error where attentionNote == nil: word = "Broken"
         default: word = signal?.label ?? "Running"
         }

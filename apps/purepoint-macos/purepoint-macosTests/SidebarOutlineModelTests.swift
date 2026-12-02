@@ -103,7 +103,7 @@ struct SidebarOutlineModelTests {
 
 extension SidebarOutlineModelTests {
     @Test(arguments: [
-        ("Working", AgentStatus.running, SidebarGlyph.working, nil, "Working"),
+        ("Working", SidebarRenderState.WorkspaceRenderState.ProcessState.running, SidebarGlyph.working, nil, "Working"),
         ("Permission", .running, .attention, "Permission", "Permission"),
         ("Question", .running, .attention, "Question", "Question"),
         ("Error", .running, .error, "Error", "Error"),
@@ -113,19 +113,31 @@ extension SidebarOutlineModelTests {
         ("Stopped", .running, .stopped, nil, "Stopped"),
         ("Unknown", .running, .running, nil, "Running"),
         ("Unknown", .broken, .error, nil, "Broken"),
-        ("Unknown", nil, .document, nil, "Files"),
-    ] as [(String, AgentStatus?, SidebarGlyph, String?, String)])
+        ("Unknown", .files, .document, nil, "Files"),
+    ] as [(String, SidebarRenderState.WorkspaceRenderState.ProcessState, SidebarGlyph, String?, String)])
     func givenWorkspaceStatesShouldChooseOneGlyphAndReserveWordsForAttention(
-        signal: String, status: AgentStatus?, glyph: SidebarGlyph, note: String?, spoken: String
+        signal: String, process: SidebarRenderState.WorkspaceRenderState.ProcessState, glyph: SidebarGlyph, note: String?, spoken: String
     ) {
         let state = SidebarRenderState.WorkspaceRenderState(
-            id: "sample", title: "Sample", paneCount: 1, tabCount: 1, status: status,
-            signal: status.map { _ in
-                .init(label: signal, eventID: nil, needsAttention: note != nil, detail: "Details")
-            })
+            id: "sample", title: "Sample", paneCount: 1, tabCount: 1, process: process,
+            signal: process == .files ? nil : .init(label: signal, eventID: nil, needsAttention: note != nil, detail: "Details"))
         #expect(state.glyph == glyph)
         #expect(state.attentionNote?.text == note)
-        #expect(state.description == (status == nil ? "Sample, Files" : "Sample, \(spoken), Details"))
+        #expect(state.description == (process == .files ? "Sample, Files" : "Sample, \(spoken), Details"))
+    }
+
+    @Test func givenAnAgentIDBeforeItsManifestEntryShouldShowStatusUnavailableUntilItResolves() {
+        let project = makeProject(root: "/tmp/sample", worktreeCount: 1)
+        let workspace = Workspace.adopting(agentId: "new-agent", container: .worktree("wt-0"))
+        let pending = SidebarRenderState.workspace(workspace, in: project)
+        #expect(pending.process == .unresolved)
+        #expect(pending.glyph == .unresolved)
+        #expect(pending.description == "new-agent, Status unavailable")
+
+        project.worktrees[0].agents.append(makeAgent("new-agent"))
+        let running = SidebarRenderState.workspace(workspace, in: project)
+        #expect(running.glyph == .running)
+        #expect(running.description == "new-agent, Running")
     }
 
     @Test func givenMultiplePanesShouldShowTheHighestPriorityAttentionAndKeepTheFirstNameAndCounts() throws {

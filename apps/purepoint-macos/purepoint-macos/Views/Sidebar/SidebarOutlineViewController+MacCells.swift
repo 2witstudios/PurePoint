@@ -75,7 +75,9 @@ final class SidebarMacCell: NSTableCellView {
         machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool
     ) {
         let oldChevronTransform = chevron?.layer?.affineTransform()
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        // The stack retains Add even when it detaches the hidden button.
+        if let addButton { stack.removeView(addButton) }
+        stack.arrangedSubviews.forEach { stack.removeView($0) }
         kindIcon = nil
         disclosure = nil
         chevron = nil
