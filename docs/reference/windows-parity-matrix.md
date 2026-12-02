@@ -472,7 +472,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `iphone` | `smartphone` | `Views/Chat/PointGuardSetupView.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
 | `largecircle.fill.circle` | `circle-dot` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
-| `lightbulb` | `lightbulb` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `lock.fill` | `lock` | `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `magnifyingglass` | `search` | `Views/Channel/ProjectChannelView.swift`, `Views/PaneGrid/PaneTabBar.swift` |
@@ -484,7 +483,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `paintbrush` | `paintbrush` | `Models/EditorTab.swift`, `Views/Settings/SettingsSection.swift` |
 | `paperclip` | `paperclip` | `Views/Terminal/TerminalPaneView+iOS.swift` |
 | `pause.fill` | `pause` | `Views/Sidebar/SidebarOutlineModel.swift` |
-| `pencil` | `pencil` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `person` | `user` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/PRRowView.swift` |
 | `person.2` | `users` | `Views/Channel/ProjectChannelView.swift` |
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
@@ -495,7 +493,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `plus` | `plus` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/PaneGrid/PaneTabBar.swift` (+3) |
 | `plus.bubble` | `message-circle-plus` | `Views/Chat/ConversationSidebarView.swift` |
 | `plus.circle` | `circle-plus` | `Views/Agents/SwarmCreationSheet.swift`, `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` (+1) |
-| `plus.square` | `square-plus` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `point.3.connected.trianglepath.dotted` | `git-commit-horizontal` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/ReviewChangesView.swift` |
 | `rectangle.dashed` | `square-dashed` | `Views/PaneGrid/PaneCellView.swift` |
 | `rectangle.split.1x2` | `rows-2` | `Views/PaneGrid/PaneTabBar.swift` |
@@ -519,9 +516,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `text.alignleft` | `text-align-start` | `Views/Agents/AgentsHubView.swift`, `Views/Chat/PiPointGuardChatView.swift` |
 | `text.bubble` | `message-square-text` | `Models/PointGuardPlays.swift`, `Models/ScheduleEvent.swift`, `Views/Chat/ConversationSidebarView.swift` |
 | `text.cursor` | `text-cursor` | `Views/Triggers/TriggerDetailView.swift` |
-| `trash` | `trash` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `waveform.path.ecg` | `activity` | `Models/PointGuardPlays.swift` |
-| `wrench.and.screwdriver` | `wrench` | `apps/shared/AgentChat/AgentChatTranscriptViews.swift` |
 | `xmark` | `x` | `Views/Channel/ProjectChannelView.swift`, `Views/Chat/PiPointGuardChatView.swift`, `Views/ErrorViews.swift` (+2) |
 | `xmark.circle` | `circle-x` | `Views/PaneGrid/PaneTabBar.swift` |
 | `xmark.circle.fill` | `circle-x` | `Views/Detail/PRRowView.swift`, `Views/Detail/RootCheckoutDetailView.swift`, `Views/Detail/WorktreeDetailView.swift` |
