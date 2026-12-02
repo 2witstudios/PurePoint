@@ -21,9 +21,7 @@ struct AgentChatTranscriptContext {
     var projectRoot: String? = nil
     /// Its end time also freezes any subagent the daemon left marked as running.
     var turn: ConversationTurn? = nil
-    /// Attachment paths belong to the agent's host.
-    var showsLocalAttachments = false
-    /// Downloads an image from the agent's host using its message id and attachment index.
+    /// Fetches the daemon's stored image using its message id and attachment index.
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
@@ -40,9 +38,7 @@ struct AgentChatTranscriptItems: View {
         ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
             switch entry {
             case .user(let item):
-                AgentChatUserBubble(
-                    item: item, showsLocalAttachments: context.showsLocalAttachments,
-                    fetchAttachment: context.fetchAttachment)
+                AgentChatUserBubble(item: item, fetchAttachment: context.fetchAttachment)
             case .agent(_, let blocks):
                 AgentChatAgentSection(blocks: blocks, context: context)
             case .compaction:
@@ -431,7 +427,6 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 /// The person's message: a right-aligned bubble at most 80% of the column (REQ-CHATUI-003).
 struct AgentChatUserBubble: View {
     let item: ConversationItem
-    var showsLocalAttachments = false
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
 
     private var text: String {
@@ -439,18 +434,20 @@ struct AgentChatUserBubble: View {
         return ""
     }
 
+    func storedThumbnail(at index: Int) -> AgentChatStoredThumbnail? {
+        guard item.attachments.indices.contains(index),
+            item.attachments[index].mime.hasPrefix("image/"), let fetchAttachment
+        else { return nil }
+        return AgentChatStoredThumbnail(item: item, index: index, fetch: fetchAttachment)
+    }
+
     var body: some View {
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
                 ForEach(Array(item.attachments.enumerated()), id: \.offset) { index, attachment in
-                    if showsLocalAttachments, attachment.mime.hasPrefix("image/"), attachment.path.hasPrefix("/") {
-                        AgentChatThumbnail(url: URL(fileURLWithPath: attachment.path))
-                            .frame(width: 72, height: 72)
-                            .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
-                            .accessibilityLabel(attachment.name)
-                    } else if let fetchAttachment, attachment.mime.hasPrefix("image/") {
-                        AgentChatRemoteThumbnail(item: item, index: index, fetch: fetchAttachment)
+                    if let thumbnail = storedThumbnail(at: index) {
+                        thumbnail
                     } else {
                         Label(attachment.name, systemImage: "paperclip")
                             .font(AgentChatTheme.captionFont)
@@ -481,11 +478,15 @@ struct AgentChatUserBubble: View {
         style: .continuous)
 }
 
-private struct AgentChatRemoteThumbnail: View {
+struct AgentChatStoredThumbnail: View {
     let item: ConversationItem
     let index: Int
     let fetch: (String, Int) async -> Data?
     @State private var thumbnail: CGImage?
+
+    func loadPreview() async -> Data? {
+        await AgentChatAttachmentPreview.load(item: item, index: index, fetch: fetch)
+    }
 
     var body: some View {
         let attachment = item.attachments[index]
@@ -505,7 +506,7 @@ private struct AgentChatRemoteThumbnail: View {
         .accessibilityLabel(attachment.name)
         .task(id: attachment.path) {
             thumbnail = nil
-            guard let data = await AgentChatAttachmentPreview.load(item: item, index: index, fetch: fetch),
+            guard let data = await loadPreview(),
                 !Task.isCancelled,
                 let source = CGImageSourceCreateWithData(data as CFData, nil)
             else { return }

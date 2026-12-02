@@ -28,6 +28,12 @@ SOURCES = [
     root / 'AgentChatTranscriptModel.swift',
     conversation,
 ]
+VIEWS = [
+    root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
+    root / 'AgentChatTranscriptViews.swift', markdown / 'ChatBubble.swift',
+    root / 'AgentChatApprovalCards.swift', root / 'AgentChatHeaderBar.swift', root / 'AgentChatComposerBox.swift',
+    root / 'AgentChatScreen.swift',
+]
 TESTS = ['AgentChatTests.swift', 'AgentChatControlsTests.swift', 'AgentChatTranscriptTests.swift']
 env = dict(os.environ)
 env.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
@@ -43,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='agent-chat-checks-') as folder:
         'targets: [.target(name: "PurePoint"), '
         '.testTarget(name: "AgentChatTests", dependencies: ["PurePoint"])], '
         'swiftLanguageModes: [.v5])\n')
-    for source in SOURCES:
+    for source in SOURCES + VIEWS:
         (package / 'Sources/PurePoint' / source.name).write_text(source.read_text())
     for test in TESTS:
         (package / 'Tests/AgentChatTests' / test).write_text((root / test).read_text())
@@ -51,12 +57,6 @@ with tempfile.TemporaryDirectory(prefix='agent-chat-checks-') as folder:
     if status:
         raise SystemExit(status)
 
-VIEWS = [
-    root / 'ChatComposerTextView.swift', root / 'ChatImagePicker.swift', root / 'AgentChatView.swift',
-    root / 'AgentChatTranscriptViews.swift', markdown / 'ChatBubble.swift',
-    root / 'AgentChatApprovalCards.swift', root / 'AgentChatHeaderBar.swift', root / 'AgentChatComposerBox.swift',
-    root / 'AgentChatScreen.swift',
-]
 arch = 'arm64' if os.uname().machine == 'arm64' else 'x86_64'
 # The views as the Mac compiles them (the NSTextView seam), then as the iPhone and iPad do.
 mac_sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], env=env, text=True).strip()
