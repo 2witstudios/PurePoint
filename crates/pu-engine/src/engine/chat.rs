@@ -205,8 +205,15 @@ impl Engine {
         })
     }
 
+    /// Enable crash-safe conversation revisions for a daemon holding its socket lock.
+    pub fn with_chat_revisions(mut self, registry: &Path) -> std::io::Result<Self> {
+        self.chat_epochs = Some(crate::chat_revision::Epochs::open(registry)?);
+        Ok(self)
+    }
+
     /// Register a new chat agent's session. Nothing is started until the
     /// first message.
+    #[allow(clippy::result_large_err)]
     pub(super) fn open_chat(
         &self,
         project_root: &str,
@@ -214,14 +221,24 @@ impl Engine {
         launch: Launch,
         stored: Option<StoredConversation>,
         has_trigger: bool,
-    ) -> Arc<ChatSession> {
+    ) -> Result<Arc<ChatSession>, Response> {
         // Checked and inserted under one lock: two requests that both find no
         // session must end up sharing one.
         let (session, first) = {
             let mut chats = self.chats.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = chats.get(agent_id) {
-                return existing.clone();
+                return Ok(existing.clone());
             }
+            let revision = stored.as_ref().map_or(0, |saved| saved.snapshot.revision);
+            let window = self
+                .chat_epochs
+                .as_ref()
+                .map(|epochs| epochs.window_after(revision))
+                .transpose()
+                .map_err(|error| Response::Error {
+                    code: "IO_ERROR".into(),
+                    message: format!("could not reserve chat revisions: {error}"),
+                })?;
             let session = ChatSession::from_store(
                 agent_id,
                 project_root,
@@ -229,6 +246,7 @@ impl Engine {
                 stored,
                 Some(Self::chat_store(Path::new(project_root), agent_id)),
                 self.status_notifier(project_root),
+                window,
             );
             if has_trigger {
                 self.watch_chat_triggers(&session);
@@ -239,7 +257,7 @@ impl Engine {
         if first {
             self.start_chat_heartbeat();
         }
-        session
+        Ok(session)
     }
 
     /// Resume persisted work from daemon startup, independently of conversation reads.
@@ -384,13 +402,13 @@ impl Engine {
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
         }
-        Ok(self.open_chat(
+        self.open_chat(
             &project_root,
             agent_id,
             launch,
             stored,
             entry.trigger_name.is_some(),
-        ))
+        )
     }
 
     /// Stop chat agents' processes, keeping their conversations.
@@ -2092,6 +2110,90 @@ done
         assert_eq!(snapshot.items, done.items[last - 1..last]);
         assert_eq!(snapshot.omitted_items, (last - 1) as u64);
         assert_eq!(snapshot.revision, done.revision);
+    }
+
+    #[tokio::test]
+    async fn given_a_delivered_delta_after_the_last_save_should_never_reuse_its_revision() {
+        let (_setup, project, tmp) = project().await;
+        std::fs::write(tmp.path().join("agent.sh"), r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}' ;;
+    *'"session/prompt"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"saved"}}}}'
+      while [ ! -f release-delta ]; do sleep 0.01; done
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" lost"}}}}'
+      cat >/dev/null
+      ;;
+  esac
+done
+"#).unwrap();
+        let registry = tmp.path().join("registry.json");
+        let first = Engine::with_project_registry(registry.clone())
+            .unwrap()
+            .with_chat_revisions(&registry)
+            .unwrap();
+        first
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+        let agent_id = spawned(&first, &project, "start streaming").await;
+        let has_text = |snapshot: &Snapshot, expected: &str| {
+            snapshot.items.iter().any(|item| {
+            matches!(&item.body, ItemBody::AssistantMessage { text } if text == expected)
+        })
+        };
+        let on_disk = until(&first, &agent_id, |s| has_text(s, "saved")).await;
+        let session = first.chat(&agent_id).await.unwrap();
+        session.flush(Duration::from_secs(5)).await;
+        saved(&first, &agent_id, &on_disk).await;
+        std::fs::write(Path::new(&project).join("release-delta"), "").unwrap();
+
+        let delivered = until(&first, &agent_id, |s| has_text(s, "saved lost")).await;
+        assert!(on_disk.revision > u64::from(u32::MAX));
+        assert_eq!(delivered.revision, on_disk.revision + 1);
+        let response = first
+            .handle_request(Request::ConversationPoll {
+                agent_id: agent_id.clone(),
+                after_revision: on_disk.revision,
+                limit: None,
+            })
+            .await;
+        assert!(
+            matches!(response, Response::ConversationUpdates { revision, events, .. }
+            if revision == delivered.revision && matches!(&events[..], [pu_core::conversation::Event::TextDelta { .. }]))
+        );
+
+        let stored: Snapshot = serde_json::from_slice(
+            &std::fs::read(Engine::chat_store(Path::new(&project), &agent_id)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored, on_disk);
+        drop(first); // The streamed delta was delivered without holding up the reply for a save.
+
+        let restarted = Engine::with_project_registry(registry.clone())
+            .unwrap()
+            .with_chat_revisions(&registry)
+            .unwrap();
+        let reply = restarted
+            .handle_request(Request::ConversationPoll {
+                agent_id,
+                after_revision: delivered.revision,
+                limit: None,
+            })
+            .await;
+        let Response::Conversation { snapshot } = reply else {
+            panic!("expected a corrected snapshot, got {reply:?}");
+        };
+        assert!(snapshot.revision > delivered.revision);
+        assert!(snapshot.revision <= (1 << 53) - 1);
+        assert_eq!(
+            snapshot.turn.as_ref().unwrap().status,
+            TurnStatus::Interrupted
+        );
+        assert!(has_text(&snapshot, "saved"));
     }
 
     #[tokio::test]

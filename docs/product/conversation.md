@@ -127,6 +127,8 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `conversation_retry {agent_id}` | `conversation_sent {agent_id, turn_id}`: the last failed or interrupted turn's message again (CONV-032). `INVALID_STATE` when the last turn completed or there is none. |
 | `agent_health {project_root}` | `agent_health_report {agents}`: per configured agent, `installed`, `version`, `signed_in` (absent when the agent has no quick way to tell), `chat` (`supported`, `unsupported`, `unknown`, `none`) and `tested_version` when the installed program is older than the one chats were tested with. |
 
+Conversation revisions are ordered integers within JavaScript's exact range. The daemon reserves a new range before startup, so polling a revision from an earlier daemon returns a full snapshot.
+
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`, and (17) `session_info {info}` (each field present replaces that field; an absent field leaves it as it was) and `queue {queued}` (the whole queue).
 
 `decision` is `{option_id?, answers?, text?}`: an approval names one of the request's option IDs; a question maps each question ID to the chosen labels or typed text. Status reports and manifest entries carry `mode: "chat"`.

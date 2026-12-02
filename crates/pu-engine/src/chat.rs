@@ -25,6 +25,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
+use crate::chat_revision::RevisionWindow;
+
 /// How long a process with nothing to do is kept before it is stopped.
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STOP_GRACE: Duration = Duration::from_secs(3);
@@ -188,6 +190,7 @@ struct Control {
 
 struct Inner {
     conversation: Conversation,
+    revision_window: Option<RevisionWindow>,
     process: Option<Process>,
     generation: u64,
     last_activity: Instant,
@@ -330,6 +333,7 @@ impl ChatSession {
             stored.map(Into::into),
             store,
             on_change,
+            None,
         )
     }
 
@@ -340,12 +344,14 @@ impl ChatSession {
         stored: Option<StoredConversation>,
         store: Option<PathBuf>,
         on_change: Notify,
+        revision_window: Option<RevisionWindow>,
     ) -> Arc<Self> {
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
         let mut saved_revision = 0;
         let mut restore_changed = false;
         let mut queue = VecDeque::new();
-        let conversation = match stored {
+        let had_snapshot = stored.is_some();
+        let mut conversation = match stored {
             Some(StoredConversation {
                 snapshot,
                 pending_input,
@@ -394,6 +400,10 @@ impl ChatSession {
                 capabilities,
             ),
         };
+        if let Some(window) = &revision_window {
+            conversation.set_revision_floor(window.first);
+            restore_changed |= had_snapshot;
+        }
         let (updates, _) = broadcast::channel(1024);
         let store = store.map(|path| {
             let initial = restore_changed.then(|| Arc::new(StoredConversation {
@@ -467,6 +477,7 @@ impl ChatSession {
             control: StdMutex::new(None),
             inner: Mutex::new(Inner {
                 conversation,
+                revision_window,
                 process: None,
                 generation: 0,
                 last_activity: Instant::now(),
@@ -1510,10 +1521,32 @@ impl ChatSession {
                     let _ = process.stdin.send(StdinFrame { bytes, written });
                 }
                 Effect::Event(event) => {
+                    let next_window = if let Some(window) = &inner.revision_window
+                        && inner.conversation.snapshot().revision == window.last
+                    {
+                        match window.next() {
+                            Ok(next) => Some(next),
+                            Err(error) => {
+                                // Keep the last published snapshot intact when a new
+                                // range cannot be recorded durably.
+                                tracing::error!(agent = %self.agent_id, %error, "could not extend chat revision range");
+                                break;
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     let now_ms = chrono::Utc::now().timestamp_millis();
                     let event = inner.conversation.stamp(event, now_ms);
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
+                    }
+                    if let Some(next) = next_window {
+                        if inner.conversation.snapshot().revision < next.first {
+                            inner.recent.clear();
+                            inner.conversation.set_revision_floor(next.first);
+                        }
+                        inner.revision_window = Some(next);
                     }
                     ended |= matches!(event, Event::TurnEnded { .. });
                     if let Some(notify) = self.on_trigger_event.get() {
@@ -2578,6 +2611,7 @@ mod tests {
             Some(saved),
             None,
             Arc::new(|| {}),
+            None,
         );
         let inner = reopened.inner.lock().await;
         let entry = inner.queue.front().expect("the saved message");

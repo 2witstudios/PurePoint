@@ -84,6 +84,11 @@ impl Conversation {
         self.snapshot.revision += 1;
     }
 
+    /// Move into a revision range reserved by the daemon.
+    pub fn set_revision_floor(&mut self, first: u64) {
+        self.snapshot.revision = self.snapshot.revision.max(first);
+    }
+
     pub fn set_capabilities(&mut self, capabilities: Capabilities) {
         self.snapshot.capabilities = capabilities;
     }

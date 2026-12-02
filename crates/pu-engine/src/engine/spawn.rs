@@ -161,13 +161,26 @@ impl Engine {
         };
         // In the map before the manifest names it, so a client that reacts to
         // the manifest write finds the session.
-        let session = self.open_chat(
+        let session = match self.open_chat(
             &project_root,
             &agent_id,
             launch,
             None,
             agent_entry.trigger_name.is_some(),
-        );
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                if created_worktree {
+                    self.rollback_worktree(
+                        root_path,
+                        worktree_id.as_deref(),
+                        rollback_branch.as_deref(),
+                    )
+                    .await;
+                }
+                return error;
+            }
+        };
 
         let wt_id_for_manifest = worktree_id.clone();
         let agent_id_clone = agent_id.clone();
