@@ -1,24 +1,19 @@
-// The agent chat's cards (Conversation.dc.html, States.dc.html; CHAT-4.1): a fenced code block
-// with its language, Copy and lezer highlighting; a file change with its hunks and line numbers;
-// and a subagent with its own activity and reply.
+// Fenced code in messages and diff previews shared by the transcript and approval cards.
 import { useState } from 'react';
-import { fenceLanguage, truncateMiddle } from '../../model/agentChatFormat.ts';
+import { fenceLanguage } from '../../model/agentChatFormat.ts';
 import {
-  type ActivityRow,
-  activityRow,
   type DiffRow,
+  diffPreview,
   diffRowCounts,
   diffRows,
   fileChangeVerb,
-  subagentDuration,
-  subagentReply,
-  subagentTitle,
-  visibleDiffRows,
+  fileName,
+  lineCountLabels,
 } from '../../model/agentChatTranscript.ts';
 import { detectEditorLanguage } from '../../model/editorLanguage.ts';
-import type { FileChange, Item, Turn } from '../../protocol';
-import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
-import { ChatIcon, CopyButton, HighlightedText, useHighlightedLines } from './agentChatParts.tsx';
+import type { FileChange } from '../../protocol';
+import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
+import { CopyButton, HighlightedText, useHighlightedLines } from './agentChatParts.tsx';
 import '../diff/highlight.css';
 
 // MARK: - Code
@@ -81,11 +76,6 @@ export function DiffLines({ rows, path }: { rows: readonly DiffRow[]; path: stri
   );
 }
 
-function ChangeIcon({ change }: { change: FileChange }) {
-  const name = change.kind === 'add' ? 'filePlus' : change.kind === 'delete' ? 'trash' : 'pencil';
-  return <ChatIcon name={name} size={15} />;
-}
-
 /** "+42 −18". */
 export function DiffCounts({ added, removed }: { added: number; removed: number }) {
   return (
@@ -96,122 +86,80 @@ export function DiffCounts({ added, removed }: { added: number; removed: number 
   );
 }
 
-/** A file change with its path and counts. The header opens the diff and editor action. */
-export function DiffCard({
+/** The filename stays short while the full path is available to assistive technology and on hover. */
+export function DiffTool({
+  id,
   change,
-  displayPath,
+  disclosures,
+  failed,
   onOpen,
 }: {
+  id: string;
   change: FileChange;
-  displayPath: string;
+  disclosures: InlineToolDisclosures;
+  failed: boolean;
   onOpen?: (() => void) | undefined;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const rows = diffRows(change);
-  const counts = diffRowCounts(rows);
-  const visible = visibleDiffRows(rows, expanded);
+  const { added, removed } = diffRowCounts(rows);
+  const verb = fileChangeVerb(change);
+  const counts = lineCountLabels(added, removed);
+  const status = failed ? [{ text: ', ' }, { text: '1 failed', tone: 'error' as const }] : [];
+  const label = [{ text: `${verb} ${fileName(change.path)}` }, ...counts, ...status];
+  const accessibleLabel = [{ text: `${verb} ${change.path}` }, ...counts, ...status]
+    .map((part) => ('accessibleText' in part ? (part.accessibleText ?? part.text) : part.text))
+    .join('');
   return (
-    <div className="agent-chat-card agent-chat-diff-card" data-testid="agent-chat-file-change">
-      <button
-        type="button"
-        className="agent-chat-card-header"
-        aria-expanded={expanded}
-        onClick={() => {
-          setExpanded((value) => !value);
-        }}
-      >
-        <ChangeIcon change={change} />
-        <span className="agent-chat-card-verb">{fileChangeVerb(change)}</span>{' '}
-        <span className="agent-chat-mono agent-chat-ellipsis" title={displayPath}>
-          {displayPath}
-        </span>{' '}
-        <DiffCounts added={counts.added} removed={counts.removed} />
-        <ChatIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
-      </button>
-      {visible.length > 0 && <DiffLines rows={visible} path={change.path} />}
-      {expanded && onOpen !== undefined && change.kind !== 'delete' && (
-        <div className="agent-chat-diff-actions">
-          <button type="button" className="agent-chat-outline-button" onClick={onOpen}>
+    <AgentChatInlineTool
+      id={id}
+      disclosures={disclosures}
+      label={label}
+      accessibleLabel={accessibleLabel}
+      title={change.path}
+      testId="agent-chat-file-change"
+    >
+      <DiffToolDetail
+        rows={rows}
+        path={change.path}
+        onOpen={change.kind === 'delete' ? undefined : onOpen}
+      />
+    </AgentChatInlineTool>
+  );
+}
+
+function DiffToolDetail({
+  rows,
+  path,
+  onOpen,
+}: {
+  rows: readonly DiffRow[];
+  path: string;
+  onOpen: (() => void) | undefined;
+}) {
+  const [showMore, setShowMore] = useState(false);
+  const visible = diffPreview(rows, showMore);
+  const remaining = rows.length - visible.length;
+  return (
+    <>
+      {visible.length > 0 && <DiffLines rows={visible} path={path} />}
+      <div className="agent-chat-diff-actions">
+        {remaining > 0 && !showMore && (
+          <button
+            type="button"
+            className="agent-chat-tool-action"
+            onClick={() => {
+              setShowMore(true);
+            }}
+          >
+            {remaining} more {remaining === 1 ? 'line' : 'lines'}
+          </button>
+        )}
+        {onOpen !== undefined && (
+          <button type="button" className="agent-chat-tool-action" onClick={onOpen}>
             Open
           </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// MARK: - Subagents
-
-function SubagentRow({ row }: { row: ActivityRow }) {
-  return (
-    <div className="agent-chat-subagent-row">
-      <span className="agent-chat-row-verb">{row.verb}</span>
-      <span className="agent-chat-mono agent-chat-ellipsis" title={row.target}>
-        {truncateMiddle(row.target, 80)}
-      </span>
-    </div>
-  );
-}
-
-/** A subagent with its title and duration. Its activity and reply open on demand. */
-export function SubagentCard({
-  item,
-  childrenByParent,
-  turn,
-  now,
-  root,
-}: {
-  item: Extract<Item, { type: 'subagent' }>;
-  childrenByParent: ReadonlyMap<string, readonly Item[]>;
-  turn: Turn | undefined;
-  now: number;
-  root: string | null;
-}) {
-  const [open, setOpen] = useState(false);
-  const children = childrenByParent.get(item.id) ?? [];
-  const rows = open
-    ? children.flatMap((child) => {
-        if (child.type === 'subagent') {
-          return [
-            <SubagentCard
-              key={child.id}
-              item={child}
-              childrenByParent={childrenByParent}
-              turn={turn}
-              now={now}
-              root={root}
-            />,
-          ];
-        }
-        const row = activityRow(child, root);
-        return row === null ? [] : [<SubagentRow key={row.id} row={row} />];
-      })
-    : [];
-  const reply = subagentReply(children);
-  const duration = subagentDuration(item, turn, now);
-  return (
-    <div className="agent-chat-card agent-chat-subagent" data-testid="agent-chat-subagent">
-      <button
-        type="button"
-        className="agent-chat-subagent-header"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen((value) => !value);
-        }}
-      >
-        <PurePointLogo size={20} />
-        <span className="agent-chat-subagent-title agent-chat-ellipsis">
-          {subagentTitle(item)}
-        </span>{' '}
-        {duration !== null && <span className="agent-chat-meta">{duration}</span>}
-        <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
-      </button>
-      {open && (rows.length > 0 || reply !== null) && (
-        <div className="agent-chat-subagent-body">
-          {rows}
-          {reply !== null && <div className="agent-chat-subagent-reply">{reply}</div>}
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </>
   );
 }

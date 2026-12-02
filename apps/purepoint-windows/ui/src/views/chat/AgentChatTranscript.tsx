@@ -5,19 +5,27 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { truncateMiddle } from '../../model/agentChatFormat.ts';
 import {
-  type ActivityRow,
+  type ActivityLabel,
+  activityKind,
   activityRow,
-  activitySummary,
-  relativeToRoot,
+  activitySummaryParts,
+  activityTarget,
+  activityVerb,
+  isFailedItem,
+  isInlineActivity,
   runningClock,
-  runningTarget,
+  runningVerb,
+  subagentDuration,
+  subagentReply,
+  subagentTitle,
   thoughtLabel,
   type TranscriptBlock,
   type TranscriptSection,
 } from '../../model/agentChatTranscript.ts';
 import type { Attachment, Item, Turn } from '../../protocol';
-import { AgentChatCodeBlock, DiffCard, SubagentCard } from './AgentChatCards.tsx';
-import { ChatIcon, CopyButton } from './agentChatParts.tsx';
+import { AgentChatCodeBlock, DiffTool } from './AgentChatCards.tsx';
+import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
+import { CopyButton } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 
 const renderCode = (language: string, code: string) => (
@@ -42,180 +50,237 @@ export interface TranscriptContext {
 
 // MARK: - Rows
 
-/** The reasoning line: "Thought · 12s", expanding to the text when the agent sent any. */
-function ThoughtLine({ item }: { item: Item }) {
-  const [open, setOpen] = useState(false);
-  const label = thoughtLabel(item);
-  const text = item.type === 'reasoning' ? item.text.trim() : '';
-  if (text === '') {
-    return (
-      <div className="agent-chat-thought" data-running={item.status === 'running'}>
-        <ChatIcon name="bulb" size={14} />
-        {label}
-      </div>
-    );
-  }
+function ToolDetail({ item }: { item: Item }) {
+  let text = '';
+  if (item.type === 'reasoning') text = item.text;
+  if (item.type === 'command') text = item.output;
+  if (item.type === 'tool') text = [item.input, item.output].filter(Boolean).join('\n\n');
   return (
-    <div className="agent-chat-thought-wrap">
-      <button
-        type="button"
-        className="agent-chat-thought"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen((value) => !value);
-        }}
-      >
-        <ChatIcon name="bulb" size={14} />
-        {label}
-        <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
-      </button>
-      {open && <div className="agent-chat-thought-text">{text}</div>}
-    </div>
-  );
-}
-
-function rowDetail(item: Item): { text: string; links: { title: string; url: string }[] } {
-  switch (item.type) {
-    case 'command':
-      return { text: item.output, links: [] };
-    case 'tool':
-      return {
-        text: [item.input, item.output].filter((part) => part !== '').join('\n\n'),
-        links: [],
-      };
-    case 'web_search':
-      return { text: '', links: item.results };
-    default:
-      return { text: '', links: [] };
-  }
-}
-
-/** One expanded activity row: verb, target truncated in the middle, meta; its output a click away. */
-function ActivityRowView({ item, row }: { item: Item; row: ActivityRow }) {
-  const [open, setOpen] = useState(false);
-  const detail = rowDetail(item);
-  const expandable = detail.text.trim() !== '' || detail.links.length > 0;
-  const content = (
     <>
-      <span className="agent-chat-row-verb">{row.verb}</span>{' '}
-      <span
-        className="agent-chat-mono agent-chat-ellipsis agent-chat-row-target"
-        title={row.target}
-      >
-        {truncateMiddle(row.target, 72)}
-      </span>{' '}
-      {row.meta !== null && (
-        <span className="agent-chat-meta" data-failed={row.failed}>
-          {row.meta}
-        </span>
+      {text.trim() !== '' && (
+        <pre className="agent-chat-activity-output">{text.slice(0, 8000)}</pre>
       )}
-    </>
-  );
-  return (
-    <div className="agent-chat-activity-item">
-      {expandable ? (
-        <button
-          type="button"
-          className="agent-chat-activity-row"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen((value) => !value);
-          }}
+      {item.type === 'command' && item.exit_code !== undefined && (
+        <div
+          className="agent-chat-command-exit"
+          data-tone={item.exit_code === 0 ? undefined : 'error'}
         >
-          {content}
-        </button>
-      ) : (
-        <div className="agent-chat-activity-row">{content}</div>
+          exit {item.exit_code}
+        </div>
       )}
-      {open && detail.text.trim() !== '' && (
-        <pre className="agent-chat-activity-output">{detail.text.slice(0, 8000)}</pre>
-      )}
-      {open && detail.links.length > 0 && (
+      {item.type === 'web_search' && item.results.length > 0 && (
         <ul className="agent-chat-activity-links">
-          {detail.links.map((link) => (
+          {item.results.map((link) => (
             <li key={link.url}>
               <ChatMarkdown text={`[${link.title === '' ? link.url : link.title}](${link.url})`} />
             </li>
           ))}
         </ul>
       )}
-    </div>
-  );
-}
-
-/** "Read 3 files, searched 2, ran 1", expanding to one row per item. */
-function ActivityGroup({ items, root }: { items: readonly Item[]; root: string | null }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="agent-chat-card agent-chat-activity" data-testid="agent-chat-activity">
-      <button
-        type="button"
-        className="agent-chat-activity-header"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen((value) => !value);
-        }}
-      >
-        <ChatIcon name="search" size={15} />
-        <span className="agent-chat-activity-summary">{activitySummary(items)}</span>
-        <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
-      </button>
-      {open && (
-        <div className="agent-chat-activity-rows">
-          {items.map((item) => {
-            const row = activityRow(item, root);
-            return row === null ? null : <ActivityRowView key={item.id} item={item} row={row} />;
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** "Running `cargo test -p pu-core` · 0:14", ticking from the daemon's start time. */
-function RunningLine({ item, now }: { item: Item; now: number }) {
-  const [open, setOpen] = useState(false);
-  const clock = runningClock(item, now);
-  const { text } = rowDetail(item);
-  const header = (
-    <>
-      <ChatIcon name="spinner" size={16} strokeWidth={2.4} className="agent-chat-spin" />
-      Running{' '}
-      <code className="agent-chat-mono agent-chat-ellipsis">
-        {truncateMiddle(runningTarget(item), 80)}
-      </code>{' '}
-      {clock !== null && <span className="agent-chat-meta">· {clock}</span>}
     </>
   );
-  if (text.trim() === '') {
-    return (
-      <div className="agent-chat-running" role="status">
-        {header}
-      </div>
+}
+
+function ToolStep({
+  item,
+  context,
+  disclosures,
+  nested = false,
+}: {
+  item: Item;
+  context: TranscriptContext;
+  disclosures: InlineToolDisclosures;
+  nested?: boolean;
+}) {
+  const running = item.status === 'running';
+  const clock = running ? runningClock(item, context.now) : null;
+  const thought = item.type === 'reasoning';
+  const row = nested ? activityRow(item, context.root) : null;
+  const target = row?.target ?? activityTarget(item, context.root);
+  const verb = running ? runningVerb(item) : (row?.verb ?? activityVerb(item));
+  const failed = isFailedItem(item);
+  const meta = (running ? null : row?.meta) ?? (failed ? '1 failed' : null);
+  const label: ActivityLabel[] = thought
+    ? [{ text: thoughtLabel(item, context.now) }]
+    : [{ text: verb }];
+  if (!thought && target !== '') {
+    label.push(
+      { text: ' ' },
+      { text: truncateMiddle(target, 80), accessibleText: target, monospace: nested },
     );
   }
+  if (!thought && clock !== null) label.push({ text: ` ${clock}` });
+  if (meta !== null) {
+    label.push({ text: ', ' }, failed ? { text: meta, tone: 'error' } : { text: meta });
+  }
+  const canExpand = !thought || item.text.trim() !== '';
   return (
-    <div>
-      <button
-        type="button"
-        className="agent-chat-running"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen((value) => !value);
-        }}
-      >
-        {header}
-        <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
-      </button>
-      {open && <pre className="agent-chat-activity-output">{text.slice(0, 8000)}</pre>}
-    </div>
+    <AgentChatInlineTool
+      id={`item:${item.id}`}
+      disclosures={disclosures}
+      label={label}
+      title={thought ? undefined : target}
+      running={running}
+    >
+      {canExpand ? (
+        item.type === 'file_change' ? (
+          <FileTools item={item} context={context} disclosures={disclosures} />
+        ) : (
+          <ToolDetail item={item} />
+        )
+      ) : undefined}
+    </AgentChatInlineTool>
   );
 }
 
-function Block({ block, context }: { block: TranscriptBlock; context: TranscriptContext }) {
+function FileTools({
+  item,
+  context,
+  disclosures,
+}: {
+  item: Extract<Item, { type: 'file_change' }>;
+  context: TranscriptContext;
+  disclosures: InlineToolDisclosures;
+}) {
+  const openFile = context.openFile;
+  return item.changes.map((change, index) => (
+    <DiffTool
+      key={index}
+      id={`file:${item.id}:${String(index)}`}
+      change={change}
+      disclosures={disclosures}
+      failed={isFailedItem(item)}
+      onOpen={
+        openFile === undefined
+          ? undefined
+          : () => {
+              openFile(change.path);
+            }
+      }
+    />
+  ));
+}
+
+function ActivityGroup({
+  id,
+  items,
+  context,
+  disclosures,
+}: {
+  id: string;
+  items: readonly Item[];
+  context: TranscriptContext;
+  disclosures: InlineToolDisclosures;
+}) {
+  const first = items[0];
+  if (items.length === 1 && first !== undefined) {
+    if (first.type === 'file_change' && first.changes.length === 1) {
+      return <FileTools item={first} context={context} disclosures={disclosures} />;
+    }
+    if (first.type === 'reasoning' || activityKind(first) === 'command') {
+      return <ToolStep item={first} context={context} disclosures={disclosures} />;
+    }
+  }
+  // A live or standalone step the reader already opened stays visible when it joins a group.
+  const fallbackOpen = items.some(
+    (item) =>
+      disclosures.open.get(`item:${item.id}`) === true ||
+      (item.type === 'file_change' &&
+        item.changes.some(
+          (_, index) => disclosures.open.get(`file:${item.id}:${String(index)}`) === true,
+        )),
+  );
+  return (
+    <AgentChatInlineTool
+      id={`group:${id}`}
+      fallbackOpen={fallbackOpen}
+      label={activitySummaryParts(items)}
+      disclosures={disclosures}
+      testId="agent-chat-activity"
+    >
+      {items.map((item) =>
+        item.type === 'file_change' ? (
+          <FileTools key={item.id} item={item} context={context} disclosures={disclosures} />
+        ) : (
+          <ToolStep key={item.id} item={item} context={context} disclosures={disclosures} nested />
+        ),
+      )}
+    </AgentChatInlineTool>
+  );
+}
+
+function SubagentTool({
+  item,
+  childrenByParent,
+  context,
+  disclosures,
+}: {
+  item: Extract<Item, { type: 'subagent' }>;
+  childrenByParent: ReadonlyMap<string, readonly Item[]>;
+  context: TranscriptContext;
+  disclosures: InlineToolDisclosures;
+}) {
+  const children = childrenByParent.get(item.id) ?? [];
+  const reply = subagentReply(children);
+  const duration = subagentDuration(item, context.turn, context.now);
+  const running =
+    item.status === 'running' &&
+    item.ended_at_ms === undefined &&
+    (context.turn?.id !== item.turn_id || context.turn?.ended_at_ms === undefined);
+  const label: ActivityLabel[] = [
+    { text: [subagentTitle(item), duration].filter(Boolean).join(', ') },
+  ];
+  if (isFailedItem(item)) label.push({ text: ', ' }, { text: '1 failed', tone: 'error' });
+  return (
+    <AgentChatInlineTool
+      id={`item:${item.id}`}
+      disclosures={disclosures}
+      label={label}
+      running={running}
+      testId="agent-chat-subagent"
+    >
+      {children.map((child) => {
+        if (child.type === 'subagent') {
+          return (
+            <SubagentTool
+              key={child.id}
+              item={child}
+              childrenByParent={childrenByParent}
+              context={context}
+              disclosures={disclosures}
+            />
+          );
+        }
+        if (child.type === 'file_change') {
+          return (
+            <FileTools key={child.id} item={child} context={context} disclosures={disclosures} />
+          );
+        }
+        return isInlineActivity(child) ? (
+          <ToolStep
+            key={child.id}
+            item={child}
+            context={context}
+            disclosures={disclosures}
+            nested
+          />
+        ) : null;
+      })}
+      {reply !== null && <div className="agent-chat-subagent-reply">{reply}</div>}
+    </AgentChatInlineTool>
+  );
+}
+
+function Block({
+  block,
+  context,
+  disclosures,
+}: {
+  block: TranscriptBlock;
+  context: TranscriptContext;
+  disclosures: InlineToolDisclosures;
+}) {
   switch (block.kind) {
-    case 'reasoning':
-      return <ThoughtLine item={block.item} />;
     case 'text':
       return (
         <div className="agent-chat-text">
@@ -223,38 +288,23 @@ function Block({ block, context }: { block: TranscriptBlock; context: Transcript
         </div>
       );
     case 'activity':
-      return <ActivityGroup items={block.items} root={context.root} />;
-    case 'running':
-      return <RunningLine item={block.item} now={context.now} />;
-    case 'fileChange': {
-      const { openFile } = context;
       return (
-        <>
-          {block.item.changes.map((change) => (
-            <DiffCard
-              key={change.path}
-              change={change}
-              displayPath={relativeToRoot(change.path, context.root)}
-              onOpen={
-                openFile === undefined
-                  ? undefined
-                  : () => {
-                      openFile(change.path);
-                    }
-              }
-            />
-          ))}
-        </>
+        <ActivityGroup
+          id={block.id}
+          items={block.items}
+          context={context}
+          disclosures={disclosures}
+        />
       );
-    }
+    case 'running':
+      return <ToolStep item={block.item} context={context} disclosures={disclosures} />;
     case 'subagent':
       return (
-        <SubagentCard
+        <SubagentTool
           item={block.item}
           childrenByParent={block.childrenByParent}
-          turn={context.turn}
-          now={context.now}
-          root={context.root}
+          context={context}
+          disclosures={disclosures}
         />
       );
   }
@@ -400,32 +450,49 @@ const Section = memo(function Section({
           {section.item.text}
         </div>
       );
-    case 'agent': {
-      const text = sectionText(section.blocks);
-      return (
-        <section
-          className="agent-chat-section"
-          data-testid="agent-chat-section"
-          role="group"
-          aria-label={context.agentName}
-        >
-          {section.blocks.map((block) => (
-            <Block
-              key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}
-              block={block}
-              context={context}
-            />
-          ))}
-          {text.trim() !== '' && (
-            <div className="agent-chat-section-actions">
-              <CopyButton text={text} showLabel={false} className="agent-chat-icon-button" />
-            </div>
-          )}
-        </section>
-      );
-    }
+    case 'agent':
+      return <AgentSection blocks={section.blocks} context={context} />;
   }
 });
+
+function AgentSection({
+  blocks,
+  context,
+}: {
+  blocks: readonly TranscriptBlock[];
+  context: TranscriptContext;
+}) {
+  const [open, setOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const disclosures: InlineToolDisclosures = {
+    open,
+    toggle: (id, fallbackOpen) => {
+      setOpen((previous) => new Map(previous).set(id, !(previous.get(id) ?? fallbackOpen)));
+    },
+  };
+  const text = sectionText(blocks);
+  return (
+    <section
+      className="agent-chat-section"
+      data-testid="agent-chat-section"
+      role="group"
+      aria-label={context.agentName}
+    >
+      {blocks.map((block) => (
+        <Block
+          key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}
+          block={block}
+          context={context}
+          disclosures={disclosures}
+        />
+      ))}
+      {text.trim() !== '' && (
+        <div className="agent-chat-section-actions">
+          <CopyButton text={text} showLabel={false} className="agent-chat-icon-button" />
+        </div>
+      )}
+    </section>
+  );
+}
 
 /** Every section of the transcript, in order. */
 export function AgentChatTranscript({
