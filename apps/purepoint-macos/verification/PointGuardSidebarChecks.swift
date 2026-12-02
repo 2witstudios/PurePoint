@@ -18,7 +18,11 @@ enum PaneSplitNode { enum Axis { case vertical, horizontal } }
     func pointGuardPrompts() async -> [PointGuardPrompt]? { [] }
     func pointGuardPrompt(named name: String) async -> PointGuardPrompt? { nil }
 }
-struct ProjectFixture { let projectRoot: String }
+struct ProjectFixture {
+    let projectRoot: String
+    var isUnavailable = false
+    var allAgents: [(id: String, name: String)] = []
+}
 @MainActor final class ServiceFixture {
     func start(chat: PiChatModel) {}
     func connectPhone() async {}
@@ -208,14 +212,21 @@ struct PaneGridView: View {
             let grid = frame("grid")
             let y = host.isFlipped ? grid.minY + depth : grid.maxY - depth
             let location = host.convert(NSPoint(x: x, y: y), to: nil)
-            // Queue release first: AppKit's button tracking loop consumes it while
-            // handling mouse-down. Sending release afterward would deadlock the test.
+            // Queue release before sending the press so a synchronous AppKit
+            // tracking loop can consume it.
             for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
                 let event = NSEvent.mouseEvent(
                     with: type, location: location, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!
                 if type == .leftMouseUp { app.postEvent(event, atStart: false) } else { window.sendEvent(event) }
+            }
+            // SwiftUI may return before reading the release. The standalone
+            // harness has no application event loop to dispatch it afterward.
+            if let release = app.nextEvent(
+                matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true
+            ) {
+                window.sendEvent(release)
             }
             settle()
         }

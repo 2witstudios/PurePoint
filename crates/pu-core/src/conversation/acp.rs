@@ -282,22 +282,7 @@ impl AcpDriver {
             return;
         }
         if let Some((message, attachments)) = self.unsent.take() {
-            let mut prompt = self.prompt(&message, &attachments, out);
-            let command = message
-                .text
-                .strip_prefix('/')
-                .and_then(|slash| slash.split_whitespace().next())
-                .is_some_and(|name| self.commands.iter().any(|command| command.name == name));
-            if self.assistant_workspace_context
-                && !command
-                && let Some(note) = self.options.workspace_instructions.take()
-            {
-                prompt.push(json!({
-                    "type": "text",
-                    "text": note,
-                    "annotations": {"audience": ["assistant"]},
-                }));
-            }
+            let prompt = self.prompt(&message, &attachments, out);
             let params = json!({"sessionId": session_id, "prompt": prompt});
             out.push(self.call(Call::Prompt, "session/prompt", params));
         }
@@ -939,10 +924,21 @@ impl AcpDriver {
         for mention in &msg.mentions {
             parts.push(resource_link(&self.absolute(&mention.path)));
         }
-        if !msg.text.trim_start().starts_with('/')
-            && let Some(context) = msg.sender_context()
-        {
+        // Native slash commands can be accepted before the agent advertises them.
+        if msg.text.trim_start().starts_with('/') {
+            return parts;
+        }
+        if let Some(context) = msg.sender_context() {
             parts.push(json!({"type": "text", "text": context}));
+        }
+        if self.assistant_workspace_context
+            && let Some(note) = self.options.workspace_instructions.take()
+        {
+            parts.push(json!({
+                "type": "text",
+                "text": note,
+                "annotations": {"audience": ["assistant"]},
+            }));
         }
         parts
     }

@@ -93,6 +93,56 @@ fn given_an_acp_handshake_should_send_workspace_context_once_only_to_supported_o
     }
 }
 
+#[test]
+fn given_slash_prompts_should_preserve_parts_and_keep_workspace_context_for_ordinary_text() {
+    let note = "You are Guard (ag-example).";
+    let mut agent = opencode_agent();
+    agent["agentInfo"] = json!({"name": "OpenCode", "version": "2.1.3"});
+    agent["agentCapabilities"]["promptCapabilities"]["embeddedContext"] = json!(true);
+    let mut h = Harness::open(
+        OpenOptions {
+            workspace_instructions: Some(note.into()),
+            ..options()
+        },
+        agent,
+        json!({}),
+    );
+
+    for (index, text) in [
+        "/review before discovery",
+        "/review with arguments",
+        "  /review with leading spaces",
+        "/another-command",
+        "First ordinary message",
+        "Second ordinary message",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index == 1 {
+            h.update(json!({
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "review", "description": "Review a branch"}],
+            }));
+        }
+        h.send(UserMessage {
+            text: text.into(),
+            ..Default::default()
+        });
+
+        let mut parts = vec![json!({"type": "text", "text": text})];
+        if text == "First ordinary message" {
+            parts.push(json!({
+                "type": "text", "text": note, "annotations": {"audience": ["assistant"]},
+            }));
+        }
+        let prompt = h.last_write();
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["prompt"], json!(parts), "{text:?}");
+        h.answer(json!({"stopReason": "end_turn"}));
+    }
+}
+
 /// A driver, the conversation it folds into, and every frame it wrote.
 struct Harness {
     driver: AcpDriver,
