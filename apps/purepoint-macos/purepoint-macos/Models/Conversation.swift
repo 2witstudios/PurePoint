@@ -146,10 +146,12 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     /// When it stopped running.
     var endedAtMs: Int64?
     var body: ConversationItemBody
+    var attachments: [ConversationAttachment]
+    var mentions: [ConversationMention]
 
     private enum CodingKeys: String, CodingKey {
         case id, status, type, text, command, output, changes, name, category, title, input, entries, level
-        case query, results, summary, agent
+        case query, results, summary, agent, attachments, mentions
         case turnId = "turn_id"
         case exitCode = "exit_code"
         case parentItemId = "parent_item_id"
@@ -159,7 +161,8 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
 
     init(
         id: String, turnId: String?, status: ConversationItemStatus, parentItemId: String? = nil,
-        startedAtMs: Int64? = nil, endedAtMs: Int64? = nil, body: ConversationItemBody
+        startedAtMs: Int64? = nil, endedAtMs: Int64? = nil, body: ConversationItemBody,
+        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = []
     ) {
         self.id = id
         self.turnId = turnId
@@ -168,6 +171,8 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         self.startedAtMs = startedAtMs
         self.endedAtMs = endedAtMs
         self.body = body
+        self.attachments = attachments
+        self.mentions = mentions
     }
 
     init(from decoder: Decoder) throws {
@@ -178,6 +183,8 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         parentItemId = try? c.decodeIfPresent(String.self, forKey: .parentItemId)
         startedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .startedAtMs)
         endedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .endedAtMs)
+        attachments = (try? c.decode([ConversationAttachment].self, forKey: .attachments)) ?? []
+        mentions = (try? c.decode([ConversationMention].self, forKey: .mentions)) ?? []
         func string(_ key: CodingKeys) -> String {
             (try? c.decodeIfPresent(String.self, forKey: key)) ?? ""
         }

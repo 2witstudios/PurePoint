@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pu_core::canon::CanonicalPath;
 use pu_core::conversation::{
     Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus, UserMessage,
 };
@@ -24,7 +23,7 @@ use pu_core::types::{AgentConfig, AgentEntry, AgentLocation};
 use pu_core::{config, paths};
 
 use super::Engine;
-use crate::chat::{ChatError, ChatSession, Launch, Update};
+use crate::chat::{ChatError, ChatSession, Launch, StoredConversation, Update};
 
 /// Status reports carry a lease; this is how long one stays current.
 const SIGNAL_LEASE_MS: i64 = 30_000;
@@ -65,60 +64,6 @@ fn sent_or_error(agent_id: &str, result: Result<String, ChatError>) -> Response 
         },
         Err(e) => chat_error(e),
     }
-}
-
-/// Attachments must be files `attach_file` uploaded or files in the project;
-/// mentions must name files inside the agent's working directory or the
-/// project. Nothing else on the machine is handed to an agent.
-fn check_message_paths(session: &ChatSession, message: &UserMessage) -> Result<(), String> {
-    let mut roots: Vec<PathBuf> = [
-        Some(PathBuf::from(&session.project_root)),
-        Some(PathBuf::from(session.cwd())),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|root| root.canonical().ok())
-    .collect();
-    let projects = roots.clone();
-    if let Some(uploads) = paths::global_pu_dir()
-        .ok()
-        .and_then(|dir| dir.join("attachments").canonical().ok())
-    {
-        roots.push(uploads);
-    }
-    for attachment in &message.attachments {
-        let path = Path::new(&attachment.path);
-        let real = path
-            .canonical()
-            .map_err(|e| format!("attachment {}: {e}", attachment.path))?;
-        if !real.is_file() || !roots.iter().any(|root| real.starts_with(root)) {
-            return Err(format!(
-                "attachment {} is not an uploaded file or a file in the project",
-                attachment.path
-            ));
-        }
-    }
-    for mention in &message.mentions {
-        let path = Path::new(&mention.path);
-        let escapes = path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir));
-        let inside = if path.is_absolute() {
-            projects.iter().any(|root| path.starts_with(root))
-                || path
-                    .canonical()
-                    .is_ok_and(|real| projects.iter().any(|root| real.starts_with(root)))
-        } else {
-            true
-        };
-        if escapes || !inside {
-            return Err(format!(
-                "mention {} is outside the agent's working directory",
-                mention.path
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn not_chat(agent_id: &str) -> Response {
@@ -195,16 +140,22 @@ impl Engine {
         // The model and permission mode they set become the driver's, which
         // passes them on in the agent's own way (CHAT-2.5).
         let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, entry.bare_launch);
-        configured.extend(extra_args.iter().cloned());
-        let mut session = configured_session(kind, configured);
-        if entry.plan_mode {
-            session.permission = PermissionMode::Plan;
-        }
-        if kind == DriverKind::Claude {
+        let (model, permission) = if kind == DriverKind::Claude {
+            configured.extend(extra_args.iter().cloned());
+            let session = configured_session(kind, configured);
             Self::append_launch_args(&mut args, session.rest);
+            (session.model, session.permission)
         } else {
-            args.extend(extra_args.iter().cloned());
-        }
+            let session = configured_session(kind, configured);
+            let extra = configured_session(kind, extra_args.to_vec());
+            args.extend(extra.rest);
+            let permission = if extra.permission == PermissionMode::AgentDefault {
+                session.permission
+            } else {
+                extra.permission
+            };
+            (extra.model.or(session.model), permission)
+        };
 
         // Also reached when a saved chat is only reopened: a program the
         // project chose is not run for it (a spawn has already asked).
@@ -232,8 +183,8 @@ impl Engine {
             cwd: cwd.to_owned(),
             env,
             env_remove: vec!["CLAUDECODE".into()],
-            permission: session.permission,
-            model: session.model,
+            permission: if entry.plan_mode { PermissionMode::Plan } else { permission },
+            model,
             session_id: entry.session_id.clone(),
         })
     }
@@ -259,7 +210,7 @@ impl Engine {
         project_root: &str,
         agent_id: &str,
         launch: Launch,
-        stored: Option<Snapshot>,
+        stored: Option<StoredConversation>,
         has_trigger: bool,
     ) -> Arc<ChatSession> {
         // Checked and inserted under one lock: two requests that both find no
@@ -269,8 +220,10 @@ impl Engine {
             if let Some(existing) = chats.get(agent_id) {
                 return existing.clone();
             }
-            let held = stored.as_ref().is_some_and(|s| !s.queued.is_empty());
-            let session = ChatSession::new(
+            let held = stored
+                .as_ref()
+                .is_some_and(|s| !s.snapshot.queued.is_empty());
+            let session = ChatSession::from_store(
                 agent_id,
                 project_root,
                 launch,
@@ -385,7 +338,7 @@ impl Engine {
         let store = Self::chat_store(Path::new(&project_root), agent_id);
         let stored = tokio::task::spawn_blocking(move || {
             let bytes = std::fs::read(store).ok()?;
-            serde_json::from_slice::<Snapshot>(&bytes).ok()
+            serde_json::from_slice::<StoredConversation>(&bytes).ok()
         })
         .await
         .ok()
@@ -601,20 +554,8 @@ impl Engine {
             Ok(session) => session,
             Err(e) => return e,
         };
-        if let Err(message) = check_message_paths(&session, &message) {
-            return Response::Error {
-                code: "INVALID_ARGUMENT".into(),
-                message,
-            };
-        }
         self.wake_chat(&session).await;
-        match session.send_message(message).await {
-            Ok(turn_id) => Response::ConversationSent {
-                agent_id: agent_id.to_owned(),
-                turn_id,
-            },
-            Err(e) => chat_error(e),
-        }
+        sent_or_error(agent_id, session.send_message(message).await)
     }
 
     pub(super) async fn handle_conversation_set_model(
@@ -1352,6 +1293,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_configured_codex_permissions_should_launch_chat_with_that_mode() {
+        let (engine, project, temp) = project().await;
+        let script = temp.path().join("agent.sh");
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: codex\n    mode: chat\n    launchArgs: \"--model test-model --ask-for-approval on-request\"\n",
+            script.display()
+        );
+        std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
+
+        let agent_id = spawned(&engine, &project, "").await;
+
+        let chat = engine.chat(&agent_id).await.expect("a chat agent");
+        assert_eq!(chat.launch().model.as_deref(), Some("test-model"));
+        assert_eq!(chat.launch().permission, PermissionMode::AcceptEdits);
+    }
+
+    #[tokio::test]
     async fn given_controls_the_agent_does_not_support_should_refuse_each_with_not_supported() {
         // given: the stand-in ACP agent reports no steer, compaction or images
         let (engine, pr, _tmp) = project().await;
@@ -1360,6 +1318,18 @@ mod tests {
         std::fs::write(&image, b"png").unwrap();
 
         // when
+        let model = engine
+            .handle_request(Request::ConversationSetModel {
+                agent_id: agent_id.clone(),
+                model: "some-model".into(),
+            })
+            .await;
+        let mode = engine
+            .handle_request(Request::ConversationSetMode {
+                agent_id: agent_id.clone(),
+                mode: "some-mode".into(),
+            })
+            .await;
         let steer = engine
             .handle_request(Request::ConversationSteer {
                 agent_id: agent_id.clone(),
@@ -1384,57 +1354,11 @@ mod tests {
             .await;
 
         // then
+        assert_eq!(code(&model), "NOT_SUPPORTED", "{model:?}");
+        assert_eq!(code(&mode), "NOT_SUPPORTED", "{mode:?}");
         assert_eq!(code(&steer), "NOT_SUPPORTED", "{steer:?}");
         assert_eq!(code(&compact), "NOT_SUPPORTED", "{compact:?}");
         assert_eq!(code(&attach), "NOT_SUPPORTED", "{attach:?}");
-        assert!(conversation(&engine, &agent_id).await.items.is_empty());
-    }
-
-    #[tokio::test]
-    async fn given_files_outside_the_project_and_uploads_should_refuse_to_hand_them_to_the_agent() {
-        // given
-        let (engine, pr, tmp) = project().await;
-        let agent_id = spawned(&engine, &pr, "").await;
-        let outside = tmp.path().join("secret.png");
-        std::fs::write(&outside, b"png").unwrap();
-        let send = |attachments, mentions| Request::ConversationSend {
-            agent_id: agent_id.clone(),
-            text: "look".into(),
-            attachments,
-            mentions,
-        };
-
-        // when
-        let attachment = engine
-            .handle_request(send(
-                vec![pu_core::conversation::Attachment {
-                    path: outside.display().to_string(),
-                    mime: "image/png".into(),
-                }],
-                vec![],
-            ))
-            .await;
-        let escape = engine
-            .handle_request(send(
-                vec![],
-                vec![pu_core::conversation::Mention {
-                    path: "../secret.png".into(),
-                }],
-            ))
-            .await;
-        let absolute = engine
-            .handle_request(send(
-                vec![],
-                vec![pu_core::conversation::Mention {
-                    path: outside.display().to_string(),
-                }],
-            ))
-            .await;
-
-        // then
-        assert_eq!(code(&attachment), "INVALID_ARGUMENT", "{attachment:?}");
-        assert_eq!(code(&escape), "INVALID_ARGUMENT", "{escape:?}");
-        assert_eq!(code(&absolute), "INVALID_ARGUMENT", "{absolute:?}");
         assert!(conversation(&engine, &agent_id).await.items.is_empty());
     }
 
@@ -1575,7 +1499,7 @@ mod tests {
         let done = until(&engine, &agent_id, finished).await;
         assert!(matches!(
             &done.items[0].body,
-            ItemBody::UserMessage { text } if text == "list the files"
+            ItemBody::UserMessage { text, .. } if text == "list the files"
         ));
     }
 

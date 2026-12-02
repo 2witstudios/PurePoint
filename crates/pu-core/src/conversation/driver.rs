@@ -46,7 +46,7 @@ pub struct OpenOptions {
 }
 
 /// IDs the engine assigns to a submitted message and the turn it starts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SendIds {
     pub message_id: String,
     pub turn_id: String,
@@ -190,6 +190,8 @@ impl Turns {
             status: ItemStatus::Completed,
             body: ItemBody::UserMessage {
                 text: text.to_owned(),
+                attachments: None,
+                mentions: None,
             },
             parent_item_id: None,
             started_at_ms: None,

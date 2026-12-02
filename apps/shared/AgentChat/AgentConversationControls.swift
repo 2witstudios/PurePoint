@@ -7,7 +7,7 @@ import Foundation
 
 /// A file already uploaded to the agent's machine, sent with a message. Encodes as the
 /// daemon's `Attachment` (`{path, mime}`); `name` is for the composer's chip only.
-nonisolated struct ConversationAttachment: Encodable, Equatable, Sendable {
+nonisolated struct ConversationAttachment: Codable, Equatable, Sendable {
     var path: String
     /// Its media type, such as `image/png`.
     var mime: String
@@ -21,6 +21,13 @@ nonisolated struct ConversationAttachment: Encodable, Equatable, Sendable {
         self.name = name
     }
 
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let path = try c.decode(String.self, forKey: .path)
+        self.init(path: path, mime: try c.decode(String.self, forKey: .mime),
+                  name: (path as NSString).lastPathComponent)
+    }
+
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(path, forKey: .path)
@@ -29,7 +36,7 @@ nonisolated struct ConversationAttachment: Encodable, Equatable, Sendable {
 }
 
 /// A file the person named with `@`, relative to the agent's working folder.
-nonisolated struct ConversationMention: Encodable, Equatable, Sendable {
+nonisolated struct ConversationMention: Codable, Equatable, Sendable {
     var path: String
 }
 
