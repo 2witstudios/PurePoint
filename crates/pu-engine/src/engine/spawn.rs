@@ -57,8 +57,7 @@ struct ChatSpawn {
 }
 
 impl Engine {
-    /// Record a chat agent and submit its first message. No process starts
-    /// until there is a message to send.
+    /// Record a chat agent and start its process, submitting a prompt if supplied.
     async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
         let ChatSpawn {
             project_root,
@@ -80,8 +79,7 @@ impl Engine {
             bare_launch,
             placement,
         } = spawn;
-        // A blank spawn starts no process yet, so nothing else would notice a
-        // worktree that does not exist until the first message failed.
+        // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
             let what = worktree_id
                 .as_deref()
@@ -259,6 +257,9 @@ impl Engine {
             .await
             .ok();
             return undo(e.to_string()).await;
+        }
+        if prompt.trim().is_empty() {
+            tokio::spawn(async move { session.start_early().await });
         }
         self.notify_status_change(&project_root).await;
         Response::SpawnResult {

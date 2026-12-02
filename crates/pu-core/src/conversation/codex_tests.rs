@@ -165,14 +165,20 @@ impl Replay {
                     if recording == CONTROLS {
                         match number {
                             35 => {
-                                let current = self.snapshot().session.current_model;
-                                assert!(self.driver.set_model("gpt-5.6-luna").unwrap().is_empty());
-                                assert_eq!(self.snapshot().session.current_model, current);
+                                let effects = self.driver.set_model("gpt-5.6-luna").unwrap();
+                                self.apply(effects);
+                                assert_eq!(
+                                    self.snapshot().session.current_model.as_deref(),
+                                    Some("gpt-5.6-luna")
+                                );
                             }
                             49 => {
-                                let current = self.snapshot().session.current_mode;
-                                assert!(self.driver.set_mode("auto").unwrap().is_empty());
-                                assert_eq!(self.snapshot().session.current_mode, current);
+                                let effects = self.driver.set_mode("auto").unwrap();
+                                self.apply(effects);
+                                assert_eq!(
+                                    self.snapshot().session.current_mode.as_deref(),
+                                    Some("auto")
+                                );
                             }
                             _ => {}
                         }
@@ -689,17 +695,10 @@ fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() 
     replay.play(STARTUP);
     let thread = replay.snapshot().thread.native_session_id.unwrap();
 
-    replay.driver.set_model("gpt-5.6-luna").unwrap();
-    replay.driver.set_mode("auto").unwrap();
-    replay.text("use the new settings");
-    let first = replay.writes.pop_front().unwrap();
-    assert_eq!(first["params"]["model"], "gpt-5.6-luna");
-    assert_eq!(first["params"]["approvalPolicy"], "never");
-
-    replay.driver.set_model("gpt-6.1-sol").unwrap();
-    replay.driver.set_mode("accept_edits").unwrap();
-    replay.text("restore the old settings");
-    replay.feed(json!({"id": first["id"], "result": {"turn": {"id": "first"}}}));
+    let effects = replay.driver.set_model("gpt-5.6-luna").unwrap();
+    replay.apply(effects);
+    let effects = replay.driver.set_mode("auto").unwrap();
+    replay.apply(effects);
     assert_eq!(
         replay.snapshot().session.current_model.as_deref(),
         Some("gpt-5.6-luna")
@@ -707,6 +706,26 @@ fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() 
     assert_eq!(
         replay.snapshot().session.current_mode.as_deref(),
         Some("auto")
+    );
+    assert!(replay.writes.is_empty());
+    replay.text("use the new settings");
+    let first = replay.writes.pop_front().unwrap();
+    assert_eq!(first["params"]["model"], "gpt-5.6-luna");
+    assert_eq!(first["params"]["approvalPolicy"], "never");
+
+    let effects = replay.driver.set_model("gpt-6.1-sol").unwrap();
+    replay.apply(effects);
+    let effects = replay.driver.set_mode("accept_edits").unwrap();
+    replay.apply(effects);
+    replay.text("restore the old settings");
+    replay.feed(json!({"id": first["id"], "result": {"turn": {"id": "first"}}}));
+    assert_eq!(
+        replay.snapshot().session.current_model.as_deref(),
+        Some("gpt-6.1-sol")
+    );
+    assert_eq!(
+        replay.snapshot().session.current_mode.as_deref(),
+        Some("accept_edits")
     );
     assert!(replay.writes.is_empty());
     replay.feed(json!({"method": "turn/completed", "params": {

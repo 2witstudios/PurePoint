@@ -8,6 +8,7 @@ Maps every macOS app source file to its planned counterpart in the Windows app (
 - `node scripts/check-parity-matrix.mjs` fails when a Swift file, a test file or an SF Symbol in the source is missing here, or a non-excluded row lacks a leaf. `--no-todo` also fails on any `todo` row (the WIN-10.5 and WIN-11.1 gate).
 - Keep the tables in this exact format: one row per line, cells separated by `|`, file names in backticks.
 - Shared sources outside the macOS app are not rows here. `apps/shared/ChatMarkdown/` (Point Guard chat Markdown: `ChatMarkdown.swift`, `ChatMarkdownView.swift` and the cases in `ChatMarkdownTests.swift`, run by `check-markdown.py`, plus the render-script fixtures) is ported by WIN-9.6 to `ui/src/model/chatMarkdown.ts` and `ui/src/views/chat/ChatMarkdown.tsx`, with tests in `ui/src/model/chatMarkdown.test.ts` and `ui/src/views/chat/ChatMarkdown.test.tsx`.
+- The Windows agent chat port and the shared Apple composer offer the model picker before the first message as soon as the agent lists models. They label it **Model** when the agent has yet to confirm one. Tests live in `AgentChatView.test.tsx` and `AgentChatControlsTests.swift`.
 
 Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of this file so parallel leaves don't conflict).
 

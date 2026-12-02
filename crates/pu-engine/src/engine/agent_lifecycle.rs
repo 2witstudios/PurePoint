@@ -279,7 +279,6 @@ impl Engine {
         }
 
         self.kill_agents(&agent_ids).await;
-        self.stop_chats(&agent_ids).await;
 
         // Update manifest: mark as suspended, clear pid, set suspended_at.
         // Status stays as-is (Waiting); suspended flag is metadata.
@@ -308,6 +307,7 @@ impl Engine {
         .await
         .ok();
 
+        self.stop_chats(project_root, &agent_ids).await;
         self.notify_status_change(project_root).await;
 
         Response::SuspendResult { suspended }
