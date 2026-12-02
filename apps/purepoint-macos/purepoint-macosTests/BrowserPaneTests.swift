@@ -19,7 +19,8 @@ struct BrowserPaneTests {
         appState.activeProjectRoot = "/another/project"
 
         var workspace = Workspace.adopting(agentId: "ag-terminal", container: .projectRoot)
-        let emptyPane = try #require(workspace.split(leafId: 0, axis: .vertical))
+        let emptyPaneId = workspace.split(leafId: 0, axis: .vertical)
+        let emptyPane = try #require(emptyPaneId)
         let emptySurface = try #require(workspace.focusedSurface?.id)
         let id = workspace.id
         registry.registerRemoteProject(project.projectId, restored: [workspace]) { _, _ in }
