@@ -125,7 +125,9 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private let isCompact = false
     #endif
 
-    private var isEmpty: Bool { (snapshot?.items.isEmpty ?? true) && (snapshot?.requests.isEmpty ?? true) }
+    private var isEmpty: Bool {
+        AgentChatTranscriptBuilder.isWelcome(snapshot?.items ?? [], requestCount: snapshot?.requests.count ?? 0)
+    }
     private var plan: AgentChatPlanProgress? { snapshot.flatMap { AgentChatPlanProgress(items: $0.items) } }
     private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
 

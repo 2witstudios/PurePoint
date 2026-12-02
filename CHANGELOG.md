@@ -30,6 +30,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 ### Changed
 - Chat agents start when you open a chat, so you can choose a model or mode and attach an image before the first message when the agent supports those controls. A daemon restart brings back running chats and continues delivering their queued messages.
+- The workspace sidebar uses amber project folders, a warm selection highlight, and consistently readable destination names across macOS, Windows, iPad, and iPhone. A green dot identifies a live agent whose turn state is unavailable.
 - Agent replies now use the full transcript width on Mac, iPad, iPhone and Windows. Screen readers still identify who is speaking.
 - Tool calls now appear as quiet, expandable lines in the chat. Related thoughts and tool calls group together, and diffs keep their syntax highlighting and colored changes.
 - The Windows project sidebar now matches the Mac and iPad design. Workspace glyphs show agent status, and a collapsed row shows **Needs you** when an agent inside is waiting for permission, has a question, or reported an error. Branch names omit `pu/` on screen and retain the full name in tooltips and actions.
@@ -61,6 +62,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - **Breaking: Codex YOLO for all projects is removed** (Settings → Agents, `codexYolo` in `~/.pu/agent-settings.yaml`, `codex_yolo` in `update_global_agent_settings`). If you had it on, Codex now launches with its normal sandbox and approvals. To get the same behaviour, put the flags YOLO added, `--dangerously-bypass-approvals-and-sandbox --no-daemon`, in Codex's launch args for all projects or for one project. An existing `codexYolo` key is ignored and dropped the next time the file is saved, the daemon ignores `codex_yolo` from older clients, and `global_agent_settings_report` still sends `codex_yolo: false` so older apps can read it.
 
 ### Fixed
+- Chat agents in worktrees now show when they are working, waiting for input, or finished on connected clients.
 - Background Git refreshes avoid optional index locks on Windows, Mac and remote projects, so they no longer interrupt commits.
 - On Windows, agent checks run without console flashes, and npm-installed Codex, Claude and OpenCode can open as chats by default. Installing or repairing an agent takes effect on the next check.
 - Built-in agent commands listed explicitly in project config now report their version and chat support in `pu doctor` and Settings › Agents. Both show why an automatic launch falls back to a terminal, such as a missing program, a timed-out or failed chat capability check, or an unsupported launch flag.
@@ -80,6 +82,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - `$HOME`, `/` and ancestors of `$HOME` are never registered as projects, even when an older version left `~/.pu/manifest.json` behind. Such entries are removed from the project registry when the daemon starts. Requests that would create or change something under such a root (`init`, `spawn`, worktrees, templates, schedules and the rest) now fail with `project_root_not_allowed`. If an older version recorded agents under `$HOME`, you can still see, read and kill them there (`status`, `read`, `kill`). Move ongoing work to a real project directory.
 - Request lines that arrive in several pieces are no longer cut short, whether an attach or grid stream is sending output meanwhile or the stream ends (for example when the agent exits) before the line is complete. A last request sent without a trailing newline before the client closes its side is still answered.
 - The macOS and iPad apps no longer show a red banner reading "The operation couldn't be completed. (Network.NWError error …)". It almost always came from the app cancelling its own refresh while agents were writing to the project, not from a real problem. Refreshes now wait for the one in progress instead of cancelling it, and failures that happen in the background (refreshes, reconnects, a daemon restart after an update) are written to the system log (subsystem `dev.purepoint.app`, category `daemon`) instead of the window. An action you ask for that the daemon turns down, such as a worktree name that's already taken, shows a small message at the bottom of the window that fades after a few seconds or when clicked. If the connection drops while an action is being sent, the app tries it once more when that can't make it happen twice, and otherwise puts things back as they were (a closed agent reappears).
+- Rich chat hides empty completed thoughts that lasted less than a second or had no measured duration.
 
 ## [0.5.2] — 2026-10-15
 

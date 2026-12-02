@@ -449,6 +449,7 @@ nonisolated enum AgentChatTranscriptBuilder {
         }
 
         for item in top {
+            if isHiddenThought(item) { continue }
             switch item.body {
             case .userMessage:
                 flush()
@@ -510,12 +511,26 @@ nonisolated enum AgentChatTranscriptBuilder {
     static func isInlineActivity(_ item: ConversationItem) -> Bool {
         switch item.body {
         case .reasoning(let text):
-            return !text.isEmpty || item.status == .running || item.startedAtMs != nil
+            return !isHiddenThought(item) && (!text.isEmpty || item.status == .running || item.startedAtMs != nil)
         case .fileChange(let changes):
             return !changes.isEmpty
         default:
             return AgentChatActivity.kind(of: item) != nil
         }
+    }
+
+    /// Keep textless completed thoughts only when the item measured at least one second.
+    private static func isHiddenThought(_ item: ConversationItem) -> Bool {
+        guard item.status == .completed, case .reasoning(let text) = item.body,
+              text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return false }
+        guard let start = item.startedAtMs, let end = item.endedAtMs else { return true }
+        let (duration, overflow) = end.subtractingReportingOverflow(start)
+        return overflow || duration < 1_000
+    }
+
+    static func isWelcome(_ items: [ConversationItem], requestCount: Int) -> Bool {
+        requestCount == 0 && items.allSatisfy(isHiddenThought)
     }
 
     private static func subagentBlock(_ item: ConversationItem, children: [String: [ConversationItem]]) -> AgentChatBlock {
@@ -538,7 +553,7 @@ nonisolated enum AgentChatTranscriptBuilder {
     /// Whether the newest item already shows the agent at work (a running line, "Thinking", a
     /// running subagent), so no separate working indicator is needed.
     static func showsLiveActivity(_ items: [ConversationItem]) -> Bool {
-        guard let last = items.last(where: { $0.parentItemId == nil }) else { return false }
+        guard let last = items.last(where: { $0.parentItemId == nil && !isHiddenThought($0) }) else { return false }
         if last.status == .running { return true }
         return items.contains { $0.parentItemId != nil && $0.status == .running }
     }

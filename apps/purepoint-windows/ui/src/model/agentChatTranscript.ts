@@ -406,7 +406,7 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
   };
 
   for (const item of items) {
-    if (item.parent_item_id !== undefined) continue;
+    if (item.parent_item_id !== undefined || isHiddenThought(item)) continue;
     switch (item.type) {
       case 'user_message':
         flushSection();
@@ -452,15 +452,29 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
 
 export function isInlineActivity(item: Item): boolean {
   if (item.type === 'reasoning') {
-    return item.text !== '' || item.status === 'running' || item.started_at_ms !== undefined;
+    return (
+      !isHiddenThought(item) &&
+      (item.text !== '' || item.status === 'running' || item.started_at_ms !== undefined)
+    );
   }
   if (item.type === 'file_change') return item.changes.length > 0;
   return activityKind(item) !== null;
 }
 
+/** Keep textless completed thoughts only when the item measured at least one second. */
+function isHiddenThought(item: Item): boolean {
+  if (item.type !== 'reasoning' || item.status !== 'completed' || item.text.trim() !== '') {
+    return false;
+  }
+  const { started_at_ms: start, ended_at_ms: end } = item;
+  if (start == null || end == null) return true;
+  const duration = end - start;
+  return !Number.isFinite(duration) || duration < 1_000;
+}
+
 /** Whether there is nothing to show yet: the welcome screen. */
 export function isWelcome(items: readonly Item[], requestCount: number): boolean {
-  return requestCount === 0 && items.every((item) => item.type === 'plan');
+  return requestCount === 0 && items.every((item) => item.type === 'plan' || isHiddenThought(item));
 }
 
 // MARK: - Diffs

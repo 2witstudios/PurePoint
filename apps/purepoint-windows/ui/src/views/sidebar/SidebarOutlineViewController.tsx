@@ -904,9 +904,6 @@ export function SidebarOutlineViewController({
         data-agent-id={
           node.kind === 'workspace' ? (primaryAgentId(node.workspace) ?? undefined) : undefined
         }
-        data-unavailable={
-          node.kind === 'project' && node.project.isUnavailable ? 'true' : undefined
-        }
         aria-level={row.depth + 1}
         aria-selected={isSelectable(node) ? selected : undefined}
         aria-expanded={disclosure ? row.isExpanded : undefined}
@@ -983,7 +980,6 @@ export function SidebarOutlineViewController({
         ) : (
           <span
             className="sidebar-row-name"
-            data-tone={cell.nameTone}
             data-medium={cell.nameIsMedium}
             style={{ fontSize: cell.nameSize }}
           >

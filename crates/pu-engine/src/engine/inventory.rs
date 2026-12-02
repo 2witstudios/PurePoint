@@ -521,7 +521,7 @@ impl Engine {
                 if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
                     report.agents.push(AgentInventoryEntry {
                         mode: agent.mode,
-                        signal: self.signal_snapshot(&agent.id),
+                        signal: self.signal_snapshot(&agent.id, worktree_id.as_deref()),
                         screen_aware: handle.is_some_and(|h| h.screen_aware),
                         phase: handle
                             .filter(|h| h.screen_aware)
@@ -610,7 +610,7 @@ impl Engine {
             if kind == InventoryKind::Agents && filter.is_none_or(|f| f == state) {
                 report.agents.push(AgentInventoryEntry {
                     mode: Default::default(),
-                    signal: self.signal_snapshot(id),
+                    signal: self.signal_snapshot(id, handle.worktree_id.as_deref()),
                     screen_aware: handle.screen_aware,
                     phase: handle
                         .screen_aware
@@ -694,7 +694,9 @@ impl Engine {
             let exit_code = *handle.exit_rx.borrow();
             return Some(Response::AgentStatus(AgentStatusReport {
                 mode: Default::default(),
-                signal: self.signal_snapshot(id).map(Box::new),
+                signal: self
+                    .signal_snapshot(id, handle.worktree_id.as_deref())
+                    .map(Box::new),
                 id: id.clone(),
                 name: "shell".into(),
                 agent_type: "terminal".into(),
