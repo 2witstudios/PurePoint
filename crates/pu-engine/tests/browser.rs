@@ -1,7 +1,11 @@
 //! Drives a real headless Chromium through the daemon socket, the way the
 //! CLI (agents) and a browser pane (viewers) do. Skipped when the machine has
 //! no Chrome/Chromium (set `PU_BROWSER` to point at one).
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
+
+#[cfg(windows)]
+#[path = "browser/windows.rs"]
+mod windows;
 
 use std::time::Duration;
 
@@ -25,10 +29,15 @@ const PAGE: &str = r#"<!doctype html>
 </body></html>"#;
 
 fn have_browser() -> bool {
-    let path = std::env::var("PATH").ok();
-    let explicit = std::env::var("PU_BROWSER").ok();
-    pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
-        .is_some_and(|p| p.exists())
+    let path = std::env::var_os("PATH");
+    let explicit = std::env::var_os("PU_BROWSER");
+    let found = pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
+        .is_some_and(|p| p.is_file());
+    assert!(
+        found || std::env::var_os("PU_BROWSER_REQUIRED").is_none(),
+        "no Chromium browser installed on the test runner"
+    );
+    found
 }
 
 /// A tiny HTTP server: `/second` gets a second page, everything else `PAGE`.
@@ -105,6 +114,20 @@ impl Client {
         self.write(request).await;
         self.read().await
     }
+
+    /// The browser stream multiplexes replies with frames and state updates.
+    async fn browser_reply(&mut self, root: &str) -> Response {
+        loop {
+            match self.read().await {
+                Response::BrowserFrame { seq, .. } => {
+                    self.write(&browser(root, BrowserOp::FrameAck { tab_id: None, seq }))
+                        .await;
+                }
+                Response::BrowserTabState { .. } => {}
+                reply => return reply,
+            }
+        }
+    }
 }
 
 async fn driver_of(agent: &mut Client, root: &str) -> BrowserDriver {
@@ -138,7 +161,7 @@ fn browser(root: &str, op: BrowserOp) -> Request {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     let tmp = TempDir::new().unwrap();
@@ -349,28 +372,20 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
             },
         ))
         .await;
-    // The viewer's Control lands asynchronously: accept a few Oks while it does,
-    // but bound the whole wait, calls and sleeps included.
-    let takeover = async {
-        loop {
-            let resp = agent
-                .call(&browser(
-                    &root,
-                    BrowserOp::Press {
-                        tab_id: None,
-                        key: "Tab".into(),
-                    },
-                ))
-                .await;
-            match resp {
-                Response::Ok => tokio::time::sleep(Duration::from_millis(50)).await,
-                other => break other,
-            }
-        }
-    };
-    let refused = tokio::time::timeout(Duration::from_secs(10), takeover)
-        .await
-        .expect("Take Control never took effect: agent presses were still accepted");
+    let control = viewer.browser_reply(&root).await;
+    assert!(
+        matches!(&control, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+        "{control:?}"
+    );
+    let refused = agent
+        .call(&browser(
+            &root,
+            BrowserOp::Press {
+                tab_id: None,
+                key: "Tab".into(),
+            },
+        ))
+        .await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_HUMAN_DRIVING"),
         "{refused:?}"
@@ -403,6 +418,15 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
             ))
             .await;
     }
+    // Drain frames until the stream has processed the input preceding this snapshot.
+    viewer
+        .write(&browser(&root, BrowserOp::Snapshot { tab_id: None }))
+        .await;
+    let reply = viewer.browser_reply(&root).await;
+    assert!(
+        matches!(reply, Response::BrowserSnapshot { .. }),
+        "{reply:?}"
+    );
     let mut agent_reader = Client::connect(&sock).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -492,21 +516,17 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")))
-        .with_idle_stop(Duration::from_secs(1));
-    let open = || BrowserOp::Open {
-        url: Some("about:blank".into()),
-    };
-    assert!(matches!(
-        manager.handle("/p", open(), Caller::Agent).await,
-        Response::BrowserTab { .. }
-    ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        .with_idle_stop(Duration::from_secs(5));
+    let open = || BrowserOp::Open { url: None };
+    let first = manager.handle("/p", open(), Caller::Agent).await;
+    assert!(matches!(first, Response::BrowserTab { .. }), "{first:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
         if matches!(&tabs, Response::BrowserTabs { tabs } if tabs.is_empty()) {
@@ -518,17 +538,15 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(matches!(
-        manager.handle("/p", open(), Caller::Agent).await,
-        Response::BrowserTab { .. }
-    ));
+    let second = manager.handle("/p", open(), Caller::Agent).await;
+    assert!(matches!(second, Response::BrowserTab { .. }), "{second:?}");
     manager.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -552,9 +570,9 @@ async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_altgr_text_from_a_viewer_should_type_it_on_linux_chromium() {
+async fn given_altgr_text_from_a_viewer_should_type_it_in_chromium() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_core::protocol::{BrowserKeyAction, modifiers};
@@ -618,7 +636,7 @@ async fn given_altgr_text_from_a_viewer_should_type_it_on_linux_chromium() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -655,7 +673,7 @@ async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_back_to_agents() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     let tmp = TempDir::new().unwrap();
@@ -690,9 +708,8 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
         .await
         .expect("the tab is open");
 
-    // A pane takes control and its connection ends right after. Even rounds close
-    // only the pane's sending side, so the daemon's Control reply can still be read
-    // (it proves the Control ran); odd rounds drop the whole connection at once.
+    // A pane takes control and its connection ends right after. Even rounds
+    // verify the Control ran. Odd rounds close immediately after sending it.
     // Either way the Control must never land after the viewer is gone.
     for round in 0..10 {
         let mut viewer = Client::connect(&sock).await;
@@ -724,31 +741,42 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
             ))
             .await;
         if round % 2 == 0 {
-            viewer.writer.shutdown().await.unwrap();
-            // Read until the daemon closes the stream: the Control's reply comes
-            // first, since the stream reads the Control before the end of input.
-            let mut took = false;
-            let mut line = String::new();
-            loop {
-                line.clear();
-                let n = tokio::time::timeout(
+            #[cfg(unix)]
+            {
+                // A Unix socket can send EOF and still read the Control reply.
+                viewer.writer.shutdown().await.unwrap();
+                let reply = loop {
+                    match viewer.read().await {
+                        Response::BrowserFrame { .. } | Response::BrowserTabState { .. } => {}
+                        reply => break reply,
+                    }
+                };
+                assert!(
+                    matches!(reply, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+                    "round {round}: Control was not processed"
+                );
+                let mut rest = Vec::new();
+                use tokio::io::AsyncReadExt;
+                tokio::time::timeout(
                     Duration::from_secs(10),
-                    viewer.reader.read_line(&mut line),
+                    viewer.reader.read_to_end(&mut rest),
                 )
                 .await
-                .expect("the daemon ends the stream")
+                .expect("the daemon ends the half-closed stream")
                 .unwrap();
-                if n == 0 {
-                    break;
-                }
-                if let Ok(Response::BrowserTab { tab }) = serde_json::from_str(line.trim()) {
-                    took = tab.driver == BrowserDriver::Human;
-                }
             }
-            assert!(took, "round {round}: the Control was never processed");
-        } else {
-            drop(viewer);
+            #[cfg(windows)]
+            {
+                // Named pipes have no half-close. Observe the reply first, then
+                // closing both halves below delivers EOF to the daemon.
+                let reply = viewer.browser_reply(&root).await;
+                assert!(
+                    matches!(reply, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+                    "round {round}: Control was not processed"
+                );
+            }
         }
+        drop(viewer);
         // The viewer's teardown has run...
         let detached = tokio::time::timeout(Duration::from_secs(10), async {
             while handle.has_viewers() {
@@ -771,7 +799,7 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewhere() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -861,7 +889,7 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -905,7 +933,7 @@ async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -944,7 +972,7 @@ async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     let tmp = TempDir::new().unwrap();
@@ -985,16 +1013,6 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             .await,
         Response::BrowserAttached { .. }
     ));
-    // The pane's replies, past the frames and state the stream also carries.
-    async fn reply(viewer: &mut Client) -> Response {
-        loop {
-            match viewer.read().await {
-                Response::BrowserFrame { .. } | Response::BrowserTabState { .. } => continue,
-                other => return other,
-            }
-        }
-    }
-
     // Driving another tab is refused, and the other tab is untouched.
     viewer
         .write(&browser(
@@ -1004,7 +1022,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             },
         ))
         .await;
-    let refused = reply(&mut viewer).await;
+    let refused = viewer.browser_reply(&root).await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_OTHER_TAB"),
         "{refused:?}"
@@ -1013,7 +1031,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
     viewer
         .write(&browser(&root, BrowserOp::Open { url: None }))
         .await;
-    let refused = reply(&mut viewer).await;
+    let refused = viewer.browser_reply(&root).await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_NOT_ON_STREAM"),
         "{refused:?}"
@@ -1032,7 +1050,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             },
         ))
         .await;
-    let answered = reply(&mut viewer).await;
+    let answered = viewer.browser_reply(&root).await;
     assert!(
         matches!(&answered, Response::BrowserSnapshot { .. }),
         "{answered:?}"
@@ -1043,7 +1061,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alone() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -1095,7 +1113,7 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to_exit() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -1116,19 +1134,20 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
             Response::BrowserTab { tab } => tab,
             other => panic!("open: {other:?}"),
         };
-        // Chromium records its pid in the profile's SingletonLock link: "host-pid".
-        let lock = base
+        let profile = base
             .join("profiles")
-            .join(pu_engine::browser::launch::profile_key("/p"))
-            .join("SingletonLock");
-        let target = std::fs::read_link(&lock).expect("Chromium's SingletonLock");
-        let pid: i32 = target
+            .join(pu_engine::browser::launch::profile_key("/p"));
+        #[cfg(unix)]
+        let pid: i32 = std::fs::read_link(profile.join("SingletonLock"))
+            .expect("Chromium's SingletonLock")
             .to_string_lossy()
             .rsplit('-')
             .next()
             .unwrap()
             .parse()
             .unwrap();
+        #[cfg(windows)]
+        let processes = windows::process_tree(&profile).await;
         // Closing the last tab retires the browser (and waits for it) while shutdown
         // runs: shutdown must not return before that browser is gone.
         let closing = tokio::spawn({
@@ -1147,14 +1166,18 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
         });
         tokio::time::sleep(Duration::from_millis(round * 10)).await;
         manager.shutdown().await;
-        // SAFETY: signal 0 only checks that the process exists.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        // A zombie still "exists" to kill(0); it is gone once reaped, which the
-        // manager does before reporting an exit.
-        assert!(
-            !alive,
-            "round {round}: shutdown returned with browser {pid} still running"
-        );
+        #[cfg(unix)]
+        {
+            // A zombie still "exists" to kill(0); it is gone once reaped, which
+            // the manager does before reporting an exit.
+            assert_ne!(
+                unsafe { libc::kill(pid, 0) },
+                0,
+                "round {round}: shutdown returned with browser {pid} still running"
+            );
+        }
+        #[cfg(windows)]
+        windows::assert_exited(&processes);
         let _ = closing.await;
     }
 }
@@ -1162,7 +1185,7 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_the_profile_locked() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};

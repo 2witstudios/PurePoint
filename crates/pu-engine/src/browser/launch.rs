@@ -1,10 +1,17 @@
 //! Finding and starting the machine's Chromium.
 //!
-//! The browser is started headless with `--remote-debugging-pipe`: it reads
-//! DevTools commands on fd 3 and writes on fd 4, so it opens no debugging
-//! port and only the daemon (which holds the other pipe ends) can drive it.
+//! The browser starts headless with `--remote-debugging-pipe`. DevTools
+//! commands and replies travel over two inherited pipe endpoints.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+pub(super) use unix as platform;
+#[cfg(windows)]
+pub(super) use windows as platform;
+#[cfg(windows)]
+pub(super) mod windows;
 
 /// `PU_BROWSER` names the browser executable, overriding the search.
 pub const BROWSER_ENV: &str = "PU_BROWSER";
@@ -15,7 +22,8 @@ const DEFAULT_HEIGHT: u32 = 800;
 const CAPTURE_SCALE: u32 = 2;
 
 /// Candidate executables, most preferred first.
-pub fn candidates(path_var: Option<&str>) -> Vec<PathBuf> {
+#[cfg(unix)]
+pub fn candidates(path_var: Option<&OsStr>) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if cfg!(target_os = "macos") {
         for app in [
@@ -66,8 +74,54 @@ pub fn candidates(path_var: Option<&str>) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(windows)]
+pub fn candidates(path_var: Option<&OsStr>) -> Vec<PathBuf> {
+    let installs = [
+        r"Google\Chrome\Application\chrome.exe",
+        r"Chromium\Application\chrome.exe",
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"BraveSoftware\Brave-Browser\Application\brave.exe",
+    ];
+    // Include the native program directory when the daemon runs under WOW64.
+    let mut roots = Vec::new();
+    for name in [
+        "ProgramW6432",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+    ] {
+        if let Some(root) = std::env::var_os(name).filter(|value| !value.is_empty()) {
+            let root = PathBuf::from(root);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for install in installs {
+        out.extend(roots.iter().map(|root| root.join(install)));
+    }
+    let dirs: Vec<_> = path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .collect();
+    for name in [
+        "chrome.exe",
+        "chromium.exe",
+        "msedge.exe",
+        "brave.exe",
+        "chrome-headless-shell.exe",
+    ] {
+        out.extend(dirs.iter().map(|dir| dir.join(name)));
+    }
+    if let Ok(home) = pu_core::paths::home_dir() {
+        out.push(home.join(".pu/browser/chrome/chrome.exe"));
+    }
+    out
+}
+
 /// The browser to run: `PU_BROWSER` if set, else the first candidate that exists.
-pub fn find_browser(env_override: Option<&str>, path_var: Option<&str>) -> Option<PathBuf> {
+pub fn find_browser(env_override: Option<&OsStr>, path_var: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(explicit) = env_override.filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(explicit));
     }
@@ -141,7 +195,7 @@ pub fn default_size() -> (u32, u32) {
 }
 
 #[cfg(unix)]
-pub mod unix {
+pub(super) mod unix {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::path::Path;
 
@@ -149,7 +203,7 @@ pub mod unix {
 
     /// A running browser and the daemon's ends of its DevTools pipe.
     pub struct Launched {
-        pub child: tokio::process::Child,
+        pub child: Child,
         /// Browser output (its fd 4).
         pub reader: pipe::Receiver,
         /// Browser input (its fd 3).
@@ -185,7 +239,7 @@ pub mod unix {
         Ok(())
     }
 
-    pub fn spawn(
+    pub async fn spawn(
         executable: &Path,
         args: &[std::ffi::OsString],
         log: Option<&Path>,
@@ -241,20 +295,65 @@ pub mod unix {
         drop(to_browser_read);
         drop(from_browser_write);
         Ok(Launched {
-            child,
+            child: Child {
+                pid: child.id(),
+                process: child,
+            },
             reader,
             writer,
         })
     }
 
-    /// Stops the browser's whole process group.
-    pub fn stop_group(pid: u32) {
-        if let Ok(pid) = i32::try_from(pid) {
-            // SAFETY: plain signal delivery to a group this daemon created.
-            unsafe {
-                libc::killpg(pid, libc::SIGTERM);
+    pub struct Child {
+        pid: Option<u32>,
+        process: tokio::process::Child,
+    }
+
+    impl Child {
+        pub fn id(&self) -> Option<u32> {
+            self.pid
+        }
+
+        pub fn stop_tree(&self) {
+            if let Some(pid) = self.pid.and_then(|pid| i32::try_from(pid).ok()) {
+                // SAFETY: plain signal delivery to a group this daemon created.
+                unsafe { libc::killpg(pid, libc::SIGTERM) };
             }
         }
+
+        pub fn stop(&mut self) {
+            self.stop_tree();
+            let _ = self.process.start_kill();
+        }
+
+        pub async fn wait(&mut self) -> std::io::Result<()> {
+            self.process.wait().await?;
+            self.pid = None;
+            Ok(())
+        }
+    }
+
+    impl Drop for Child {
+        fn drop(&mut self) {
+            self.stop_tree();
+        }
+    }
+
+    pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+    }
+
+    pub async fn prepare_profile(profile: &Path) -> std::io::Result<()> {
+        for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
+            let _ = std::fs::remove_file(profile.join(lock));
+        }
+        Ok(())
+    }
+
+    pub fn as_root() -> bool {
+        nix::unistd::geteuid().is_root()
     }
 }
 
@@ -265,16 +364,22 @@ mod tests {
     #[test]
     fn given_an_override_should_use_it_without_searching() {
         assert_eq!(
-            find_browser(Some("/custom/chrome"), None),
+            find_browser(Some(OsStr::new("/custom/chrome")), None),
             Some(PathBuf::from("/custom/chrome"))
         );
     }
 
     #[test]
     fn given_a_path_should_search_it_for_chromium_names() {
-        let list = candidates(Some("/a/bin"));
-        assert!(list.contains(&PathBuf::from("/a/bin/google-chrome")));
-        assert!(list.contains(&PathBuf::from("/a/bin/chromium")));
+        let dir = Path::new("a").join("Browser bin");
+        let list = candidates(Some(dir.as_os_str()));
+        #[cfg(unix)]
+        let names = ["google-chrome", "chromium"];
+        #[cfg(windows)]
+        let names = ["chrome.exe", "chromium.exe", "msedge.exe", "brave.exe"];
+        for name in names {
+            assert!(list.contains(&dir.join(name)));
+        }
     }
 
     #[test]

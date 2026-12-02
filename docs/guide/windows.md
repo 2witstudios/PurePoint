@@ -61,7 +61,9 @@ Windows has no `launchd` or `systemd`. Autostart uses your user's Run key, and a
 
 If a machine goes offline more often than your network does, run `pu doctor --machine <name>`. It checks the machine's SSH server for login limits (`MaxStartups`, fail2ban, `ufw limit`) and sleep settings that drop connections, and names the fix for each. See [Reliable machine connections](reliable-machine-connections.md), which also covers a Tailscale or WireGuard address for machines you reach from changing networks.
 
-For remote projects, choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane. The browser runs on the project's macOS or Linux host. Local projects omit both controls because the Windows daemon does not yet host a browser.
+## Project browsers
+
+Choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane for any project. You can also run `pu browser open localhost:3000 --show` from the project. The browser runs on the project's own machine, so `localhost` opens that machine's dev server. A local Windows project can use the Microsoft Edge that ships with Windows 11, or an installed Chrome, Chromium or Brave. Set `PU_BROWSER` for the daemon to choose a specific executable. Each project's browser profile and logins stay under `%USERPROFILE%\.pu\browser\profiles` on Windows.
 
 ## Phone pairing
 

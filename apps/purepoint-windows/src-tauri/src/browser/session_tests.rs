@@ -156,6 +156,10 @@ fn given_swift_schedule_should_retry_three_times_fast_then_slow() {
     assert!(is_lost_tab("BROWSER_TAB_NOT_FOUND") && is_lost_tab("BROWSER_NO_TAB"));
     assert!(!is_lost_tab("BROWSER_NOT_FOUND"));
     assert!(describe("BROWSER_NOT_FOUND", "x").contains("Chrome"));
+    assert!(
+        describe("BROWSER_UNSUPPORTED", "old platform message")
+            .contains("Update PurePoint on the project’s machine")
+    );
     assert_eq!(describe("OTHER", "why"), "why");
 }
 
