@@ -76,11 +76,11 @@ impl Replay {
                     self.unmatched.push_back(frame);
                 }
                 Effect::Event(event) => {
-                    if let Event::Request { request } = &event {
+                    if let Event::Request { request } = event.as_ref() {
                         self.requests.push(request.clone());
                     }
                     self.conversation.apply(&event, 1_000);
-                    self.events.push(event);
+                    self.events.push(*event);
                 }
             }
         }
@@ -537,7 +537,7 @@ fn given_messages_still_queued_when_the_agent_exits_should_fail_each_rather_than
         let effects = replay.driver.closed(Some(1));
         let ended = effects
             .iter()
-            .filter(|e| matches!(e, Effect::Event(Event::TurnEnded { .. })))
+            .filter(|e| matches!(e, Effect::Event(event) if matches!(event.as_ref(), Event::TurnEnded { .. })))
             .count();
         replay.absorb(effects);
 

@@ -79,7 +79,7 @@ impl Harness {
                 }
                 Effect::Event(event) => {
                     self.conversation.apply(&event, 1_000);
-                    self.events.push(event);
+                    self.events.push(*event);
                 }
             }
         }

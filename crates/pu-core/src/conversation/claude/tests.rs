@@ -121,7 +121,7 @@ impl Live {
                 Effect::Event(event) => {
                     self.now_ms += 10;
                     self.conversation.apply(&event, self.now_ms);
-                    self.events.push(event);
+                    self.events.push(*event);
                 }
             }
         }
@@ -365,7 +365,7 @@ fn effect_events(effects: Vec<Effect>) -> Vec<Event> {
     effects
         .into_iter()
         .filter_map(|e| match e {
-            Effect::Event(event) => Some(event),
+            Effect::Event(event) => Some(*event),
             _ => None,
         })
         .collect()
@@ -927,11 +927,11 @@ fn given_a_held_message_removed_should_never_send_it_and_ask_nothing_of_claude()
     assert!(writes(&removed).is_empty());
     assert!(matches!(
         &removed[0],
-        Effect::Event(Event::Unqueued { id }) if id == "user-2"
+        Effect::Event(event) if matches!(event.as_ref(), Event::Unqueued { id } if id == "user-2")
     ));
     assert!(matches!(
         &removed[1],
-        Effect::Event(Event::Item { item }) if item.status == ItemStatus::Cancelled
+        Effect::Event(event) if matches!(event.as_ref(), Event::Item { item } if item.status == ItemStatus::Cancelled)
     ));
     assert!(writes(&ended).is_empty());
     assert!(!driver.busy());

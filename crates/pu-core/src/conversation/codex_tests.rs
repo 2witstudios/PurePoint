@@ -542,7 +542,7 @@ fn given_a_rejected_steer_should_leave_the_message_cancellable_before_the_fallba
     }}));
     replay.text("discard me");
     let id = replay.driver.waiting.back().unwrap().ids.message_id.clone();
-    replay.apply(vec![Effect::Event(Event::Queued {
+    replay.apply(vec![Effect::event(Event::Queued {
         message: crate::conversation::QueuedMessage {
             id: id.clone(),
             text: "discard me".into(),

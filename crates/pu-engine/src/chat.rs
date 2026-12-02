@@ -776,7 +776,7 @@ impl ChatSession {
             // starts a fallback turn. Its Unqueued event retires the chip.
             effects.insert(
                 0,
-                Effect::Event(Event::Queued {
+                Effect::event(Event::Queued {
                     message: entry.shown_as(QueueState::HandedOver),
                 }),
             );
@@ -799,7 +799,7 @@ impl ChatSession {
             if entry.shown {
                 self.run(
                     &mut inner,
-                    vec![Effect::Event(Event::Unqueued {
+                    vec![Effect::event(Event::Unqueued {
                         id: entry.ids.message_id,
                     })],
                 );
@@ -956,7 +956,8 @@ impl ChatSession {
 
     fn attach_message_parts(effects: &mut [Effect], message_id: &str, message: &UserMessage) {
         for effect in effects {
-            if let Effect::Event(Event::Item { item }) = effect
+            if let Effect::Event(event) = effect
+                && let Event::Item { item } = event.as_mut()
                 && item.id == message_id
                 && let ItemBody::UserMessage {
                     text,
@@ -1002,7 +1003,7 @@ impl ChatSession {
         if let Some(entry) = inner.queue.iter_mut().find(|q| q.ids.message_id == id) {
             entry.shown = true;
             let message = entry.shown_as(QueueState::Held);
-            self.run(inner, vec![Effect::Event(Event::Queued { message })]);
+            self.run(inner, vec![Effect::event(Event::Queued { message })]);
         }
         Ok(())
     }
@@ -1056,7 +1057,7 @@ impl ChatSession {
             };
             let mut effects = Vec::new();
             if entry.shown {
-                effects.push(Effect::Event(Event::Unqueued {
+                effects.push(Effect::event(Event::Unqueued {
                     id: entry.ids.message_id.clone(),
                 }));
             }
@@ -1083,7 +1084,7 @@ impl ChatSession {
     }
 
     fn unsent_notice(entry: &QueuedEntry, reason: &str) -> Effect {
-        Effect::Event(Event::Item {
+        Effect::event(Event::Item {
             item: pu_core::conversation::Item::new(
                 format!("unsent:{}", entry.ids.message_id),
                 None,
@@ -1101,7 +1102,7 @@ impl ChatSession {
         let mut effects = Vec::new();
         for entry in std::mem::take(&mut inner.queue) {
             if entry.shown {
-                effects.push(Effect::Event(Event::Unqueued {
+                effects.push(Effect::event(Event::Unqueued {
                     id: entry.ids.message_id.clone(),
                 }));
             }
@@ -1261,12 +1262,12 @@ impl ChatSession {
             } else {
                 if let Some(mut request) = pending {
                     request.status = pu_core::conversation::RequestStatus::Cancelled;
-                    effects.push(Effect::Event(Event::Request { request }));
+                    effects.push(Effect::event(Event::Request { request }));
                 }
                 "The agent stopped reading its input, so your answer could not reach it. \
                  It was stopped; send a message to carry on."
             };
-            effects.push(Effect::Event(Event::Item {
+            effects.push(Effect::event(Event::Item {
                 item: pu_core::conversation::Item {
                     id: format!("undelivered:{request_id}"),
                     turn_id: inner
@@ -1444,7 +1445,7 @@ impl ChatSession {
         }
         if let Some(note) = &self.launch.version_note {
             // One fixed ID: shown once, however often the process restarts.
-            effects.push(Effect::Event(Event::Item {
+            effects.push(Effect::event(Event::Item {
                 item: pu_core::conversation::Item {
                     id: "version-note".into(),
                     turn_id: None,
@@ -1537,7 +1538,7 @@ impl ChatSession {
                         None
                     };
                     let now_ms = chrono::Utc::now().timestamp_millis();
-                    let event = inner.conversation.stamp(event, now_ms);
+                    let event = inner.conversation.stamp(*event, now_ms);
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
@@ -1628,13 +1629,16 @@ impl ChatSession {
         };
         let effects = process.driver.handle(&frame);
         process.opened |= effects.iter().any(|effect| match effect {
-            Effect::Event(Event::TextDelta { .. }) => true,
-            // A notice is the driver reporting a problem, not the agent working.
-            Effect::Event(Event::Item { item }) => !matches!(
-                item.body,
-                ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
-            ),
-            _ => false,
+            Effect::Event(event) => match event.as_ref() {
+                Event::TextDelta { .. } => true,
+                // Notices report driver problems before the agent has opened the session.
+                Event::Item { item } => !matches!(
+                    item.body,
+                    ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
+                ),
+                _ => false,
+            },
+            Effect::Write(_) => false,
         });
         let broken = process.driver.broken();
         self.run(&mut inner, effects);
@@ -1782,7 +1786,7 @@ impl ChatSession {
             // An unexpected exit usually explains itself on stderr: a missing
             // login, an unknown flag, a version that lacks this mode.
             if !stopped && (was_running || code != Some(0)) && !tail.is_empty() {
-                effects.push(Effect::Event(Event::Item {
+                effects.push(Effect::event(Event::Item {
                     item: pu_core::conversation::Item {
                         id: format!("{}:stderr", process.scope),
                         turn_id: None,
@@ -1798,7 +1802,7 @@ impl ChatSession {
                 }));
             }
             if let Some(text) = retry_notice {
-                effects.push(Effect::Event(Event::Item {
+                effects.push(Effect::event(Event::Item {
                     item: pu_core::conversation::Item {
                         id: format!("{}:reopen", process.scope),
                         turn_id: None,
@@ -2599,7 +2603,7 @@ mod tests {
             let mut inner = chat.inner.lock().await;
             let message = entry.shown_as(QueueState::Held);
             inner.queue.push_back(entry);
-            chat.run(&mut inner, vec![Effect::Event(Event::Queued { message })]);
+            chat.run(&mut inner, vec![Effect::event(Event::Queued { message })]);
         }
 
         chat.flush(Duration::from_secs(2)).await;
@@ -3267,7 +3271,7 @@ done
             chat.run(
                 &mut inner,
                 vec![
-                    Effect::Event(Event::Item {
+                    Effect::event(Event::Item {
                         item: pu_core::conversation::Item {
                             id: "m1".into(),
                             turn_id: None,
@@ -3280,7 +3284,7 @@ done
                             ended_at_ms: None,
                         },
                     }),
-                    Effect::Event(Event::TextDelta {
+                    Effect::event(Event::TextDelta {
                         item_id: "m1".into(),
                         text: " a sentence".into(),
                     }),
