@@ -250,6 +250,25 @@ impl Replay {
 }
 
 #[test]
+fn given_a_model_list_default_without_a_current_model_should_keep_the_current_model_unknown() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.driver.options.restore_only = true;
+    replay.writes.clear();
+    replay.feed(json!({"id": 1, "result": {}}));
+    replay.assert_write(json!({"method": "initialized"}));
+    let list = replay.writes.pop_front().unwrap();
+    assert_eq!(list["method"], "model/list");
+    replay.feed(json!({"id": list["id"], "result": {
+        "data": [{"id": "default-model", "displayName": "Default", "isDefault": true}],
+    }}));
+
+    let snapshot = replay.snapshot();
+    assert_eq!(snapshot.session.models[0].id, "default-model");
+    assert_eq!(snapshot.session.current_model, None);
+    assert!(replay.writes.is_empty());
+}
+
+#[test]
 fn given_recorded_startup_should_read_metadata_and_fold_usage_without_cost_or_email() {
     let mut replay = Replay::new(PermissionMode::AgentDefault, None);
     replay.play(STARTUP);

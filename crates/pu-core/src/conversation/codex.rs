@@ -1203,12 +1203,6 @@ impl CodexDriver {
                         }
                     })
                     .collect();
-                if self.current_model.is_none() {
-                    self.current_model = list
-                        .iter()
-                        .find(|m| m["isDefault"].as_bool().unwrap_or(false))
-                        .map(|m| str_at(m, "id").to_owned());
-                }
                 out.push(self.session(SessionInfoUpdate {
                     models: Some(models),
                     current_model: self.selected_model().map(str::to_owned),
