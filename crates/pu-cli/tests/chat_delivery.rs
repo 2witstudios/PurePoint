@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use pu_core::canon::CanonicalPath;
 use pu_engine::{engine::Engine, ipc_server::IpcServer};
 use serde_json::{Value, json};
 
@@ -54,7 +55,7 @@ async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
 #[tokio::test]
 async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_sender_and_limits() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let socket = root.join("test.sock");
     let registry = pu_core::paths::project_registry_path(&socket);
     let server =
