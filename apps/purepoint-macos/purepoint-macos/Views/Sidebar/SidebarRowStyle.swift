@@ -41,6 +41,18 @@ extension SidebarTone {
     }
 }
 
+#if os(macOS)
+extension SidebarGlyph {
+    var macColor: NSColor {
+        switch self {
+        case .project: Theme.desktopSidebarProjectIcon
+        case .running: Theme.sidebarSuccess
+        default: tone.color
+        }
+    }
+}
+#endif
+
 enum SidebarRowLayout {
     static let radius: CGFloat = 7
     static let inset: CGFloat = 8

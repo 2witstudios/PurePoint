@@ -208,6 +208,8 @@ export const TOKEN_NAMES = [
   'sidebar-error',
   'sidebar-accent-text',
   'sidebar-error-text',
+  'desktop-sidebar-selection',
+  'desktop-sidebar-project-icon',
   'card-background',
   'card-header-background',
   'addition-background',

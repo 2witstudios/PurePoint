@@ -17,7 +17,7 @@ final class SidebarMacRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         guard isSelected || isHovered else { return }
-        isSelected ? Theme.sidebarSelection.setFill() : Theme.sidebarHover.setFill()
+        isSelected ? Theme.desktopSidebarSelection.setFill() : Theme.sidebarHover.setFill()
         backgroundPath.fill()
         if isSelected && isEmphasized {
             NSColor.keyboardFocusIndicatorColor.setStroke()
@@ -116,7 +116,7 @@ final class SidebarMacCell: NSTableCellView {
 
         let name = NSTextField(labelWithString: row.title)
         name.font = .systemFont(ofSize: row.nameSize, weight: row.nameIsMedium ? .medium : .regular)
-        name.textColor = row.nameTone.color
+        name.textColor = row.glyph == nil ? Theme.sidebarSecondaryText : Theme.sidebarText
         name.lineBreakMode = .byTruncatingTail
         name.maximumNumberOfLines = 1
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -196,7 +196,7 @@ final class SidebarMacCell: NSTableCellView {
         slot.heightAnchor.constraint(equalToConstant: PurePointTheme.sidebarRowHeight).isActive = true
         let content: NSView
         if let symbol = glyph.symbol {
-            let icon = makeIcon(symbol, description: nil, size: glyph.pointSize, color: glyph.tone.color)
+            let icon = makeIcon(symbol, description: nil, size: glyph.pointSize, color: glyph.macColor)
             if let machineColor {
                 let badge = SidebarMacMachineBadge(color: machineColor)
                 badge.translatesAutoresizingMaskIntoConstraints = false
