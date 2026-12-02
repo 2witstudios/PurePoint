@@ -83,20 +83,14 @@ struct EditorLanguage {
 }
 
 final class FixturePreview: NSTextView {
-    static let marker = NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1)
-    var drawsFixtureMarker = true {
-        didSet { needsDisplay = true }
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard drawsFixtureMarker else { return }
         // Paint the probe ourselves, just as the production native preview paints
         // its gutter. TextKit can limit its background to the text container.
         let gutter = NSRect(
             x: bounds.minX + bounds.width * 0.65, y: bounds.minY,
             width: bounds.width * 0.35, height: bounds.height)
-        Self.marker.setFill()
+        NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1).setFill()
         dirtyRect.intersection(gutter).fill()
     }
 }
@@ -295,7 +289,20 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         let strip = NSRect(x: sidebar.minX, y: sidebar.maxY - 90, width: sidebar.width, height: 90)
         let rect = host.convert(strip, from: nil)
         let bitmap = host.bitmapImageRepForCachingDisplay(in: rect)!
-        host.cacheDisplay(in: rect, to: bitmap)
+        // On macOS 26 the view cache can omit the entire embedded scroll surface.
+        // Render the hosting layer tree so the bitmap includes the scroll surface and its ancestor masks.
+        host.displayIfNeeded()
+        let layer = host.layer!
+        let crop = host.convertToLayer(rect)
+        let top = host.convertToLayer(host.convert(NSPoint(x: strip.midX, y: strip.maxY), from: nil))
+        let flipped = top.y < crop.midY
+        let context = NSGraphicsContext(bitmapImageRep: bitmap)!.cgContext
+        let width = CGFloat(bitmap.pixelsWide)
+        let height = CGFloat(bitmap.pixelsHigh)
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: width / crop.width, y: (flipped ? -height : height) / crop.height)
+        context.translateBy(x: -crop.minX, y: flipped ? -crop.maxY : -crop.minY)
+        layer.render(in: context)
         if let prefix = evidence {
             try! bitmap.representation(using: .png, properties: [:])!
                 .write(to: URL(fileURLWithPath: "\(prefix)-\(name).png"))
@@ -316,7 +323,7 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
 
     func isPreviewVisible(_ image: NSBitmapImageRep, depth: CGFloat) -> Bool {
         let pixel = previewPixel(image, depth: depth)
-        return pixel.redComponent > 0.8 && pixel.greenComponent < 0.5
+        return pixel.redComponent > 0.8 && pixel.greenComponent < 0.5 && pixel.alphaComponent > 0.95
     }
 
     func reportPreview(_ name: String, in scroll: NSScrollView, image: NSBitmapImageRep, at depth: CGFloat) {
@@ -327,7 +334,8 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         let pixel = previewPixel(image, depth: depth)
         let line =
             "\(name): clip \(scroll.contentView.bounds), preview \(String(describing: frame)), "
-            + "sample \(point) sRGB \(pixel.redComponent),\(pixel.greenComponent),\(pixel.blueComponent)\n"
+            + "sample \(point) sRGBA \(pixel.redComponent),\(pixel.greenComponent),"
+            + "\(pixel.blueComponent),\(pixel.alphaComponent)\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
 
@@ -397,28 +405,9 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     state.togglePreview("file-0.swift")
     settle()
     let files = fileScrollView()
-    let firstPreview = waitForPreview(in: files)
+    _ = waitForPreview(in: files)
     let headerHeight = PaneTabBar.height + 1  // Include the divider.
     let filesHeader = topPixels(snapshot("files-top"), height: headerHeight)
-    if evidence != nil {
-        // Replay the superseded measurement once so CI retains the geometry and
-        // paint behind the old conjunctive failure as well as the new result.
-        firstPreview.drawsFixtureMarker = false
-        firstPreview.backgroundColor = FixturePreview.marker
-        let originalOffset = files.contentView.bounds.minY
-        let frame = firstPreview.convert(firstPreview.bounds, to: nil)
-        let sidebar = inspector.convert(inspector.bounds, to: nil)
-        scroll(files, to: originalOffset + sidebar.maxY - 45 - (frame.maxY - 0.25 * frame.height))
-        let legacy = snapshot("files-legacy-probe")
-        let moved = firstPreview.convert(firstPreview.bounds, to: nil).maxY > frame.maxY
-        reportPreview(
-            "legacy probe moved=\(moved) painted=\(isPreviewVisible(legacy, depth: 45))",
-            in: files, image: legacy, at: 45)
-        firstPreview.backgroundColor = .clear
-        firstPreview.drawsFixtureMarker = true
-        scroll(files, to: originalOffset)
-        _ = waitForPreview(in: files)
-    }
     // Align to measured content. The lazy stack can revise its estimated document height
     // as rows enter the viewport, so a fixed offset need not land on the same content.
     for (index, fraction) in [CGFloat(0.25), 0.5].enumerated() {
