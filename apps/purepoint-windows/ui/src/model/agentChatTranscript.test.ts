@@ -10,6 +10,7 @@ import {
   diffRowCounts,
   diffRows,
   fileChangeVerb,
+  isInlineActivity,
   isWelcome,
   latestPlan,
   relativeToRoot,
@@ -246,9 +247,9 @@ describe('transcriptSections', () => {
   it('given reasoning between tool calls should keep one group with the thought in transcript order', () => {
     const sections = transcriptSections([
       read('1', 'a'),
-      thinking('r', { started_at_ms: 0 }),
+      thinking('r', { started_at_ms: 0, ended_at_ms: 1000 }),
       read('2', 'b'),
-      thinking('s', { started_at_ms: 4 }),
+      thinking('s', { started_at_ms: 4, ended_at_ms: 5, text: 'Checking the model' }),
       text('t', 'done'),
     ]);
     const agent = sections[0];
@@ -262,6 +263,69 @@ describe('transcriptSections', () => {
       'r',
       '2',
       's',
+    ]);
+  });
+
+  it('given thirteen empty millisecond thoughts should keep the visible transcript intact', () => {
+    const noise = Array.from({ length: 13 }, (_, index) =>
+      thinking(`empty-${String(index)}`, {
+        turn_id: 'other',
+        started_at_ms: 0,
+        ended_at_ms: index % 4,
+      }),
+    );
+    const first = read('read', 'sample.txt', 'first line\nsecond line', { turn_id: 't' });
+    const second = command('test', 'npm test', { turn_id: 't', exit_code: 1 });
+    const reply = text('reply', 'Done', { turn_id: 't' });
+    const prompt = user('user', 'Check the sample');
+    const notice: Item = {
+      id: 'notice',
+      type: 'notice',
+      status: 'completed',
+      level: 'error',
+      text: 'Command failed',
+    };
+    expect(
+      transcriptSections([
+        prompt,
+        ...noise.slice(0, 4),
+        first,
+        ...noise.slice(4, 9),
+        second,
+        ...noise.slice(9),
+        reply,
+        notice,
+      ]),
+    ).toEqual([
+      { kind: 'user', item: prompt },
+      {
+        kind: 'agent',
+        id: first.id,
+        blocks: [
+          { kind: 'activity', id: first.id, items: [first, second] },
+          { kind: 'text', item: reply },
+        ],
+      },
+      { kind: 'notice', item: notice },
+    ]);
+    expect(transcriptSections(noise)).toEqual([]);
+    expect(isWelcome(noise, 0)).toBe(true);
+    expect(isWelcome(noise, 1)).toBe(false);
+    expect(isWelcome([...noise, prompt], 0)).toBe(false);
+  });
+
+  it('given whitespace or missing or reversed times should hide completed textless thoughts', () => {
+    const hidden = [
+      thinking('short', { text: ' \n\t', started_at_ms: 0, ended_at_ms: 999 }),
+      thinking('start-only', { started_at_ms: 0 }),
+      thinking('end-only', { ended_at_ms: 1000 }),
+      thinking('no-time'),
+      thinking('reversed', { started_at_ms: 2000, ended_at_ms: 0 }),
+    ];
+    const running = thinking('thinking', { status: 'running', started_at_ms: 0 });
+    expect(hidden.filter(isInlineActivity)).toEqual([]);
+    expect(transcriptSections([...hidden, running])).toEqual([
+      { kind: 'agent', id: running.id, blocks: [{ kind: 'running', item: running }] },
     ]);
   });
 
@@ -292,18 +356,25 @@ describe('transcriptSections', () => {
       title: 'Map the chat UI',
       agent: 'explore',
     };
+    const nested: Item = { ...sub, id: 'nested', parent_item_id: 's' };
     const sections = transcriptSections([
       sub,
-      read('1', 'a', '', { parent_item_id: 's' }),
-      text('2', 'Mapped.', { parent_item_id: 's' }),
+      nested,
+      read('1', 'a', '', { parent_item_id: nested.id }),
+      thinking('empty', { parent_item_id: nested.id, started_at_ms: 0, ended_at_ms: 3 }),
+      text('2', 'Mapped.', { parent_item_id: nested.id }),
     ]);
     expect(sections).toHaveLength(1);
     const agent = sections[0];
     const block = agent?.kind === 'agent' ? agent.blocks[0] : undefined;
     expect(block?.kind).toBe('subagent');
     expect(block?.kind === 'subagent' && block.childrenByParent.get('s')?.map((c) => c.id)).toEqual(
-      ['1', '2'],
+      [nested.id],
     );
+    const nestedItems =
+      block?.kind === 'subagent' ? block.childrenByParent.get(nested.id) : undefined;
+    expect(nestedItems?.map((c) => c.id)).toEqual(['1', 'empty', '2']);
+    expect(nestedItems?.filter(isInlineActivity).map((c) => c.id)).toEqual(['1']);
   });
 
   it('given compaction and a notice should give them their own lines and leave plans out', () => {

@@ -342,6 +342,61 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(grouped.map(\.id), ["1", "r", "2", "s"])
     }
 
+    func testEmptyMillisecondThoughtsDoNotAffectTheTranscript() {
+        let noise: [ConversationItem] = (0..<13).map { index in
+            item("empty-\(index)", .reasoning(text: ""), turn: "other", started: 0, ended: Int64(index % 4))
+        }
+        let first = read("read", output: "first line\nsecond line")
+        let second = command("test", exit: 1)
+        let reply = text("reply", "Done")
+        let user = item("user", .userMessage(text: "Check the sample"))
+        let notice = item("notice", .notice(level: "error", text: "Command failed"))
+        var items: [ConversationItem] = [user]
+        items.append(contentsOf: noise.prefix(4))
+        items.append(first)
+        items.append(contentsOf: noise[4..<9])
+        items.append(second)
+        items.append(contentsOf: noise.suffix(4))
+        items.append(reply)
+        items.append(notice)
+
+        let expectedBlocks: [AgentChatBlock] = [
+            .activity(id: first.id, items: [first, second]),
+            .text(reply),
+            .notice(notice),
+        ]
+        let expectedEntries: [AgentChatEntry] = [
+            .user(user),
+            .agent(id: first.id, blocks: expectedBlocks),
+        ]
+        let entries = AgentChatTranscriptBuilder.entries(items)
+        XCTAssertEqual(entries, expectedEntries)
+        XCTAssertTrue(AgentChatTranscriptBuilder.entries(noise).isEmpty)
+        XCTAssertTrue(AgentChatTranscriptBuilder.isWelcome(noise, requestCount: 0))
+        XCTAssertFalse(AgentChatTranscriptBuilder.isWelcome(noise, requestCount: 1))
+        XCTAssertFalse(AgentChatTranscriptBuilder.isWelcome(noise + [user], requestCount: 0))
+    }
+
+    func testThoughtVisibilityUsesTextStatusAndMeasuredDuration() {
+        let hidden: [ConversationItem] = [
+            item("short", .reasoning(text: " \n\t"), started: 0, ended: 999),
+            item("start-only", .reasoning(text: ""), started: 0),
+            item("end-only", .reasoning(text: ""), ended: 1000),
+            item("no-time", .reasoning(text: "")),
+            item("reversed", .reasoning(text: ""), started: 2000, ended: 0),
+        ]
+        let timed = item("one-second", .reasoning(text: ""), started: 0, ended: 1000)
+        let explained = item("fast", .reasoning(text: "Checking the model"), started: 0, ended: 1)
+        let running = item("thinking", .reasoning(text: ""), status: .running, started: 0)
+        let items: [ConversationItem] = hidden + [timed, explained, running]
+        let expectedBlocks: [AgentChatBlock] = [
+            .activity(id: timed.id, items: [timed, explained]),
+            .live(running),
+        ]
+        XCTAssertEqual(AgentChatTranscriptBuilder.blocks(items), expectedBlocks)
+        XCTAssertTrue(AgentChatTranscriptBuilder.showsLiveActivity([running] + hidden))
+    }
+
     func testARunningCommandGetsItsOwnCommandDisclosureUntilItJoinsTheGroup() {
         let blocks = AgentChatTranscriptBuilder.blocks([read("1"), search("2"), command("3", exit: nil, status: .running)])
         XCTAssertEqual(blocks.map(\.id), ["group-1", "3"])
@@ -388,7 +443,8 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         let child = item("child", .subagent(title: "Read the model", agent: "Explore"), parent: parent.id)
         let activity = item("read", .command(command: "cat Model.swift", output: "", exitCode: 0), parent: child.id)
         let reply = text("reply", "Model reviewed.", parent: child.id)
-        let entries = AgentChatTranscriptBuilder.entries([parent, child, activity, reply])
+        let empty = item("empty", .reasoning(text: ""), parent: child.id, started: 0, ended: 3)
+        let entries = AgentChatTranscriptBuilder.entries([parent, child, activity, empty, reply])
         guard case .agent(_, let blocks) = entries.first,
             case .subagent(_, let directChildren, let parentReply, let nested) = blocks.first,
             case .subagent(let nestedItem, let childItems, let childReply, _) = nested.first
@@ -397,7 +453,8 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(directChildren.map(\.id), [child.id])
         XCTAssertNil(parentReply)
         XCTAssertEqual(nestedItem.id, child.id)
-        XCTAssertEqual(childItems.map(\.id), [activity.id, reply.id])
+        XCTAssertEqual(childItems.map(\.id), [activity.id, empty.id, reply.id])
+        XCTAssertEqual(childItems.filter(AgentChatTranscriptBuilder.isInlineActivity).map(\.id), [activity.id])
         XCTAssertEqual(childReply, "Model reviewed.")
     }
 
