@@ -34,6 +34,113 @@ private func thought(_ id: String, _ value: String = "", status: ConversationIte
     item(id, .reasoning(text: value), status: status, started: 1_000, ended: 13_000)
 }
 
+final class AgentChatHistoryTests: XCTestCase {
+    private func makeSnapshot(_ ids: [String], omitted: Int, revision: Int) throws -> ConversationSnapshot {
+        let payload: [String: Any] = [
+            "agent_id": "agent", "revision": revision, "thread": ["driver": "claude"],
+            "capabilities": [:], "requests": [],
+            "items": ids.map { ["id": $0, "status": "completed", "type": "assistant_message", "text": $0] },
+            "omitted_items": omitted,
+        ]
+        return try JSONDecoder().decode(
+            ConversationSnapshot.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    func testTopEdgeRequestsTheOldestCursorOnceUntilTheReaderReturns() {
+        var paging = AgentChatHistoryPaging()
+        XCTAssertNil(paging.request(atTop: false, cursor: "c"))
+        XCTAssertEqual(paging.request(atTop: true, cursor: "c"), "c")
+        XCTAssertNil(paging.request(atTop: true, cursor: "c"))
+        XCTAssertNil(paging.request(atTop: false, cursor: "c"))
+        XCTAssertNil(paging.request(atTop: true, cursor: "c"))
+        paging.finish()
+        XCTAssertNil(paging.request(atTop: true, cursor: "b"))
+        XCTAssertNil(paging.request(atTop: false, cursor: "b"))
+        XCTAssertEqual(paging.request(atTop: true, cursor: "b"), "b")
+    }
+
+    func testOlderPageKeepsLiveItemsAndRevisionAndAdvancesTheCursor() throws {
+        var current = try makeSnapshot(["c", "d", "live"], omitted: 2, revision: 12)
+        XCTAssertEqual(current.historyCursor, "c")
+        let page = try makeSnapshot(["a", "b", "c"], omitted: 0, revision: 10)
+        XCTAssertTrue(current.prependHistory(page, before: "c"))
+        XCTAssertEqual(current.items.map(\.id), ["a", "b", "c", "d", "live"])
+        XCTAssertEqual(current.revision, 12)
+        XCTAssertNil(current.historyCursor)
+    }
+
+    func testPageForAnOldCursorCannotOverwriteTheCurrentTranscript() throws {
+        var current = try makeSnapshot(["d", "e"], omitted: 3, revision: 12)
+        let page = try makeSnapshot(["a", "b"], omitted: 0, revision: 9)
+        XCTAssertFalse(current.prependHistory(page, before: "c"))
+        XCTAssertEqual(current.items.map(\.id), ["d", "e"])
+        XCTAssertEqual(current.historyCursor, "d")
+    }
+
+    func testPrependingHistoryKeepsThePreviouslyVisibleContentAtTheSameOffset() {
+        XCTAssertEqual(AgentChatHistoryPaging.restoredOffset(offset: 24, oldHeight: 500, newHeight: 800), 324)
+        XCTAssertNil(AgentChatHistoryPaging.restoredOffset(offset: 24, oldHeight: 500, newHeight: 500))
+    }
+
+    func testReconnectRetainsHistoryAcrossAnOverlappingSnapshot() throws {
+        let held = try makeSnapshot(["a", "b", "c", "d"], omitted: 0, revision: 12)
+        var reconnected = try makeSnapshot(["c", "d", "e"], omitted: 2, revision: 15)
+        reconnected.retainHistory(from: held)
+        XCTAssertEqual(reconnected.items.map(\.id), ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(reconnected.revision, 15)
+        XCTAssertNil(reconnected.historyCursor)
+    }
+}
+
+final class AgentChatAttachmentPreviewTests: XCTestCase {
+    @MainActor
+    func testRemoteImageUsesTheItemAndAttachmentIndexToFetchPreviewBytes() async {
+        var message = item("image-only", .userMessage(text: ""))
+        message.attachments = [
+            ConversationAttachment(path: "/remote/shot.png", mime: "image/png", name: "shot.png"),
+        ]
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jInsAAAAASUVORK5CYII=")!
+        let result = await AgentChatAttachmentPreview.load(item: message, index: 0) { itemId, index in
+            XCTAssertEqual(itemId, "image-only")
+            XCTAssertEqual(index, 0)
+            return png
+        }
+        XCTAssertEqual(result, png)
+    }
+
+    @MainActor
+    func testNonImageDoesNotRequestPreviewBytes() async {
+        var message = item("document", .userMessage(text: ""))
+        message.attachments = [
+            ConversationAttachment(path: "/remote/notes.txt", mime: "text/plain", name: "notes.txt"),
+        ]
+        let result = await AgentChatAttachmentPreview.load(item: message, index: 0) { _, _ in
+            XCTFail("unexpected thumbnail request")
+            return Data()
+        }
+        XCTAssertNil(result)
+    }
+
+    @MainActor
+    func testDownloadAdvancesByTheDecodedByteCountAndRejectsAStalledChunk() async {
+        var offsets: [Int] = []
+        let image = await AgentChatAttachmentPreview.download { offset in
+            offsets.append(offset)
+            return offset == 0
+                ? AgentChatAttachmentChunk(data: Data([1, 2]), done: false)
+                : AgentChatAttachmentChunk(data: Data([3]), done: true)
+        }
+        XCTAssertEqual(offsets, [0, 2])
+        XCTAssertEqual(image, Data([1, 2, 3]))
+
+        let stalled = await AgentChatAttachmentPreview.download { offset in
+            XCTAssertEqual(offset, 0)
+            return AgentChatAttachmentChunk(data: Data(), done: false)
+        }
+        XCTAssertNil(stalled)
+    }
+}
+
 final class AgentChatDurationTests: XCTestCase {
     func testShortDurationsReadAsSecondsMinutesAndHours() {
         XCTAssertEqual(AgentChatDuration.short(ms: 0), "1s")

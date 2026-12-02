@@ -199,6 +199,7 @@ struct Inner {
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
+type NotifyTurnEnded = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The few facts status reports need, readable without awaiting.
 #[derive(Debug, Clone, Default)]
@@ -299,7 +300,7 @@ pub struct ChatSession {
     updates: broadcast::Sender<Update>,
     /// Called when the turn state or pending requests change.
     on_change: Notify,
-    on_turn_end: std::sync::OnceLock<Notify>,
+    on_turn_end: std::sync::OnceLock<NotifyTurnEnded>,
 }
 
 impl ChatSession {
@@ -341,6 +342,11 @@ impl ChatSession {
                 pending_input,
             }) => {
                 let mut conversation = Conversation::from_snapshot(snapshot.clone());
+                if launch.kind == DriverKind::Claude {
+                    let mut restored_capabilities = conversation.snapshot().capabilities;
+                    restored_capabilities.steer = capabilities.steer;
+                    conversation.set_capabilities(restored_capabilities);
+                }
                 // Messages the daemon held wait again; any the agent's own
                 // queue held went with its process.
                 conversation.retain_queued(|q| q.state == QueueState::Held);
@@ -558,7 +564,7 @@ impl ChatSession {
         }
     }
 
-    pub(crate) fn on_turn_end(&self, notify: Notify) -> bool {
+    pub(crate) fn on_turn_end(&self, notify: NotifyTurnEnded) -> bool {
         self.on_turn_end.set(notify).is_ok()
     }
 
@@ -1421,10 +1427,10 @@ impl ChatSession {
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
-                    if matches!(event, Event::TurnEnded { .. }) {
+                    if let Event::TurnEnded { turn_id, .. } = &event {
                         ended = true;
                         if let Some(on_turn_end) = self.on_turn_end.get() {
-                            on_turn_end();
+                            on_turn_end(turn_id);
                         }
                     }
                     match &event {
@@ -1562,7 +1568,13 @@ impl ChatSession {
                         // Taken under the same lock that decided, so a message
                         // sent from here on starts a new process instead of
                         // being written to this one as it dies.
-                        inner.process = None;
+                        let process = inner.process.take();
+                        if self.launch.kind == DriverKind::Claude
+                            && let Some(mut process) = process
+                        {
+                            let effects = process.driver.closed(None);
+                            self.run(&mut inner, effects);
+                        }
                         drop(inner);
                         terminate(&mut child, pid).await;
                         let _ = done.send(true);
@@ -2280,6 +2292,29 @@ mod tests {
             "{compact:?}"
         );
         assert_eq!(chat.snapshot().await.queued.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn given_a_saved_claude_snapshot_should_require_a_new_handshake_for_steer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = session(dir.path(), FAKE_ACP_TURNS).launch.clone();
+        launch.kind = DriverKind::Claude;
+        let make = |stored| {
+            ChatSession::new(
+                "ag-test",
+                "/project",
+                launch.clone(),
+                stored,
+                None,
+                Arc::new(|| {}),
+            )
+        };
+        let mut saved = make(None).snapshot().await;
+        saved.capabilities.steer = true;
+
+        let restored = make(Some(saved));
+
+        assert!(!restored.snapshot().await.capabilities.steer);
     }
 
     #[tokio::test]

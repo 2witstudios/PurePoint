@@ -18,10 +18,14 @@ struct AgentConversationView: View {
         let banner = self.banner
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
-            codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner,
+            codeHighlighter: .treeSitter, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner,
             onSignIn: signInAction
         ) {
-            AgentChatTranscript(followKey: conversation.snapshot?.revision ?? 0, onReachTop: loadOlder) {
+            AgentChatTranscript(
+                followKey: conversation.snapshot?.revision ?? 0,
+                historyCursor: conversation.snapshot?.historyCursor,
+                loadOlder: conversation.loadOlder
+            ) {
                 transcript
                 if let banner { transcriptBanner(banner) }
             }
@@ -45,11 +49,6 @@ struct AgentConversationView: View {
         }
     }
 
-    private func loadOlder() {
-        guard conversation.hasOlderItems else { return }
-        Task { await conversation.loadOlder() }
-    }
-
     private func transcriptBanner(_ banner: AgentChatBanner) -> some View {
         let retry: (() -> Void)? = conversation.canAct ? { conversation.retry() } : nil
         return AgentChatBannerView(
@@ -62,7 +61,7 @@ struct AgentConversationView: View {
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: projectRoot, turn: conversation.snapshot?.turn,
-                loadAttachment: { await conversation.attachmentData(itemId: $0, index: $1) }))
+                fetchAttachment: conversation.fetchAttachment))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })

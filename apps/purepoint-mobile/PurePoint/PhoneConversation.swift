@@ -62,17 +62,7 @@ enum PhoneConversationRules {
         switch reply {
         case .snapshot(var snapshot):
             guard snapshot.agentId == agentId else { return held }
-            // A poll can replace the live window. Keep the loaded prefix only when
-            // the two windows overlap in the same daemon revision sequence.
-            if let held, snapshot.revision >= held.revision,
-                let firstId = snapshot.items.first?.id,
-                let index = held.items.firstIndex(where: { $0.id == firstId })
-            {
-                let ids = Set(snapshot.items.map(\.id))
-                let prefix = held.items[..<index].filter { !ids.contains($0.id) }
-                snapshot.items.insert(contentsOf: prefix, at: 0)
-                snapshot.omittedItems = max(0, snapshot.omittedItems - prefix.count)
-            }
+            snapshot.retainHistory(from: held)
             return snapshot
         case .updates(let id, let revision, let events):
             guard id == agentId, var snapshot = held else { return held }
@@ -147,7 +137,6 @@ final class PhoneConversation: AgentConversationControls {
     private(set) var signedIn: Bool?
     private var signInAvailable = false
     var canSignIn: Bool { canAct && signInAvailable }
-    var hasOlderItems: Bool { (snapshot?.omittedItems ?? 0) > 0 && !items.isEmpty }
 
     @ObservationIgnored private let request: Request
     @ObservationIgnored private let sleep: Sleep
@@ -313,36 +302,31 @@ final class PhoneConversation: AgentConversationControls {
         }
     }
 
-    func loadOlder() async {
-        guard access != .off, historyTask == nil, hasOlderItems, let anchor = items.first?.id else { return }
+    func loadOlder(before cursor: String) async -> Bool {
+        guard access != .off, historyTask == nil, snapshot?.historyCursor == cursor else { return false }
         let task = UUID()
         historyTask = task
         defer { if historyTask == task { historyTask = nil } }
-        guard let raw = try? await relay("conversation_get", ["before_item_id": anchor]),
+        guard let raw = try? await relay("conversation_get", ["before_item_id": cursor]),
             case .snapshot(let page) = try? PhoneConversationRules.reply(raw),
-            historyTask == task, access != .off, var current = snapshot,
-            page.agentId == scope.agent, current.items.first?.id == anchor
-        else { return }
-        let held = Set(current.items.map(\.id))
-        current.items.insert(contentsOf: page.items.filter { !held.contains($0.id) }, at: 0)
-        current.omittedItems = page.omittedItems
+            historyTask == task, access != .off, !Task.isCancelled, var current = snapshot
+        else { return false }
+        let count = current.items.count
+        guard current.prependHistory(page, before: cursor) else { return false }
         snapshot = current
+        return current.items.count > count
     }
 
-    func attachmentData(itemId: String, index: Int) async -> Data? {
-        var result = Data()
-        while access != .off && !Task.isCancelled {
-            guard let reply = try? await relay("conversation_attachment_read", [
-                "item_id": itemId, "attachment_index": index, "offset": result.count,
-            ]), reply["type"].text == "conversation_attachment_data",
-                let encoded = reply["data_base64"].text, let chunk = Data(base64Encoded: encoded),
-                !chunk.isEmpty, result.count + chunk.count <= PhoneConversationRules.maxUploadBytes,
-                let done = try? reply["done"].decode(Bool.self), access != .off && !Task.isCancelled
+    func fetchAttachment(itemId: String, index: Int) async -> Data? {
+        await AgentChatAttachmentPreview.download { offset in
+            guard access != .off,
+                let reply = try? await relay("conversation_attachment_read", [
+                    "item_id": itemId, "attachment_index": index, "offset": offset,
+                ]),
+                access != .off, reply["type"].text == "conversation_attachment_data"
             else { return nil }
-            result.append(chunk)
-            if done { return result }
+            return try? reply.decode(AgentChatAttachmentChunk.self)
         }
-        return nil
     }
 
     func interrupt() { perform("conversation_interrupt", [:]) }

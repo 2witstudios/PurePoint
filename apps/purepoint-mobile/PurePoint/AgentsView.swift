@@ -10,6 +10,7 @@ enum Theme {
     static let ground = Color(hex: 0x18181B)
     static let chrome = Color(hex: 0x121214)
     static let surface = Color(hex: 0x222226)
+    static let cardBackground = surface
     static let raised = Color(hex: 0x2A2A2F)
     static let bubble = Color(hex: 0x26262B)
     static let ink = Color(hex: 0xECECEE)

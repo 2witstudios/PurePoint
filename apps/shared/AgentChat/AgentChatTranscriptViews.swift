@@ -23,7 +23,8 @@ struct AgentChatTranscriptContext {
     var turn: ConversationTurn? = nil
     /// Attachment paths belong to the agent's host.
     var showsLocalAttachments = false
-    var loadAttachment: ((String, Int) async -> Data?)? = nil
+    /// Downloads an image from the agent's host using its message id and attachment index.
+    var fetchAttachment: ((String, Int) async -> Data?)? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
 }
@@ -41,7 +42,7 @@ struct AgentChatTranscriptItems: View {
             case .user(let item):
                 AgentChatUserBubble(
                     item: item, showsLocalAttachments: context.showsLocalAttachments,
-                    loadAttachment: context.loadAttachment)
+                    fetchAttachment: context.fetchAttachment)
             case .agent(_, let blocks):
                 AgentChatAgentSection(blocks: blocks, context: context)
             case .compaction:
@@ -80,18 +81,22 @@ extension ChatMarkdownStyle {
 struct AgentChatTranscript<Content: View>: View {
     /// Changes whenever the content does (the snapshot's revision).
     var followKey: Int
-    var onReachTop: (() -> Void)? = nil
+    var historyCursor: String? = nil
+    var loadOlder: ((String) async -> Bool)? = nil
     @ViewBuilder var content: () -> Content
     @State private var follow = AgentChatFollowState()
     @State private var scroller = AgentChatScrollRequester()
     @State private var visible = false
+    @State private var historyPaging = AgentChatHistoryPaging()
+    @State private var historyTask: Task<Void, Never>?
 
     private static var bottomID: String { "agent-chat-bottom" }
 
     var body: some View {
         ScrollViewReader { proxy in
             let tracking = AgentChatFollowTracking(
-                follow: $follow, scroller: scroller, onReachTop: onReachTop) { requestScroll(proxy) }
+                follow: $follow, scroller: scroller, requestScroll: { requestScroll(proxy) },
+                topChanged: loadHistory)
             ScrollView {
                 // Eager on purpose: a LazyVStack re-lays out selectable text on every pass while
                 // scrolling, and layout never settles (the Point Guard chat's lesson).
@@ -123,6 +128,9 @@ struct AgentChatTranscript<Content: View>: View {
             .onDisappear {
                 visible = false
                 scroller.reset()
+                historyTask?.cancel()
+                historyTask = nil
+                historyPaging = AgentChatHistoryPaging()
             }
             .onChange(of: followKey) { _, _ in
                 scroller.outputChanged()
@@ -152,6 +160,19 @@ struct AgentChatTranscript<Content: View>: View {
         }
     }
 
+    private func loadHistory(atTop: Bool) {
+        guard visible, let loadOlder,
+            let cursor = historyPaging.request(atTop: atTop, cursor: historyCursor)
+        else { return }
+        historyTask = Task {
+            let prepended = await loadOlder(cursor)
+            guard !Task.isCancelled else { return }
+            if prepended && !follow.shouldFollowNewOutput { scroller.preservePositionOnNextLayout() }
+            historyPaging.finish()
+            historyTask = nil
+        }
+    }
+
     private func requestScroll(_ proxy: ScrollViewProxy) {
         guard visible, follow.shouldFollowNewOutput else { return }
         scroller.request(canScroll: { visible && follow.shouldFollowNewOutput }) {
@@ -164,14 +185,17 @@ struct AgentChatTranscript<Content: View>: View {
 private struct AgentChatFollowTracking: ViewModifier {
     @Binding var follow: AgentChatFollowState
     let scroller: AgentChatScrollRequester
-    let onReachTop: (() -> Void)?
     let requestScroll: () -> Void
+    let topChanged: (Bool) -> Void
 
     struct Geometry: Equatable {
         let contentHeight: CGFloat
         let viewportHeight: CGFloat
         let offsetY: CGFloat
+        let topInset: CGFloat
 
+        var offsetFromTop: CGFloat { max(0, offsetY + topInset) }
+        var atTop: Bool { viewportHeight > 0 && offsetFromTop <= 8 }
         var distanceFromBottom: CGFloat {
             AgentChatFollowState.distanceFromBottom(
                 contentHeight: contentHeight, viewportHeight: viewportHeight, offsetY: offsetY)
@@ -180,27 +204,7 @@ private struct AgentChatFollowTracking: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
-            content
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .onScrollGeometryChange(for: Geometry.self) { geometry in
-                    Geometry(
-                        contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
-                        offsetY: geometry.contentOffset.y)
-                } action: { old, geometry in
-                    geometryChanged(from: old, to: geometry)
-                }
-                .onScrollPhaseChange { oldPhase, phase, context in
-                    if phase == .tracking || phase == .interacting {
-                        scrollBegan()
-                    }
-                    if phase == .idle && oldPhase != .animating {
-                        let geometry = context.geometry
-                        guard geometry.containerSize.height > 0 else { return }
-                        scrollEnded(Geometry(
-                            contentHeight: geometry.contentSize.height,
-                            viewportHeight: geometry.containerSize.height, offsetY: geometry.contentOffset.y))
-                    }
-                }
+            content.modifier(AgentChatModernScrollTracking(tracking: self))
         } else {
             content
         }
@@ -212,24 +216,58 @@ private struct AgentChatFollowTracking: ViewModifier {
     }
 
     func scrollEnded(_ geometry: Geometry) {
-        if geometry.offsetY <= 32 { onReachTop?() }
+        topChanged(geometry.atTop && !follow.isFollowing)
         follow.userEndedScrolling(distanceFromBottom: geometry.distanceFromBottom)
         if follow.shouldFollowNewOutput { requestScroll() }
     }
 
-    func geometryChanged(from old: Geometry?, to geometry: Geometry) {
-        if let old, old.offsetY > 32, geometry.offsetY <= 32, !follow.shouldFollowNewOutput {
-            onReachTop?()
+    func geometryChanged(from old: Geometry?, to geometry: Geometry) -> CGFloat? {
+        let restoredOffset = scroller.update(geometry)
+        if let restoredOffset, !follow.shouldFollowNewOutput {
+            return restoredOffset
         }
+        topChanged(geometry.atTop && (!follow.isFollowing || geometry.contentHeight <= geometry.viewportHeight))
         if follow.resumes(atDistanceFromBottom: geometry.distanceFromBottom) { follow.jumpToLatest() }
-        scroller.update(
-            contentHeight: geometry.contentHeight, viewportHeight: geometry.viewportHeight,
-            atBottom: geometry.distanceFromBottom <= 1)
         // Streaming Markdown can resize after its update. Moving only the offset must not
         // request another scroll.
         if old?.contentHeight != geometry.contentHeight || old?.viewportHeight != geometry.viewportHeight {
             requestScroll()
         }
+        return nil
+    }
+}
+
+@available(iOS 18.0, macOS 15.0, *)
+private struct AgentChatModernScrollTracking: ViewModifier {
+    let tracking: AgentChatFollowTracking
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: AgentChatFollowTracking.Geometry.self) { geometry in
+                AgentChatFollowTracking.Geometry(
+                    contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
+                    offsetY: geometry.contentOffset.y, topInset: geometry.contentInsets.top)
+            } action: { old, geometry in
+                if let offset = tracking.geometryChanged(from: old, to: geometry) {
+                    position.scrollTo(y: offset)
+                }
+            }
+            .onScrollPhaseChange { oldPhase, phase, context in
+                if phase == .tracking || phase == .interacting {
+                    tracking.scrollBegan()
+                }
+                if phase == .idle && oldPhase != .animating {
+                    let geometry = context.geometry
+                    guard geometry.containerSize.height > 0 else { return }
+                    tracking.scrollEnded(AgentChatFollowTracking.Geometry(
+                        contentHeight: geometry.contentSize.height,
+                        viewportHeight: geometry.containerSize.height, offsetY: geometry.contentOffset.y,
+                        topInset: geometry.contentInsets.top))
+                }
+            }
     }
 }
 
@@ -238,7 +276,7 @@ private struct AgentChatFollowTracking: ViewModifier {
 /// scroll view without replacing the delegate SwiftUI uses for ScrollViewReader.
 private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
     typealias Geometry = AgentChatFollowTracking.Geometry
-    var geometryChanged: (Geometry?, Geometry) -> Void
+    var geometryChanged: (Geometry?, Geometry) -> CGFloat?
     var scrollBegan: () -> Void
     var scrollEnded: (Geometry) -> Void
 
@@ -252,7 +290,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
     }
 
     final class Marker: UIView {
-        var geometryChanged: ((Geometry?, Geometry) -> Void)?
+        var geometryChanged: ((Geometry?, Geometry) -> CGFloat?)?
         var scrollBegan: (() -> Void)?
         var scrollEnded: ((Geometry) -> Void)?
         private weak var scrollView: UIScrollView?
@@ -295,7 +333,10 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
                 guard let geometry = self.geometry, geometry != self.lastGeometry else { return }
                 let old = self.lastGeometry
                 self.lastGeometry = geometry
-                self.geometryChanged?(old, geometry)
+                if let offset = self.geometryChanged?(old, geometry), let scrollView = self.scrollView {
+                    scrollView.setContentOffset(
+                        CGPoint(x: scrollView.contentOffset.x, y: offset - geometry.topInset), animated: false)
+                }
             }
         }
 
@@ -315,7 +356,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
             return Geometry(
                 contentHeight: scrollView.contentSize.height + scrollView.adjustedContentInset.bottom,
                 viewportHeight: scrollView.bounds.height,
-                offsetY: scrollView.contentOffset.y)
+                offsetY: scrollView.contentOffset.y, topInset: scrollView.adjustedContentInset.top)
         }
     }
 }
@@ -323,7 +364,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 
 /// Scrolls to the bottom outside SwiftUI's layout pass, at most once per content size, so a
 /// layout that keeps resizing cannot loop (a port of `PiTranscriptScrollCoordinator`).
-@MainActor final class AgentChatScrollRequester {
+@MainActor private final class AgentChatScrollRequester {
     private struct Size: Hashable {
         let content: CGFloat
         let viewport: CGFloat
@@ -333,10 +374,21 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
     private var atBottom = false
     private var attempted = Set<Size>()
     private var pending: UUID?
+    private var geometry: AgentChatFollowTracking.Geometry?
+    private var historyAnchor: AgentChatFollowTracking.Geometry?
 
-    func update(contentHeight: CGFloat, viewportHeight: CGFloat, atBottom: Bool) {
-        size = Size(content: contentHeight, viewport: viewportHeight)
-        self.atBottom = viewportHeight > 0 && atBottom
+    func update(_ geometry: AgentChatFollowTracking.Geometry) -> CGFloat? {
+        self.geometry = geometry
+        size = Size(content: geometry.contentHeight, viewport: geometry.viewportHeight)
+        atBottom = geometry.viewportHeight > 0 && geometry.distanceFromBottom <= 1
+        guard let anchor = historyAnchor else { return nil }
+        historyAnchor = nil
+        return AgentChatHistoryPaging.restoredOffset(
+            offset: anchor.offsetFromTop, oldHeight: anchor.contentHeight, newHeight: geometry.contentHeight)
+    }
+
+    func preservePositionOnNextLayout() {
+        historyAnchor = geometry
     }
 
     /// New output: sizes tried before may be tried again.
@@ -351,6 +403,8 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
     func reset() {
         cancel()
         size = nil
+        geometry = nil
+        historyAnchor = nil
         atBottom = false
         outputChanged()
     }
@@ -378,7 +432,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 struct AgentChatUserBubble: View {
     let item: ConversationItem
     var showsLocalAttachments = false
-    var loadAttachment: ((String, Int) async -> Data?)? = nil
+    var fetchAttachment: ((String, Int) async -> Data?)? = nil
 
     private var text: String {
         if case .userMessage(let text) = item.body { return text }
@@ -395,10 +449,8 @@ struct AgentChatUserBubble: View {
                             .frame(width: 72, height: 72)
                             .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
                             .accessibilityLabel(attachment.name)
-                    } else if attachment.mime.hasPrefix("image/"), let loadAttachment {
-                        AgentChatRemoteThumbnail(name: attachment.name) {
-                            await loadAttachment(item.id, index)
-                        }
+                    } else if let fetchAttachment, attachment.mime.hasPrefix("image/") {
+                        AgentChatRemoteThumbnail(item: item, index: index, fetch: fetchAttachment)
                     } else {
                         Label(attachment.name, systemImage: "paperclip")
                             .font(AgentChatTheme.captionFont)
@@ -430,35 +482,38 @@ struct AgentChatUserBubble: View {
 }
 
 private struct AgentChatRemoteThumbnail: View {
-    let name: String
-    let load: () async -> Data?
+    let item: ConversationItem
+    let index: Int
+    let fetch: (String, Int) async -> Data?
     @State private var thumbnail: CGImage?
 
     var body: some View {
+        let attachment = item.attachments[index]
         Group {
             if let thumbnail {
                 Image(decorative: thumbnail, scale: 1)
                     .resizable().scaledToFill()
-                    .frame(width: 72, height: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
-                    .accessibilityLabel(name)
             } else {
-                Label(name, systemImage: "paperclip")
-                    .font(AgentChatTheme.captionFont)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Image(systemName: "photo")
+                    .foregroundStyle(AgentChatTheme.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AgentChatTheme.surface)
             }
         }
-        .task {
-            guard thumbnail == nil, let data = await load(), !Task.isCancelled else { return }
-            thumbnail = await Task.detached {
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as CGImage? }
-                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 216,
-                ] as CFDictionary)
-            }.value
+        .frame(width: 72, height: 72)
+        .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
+        .accessibilityLabel(attachment.name)
+        .task(id: attachment.path) {
+            thumbnail = nil
+            guard let data = await AgentChatAttachmentPreview.load(item: item, index: index, fetch: fetch),
+                !Task.isCancelled,
+                let source = CGImageSourceCreateWithData(data as CFData, nil)
+            else { return }
+            thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 216,
+            ] as CFDictionary)
         }
     }
 }

@@ -289,12 +289,13 @@ export async function relayConversation(r, { daemons, signal, check }) {
     return relayAttachmentChunk(r, { daemons, daemonRequest, signal, check, machine });
   if (r.op === "conversation_attachment_read") {
     const { item_id, attachment_index, offset } = r;
-    if (typeof item_id !== "string" || item_id.length > 256 ||
+    if (typeof item_id !== "string" || item_id.length === 0 || item_id.length > 512 ||
         !Number.isSafeInteger(attachment_index) || attachment_index < 0 ||
-        !Number.isSafeInteger(offset) || offset < 0)
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 64 * 1024 * 1024)
       throw new Error("Invalid conversation attachment");
     const reply = await ask({ type: r.op, agent_id: agentId, item_id, attachment_index, offset });
-    if (reply.type !== "conversation_attachment_data" || bytes(reply) > conversationReplyBytes)
+    if (reply.type !== "conversation_attachment_data" || typeof reply.done !== "boolean" ||
+        typeof reply.data_base64 !== "string" || bytes(reply) > conversationReplyBytes)
       throw new Error("Invalid conversation attachment reply");
     return reply;
   }

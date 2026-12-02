@@ -131,6 +131,8 @@ async function daemon(t, socketPath, label) {
               ? { path: `/home/u/.pu/attachments/${r.upload_id}/${r.name}` }
               : {}),
           });
+        else if (r.type === "conversation_attachment_read")
+          send({ type: "conversation_attachment_data", data_base64: "eA==", done: true });
         else if (r.type === "conversation_get")
           send({
             type: "conversation",
@@ -247,6 +249,8 @@ function sample(op) {
       return { ...base, limit: 50 };
     case "conversation_poll":
       return { ...base, after_revision: 3, limit: 50 };
+    case "conversation_attachment_read":
+      return { ...base, item_id: "user-item", attachment_index: 0, offset: 0 };
     case "conversation_send":
       return {
         ...base,
@@ -475,6 +479,25 @@ test("uploads attachments to the agent's machine and sends their paths with the 
   );
 });
 
+test("a View phone can fetch only a conversation item attachment by index through its daemon", async (t) => {
+  const f = await fixture(t);
+  const c = client(f, "view");
+  t.after(c.connection.dispose);
+  const request = {
+    op: "conversation_attachment_read", machine: "local", agent_id: "ag-chat",
+    item_id: "user-item", attachment_index: 1, offset: 512 * 1024,
+  };
+  const reply = await c.request({ ...request, path: "/ignored.png" });
+  assert.deepEqual(reply, { type: "conversation_attachment_data", data_base64: "eA==", done: true });
+  assert.deepEqual(f.local.requests.filter(conversation).at(-1), {
+    type: "conversation_attachment_read", agent_id: "ag-chat",
+    item_id: "user-item", attachment_index: 1, offset: 512 * 1024,
+  });
+  await assert.rejects(c.request({ ...request, attachment_index: -1 }), /attachment index/i);
+  c.change("off");
+  await assert.rejects(c.request(request), /View or Control/);
+});
+
 test("every op under every grant in the unit relay: View reads only, Control acts, Off and unknown get nothing", async (t) => {
   const f = await fixture(t);
   for (const grant of ["control", "view", "off", "bogus"]) {
@@ -617,7 +640,7 @@ test("end to end over the paired WebSocket: every op under Full, Terminals only,
     type: "conversation",
     snapshot: { agent_id: "ag-chat", revision: 3, machine: "local" },
   });
-  assert.ok(conversationActOperations.length + 3 === conversationOperations.length);
+  assert.equal(conversationActOperations.length + conversationReadOperations.length, conversationOperations.length);
   await trust.close();
 });
 

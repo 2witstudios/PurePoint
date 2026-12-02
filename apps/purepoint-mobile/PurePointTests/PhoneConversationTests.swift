@@ -178,13 +178,14 @@ final class PhoneConversationTests: XCTestCase {
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        bridge.answer("conversation_send", try Self.json(#"{"type":"conversation_sent","agent_id":"ag-chat","turn_id":"t1"}"#))
         let conversation = conversation(bridge)
         await conversation.pollOnce()
         conversation.start()
         await settle()
         let request = try XCTUnwrap(
             try PhoneConversationRules.reply(Self.json(Self.updatesFixture)).requestForTest)
-        let actions: [(String, () -> Void)] = [
+        let actions: [(String, () async -> Void)] = [
             ("conversation_interrupt", { conversation.interrupt() }),
             ("conversation_respond", { conversation.respond(to: request, decision: ConversationDecision(optionId: "allow")) }),
             ("conversation_set_model", { conversation.setModel("sonnet") }),
@@ -193,11 +194,14 @@ final class PhoneConversationTests: XCTestCase {
             ("conversation_unqueue", { conversation.unqueue(queuedId: "q1") }),
             ("conversation_compact", { conversation.compact() }),
             ("conversation_retry", { conversation.retry() }),
-
+            ("conversation_send", {
+                let accepted = await conversation.send(text: " Ship it ", attachments: [], mentions: [])
+                XCTAssertTrue(accepted)
+            }),
         ]
         for (op, act) in actions {
             bridge.calls.removeAll()
-            act()
+            await act()
             await settle()
             XCTAssertEqual(bridge.ops().first, op)
             XCTAssertEqual(bridge.ops().dropFirst().first, "conversation_poll", "\(op) polls at once")
@@ -219,7 +223,7 @@ final class PhoneConversationTests: XCTestCase {
         conversation.stop()
     }
 
-    func testGivenAFailedSendShouldGiveTheTextBackAndKeepTheErrorAcrossPolls() async throws {
+    func testGivenAFailedSendShouldKeepTheTextAndErrorAcrossPolls() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
         let conversation = conversation(bridge, draft: "Ship it")
@@ -283,12 +287,12 @@ final class PhoneConversationTests: XCTestCase {
         {"type":"conversation","snapshot":{"agent_id":"ag-chat","revision":2,"thread":{"driver":"claude"},"capabilities":{},"items":[
           {"id":"older","status":"completed","type":"user_message","text":"Earlier"}],"requests":[],"omitted_items":0}}
         """#))
-        await phone.loadOlder()
+        await phone.loadOlder(before: "i1")
         XCTAssertEqual(bridge.calls.last?.fields["before_item_id"] as? String, "i1")
         XCTAssertEqual(phone.items.map(\.id), ["older", "i1", "i2"])
         XCTAssertEqual(phone.snapshot?.revision, 3)
         XCTAssertEqual(phone.snapshot?.turn?.id, "t1")
-        await phone.loadOlder()
+        await phone.loadOlder(before: "i1")
         XCTAssertEqual(bridge.ops().count, 2)
     }
 
@@ -297,7 +301,7 @@ final class PhoneConversationTests: XCTestCase {
         bridge.answer("conversation_attachment_read", try Self.json(#"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#))
         bridge.answer("conversation_attachment_read", try Self.json(#"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#))
         let phone = conversation(bridge, access: .read)
-        let data = await phone.attachmentData(itemId: "image", index: 0)
+        let data = await phone.fetchAttachment(itemId: "image", index: 0)
         XCTAssertEqual(data, Data([1, 2, 3]))
         XCTAssertEqual(bridge.calls.map { $0.fields["offset"] as? Int }, [0, 2])
     }
@@ -341,7 +345,8 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertFalse(conversation.canAct)
         await conversation.pollOnce()
         XCTAssertEqual(conversation.snapshot?.revision, 3)
-        _ = await conversation.send(text: "Hello", attachments: [], mentions: [])
+        let accepted = await conversation.send(text: "Hello", attachments: [], mentions: [])
+        XCTAssertFalse(accepted)
         conversation.interrupt()
         conversation.setModel("x")
         conversation.compact()
@@ -375,13 +380,12 @@ final class PhoneConversationTests: XCTestCase {
     func testGivenADowngradeBeforeDispatchShouldKeepTheDraftAndSkipTheAction() async {
         let bridge = Bridge()
         let conversation = conversation(bridge, draft: "Ship it")
-        let send = Task { await conversation.send(text: "Ship it", attachments: [], mentions: []) }
+        let submission = Task { await conversation.send(text: "Ship it", attachments: [], mentions: []) }
         conversation.setAccess(.read)
-        let accepted = await send.value
+
+        let accepted = await submission.value
+
         XCTAssertFalse(accepted)
-
-        await settle()
-
         XCTAssertTrue(bridge.ops().isEmpty)
         XCTAssertEqual(conversation.draft, "Ship it")
     }

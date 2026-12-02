@@ -170,15 +170,17 @@ struct ConversationModelTests {
     }
 
     @MainActor
-    @Test func givenNoDaemonShouldKeepAMessageWithAttachmentsInTheDraftAndSayWhy() {
+    @Test func givenADisconnectedSendShouldReportFailureWithoutChangingTheDraft() async {
         let conversation = AgentConversation(agentId: "ag-1")
+        let original = "  Read @notes.md "
+        conversation.draft = original
 
-        conversation.send(
-            text: "look", attachments: [ConversationAttachment(path: "/u/a.png", mime: "image/png", name: "a.png")],
-            mentions: [])
-        conversation.setModel("opus")
+        let accepted = await conversation.send(
+            text: original, attachments: [ConversationAttachment(path: "/u/a.png", mime: "image/png", name: "a.png")],
+            mentions: [.init(path: "notes.md")])
 
-        #expect(conversation.draft == "look")
+        #expect(!accepted)
+        #expect(conversation.draft == original)
         #expect(conversation.error == "Not connected to PurePoint.")
     }
 
