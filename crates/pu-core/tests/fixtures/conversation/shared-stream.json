@@ -333,7 +333,7 @@
       "resume": true,
       "set_mode": true,
       "set_model": true,
-      "steer": true,
+      "steer": false,
       "streaming": true
     },
     "items": [],
