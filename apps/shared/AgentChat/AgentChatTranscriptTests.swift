@@ -343,7 +343,7 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
     }
 
     func testEmptyMillisecondThoughtsDoNotAffectTheTranscript() {
-        let noise = (0..<13).map { index in
+        let noise: [ConversationItem] = (0..<13).map { index in
             item("empty-\(index)", .reasoning(text: ""), turn: "other", started: 0, ended: Int64(index % 4))
         }
         let first = read("read", output: "first line\nsecond line")
@@ -351,22 +351,34 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         let reply = text("reply", "Done")
         let user = item("user", .userMessage(text: "Check the sample"))
         let notice = item("notice", .notice(level: "error", text: "Command failed"))
-        let entries = AgentChatTranscriptBuilder.entries(
-            [user] + noise.prefix(4) + [first] + noise[4..<9] + [second] + noise.suffix(4) + [reply, notice])
-        XCTAssertEqual(entries, [
+        var items: [ConversationItem] = [user]
+        items.append(contentsOf: noise.prefix(4))
+        items.append(first)
+        items.append(contentsOf: noise[4..<9])
+        items.append(second)
+        items.append(contentsOf: noise.suffix(4))
+        items.append(reply)
+        items.append(notice)
+
+        let expectedBlocks: [AgentChatBlock] = [
+            .activity(id: first.id, items: [first, second]),
+            .text(reply),
+            .notice(notice),
+        ]
+        let expectedEntries: [AgentChatEntry] = [
             .user(user),
-            .agent(id: first.id, blocks: [
-                .activity(id: first.id, items: [first, second]), .text(reply), .notice(notice),
-            ]),
-        ])
-        XCTAssertEqual(AgentChatTranscriptBuilder.entries(noise), [])
+            .agent(id: first.id, blocks: expectedBlocks),
+        ]
+        let entries = AgentChatTranscriptBuilder.entries(items)
+        XCTAssertEqual(entries, expectedEntries)
+        XCTAssertTrue(AgentChatTranscriptBuilder.entries(noise).isEmpty)
         XCTAssertTrue(AgentChatTranscriptBuilder.isWelcome(noise, requestCount: 0))
         XCTAssertFalse(AgentChatTranscriptBuilder.isWelcome(noise, requestCount: 1))
         XCTAssertFalse(AgentChatTranscriptBuilder.isWelcome(noise + [user], requestCount: 0))
     }
 
     func testThoughtVisibilityUsesTextStatusAndMeasuredDuration() {
-        let hidden = [
+        let hidden: [ConversationItem] = [
             item("short", .reasoning(text: " \n\t"), started: 0, ended: 999),
             item("start-only", .reasoning(text: ""), started: 0),
             item("end-only", .reasoning(text: ""), ended: 1000),
@@ -376,9 +388,12 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         let timed = item("one-second", .reasoning(text: ""), started: 0, ended: 1000)
         let explained = item("fast", .reasoning(text: "Checking the model"), started: 0, ended: 1)
         let running = item("thinking", .reasoning(text: ""), status: .running, started: 0)
-        XCTAssertEqual(AgentChatTranscriptBuilder.blocks(hidden + [timed, explained, running]), [
-            .activity(id: timed.id, items: [timed, explained]), .live(running),
-        ])
+        let items: [ConversationItem] = hidden + [timed, explained, running]
+        let expectedBlocks: [AgentChatBlock] = [
+            .activity(id: timed.id, items: [timed, explained]),
+            .live(running),
+        ]
+        XCTAssertEqual(AgentChatTranscriptBuilder.blocks(items), expectedBlocks)
         XCTAssertTrue(AgentChatTranscriptBuilder.showsLiveActivity([running] + hidden))
     }
 
