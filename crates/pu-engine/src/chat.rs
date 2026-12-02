@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use pu_core::conversation::{
-    Conversation, Decision, Driver, DriverError, DriverKind, Effect, Event, ItemBody, ItemStatus,
-    NoticeLevel, OpenOptions, PermissionMode, QueueState, QueuedMessage, SendIds, Snapshot, Thread,
-    TurnStatus, UserMessage, driver,
+    CodexSandbox, Conversation, Decision, Driver, DriverError, DriverKind, Effect, Event, ItemBody,
+    ItemStatus, NoticeLevel, OpenOptions, PermissionMode, QueueState, QueuedMessage, SendIds,
+    Snapshot, Thread, TurnStatus, UserMessage, driver,
 };
 #[cfg(all(test, unix))]
 use pu_core::{canon::CanonicalPath, conversation::PreparedAttachment};
@@ -65,6 +65,7 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     pub permission: PermissionMode,
+    pub codex_sandbox: Option<CodexSandbox>,
     pub model: Option<String>,
     /// A session ID chosen at spawn, for agents that accept one.
     pub session_id: Option<String>,
@@ -1380,6 +1381,7 @@ impl ChatSession {
                 session_id,
                 resume,
                 permission: self.launch.permission,
+                codex_sandbox: self.launch.codex_sandbox,
                 model: snapshot
                     .session
                     .current_model
@@ -2241,6 +2243,7 @@ mod tests {
             env: std::env::vars().collect(),
             env_remove: vec![],
             permission: PermissionMode::AgentDefault,
+            codex_sandbox: None,
             model: None,
             session_id: None,
         };
@@ -3734,6 +3737,7 @@ rl.on('line', (line) => {
             env,
             env_remove: vec![],
             permission: PermissionMode::AgentDefault,
+            codex_sandbox: None,
             model: None,
             session_id: None,
             version: None,

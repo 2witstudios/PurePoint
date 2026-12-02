@@ -206,13 +206,17 @@ impl Replay {
                     self.apply(effects);
                 }
                 None if line["dir"] == "out" => {
-                    // Use PurePoint's workspace-write policies in the two
-                    // spots where the capture chose an explicit read-only sandbox.
+                    // These replays leave the sandbox to Codex, including when changing approvals.
                     if recording == CONTROLS && number == 50 {
-                        frame["params"]["sandboxPolicy"]["type"] = json!("workspaceWrite");
+                        frame["params"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("sandboxPolicy");
                     }
-                    if recording == PATCH && number == 5 {
-                        frame["params"]["sandbox"] = json!("workspace-write");
+                    if (recording == PATCH || recording == TOOLS)
+                        && frame["method"] == "thread/start"
+                    {
+                        frame["params"].as_object_mut().unwrap().remove("sandbox");
                     }
                     self.assert_write(frame);
                     if recording == CONTROLS && number == 7 {
@@ -246,7 +250,7 @@ fn given_recorded_startup_should_read_metadata_and_fold_usage_without_cost_or_em
     let snapshot = replay.snapshot();
     let session = &snapshot.session;
     assert_eq!(session.current_model.as_deref(), Some("gpt-6.1-sol"));
-    assert_eq!(session.current_mode, None);
+    assert_eq!(session.current_mode.as_deref(), Some("accept_edits"));
     assert_eq!(
         session
             .modes
@@ -721,4 +725,80 @@ fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() 
     assert!(snapshot.items.iter().any(|i| matches!(&i.body,
         ItemBody::Notice { level: NoticeLevel::Error, text } if text == "model unavailable")));
     assert!(!replay.driver.busy());
+}
+
+#[test]
+fn given_configured_sandboxes_should_keep_the_outbound_policy_after_mode_changes() {
+    use crate::conversation::driver::CodexSandbox;
+
+    for (sandbox, thread_sandbox, turn_sandbox, permission, approval) in [
+        (
+            CodexSandbox::ReadOnly,
+            "read-only",
+            "readOnly",
+            PermissionMode::Ask,
+            "untrusted",
+        ),
+        (
+            CodexSandbox::WorkspaceWrite,
+            "workspace-write",
+            "workspaceWrite",
+            PermissionMode::AcceptEdits,
+            "on-request",
+        ),
+        (
+            CodexSandbox::DangerFullAccess,
+            "danger-full-access",
+            "dangerFullAccess",
+            PermissionMode::Auto,
+            "never",
+        ),
+    ] {
+        for resume in [None, Some("saved".to_owned())] {
+            let mut replay = Replay::new(permission, resume.clone());
+            replay.driver.options.codex_sandbox = Some(sandbox);
+            replay.writes.clear();
+            replay.incoming(json!({"id": 1, "result": {}}));
+            replay.assert_write(json!({"method": "initialized"}));
+            let open = replay.writes.pop_front().unwrap();
+            assert_eq!(
+                open["method"],
+                if resume.is_some() {
+                    "thread/resume"
+                } else {
+                    "thread/start"
+                }
+            );
+            assert_eq!(open["params"]["sandbox"], thread_sandbox);
+            assert_eq!(open["params"]["approvalPolicy"], approval);
+
+            replay.feed(json!({"id": open["id"], "result": {
+                "thread": {"id": "saved"}, "approvalPolicy": approval, "sandbox": {"type": turn_sandbox},
+            }}));
+            replay.writes.clear();
+
+            for (mode, expected_approval, expected_sandbox) in [
+                (None, approval, turn_sandbox),
+                (Some("plan"), "never", "readOnly"),
+                (Some("accept_edits"), "on-request", turn_sandbox),
+                (None, "on-request", turn_sandbox),
+            ] {
+                if let Some(mode) = mode {
+                    replay.driver.set_mode(mode).unwrap();
+                }
+                replay.text("Check the policy");
+                let turn = replay.writes.pop_front().unwrap();
+                assert_eq!(turn["method"], "turn/start");
+                assert_eq!(
+                    turn["params"]["sandboxPolicy"],
+                    json!({"type": expected_sandbox})
+                );
+                assert_eq!(turn["params"]["approvalPolicy"], expected_approval);
+                replay.feed(json!({"id": turn["id"], "result": {"turn": {"id": "turn"}}}));
+                replay.feed(json!({"method": "turn/completed", "params": {
+                    "threadId": "saved", "turn": {"id": "turn", "status": "completed"},
+                }}));
+            }
+        }
+    }
 }

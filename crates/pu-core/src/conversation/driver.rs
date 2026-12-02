@@ -31,6 +31,44 @@ pub enum PermissionMode {
     Plan,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexSandbox {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+impl CodexSandbox {
+    pub fn from_flag(value: &str) -> Option<Self> {
+        match value {
+            "read-only" => Some(Self::ReadOnly),
+            "workspace-write" => Some(Self::WorkspaceWrite),
+            "danger-full-access" => Some(Self::DangerFullAccess),
+            _ => None,
+        }
+    }
+
+    pub(super) fn thread_value(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
+
+    pub(super) fn policy_type(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "readOnly",
+            Self::WorkspaceWrite => "workspaceWrite",
+            Self::DangerFullAccess => "dangerFullAccess",
+        }
+    }
+
+    pub(super) fn turn_policy(self) -> Value {
+        serde_json::json!({"type": self.policy_type()})
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
     pub cwd: String,
@@ -39,6 +77,7 @@ pub struct OpenOptions {
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,
+    pub codex_sandbox: Option<CodexSandbox>,
     pub model: Option<String>,
     /// Unique to this process of the agent. Every ID a driver hands out
     /// carries it, so IDs from one process can never collide with those a

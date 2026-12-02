@@ -137,6 +137,10 @@ pub struct AgentEntry {
     /// ignoring configured launch args.
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
     pub bare_launch: bool,
+    /// This chat has a private launch-arguments file required to reopen it.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub has_chat_launch_args: bool,
     /// Name of the trigger definition this agent is bound to.
     /// Set at spawn time so the sequence is stable across ticks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             bare_launch: bool,
             #[serde(default)]
+            has_chat_launch_args: bool,
+            #[serde(default)]
             trigger_name: Option<String>,
             #[serde(default)]
             signal: Option<crate::signals::SignalSnapshot>,
@@ -220,6 +226,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
             gate_attempts: raw.gate_attempts,
             no_trigger: raw.no_trigger,
             bare_launch: raw.bare_launch,
+            has_chat_launch_args: raw.has_chat_launch_args,
             trigger_name: raw.trigger_name,
             signal: raw.signal,
             placement: raw.placement,
@@ -327,6 +334,7 @@ mod tests {
             trigger_name: None,
             signal: None,
             bare_launch: false,
+            has_chat_launch_args: false,
             placement: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
@@ -405,6 +413,7 @@ mod tests {
             trigger_name: None,
             signal: None,
             bare_launch: false,
+            has_chat_launch_args: false,
             placement: None,
         };
 

@@ -19,7 +19,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use driver::{
-    Driver, DriverError, Effect, OpenOptions, PermissionMode, PreparedAttachment, SendIds,
+    CodexSandbox, Driver, DriverError, Effect, OpenOptions, PermissionMode, PreparedAttachment,
+    SendIds,
 };
 pub use input::{Attachment, Mention, UserMessage};
 pub use reduce::Conversation;
