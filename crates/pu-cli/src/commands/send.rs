@@ -16,21 +16,26 @@ pub async fn run(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
-    let status = client::send_request(
-        socket,
-        &Request::Status {
-            project_root: super::agent_project_root(),
-            agent_id: Some(agent_id.to_owned()),
-        },
-    )
-    .await?;
-    let Response::AgentStatus(status) = output::check_response(status, json)? else {
-        return Err(CliError::Other(
-            "unexpected response to agent status request".into(),
-        ));
-    };
-    let request = input_request(agent_id, status.mode, text, no_enter, keys.as_deref())?;
-    let resp = client::send_request(socket, &request).await?;
+    // The daemon can route Input straight to a live PTY without consulting
+    // the manifest. It also accepts submitted text on the legacy chat route.
+    let request = input_request(
+        agent_id,
+        AgentMode::Terminal,
+        text.as_deref(),
+        no_enter,
+        keys.as_deref(),
+    )?;
+    let mut resp = client::send_request(socket, &request).await?;
+    if matches!(&resp, Response::Error { code, .. } if code == "NOT_A_TERMINAL") {
+        let request = input_request(
+            agent_id,
+            AgentMode::Chat,
+            text.as_deref(),
+            no_enter,
+            keys.as_deref(),
+        )?;
+        resp = client::send_request(socket, &request).await?;
+    }
 
     output::check_response(resp, json)?;
 
@@ -48,7 +53,7 @@ pub async fn run(
 fn input_request(
     agent_id: &str,
     mode: AgentMode,
-    text: Option<String>,
+    text: Option<&str>,
     no_enter: bool,
     keys: Option<&str>,
 ) -> Result<Request, CliError> {
@@ -62,7 +67,7 @@ fn input_request(
         )),
         (AgentMode::Chat, None, Some(text)) => Ok(Request::ConversationSend {
             agent_id,
-            text,
+            text: text.to_owned(),
             attachments: vec![],
             mentions: vec![],
         }),
@@ -74,7 +79,7 @@ fn input_request(
         }),
         (AgentMode::Terminal, None, Some(text)) => Ok(Request::Input {
             agent_id,
-            data: text.into_bytes(),
+            data: text.as_bytes().to_vec(),
             submit: !no_enter,
             cancel_on_disconnect: false,
         }),
@@ -124,7 +129,7 @@ mod tests {
 
     #[test]
     fn given_a_chat_should_send_text_as_a_message_even_without_enter() {
-        let request = input_request("ag-chat", AgentMode::Chat, Some("hello".into()), true, None);
+        let request = input_request("ag-chat", AgentMode::Chat, Some("hello"), true, None);
         assert!(matches!(
             request.unwrap(),
             Request::ConversationSend { agent_id, text, attachments, mentions }
@@ -162,13 +167,7 @@ mod tests {
             matches!(keys.unwrap(), Request::Input { data, submit: false, .. } if data == [3, 13])
         );
 
-        let text = input_request(
-            "ag-pty",
-            AgentMode::Terminal,
-            Some("hello".into()),
-            true,
-            None,
-        );
+        let text = input_request("ag-pty", AgentMode::Terminal, Some("hello"), true, None);
         assert!(
             matches!(text.unwrap(), Request::Input { data, submit: false, .. } if data == b"hello")
         );

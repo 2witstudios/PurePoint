@@ -393,8 +393,88 @@ fn given_claude_should_report_every_control_it_was_proven_to_take() {
 
     // then
     assert!(caps.set_model && caps.set_mode && caps.attachments);
-    assert!(caps.steer && caps.compact && caps.cost);
+    assert!(
+        !caps.steer,
+        "Send now requires the installed agent's handshake"
+    );
+    assert!(caps.compact && caps.cost);
     assert!(caps.streaming && caps.interrupt && caps.approvals && caps.questions && caps.resume);
+}
+
+#[test]
+fn given_a_claude_init_without_both_queue_capabilities_should_refuse_send_now() {
+    for advertised in [
+        Value::Null,
+        json!([]),
+        json!(["interrupt_send_now_v1"]),
+        json!(["interrupt_cancel_queued_v1"]),
+    ] {
+        let mut driver = ClaudeDriver::new(options());
+        driver.send(ids("1"), "first").unwrap();
+        let mut init = frame(STEER, 13);
+        init["capabilities"] = advertised.clone();
+        let events = effect_events(driver.handle(&init));
+        driver.send(ids("2"), "later").unwrap();
+
+        assert!(
+            matches!(driver.send_now("user-2"), Err(DriverError::Unsupported(_))),
+            "{advertised}"
+        );
+        assert!(!driver.capabilities().steer, "{advertised}");
+        assert!(events.iter().all(|event| !matches!(
+            event,
+            Event::Capabilities { capabilities } if capabilities.steer
+        )));
+        assert!(writes(&driver.cancel_queued("user-2").unwrap()).is_empty());
+    }
+}
+
+#[test]
+fn given_both_claude_queue_capabilities_should_publish_steer_until_lost() {
+    let mut live = Live::new(STEER);
+    assert!(!live.snapshot().capabilities.steer);
+    let mut init = frame(STEER, 13);
+    let effects = live.driver.handle(&init);
+    live.absorb(effects);
+    assert!(live.snapshot().capabilities.steer);
+    let repeated = effect_events(live.driver.handle(&init));
+    assert!(
+        !repeated
+            .iter()
+            .any(|event| matches!(event, Event::Capabilities { .. }))
+    );
+
+    init["capabilities"] = json!(["interrupt_send_now_v1"]);
+    let effects = live.driver.handle(&init);
+    live.absorb(effects);
+    assert!(!live.snapshot().capabilities.steer);
+}
+
+#[test]
+fn given_a_handed_over_message_should_refuse_native_cancellation_when_support_is_lost() {
+    let mut driver = running();
+    driver.send(ids("2"), "later").unwrap();
+    driver.send_now("user-2").unwrap();
+    let mut init = frame(STEER, 13);
+    init["capabilities"] = json!(["interrupt_send_now_v1"]);
+    driver.handle(&init);
+
+    assert!(matches!(
+        driver.cancel_queued("user-2"),
+        Err(DriverError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn given_claude_exits_should_withdraw_its_negotiated_steer_capability() {
+    let mut driver = running();
+    let events = effect_events(driver.closed(Some(0)));
+
+    assert!(!driver.capabilities().steer);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Capabilities { capabilities } if !capabilities.steer
+    )));
 }
 
 // ----- Session info

@@ -8,35 +8,15 @@ import UIKit
 // The composer (CHAT-3.6, Main/Conversation/Composer.dc.html): queue chips, the `/` and `@`
 // menus, attachment chips, the text view, and attach, mode, model and send/stop controls.
 
-/// An image added to the draft: uploading, uploaded, or failed.
-struct AgentChatPendingAttachment: Identifiable, Equatable {
-    enum State: Equatable {
-        case uploading
-        case uploaded(ConversationAttachment)
-        case failed
-    }
-
-    let id = UUID()
-    let name: String
-    let localURL: URL
-    var state: State = .uploading
-
-    var uploaded: ConversationAttachment? {
-        if case .uploaded(let attachment) = state { return attachment }
-        return nil
-    }
-}
-
 struct AgentChatComposerBox: View {
     let snapshot: ConversationSnapshot?
     @Binding var draft: String
     let agentName: String
     let actions: AgentChatActions
+    let composerDraft: AgentChatComposerDraft
     var isFocused = false
     var maxTextHeight: CGFloat = 200
 
-    @State private var attachments: [AgentChatPendingAttachment] = []
-    @State private var mentions: [String] = []
     @State private var trigger: ChatComposerTrigger?
     /// Where the person closed a menu with Escape; it stays closed for that trigger.
     @State private var dismissedAt: Int?
@@ -51,7 +31,7 @@ struct AgentChatComposerBox: View {
     private var showsAttach: Bool { gating.attachments && actions.upload != nil }
 
     private var groups: [AgentChatMenuGroup] {
-        guard let trigger, dismissedAt != trigger.range.location else { return [] }
+        guard !composerDraft.isSending, let trigger, dismissedAt != trigger.range.location else { return [] }
         switch trigger.kind {
         case .command:
             return AgentChatMenu.slashGroups(
@@ -61,14 +41,11 @@ struct AgentChatComposerBox: View {
         }
     }
 
-    private var readyAttachments: [ConversationAttachment] { showsAttach ? attachments.compactMap(\.uploaded) : [] }
     private var hasContent: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (showsAttach && !attachments.isEmpty)
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (showsAttach && !composerDraft.attachments.isEmpty)
     }
     private var canSend: Bool {
-        AgentChatSendRule.canSend(
-            text: draft, attachmentCount: readyAttachments.count,
-            hasUnreadyAttachments: showsAttach && readyAttachments.count < attachments.count)
+        composerDraft.canSend(text: draft, includesAttachments: showsAttach)
     }
 
     var body: some View {
@@ -85,11 +62,8 @@ struct AgentChatComposerBox: View {
         }
         .onChange(of: trigger?.kind) { _, kind in loadMenuSource(kind) }
         .onChange(of: trigger?.query) { _, _ in selection = 0 }
-        .onChange(of: showsAttach) { _, supported in
-            if !supported { attachments = [] }
-        }
         .onChange(of: draft) { _, text in
-            if text.isEmpty { mentions = [] }
+            if text.isEmpty { composerDraft.mentions = [] }
         }
     }
 
@@ -97,10 +71,10 @@ struct AgentChatComposerBox: View {
 
     private func box(menuOpen: Bool, rows: [AgentChatMenuRow]) -> some View {
         VStack(alignment: .leading, spacing: AgentChatTheme.space12) {
-            if showsAttach, !attachments.isEmpty {
+            if showsAttach, !composerDraft.attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(attachments) { attachmentChip($0) }
+                        ForEach(composerDraft.attachments) { attachmentChip($0) }
                     }
                 }
             }
@@ -111,10 +85,11 @@ struct AgentChatComposerBox: View {
                 onTriggerChange: { trigger = $0 },
                 onCompletionKey: { handleMenuKey($0, rows: rows) },
                 onFocusChange: { focused = $0 },
-                mentionRanges: AgentChatMentions.ranges(in: draft, chosen: mentions),
-                onImages: showsAttach ? { add($0) } : nil,
+                mentionRanges: AgentChatMentions.ranges(in: draft, chosen: composerDraft.mentions),
+                onImages: showsAttach && !composerDraft.isSending ? { add($0) } : nil,
+                isEditable: !composerDraft.isSending,
                 onEscape: {
-                    guard draft.isEmpty, gating.stop else { return false }
+                    guard !composerDraft.isSending, draft.isEmpty, gating.stop else { return false }
                     actions.interrupt()
                     return true
                 }
@@ -147,6 +122,7 @@ struct AgentChatComposerBox: View {
                 trailingButton
             }
         }
+        .disabled(composerDraft.isSending)
         .padding(.top, AgentChatTheme.space16).padding(.bottom, 10)
         .padding(.leading, 18).padding(.trailing, 14)
         .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius20))
@@ -309,7 +285,7 @@ struct AgentChatComposerBox: View {
 
     private func choose(_ row: AgentChatMenuRow) {
         guard let trigger else { return }
-        if case .file(let path) = row.action { mentions.append(path) }
+        if case .file(let path) = row.action { composerDraft.mentions.append(path) }
         controller.apply(trigger, replacement: AgentChatMenu.insertion(for: row))
         self.trigger = nil
         controller.focus()
@@ -378,7 +354,7 @@ struct AgentChatComposerBox: View {
                 }
             Text(attachment.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
             Button {
-                attachments.removeAll { $0.id == attachment.id }
+                composerDraft.attachments.removeAll { $0.id == attachment.id }
             } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
                     .foregroundStyle(AgentChatControlsStyle.muted).frame(width: 22, height: 22).contentShape(Rectangle())
@@ -394,10 +370,10 @@ struct AgentChatComposerBox: View {
 
     /// Adds picked, pasted or dropped images and uploads each at once (REQ-CHATUI-039).
     private func add(_ urls: [URL]) {
-        guard showsAttach, let upload = actions.upload else { return }
+        guard showsAttach, !composerDraft.isSending, let upload = actions.upload else { return }
         for url in urls {
             let pending = AgentChatPendingAttachment(name: url.lastPathComponent, localURL: url)
-            attachments.append(pending)
+            composerDraft.attachments.append(pending)
             let id = pending.id
             Task {
                 let state: AgentChatPendingAttachment.State
@@ -408,7 +384,9 @@ struct AgentChatComposerBox: View {
                 } catch {
                     state = .failed
                 }
-                if let index = attachments.firstIndex(where: { $0.id == id }) { attachments[index].state = state }
+                if let index = composerDraft.attachments.firstIndex(where: { $0.id == id }) {
+                    composerDraft.attachments[index].state = state
+                }
             }
         }
     }
@@ -416,15 +394,11 @@ struct AgentChatComposerBox: View {
     // MARK: - Send
 
     private func send() {
-        guard canSend else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sent = readyAttachments
-        let named = AgentChatMentions.resolve(text: text, chosen: mentions)
-        draft = ""
-        attachments = []
-        mentions = []
-        trigger = nil
-        actions.send(text, sent, named)
+        Task {
+            if await composerDraft.submit(text: $draft, includesAttachments: showsAttach, send: actions.send) {
+                trigger = nil
+            }
+        }
     }
 }
 

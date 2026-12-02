@@ -102,21 +102,22 @@ final class AgentConversation {
         }
     }
 
-    func send() {
-        send(text: draft, attachments: [], mentions: [])
-    }
-
     /// Submit a message with files uploaded by `attach_file` and files named with `@`.
     /// It waits in `snapshot.queued` while a turn runs.
-    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) {
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty || !attachments.isEmpty else { return }
-        draft = ""
-        perform(.conversationSend(agentId: agentId, text: text, attachments: attachments, mentions: mentions)) {
-            [weak self] in
-            // Nothing was sent: give the text back rather than lose it.
-            if self?.draft.isEmpty == true { self?.draft = text }
+        guard !text.isEmpty || !attachments.isEmpty else { return false }
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return false
         }
+        let request = DaemonRequest.conversationSend(agentId: agentId, text: text, attachments: attachments, mentions: mentions)
+        guard let response = await transmit(request, via: client) else { return false }
+        guard case .conversationSent(let id, _) = response, id == agentId else {
+            error = "PurePoint sent an unexpected reply."
+            return false
+        }
+        return true
     }
 
     func interrupt() {
@@ -168,18 +169,23 @@ final class AgentConversation {
             return
         }
         Task { [weak self] in
-            do {
-                let response = try await client.send(request)
-                if case .error(_, let message) = response {
-                    self?.error = message
-                    onFailure?()
-                } else {
-                    self?.error = nil
-                }
-            } catch {
-                self?.error = error.localizedDescription
-                onFailure?()
+            guard let self else { return }
+            if await self.transmit(request, via: client) == nil { onFailure?() }
+        }
+    }
+
+    private func transmit(_ request: DaemonRequest, via client: DaemonClient) async -> DaemonResponse? {
+        do {
+            let response = try await client.send(request)
+            if case .error(_, let message) = response {
+                error = message
+                return nil
             }
+            error = nil
+            return response
+        } catch {
+            self.error = error.localizedDescription
+            return nil
         }
     }
 }

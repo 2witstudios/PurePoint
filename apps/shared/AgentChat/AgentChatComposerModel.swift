@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 // The composer's menus, mentions and controls as pure values (CHAT-3.6).
 
@@ -213,5 +214,64 @@ nonisolated enum AgentChatSendRule {
         case "bmp": return "image/bmp"
         default: return "application/octet-stream"
         }
+    }
+}
+
+/// An image added to the draft: uploading, uploaded, or failed.
+struct AgentChatPendingAttachment: Identifiable, Equatable {
+    enum State: Equatable {
+        case uploading
+        case uploaded(ConversationAttachment)
+        case failed
+    }
+
+    let id = UUID()
+    let name: String
+    let localURL: URL
+    var state: State = .uploading
+
+    var uploaded: ConversationAttachment? {
+        if case .uploaded(let attachment) = state { return attachment }
+        return nil
+    }
+}
+
+/// Keeps uploaded files and chosen mentions until the host accepts the draft.
+@MainActor
+@Observable
+final class AgentChatComposerDraft {
+    var attachments: [AgentChatPendingAttachment] = []
+    var mentions: [String] = []
+    private(set) var isSending = false
+
+    func canSend(text: String, includesAttachments: Bool) -> Bool {
+        let selected = includesAttachments ? attachments : []
+        let uploaded = selected.compactMap(\.uploaded)
+        return !isSending && AgentChatSendRule.canSend(
+            text: text, attachmentCount: uploaded.count, hasUnreadyAttachments: uploaded.count < selected.count)
+    }
+
+    func submit(
+        text: Binding<String>, includesAttachments: Bool,
+        send: (String, [ConversationAttachment], [ConversationMention]) async -> Bool
+    ) async -> Bool {
+        let original = text.wrappedValue
+        guard canSend(text: original, includesAttachments: includesAttachments) else { return false }
+        let message = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selected = includesAttachments ? attachments : []
+        let uploaded = selected.compactMap(\.uploaded)
+
+        isSending = true
+        defer { isSending = false }
+        let named = AgentChatMentions.resolve(text: message, chosen: mentions)
+        guard await send(message, uploaded, named) else { return false }
+
+        let sentIDs = Set(selected.map(\.id))
+        attachments.removeAll { sentIDs.contains($0.id) }
+        if text.wrappedValue == original {
+            text.wrappedValue = ""
+            mentions = []
+        }
+        return true
     }
 }

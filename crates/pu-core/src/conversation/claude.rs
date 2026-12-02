@@ -104,6 +104,8 @@ pub struct ClaudeDriver {
     held: VecDeque<Outgoing>,
     /// Messages sent with `priority: "now"` that Claude has not started yet.
     handed: Vec<Outgoing>,
+    /// The current process advertised both native queue controls.
+    steer: bool,
     compactions: u64,
     session: SessionInfo,
     /// `initialize.commands` as Claude listed them.
@@ -157,6 +159,7 @@ impl ClaudeDriver {
             auth_failed: false,
             held: VecDeque::new(),
             handed: Vec::new(),
+            steer: false,
             compactions: 0,
             session: SessionInfo::default(),
             commands: Vec::new(),
@@ -259,6 +262,9 @@ impl ClaudeDriver {
     /// and runs the message next (`priority: "now"`, `claude-steer:27–36`);
     /// with none it simply goes next.
     pub fn send_now(&mut self, queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        if !self.steer {
+            return Err(DriverError::Unsupported("sending a queued message now"));
+        }
         let mut out = Vec::new();
         if let Some(at) = self.held.iter().position(|m| m.ids.message_id == queued_id) {
             let message = self.held.remove(at).expect("found above");
@@ -301,6 +307,11 @@ impl ClaudeDriver {
             return Ok(out);
         }
         if self.handed.iter().any(|m| m.ids.message_id == queued_id) {
+            if !self.steer {
+                return Err(DriverError::Unsupported(
+                    "cancelling a message queued by Claude",
+                ));
+            }
             return Ok(vec![self.control(
                 "cancel_async_message",
                 json!({"message_uuid": queued_id}),
@@ -596,6 +607,16 @@ impl ClaudeDriver {
 
     /// `system/init`, sent on every turn (`claude-startup:22`).
     fn init(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let advertised = frame["capabilities"].as_array();
+        let has = |capability| {
+            advertised
+                .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(capability)))
+        };
+        self.set_steer(
+            has("interrupt_send_now_v1") && has("interrupt_cancel_queued_v1"),
+            out,
+        );
+
         let session = str_at(frame, "session_id");
         let model = str_at(frame, "model");
         let mut thread = self.thread.clone();
@@ -645,6 +666,15 @@ impl ClaudeDriver {
             ..Default::default()
         };
         self.publish(update, out);
+    }
+
+    fn set_steer(&mut self, supported: bool, out: &mut Vec<Effect>) {
+        if self.steer != supported {
+            self.steer = supported;
+            out.push(Effect::Event(Event::Capabilities {
+                capabilities: self.capabilities(),
+            }));
+        }
     }
 
     fn control_response(&mut self, frame: &Value, out: &mut Vec<Effect>) {
@@ -1380,7 +1410,7 @@ impl Driver for ClaudeDriver {
             set_model: true,
             set_mode: true,
             attachments: true,
-            steer: true,
+            steer: self.steer,
             compact: true,
             cost: true,
         }
@@ -1646,6 +1676,7 @@ impl Driver for ClaudeDriver {
                 usage: None,
             }));
         }
+        self.set_steer(false, &mut out);
         out
     }
 

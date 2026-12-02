@@ -21,11 +21,15 @@ fn resolve_spawn_mode(
     configured: Option<AgentMode>,
     terminal_only: bool,
     support: ChatSupport,
-) -> AgentMode {
-    if terminal_only || support != ChatSupport::Supported {
-        AgentMode::Terminal
-    } else {
-        requested.or(configured).unwrap_or(AgentMode::Chat)
+) -> Option<AgentMode> {
+    if terminal_only {
+        return (requested != Some(AgentMode::Chat)).then_some(AgentMode::Terminal);
+    }
+    match (requested.or(configured), support) {
+        (Some(AgentMode::Terminal), _) => Some(AgentMode::Terminal),
+        (_, ChatSupport::Supported) => Some(AgentMode::Chat),
+        (None, _) => Some(AgentMode::Terminal),
+        (Some(AgentMode::Chat), _) => None,
     }
 }
 
@@ -343,17 +347,46 @@ impl Engine {
             || terminal_command
                 .as_deref()
                 .is_some_and(|command| !command.is_empty());
-        let support = if terminal_only
-            || mode.or(agent_cfg.mode) == Some(AgentMode::Terminal)
-            || Self::chat_driver(&agent_cfg, &agent_type).is_err()
-        {
-            ChatSupport::None
+        let asked = mode.or(agent_cfg.mode);
+        let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
+            match Self::chat_driver(&agent_cfg, &agent_type) {
+                Ok(_) => Some(
+                    self.agent_health(&agent_type, &agent_cfg, &project_root)
+                        .await,
+                ),
+                Err(error) if asked == Some(AgentMode::Chat) => return error,
+                Err(_) => None,
+            }
         } else {
-            self.agent_health(&agent_type, &agent_cfg, &project_root)
-                .await
-                .chat
+            None
         };
-        let mode = resolve_spawn_mode(mode, agent_cfg.mode, terminal_only, support);
+        let support = health
+            .as_ref()
+            .map_or(ChatSupport::None, |health| health.chat);
+        let Some(mode) = resolve_spawn_mode(mode, agent_cfg.mode, terminal_only, support) else {
+            let reason = match health {
+                None => "a terminal agent or command requires a terminal".to_owned(),
+                Some(health) if !health.installed => {
+                    "the agent program is not installed or could not be located".into()
+                }
+                Some(health) if support == ChatSupport::Unsupported => format!(
+                    "the installed program ({}) does not support the chat protocol",
+                    health.version.as_deref().unwrap_or("unknown version")
+                ),
+                Some(_) => "the installed program's chat support could not be confirmed".into(),
+            };
+            return Response::Error {
+                code: if terminal_only {
+                    "INVALID_ARGUMENT"
+                } else {
+                    "SPAWN_FAILED"
+                }
+                .into(),
+                message: format!(
+                    "cannot spawn '{agent_type}' as a chat: {reason}. Use --terminal to open a terminal."
+                ),
+            };
+        };
 
         // Bind trigger if explicitly specified via --trigger <name>
         let (trigger_name, trigger_total) = if no_trigger {
@@ -932,15 +965,17 @@ mod launch_tests {
         use AgentMode::{Chat, Terminal};
         use ChatSupport::{Supported, Unknown, Unsupported};
         for (requested, configured, terminal_only, support, expected) in [
-            (None, None, false, Supported, Chat),
-            (Some(Terminal), Some(Chat), false, Supported, Terminal),
-            (Some(Chat), Some(Terminal), false, Supported, Chat),
-            (None, Some(Terminal), false, Supported, Terminal),
-            (None, Some(Chat), false, Supported, Chat),
-            (Some(Chat), None, true, Supported, Terminal),
-            (Some(Chat), None, false, Unsupported, Terminal),
-            (None, Some(Chat), false, Unknown, Terminal),
-            (None, None, false, ChatSupport::None, Terminal),
+            (None, None, false, Supported, Some(Chat)),
+            (Some(Terminal), Some(Chat), false, Supported, Some(Terminal)),
+            (Some(Chat), Some(Terminal), false, Supported, Some(Chat)),
+            (None, Some(Terminal), false, Supported, Some(Terminal)),
+            (None, Some(Chat), false, Supported, Some(Chat)),
+            (None, Some(Chat), true, Supported, Some(Terminal)),
+            (Some(Chat), None, true, Supported, None),
+            (Some(Chat), None, false, Unsupported, None),
+            (None, Some(Chat), false, Unknown, None),
+            (None, None, false, Unknown, Some(Terminal)),
+            (None, None, false, ChatSupport::None, Some(Terminal)),
         ] {
             assert_eq!(
                 resolve_spawn_mode(requested, configured, terminal_only, support),

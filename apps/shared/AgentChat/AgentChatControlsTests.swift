@@ -1,6 +1,79 @@
 import XCTest
+import SwiftUI
 
 @testable import PurePoint
+
+@MainActor
+final class AgentChatComposerSubmissionTests: XCTestCase {
+    private let image = ConversationAttachment(path: "/uploads/chart.png", mime: "image/png", name: "chart.png")
+
+    func testGivenAnUnacknowledgedImageOnlySendShouldKeepTheUploadForRetry() async {
+        let composer = AgentChatComposerDraft()
+        composer.attachments = [
+            AgentChatPendingAttachment(name: image.name, localURL: URL(fileURLWithPath: image.path), state: .uploaded(image))
+        ]
+        let text = Binding.constant("")
+
+        let accepted = await composer.submit(text: text, includesAttachments: true) { _, attachments, _ in
+            XCTAssertEqual(attachments, [image])
+            XCTAssertEqual(composer.attachments.compactMap(\.uploaded), [image], "Pending the receipt")
+            return false
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(composer.attachments.compactMap(\.uploaded), [image], "After losing the receipt")
+
+        let retried = await composer.submit(text: text, includesAttachments: true) { _, attachments, _ in
+            XCTAssertEqual(attachments, [image])
+            return true
+        }
+        XCTAssertTrue(retried)
+        XCTAssertTrue(composer.attachments.isEmpty, "After the daemon accepts the retry")
+    }
+
+    func testGivenARejectedSendShouldKeepTheExactTextAndStructuredMentions() async {
+        let composer = AgentChatComposerDraft()
+        composer.mentions = ["notes.md"]
+        let original = "  Read @notes.md "
+        var draft = original
+        let text = Binding(get: { draft }, set: { draft = $0 })
+
+        let accepted = await composer.submit(text: text, includesAttachments: false) { sent, _, mentions in
+            XCTAssertEqual(sent, "Read @notes.md")
+            XCTAssertEqual(mentions, [.init(path: "notes.md")])
+            XCTAssertEqual(draft, original, "Pending the receipt")
+            XCTAssertEqual(composer.mentions, ["notes.md"])
+            return false
+        }
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(draft, original)
+        XCTAssertEqual(composer.mentions, ["notes.md"])
+
+        let retried = await composer.submit(text: text, includesAttachments: false) { _, _, mentions in
+            XCTAssertEqual(mentions, [.init(path: "notes.md")])
+            return true
+        }
+        XCTAssertTrue(retried)
+        XCTAssertEqual(draft, "")
+        XCTAssertTrue(composer.mentions.isEmpty)
+    }
+
+    func testGivenAPendingSendShouldPreventAMatchingSecondSubmission() async {
+        let composer = AgentChatComposerDraft()
+        let text = Binding.constant("Send this once")
+
+        let accepted = await composer.submit(text: text, includesAttachments: false) { _, _, _ in
+            XCTAssertTrue(composer.isSending)
+            let repeated = await composer.submit(text: text, includesAttachments: false) { _, _, _ in
+                XCTFail("A second send must wait for the first receipt")
+                return true
+            }
+            XCTAssertFalse(repeated)
+            return true
+        }
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(composer.isSending)
+    }
+}
 
 // The approvals, header and composer rules (CHAT-3.4–3.6). Compiled into the macOS, iPad and
 // iPhone test bundles, and run on its own by `apps/shared/AgentChat/check-agent-chat.py`.
