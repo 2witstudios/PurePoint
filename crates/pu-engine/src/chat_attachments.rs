@@ -185,6 +185,7 @@ fn verify_private_dir(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn read_cached(
+    project_root: &Path,
     agent_id: &str,
     item_id: &str,
     index: usize,
@@ -193,11 +194,20 @@ pub(crate) fn read_cached(
 ) -> Result<(Vec<u8>, bool), ChatError> {
     let root =
         cache_root().map_err(|_| ChatError::AttachmentNotFound(item_id.to_owned(), index))?;
-    read_cached_at(&root, agent_id, item_id, index, attachment, offset)
+    read_cached_at(
+        &root,
+        project_root,
+        agent_id,
+        item_id,
+        index,
+        attachment,
+        offset,
+    )
 }
 
 fn read_cached_at(
     root: &Path,
+    project_root: &Path,
     agent_id: &str,
     item_id: &str,
     index: usize,
@@ -210,7 +220,7 @@ fn read_cached_at(
         Err(error)
             if error.kind() == io::ErrorKind::NotFound && attachment.mime.starts_with("image/") =>
         {
-            recover_legacy_upload(root, agent_id, item_id, index, attachment)
+            recover_legacy_image(root, project_root, agent_id, item_id, index, attachment)
                 .map_err(|_| missing())?
         }
         Err(_) => return Err(missing()),
@@ -218,26 +228,46 @@ fn read_cached_at(
     read_chunk(&mut file, offset).map_err(|error| ChatError::InvalidState(error.to_string()))
 }
 
-fn recover_legacy_upload(
+fn recover_legacy_image(
     root: &Path,
+    project_root: &Path,
     agent_id: &str,
     item_id: &str,
     index: usize,
     attachment: &Attachment,
 ) -> io::Result<File> {
-    let uploads = canonical_uploads(root)?;
-    verify_private_dir(&uploads)?;
     let requested = Path::new(&attachment.path);
     if !requested.is_absolute() {
         return Err(io::Error::other(
-            "legacy attachment is missing its upload path",
+            "legacy attachment requires an absolute path",
         ));
     }
 
-    let (real, source) = open_checked(requested, std::slice::from_ref(&uploads))?;
-    let relative = real
-        .strip_prefix(&uploads)
-        .expect("checked by open_checked");
+    let project = project_root.canonical().ok();
+    let uploads = canonical_uploads(root).ok();
+    let roots: Vec<_> = project.into_iter().chain(uploads.iter().cloned()).collect();
+    let (real, source) = open_checked(requested, &roots)?;
+    if let Some(uploads) = uploads.as_deref()
+        && let Ok(relative) = real.strip_prefix(uploads)
+    {
+        validate_legacy_upload(uploads, relative)?;
+    }
+    let bytes = read_bytes(source, MAX_BYTES)?;
+
+    let base = root
+        .parent()
+        .and_then(Path::parent)
+        .expect("PurePoint directory");
+    std::fs::create_dir_all(base)?;
+    let root = canonical_uploads(root)?.join(CACHE_DIR);
+    let item = create_cache_item(&root, agent_id, item_id)?;
+    let destination = item.join(copy_name(index, &attachment.path));
+    publish_legacy_copy(&item, &destination, &bytes)?;
+    open_cached(&root, agent_id, item_id, index, attachment)
+}
+
+fn validate_legacy_upload(uploads: &Path, relative: &Path) -> io::Result<()> {
+    verify_private_dir(uploads)?;
     let mut parts = relative.components();
     let upload_id = parts.next().and_then(|part| part.as_os_str().to_str());
     let filename = parts.next();
@@ -253,13 +283,7 @@ fn recover_legacy_upload(
     }
     // AttachFile protects the upload directory. Unix upload files can have
     // the process's default file mode because the directory is owner-only.
-    verify_private_dir(&uploads.join(upload_id))?;
-    let bytes = read_bytes(source, MAX_BYTES)?;
-    let root = uploads.join(CACHE_DIR);
-    let item = create_cache_item(&root, agent_id, item_id)?;
-    let destination = item.join(copy_name(index, &attachment.path));
-    publish_legacy_copy(&item, &destination, &bytes)?;
-    open_cached(&root, agent_id, item_id, index, attachment)
+    verify_private_dir(&uploads.join(upload_id))
 }
 
 /// Publish a complete private file without replacing an existing cache entry.
@@ -395,6 +419,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn given_a_legacy_project_image_should_cache_it_and_serve_the_copy_after_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let root = dir
+            .path()
+            .join("daemon")
+            .join("attachments")
+            .join(CACHE_DIR);
+        let original = project.join("legacy.png");
+        let mut content = vec![b'b'; CHUNK_BYTES as usize];
+        content.extend_from_slice(b"project image");
+        std::fs::write(&original, &content).unwrap();
+        let attachment = Attachment {
+            path: original.to_string_lossy().into_owned(),
+            mime: "image/png".into(),
+        };
+
+        let first =
+            read_cached_at(&root, &project, "ag-test", "user-legacy", 0, &attachment, 0).unwrap();
+        assert_eq!(first, (vec![b'b'; CHUNK_BYTES as usize], false));
+        std::fs::remove_file(&original).unwrap();
+        let last = read_cached_at(
+            &root,
+            &project,
+            "ag-test",
+            "user-legacy",
+            0,
+            &attachment,
+            CHUNK_BYTES,
+        )
+        .unwrap();
+        assert_eq!(last, (b"project image".to_vec(), true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_a_project_image_path_redirected_to_another_project_should_refuse_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let outside = dir.path().join("other-project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("image.png"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, project.join("images")).unwrap();
+        let root = dir.path().join("attachments").join(CACHE_DIR);
+        let attachment = Attachment {
+            path: project
+                .join("images/image.png")
+                .to_string_lossy()
+                .into_owned(),
+            mime: "image/png".into(),
+        };
+        assert!(matches!(
+            read_cached_at(&root, &project, "ag-test", "user-legacy", 0, &attachment, 0),
+            Err(ChatError::AttachmentNotFound(..))
+        ));
+        assert!(!root.exists());
+    }
+
+    #[test]
     fn given_a_legacy_attachment_should_cache_the_valid_upload_then_keep_its_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let uploads = dir.path().join("attachments");
@@ -411,12 +496,29 @@ mod tests {
             mime: "image/png".into(),
         };
 
-        let first = read_cached_at(&root, "ag-test", "user-legacy", 2, &attachment, 0).unwrap();
+        let first = read_cached_at(
+            &root,
+            &dir.path().join("project"),
+            "ag-test",
+            "user-legacy",
+            2,
+            &attachment,
+            0,
+        )
+        .unwrap();
         assert_eq!(first, (vec![b'a'; CHUNK_BYTES as usize], false));
         private_fs::write_private_file(&original, b"replacement").unwrap();
 
-        let last =
-            read_cached_at(&root, "ag-test", "user-legacy", 2, &attachment, CHUNK_BYTES).unwrap();
+        let last = read_cached_at(
+            &root,
+            &dir.path().join("project"),
+            "ag-test",
+            "user-legacy",
+            2,
+            &attachment,
+            CHUNK_BYTES,
+        )
+        .unwrap();
         assert_eq!(last, (b"original".to_vec(), true));
     }
 
@@ -438,7 +540,15 @@ mod tests {
             mime: "image/png".into(),
         };
         assert!(matches!(
-            read_cached_at(&root, "ag-test", "user-legacy", 0, &attachment, 0),
+            read_cached_at(
+                &root,
+                &dir.path().join("project"),
+                "ag-test",
+                "user-legacy",
+                0,
+                &attachment,
+                0
+            ),
             Err(ChatError::AttachmentNotFound(..))
         ));
         assert!(!root.exists());

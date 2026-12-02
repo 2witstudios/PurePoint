@@ -342,10 +342,8 @@ impl ChatSession {
         on_change: Notify,
     ) -> Arc<Self> {
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
-        // What is restored as it was on disk is owed no save. Restoring can
-        // change it (a running turn becomes interrupted) at the same revision:
-        // then the change is owed.
-        let mut restored = 0;
+        let mut saved_revision = 0;
+        let mut restore_changed = false;
         let mut queue = VecDeque::new();
         let conversation = match stored {
             Some(StoredConversation {
@@ -376,8 +374,12 @@ impl ChatSession {
                     entry.shown = true;
                     queue.push_back(entry);
                 }
-                if *conversation.snapshot() == snapshot {
-                    restored = snapshot.revision;
+                saved_revision = snapshot.revision;
+                restore_changed = *conversation.snapshot() != snapshot;
+                if restore_changed {
+                    // No historical delta describes this reset. Polls at
+                    // the saved revision must receive the new snapshot.
+                    conversation.advance_revision();
                 }
                 conversation
             }
@@ -394,9 +396,16 @@ impl ChatSession {
         };
         let (updates, _) = broadcast::channel(1024);
         let store = store.map(|path| {
-            let (latest, mut rx) = watch::channel(None::<Arc<StoredConversation>>);
+            let initial = restore_changed.then(|| Arc::new(StoredConversation {
+                snapshot: conversation.snapshot().clone(),
+                pending_input: queue.clone(),
+            }));
+            let (latest, mut rx) = watch::channel(initial);
+            if restore_changed {
+                rx.mark_changed();
+            }
             let (saved_tx, saved) = watch::channel(Saved {
-                revision: restored,
+                revision: saved_revision,
                 failed: None,
             });
             let frames = StdMutex::new(FrameLog::new(path.with_extension("frames.ndjson")));
@@ -919,8 +928,16 @@ impl ChatSession {
         .ok_or_else(|| ChatError::AttachmentNotFound(item_id.to_owned(), index))?;
         let agent_id = self.agent_id.clone();
         let item_id = item_id.to_owned();
+        let project_root = PathBuf::from(&self.project_root);
         tokio::task::spawn_blocking(move || {
-            crate::chat_attachments::read_cached(&agent_id, &item_id, index, &attachment, offset)
+            crate::chat_attachments::read_cached(
+                &project_root,
+                &agent_id,
+                &item_id,
+                index,
+                &attachment,
+                offset,
+            )
         })
         .await
         .map_err(|error| ChatError::InvalidState(error.to_string()))?
@@ -3471,6 +3488,8 @@ done
             Some(dir.path().join("conversation.json")),
             Arc::new(|| {}),
         );
+
+        assert_eq!(chat.snapshot().await.revision, stored.snapshot().revision);
 
         // when
         let started = Instant::now();
