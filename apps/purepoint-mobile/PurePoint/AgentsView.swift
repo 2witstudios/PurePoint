@@ -33,20 +33,33 @@ extension Color {
     }
 }
 
+/// The phone workspace uses the dark sidebar palette. The app fixes its appearance to dark.
+enum WorkspaceSidebarPalette {
+    static let background = Color(hex: 0x1F1F21)
+    static let text = Color(hex: 0xDEDEE3)
+    static let secondaryText = Color(hex: 0xA6A6AE)
+    static let icon = Color(hex: 0x8E8E97)
+    static let projectIcon = Color(hex: 0xD68A47)
+    static let selection = Theme.accent.opacity(0.18)
+    static let hover = Color.white.opacity(0.045)
+    static let success = Color(hex: 0x74BD8F)
+    static let error = Color(hex: 0xF0837B)
+}
+
 /// Colors for one agent signal: the row dot and the pill beside the name.
 struct SignalStyle {
     let dot: Color
-    let pillFill: Color
     let pillText: Color
-    static func of(_ label: String, available: Bool = true) -> SignalStyle {
-        guard available else { return SignalStyle(dot: Color(hex: 0x6A6A72), pillFill: Color.white.opacity(0.07), pillText: Theme.muted) }
+    static func of(_ label: String) -> SignalStyle {
+        let color: Color
         switch label {
-        case "Permission", "Question": return SignalStyle(dot: Color(hex: 0xFF9F0A), pillFill: Color(hex: 0xFF9F0A).opacity(0.16), pillText: Theme.warning)
-        case "Working": return SignalStyle(dot: Color(hex: 0x0A84FF), pillFill: Color(hex: 0x0A84FF).opacity(0.18), pillText: Color(hex: 0x7AB6FF))
-        case "Finished": return SignalStyle(dot: Theme.online, pillFill: Theme.online.opacity(0.14), pillText: Color(hex: 0x5DD879))
-        case "Error": return SignalStyle(dot: Theme.offline, pillFill: Theme.offline.opacity(0.16), pillText: Theme.danger)
-        default: return SignalStyle(dot: Color(hex: 0x6A6A72), pillFill: Color.white.opacity(0.07), pillText: Color(hex: 0xA8A8B0))
+        case "Permission", "Question", "Dialog", "Working": color = Theme.accent
+        case "Finished", "Running": color = WorkspaceSidebarPalette.success
+        case "Error": color = WorkspaceSidebarPalette.error
+        default:
+            return SignalStyle(dot: WorkspaceSidebarPalette.icon, pillText: WorkspaceSidebarPalette.secondaryText)
         }
+        return SignalStyle(dot: color, pillText: color)
     }
 }
 
@@ -55,13 +68,54 @@ extension ControlledAgent {
     var phaseLabel: String? { phase?.replacingOccurrences(of: "_", with: " ") }
     var shortIdleLabel: String? { idleSeconds == nil ? nil : idleLabel }
     func tone(available: Bool) -> Color {
-        guard available else { return Color(uiColor: .tertiaryLabel) }
-        if state == "broken" { return Theme.offline }
-        let label = signalPresentation(available: available).label
-        if label != AgentSignalPresentation.unknown.label { return SignalStyle.of(label).dot }
-        if phase == "busy" || phase == "has_draft" { return Color(hex: 0x0A84FF) }
-        if phase == "dialog" { return Color(hex: 0xFF9F0A) }
-        return Color(hex: 0x6A6A72)
+        SignalStyle.of(sidebarStatus(available: available).label).dot
+    }
+}
+
+private struct WorkspaceAgentStatus: View {
+    let agent: ControlledAgent
+    let available: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let status = agent.sidebarStatus(available: available, now: context.date).label
+            let color = SignalStyle.of(status).dot
+            Group {
+                switch status {
+                case "Working":
+                    TimelineView(.animation(paused: reduceMotion)) { frame in
+                        Circle().trim(from: 0, to: 0.75)
+                            .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            .rotationEffect(.degrees(reduceMotion ? 0 : frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) * 360 / 1.1))
+                    }
+                    .frame(width: 9, height: 9)
+                case "Finished": glyph("checkmark", color: color)
+                case "Error": glyph("xmark", color: color)
+                case "Idle": glyph("circle", color: color)
+                case "Suspended": glyph("pause.fill", color: color)
+                case "Stopped": glyph("square", color: color)
+                default: StatusDot(color: color)
+                }
+            }
+            .frame(width: 7)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func glyph(_ symbol: String, color: Color) -> some View {
+        Image(systemName: symbol).font(.system(size: 8, weight: .medium)).foregroundStyle(color)
+    }
+}
+
+private struct WorkspaceSidebarButtonStyle: ButtonStyle {
+    var selected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background(
+            selected ? WorkspaceSidebarPalette.selection
+                : configuration.isPressed ? WorkspaceSidebarPalette.hover : .clear,
+            in: RoundedRectangle(cornerRadius: 7))
     }
 }
 
@@ -113,12 +167,11 @@ struct AgentStatePill: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let state = agent.signalPresentation(available: available, now: context.date)
             if state.label != AgentSignalPresentation.unknown.label {
-                let style = SignalStyle.of(state.label, available: available)
+                let style = SignalStyle.of(state.label)
                 Text(state.label)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(style.pillText)
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(style.pillFill, in: RoundedRectangle(cornerRadius: 4))
                     .fixedSize(horizontal: true, vertical: false)
                     .accessibilityLabel("Agent state: \(state.accessibilityDescription)")
             }
@@ -588,7 +641,8 @@ struct HomeView: View {
                 }
             }.padding(.horizontal, 8).padding(.bottom, 16)
         }
-        .background(Theme.ground)
+        .background(WorkspaceSidebarPalette.background)
+        .foregroundStyle(WorkspaceSidebarPalette.text)
         .refreshable { await model.refresh() }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .toolbar(.hidden, for: .navigationBar)
@@ -623,7 +677,7 @@ struct HomeView: View {
                     .font(.caption).foregroundStyle(Theme.muted)
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
             }.padding(.horizontal, 10).frame(minHeight: 46).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityHint("Open Point Guard chat")
+        }.buttonStyle(WorkspaceSidebarButtonStyle()).accessibilityHint("Open Point Guard chat")
     }
     @ViewBuilder private var notices: some View {
         if !model.connected {
@@ -643,7 +697,7 @@ struct HomeView: View {
         }
     }
     private func sectionHeader(_ title: String) -> some View {
-        Text(title).font(.system(size: 11, weight: .semibold)).tracking(0.4).foregroundStyle(Theme.muted)
+        Text(title).font(.system(size: 11, weight: .semibold)).tracking(0.4).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
             .padding(.horizontal, 12).padding(.top, 16).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
     }
     private func key(_ parts: String...) -> String { WorkspaceLocation.key([model.bridgeIdentity] + parts) }
@@ -665,18 +719,18 @@ struct HomeView: View {
         let online = machine.online && model.connected
         HStack(spacing: 8) {
             disclosure(machineKey, label: machine.name)
-            StatusDot(color: !model.connected ? Color(hex: 0x6A6A72) : machine.online ? Theme.online : Theme.offline)
-            Image(systemName: "desktopcomputer").font(.footnote).foregroundStyle(Theme.muted)
+            StatusDot(color: !model.connected ? WorkspaceSidebarPalette.icon : machine.online ? Theme.online : Theme.offline)
+            Image(systemName: "desktopcomputer").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.icon)
             Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer()
-            Text(!model.connected ? "Unavailable" : machine.online ? "Online" : "Offline").font(.caption).foregroundStyle(Theme.muted)
+            Text(!model.connected ? "Unavailable" : machine.online ? "Online" : "Offline").font(.caption).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
         }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(machineKey) }
         .contextMenu {
             Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
                 .disabled(!online || !model.canReorderProjects || (machine.protocolVersion ?? 0) < 14
                     || (machine.registeredProjects?.count ?? 0) < 2)
         }
-        .opacity(model.connected ? 1 : 0.5).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         if !collapsed.contains(machineKey) {
             if !machine.online, let error = machine.error {
                 Text(error).font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 34).padding(.trailing, 12).padding(.bottom, 6)
@@ -701,9 +755,9 @@ struct HomeView: View {
         let target = WorkspaceTarget(host: model.bridgeIdentity, machine: machine.id, machineName: machine.name, project: project.id, projectName: project.name)
         HStack(spacing: 8) {
             disclosure(projectKey, label: project.name)
-            Image(systemName: "folder").font(.footnote).foregroundStyle(Theme.muted)
+            Image(systemName: "folder").font(.footnote).foregroundStyle(WorkspaceSidebarPalette.projectIcon)
             Text(project.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-            if !project.available { Text("Unavailable").font(.caption2).foregroundStyle(Theme.faint) }
+            if !available { Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer()
             plusButton("New in \(project.name)") { launchTarget = target }.disabled(!available || !model.canManage)
         }.padding(.leading, 16).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(projectKey) }
@@ -736,9 +790,9 @@ struct HomeView: View {
         let target = WorkspaceTarget(host: model.bridgeIdentity, machine: machine.id, machineName: machine.name, project: project.id, projectName: project.name, worktree: worktree.id, branch: worktree.branch)
         HStack(spacing: 8) {
             disclosure(worktreeKey, label: worktree.branch)
-            Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(Theme.muted)
-            Text(worktree.branch.isEmpty ? worktree.name : worktree.branch).font(.subheadline).foregroundStyle(active ? Theme.ink : Theme.muted).lineLimit(1).truncationMode(.middle)
-            if !active { Text(worktree.status.capitalized).font(.caption2).foregroundStyle(Theme.faint) }
+            Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(WorkspaceSidebarPalette.icon)
+            Text(worktree.branch.isEmpty ? worktree.name : worktree.branch).font(.subheadline).lineLimit(1).truncationMode(.middle)
+            if !active { Text(worktree.status.capitalized).font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText) }
             Spacer(minLength: 4)
             if !agents.isEmpty {
                 Text("\(agents.count)").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color(hex: 0xB4B4BC))
@@ -767,16 +821,22 @@ struct HomeView: View {
     private func agentRow(_ machine: AgentMachine, _ agent: ControlledAgent, indent: CGFloat) -> some View {
         let available = model.connected && machine.online && machine.metadataStatus != "error"
         let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
+        let selected = available && model.selected == entry.scope
         return Button { if available { openAgent(machine, agent) } } label: {
             HStack(spacing: 9) {
-                StatusDot(color: agent.tone(available: available))
-                Text(agent.displayName).font(.subheadline).foregroundStyle(available ? Theme.ink : Theme.muted).lineLimit(1)
-                AgentStatePill(agent: agent, available: available)
+                WorkspaceAgentStatus(agent: agent, available: available)
+                Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                if available {
+                    AgentStatePill(agent: agent, available: available)
+                } else {
+                    Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                }
                 Spacer()
             }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!available)
-        .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.signalPresentation(available: available).accessibilityDescription, available ? agent.state : "Unavailable"].joined(separator: ", "))
+        .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.sidebarStatus(available: available).accessibilityDescription].joined(separator: ", "))
         .contextMenu {
             Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
             Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
@@ -913,12 +973,11 @@ struct AgentScreen: View {
                                 .foregroundStyle(agent.tone(available: model.connected))
                             Text(agent.displayName).font(.caption.weight(selected ? .semibold : .regular)).lineLimit(1)
                         }
-                        .foregroundStyle(selected ? Theme.ink : Color(hex: 0xA8A8B0))
+                        .foregroundStyle(WorkspaceSidebarPalette.text)
                         .padding(.horizontal, 12).frame(height: 34)
-                        .background(selected ? Theme.ground : Color.clear)
-                        .overlay(alignment: .top) { if selected { Rectangle().fill(Theme.accent).frame(height: 2) } }
                         .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }.buttonStyle(WorkspaceSidebarButtonStyle(selected: selected))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                 }
                 if let target {
                     Button { launchTarget = target } label: {

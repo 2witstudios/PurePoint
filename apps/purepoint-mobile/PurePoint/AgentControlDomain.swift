@@ -75,6 +75,21 @@ struct ControlledAgent: Codable, Identifiable, Sendable {
         return signal.presentation(agentID: id, available: state == "running", now: now)
     }
 
+    func sidebarStatus(available: Bool, now: Date = .now) -> AgentSignalPresentation {
+        let signal = signalPresentation(available: available, now: now)
+        let label: String
+        switch (available, state, signal.label, phase) {
+        case (false, _, _, _): label = "Unavailable"
+        case (true, "broken", _, _): label = "Error"
+        case (_, _, let current, _) where current != AgentSignalPresentation.unknown.label: return signal
+        case (_, _, _, "busy"): label = "Working"
+        case (_, _, _, "dialog"): label = "Dialog"
+        case (_, "running", _, _): label = "Running"
+        default: return signal
+        }
+        return .init(label: label, eventID: nil, needsAttention: false)
+    }
+
     var promptBlockReason: String? {
         switch phase {
         case "dialog": return "Agent is waiting on a prompt. Use the keys below."

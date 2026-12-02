@@ -573,7 +573,11 @@ impl Engine {
     /// shows working, waiting and finished for terminal agents shows the same
     /// for chat agents with no changes. These facts come from the session the
     /// daemon owns, so they are authoritative.
-    pub(super) fn chat_signal(&self, agent_id: &str) -> Option<SignalSnapshot> {
+    pub(super) fn chat_signal(
+        &self,
+        agent_id: &str,
+        worktree_id: Option<&str>,
+    ) -> Option<SignalSnapshot> {
         let session = self.live_chat(agent_id)?;
         let summary = session.summary();
         let now = chrono::Utc::now().timestamp_millis();
@@ -582,7 +586,7 @@ impl Engine {
             schema_version: SIGNAL_SCHEMA_VERSION,
             identity: SignalIdentity {
                 agent_id: agent_id.to_owned(),
-                worktree_id: None,
+                worktree_id: worktree_id.map(str::to_owned),
                 launch_id: "chat".into(),
                 generation: 0,
                 native_session_id: summary.native_session_id.clone().unwrap_or_default(),
@@ -1921,9 +1925,85 @@ mod tests {
         let report = status(&engine, &pr, &agent_id).await;
         assert_eq!(report.mode, AgentMode::Chat);
         let signal = report.signal.expect("a chat agent reports its turn state");
+        assert_eq!(signal.identity.worktree_id, None);
         assert_eq!(signal.activity, SignalActivity::Working);
         assert_eq!(signal.pending_attention.len(), 1);
         assert_eq!(signal.pending_attention[0].kind, AttentionKind::Permission);
+    }
+
+    #[tokio::test]
+    async fn given_chat_in_a_worktree_should_scope_working_and_finished_signals_to_its_row() {
+        let (engine, pr, _tmp) = project().await;
+        for args in [
+            &["init", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Initial",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&pr)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let worktree = engine
+            .handle_request(Request::CreateWorktree {
+                project_root: pr.clone(),
+                name: Some("sidebar-signals".into()),
+                base: None,
+            })
+            .await;
+        let Response::CreateWorktreeResult { worktree_id } = worktree else {
+            panic!("expected worktree, got {worktree:?}");
+        };
+        let request = serde_json::from_value(serde_json::json!({
+            "type": "spawn",
+            "project_root": pr,
+            "agent": "fake",
+            "prompt": "list the files",
+            "root": false,
+            "worktree": worktree_id,
+            "no_trigger": true,
+        }))
+        .unwrap();
+        let spawned = engine.handle_request(request).await;
+        let Response::SpawnResult { agent_id, .. } = spawned else {
+            panic!("expected chat agent, got {spawned:?}");
+        };
+        until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        let (worktrees, _) = engine.compute_full_status(&pr).await.unwrap();
+        let signal = worktrees[0].agents[&agent_id].signal.as_ref().unwrap();
+        assert_eq!(
+            signal.identity.worktree_id.as_deref(),
+            Some(worktree_id.as_str())
+        );
+        assert_eq!(signal.activity, SignalActivity::Working);
+
+        allow(&engine, &agent_id).await;
+        until(&engine, &agent_id, finished).await;
+        let (worktrees, _) = engine.compute_full_status(&pr).await.unwrap();
+        let signal = worktrees[0].agents[&agent_id].signal.as_ref().unwrap();
+        assert_eq!(
+            signal.identity.worktree_id.as_deref(),
+            Some(worktree_id.as_str())
+        );
+        assert_eq!(
+            signal.outcome.as_ref().unwrap().kind,
+            OutcomeKind::Completed
+        );
+        let single = status(&engine, &pr, &agent_id).await.signal.unwrap();
+        assert_eq!(single.identity, signal.identity);
     }
 
     #[tokio::test]

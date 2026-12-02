@@ -25,6 +25,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - Send photos and files to an agent from the iPhone and iPad. On the iPhone, the **+** menu beside an agent's prompt offers Photos and Files; each upload's path is added to your draft so you can write around it before sending. On the iPad, each agent pane has a paperclip button (Photos, Files), and you can paste an image or drag files in from other apps; the path is typed at the agent's prompt without pressing Enter. Photos are sent as JPEG, at most 2048 px on the long edge. The phone bridge relays uploads with a new `agent.attach` operation, which needs Full access; phone uploads are limited to 20 MB per file.
 
 ### Changed
+- The workspace sidebar uses amber project folders, a warm selection highlight, and consistently readable destination names across macOS, Windows, iPad, and iPhone. A green dot identifies a live agent whose turn state is unavailable.
 - Agent replies now use the full transcript width on Mac, iPad, iPhone and Windows. Screen readers still identify who is speaking.
 - Tool calls now appear as quiet, expandable lines in the chat. Related thoughts and tool calls group together, and diffs keep their syntax highlighting and colored changes.
 - The Windows project sidebar now matches the Mac and iPad design. Workspace glyphs show agent status, and a collapsed row shows **Needs you** when an agent inside is waiting for permission, has a question, or reported an error. Branch names omit `pu/` on screen and retain the full name in tooltips and actions.
@@ -56,6 +57,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - **Breaking: Codex YOLO for all projects is removed** (Settings → Agents, `codexYolo` in `~/.pu/agent-settings.yaml`, `codex_yolo` in `update_global_agent_settings`). If you had it on, Codex now launches with its normal sandbox and approvals. To get the same behaviour, put the flags YOLO added, `--dangerously-bypass-approvals-and-sandbox --no-daemon`, in Codex's launch args for all projects or for one project. An existing `codexYolo` key is ignored and dropped the next time the file is saved, the daemon ignores `codex_yolo` from older clients, and `global_agent_settings_report` still sends `codex_yolo: false` so older apps can read it.
 
 ### Fixed
+- Chat agents in worktrees now show when they are working, waiting for input, or finished on connected clients.
 - Background Git refreshes avoid optional index locks on Windows, Mac and remote projects, so they no longer interrupt commits.
 - On Windows, agent checks run without console flashes, and npm-installed Codex, Claude and OpenCode can open as chats by default. Installing or repairing an agent takes effect on the next check.
 - Built-in agent commands listed explicitly in project config now report their version and chat support in `pu doctor` and Settings › Agents. Both show why an automatic launch falls back to a terminal, such as a missing program, a timed-out or failed chat capability check, or an unsupported launch flag.
