@@ -1060,6 +1060,31 @@ async fn probe(
     Some((output.status.success(), text))
 }
 
+async fn probe_signed_in(
+    agent_type: &str,
+    command: &str,
+    cwd: &str,
+    env: &[(String, String)],
+) -> Option<bool> {
+    match agent_type {
+        "claude" => {
+            let (_, text) = probe(command, &["auth", "status"], cwd, env).await?;
+            serde_json::from_str::<serde_json::Value>(text.trim()).ok()?["loggedIn"].as_bool()
+        }
+        "codex" => {
+            let (_, text) = probe(command, &["login", "status"], cwd, env).await?;
+            if text.contains("Not logged in") {
+                Some(false)
+            } else if text.contains("Logged in") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 impl Engine {
     /// A passive look at one agent's program: is it there, which version,
     /// is it signed in, can it be driven as a chat. Only commands that
@@ -1112,25 +1137,6 @@ impl Engine {
             return health.clone();
         }
         let env = self.agent_env().await;
-        let signed_in = async {
-            let text = match agent_type {
-                "claude" => probe(&command, &["auth", "status"], cwd, &env).await?.1,
-                "codex" => probe(&command, &["login", "status"], cwd, &env).await?.1,
-                _ => return None,
-            };
-            if agent_type == "claude" {
-                let status: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-                status.get("loggedIn")?.as_bool()
-            } else if text.contains("Not logged in") {
-                Some(false)
-            } else if text.contains("Logged in") {
-                Some(true)
-            } else {
-                None
-            }
-        };
-        // The built-in agents each have a way to ask, without starting
-        // anything, whether the mode exists.
         let mode = async {
             let supported: Option<bool> = match (driver, agent_cfg.driver, agent_type) {
                 (None, ..) => return ChatSupport::None,
@@ -1155,8 +1161,7 @@ impl Engine {
                 None => ChatSupport::Unknown,
             }
         };
-        let (version, signed_in, mode) =
-            tokio::join!(probe(&command, &["--version"], cwd, &env), signed_in, mode);
+        let (version, mode) = tokio::join!(probe(&command, &["--version"], cwd, &env), mode);
         let installed = version.is_some();
         let version = version.and_then(|(_, text)| {
             pu_core::conversation::version_parts(&text).map(|parts| {
@@ -1179,7 +1184,7 @@ impl Engine {
             agent: agent_type.to_owned(),
             installed,
             version,
-            signed_in,
+            signed_in: None,
             chat: if installed { mode } else { unknown.chat },
             tested_version: older.then(|| tested.unwrap_or_default().to_owned()),
         };
@@ -1207,14 +1212,33 @@ impl Engine {
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
             // A command the repository chose is run only when someone starts
             // that agent, never because a page asked how agents are doing.
-            let health = if command_chosen_by_project(name, agent_cfg) {
-                self.located_health(name, agent_cfg, project_root).await
-            } else {
-                self.agent_health(name, agent_cfg, project_root).await
-            };
+            let health = self.reported_health(name, agent_cfg, project_root).await;
             agents.push(health);
         }
         Response::AgentHealthReport { agents }
+    }
+
+    async fn reported_health(
+        &self,
+        agent_type: &str,
+        agent_cfg: &AgentConfig,
+        cwd: &str,
+    ) -> pu_core::protocol::AgentHealth {
+        if command_chosen_by_project(agent_type, agent_cfg) {
+            return self.located_health(agent_type, agent_cfg, cwd).await;
+        }
+        let mut health = self.agent_health(agent_type, agent_cfg, cwd).await;
+        // Capability probes can be cached. Login may have completed just before this request.
+        if health.installed && agent_cfg.driver.is_none() {
+            let command = agent_cfg
+                .command
+                .split_whitespace()
+                .next()
+                .unwrap_or_default();
+            let env = self.agent_env().await;
+            health.signed_in = probe_signed_in(agent_type, command, cwd, &env).await;
+        }
+        health
     }
 
     /// What can be said about an agent's program without running it: the
@@ -2601,6 +2625,30 @@ done
             !marked.exists(),
             "a project's program ran from a health check"
         );
+    }
+
+    #[tokio::test]
+    async fn given_login_completed_should_report_fresh_auth_with_cached_capabilities() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (engine, project, temp) = project().await;
+        let executable = temp.path().join("codex");
+        let login = temp.path().join("login");
+        std::fs::write(&executable, format!(
+            "#!/bin/sh\ncase \"$1\" in\nlogin) cat '{}' ;;\n--version) echo 'codex-cli 0.171.0' ;;\napp-server) exit 0 ;;\nesac\n",
+            login.display()
+        )).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut agent = pu_core::types::AgentConfig::named("codex");
+        agent.command = executable.to_str().unwrap().to_owned();
+        std::fs::write(&login, "Not logged in").unwrap();
+        let before = engine.reported_health("codex", &agent, &project).await;
+        assert_eq!(before.signed_in, Some(false));
+
+        std::fs::write(&login, "Logged in").unwrap();
+        let after = engine.reported_health("codex", &agent, &project).await;
+        assert_eq!(after.signed_in, Some(true));
+        assert_eq!(after.chat, before.chat);
     }
 
     #[tokio::test]

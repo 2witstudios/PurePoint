@@ -11,7 +11,8 @@ struct AgentChatPane: View {
     /// Opens a file (absolute path) in the app's editor; nil hides "Open" on diff cards.
     var onOpenFile: ((String) -> Void)? = nil
     @Environment(AppState.self) private var appState
-    @State private var signedIn: Bool?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var health: (scope: HealthScope, signedIn: Bool?)?
 
     private var conversation: AgentConversation {
         AgentConversationStore.shared.conversation(for: agent.id)
@@ -50,19 +51,33 @@ struct AgentChatPane: View {
                 conversation.start(client: client)
             }
         }
-        .task(id: HealthCheck(socket: clientSocket, focused: isFocused)) {
-            guard let project = appState.projectState(forAgentId: agent.id),
+        .task(id: HealthCheck(scope: healthScope, focused: isFocused, phase: scenePhase)) {
+            let scope = healthScope
+            guard scenePhase == .active, let project = appState.projectState(forAgentId: agent.id),
                 let client = appState.client(forAgentId: agent.id),
                 let response = try? await client.send(.agentHealth(projectRoot: project.projectRoot)),
                 case .agentHealthReport(let agents) = response, !Task.isCancelled
             else { return }
-            signedIn = agents.first(where: { $0.agent == agent.agentType })?.signedIn
+            health = (scope, agents.first(where: { $0.agent == agent.agentType })?.signedIn)
         }
     }
 
-    private struct HealthCheck: Equatable {
+    private struct HealthScope: Equatable {
         let socket: String?
+        let agentId: String
+        let failedTurnId: String?
+    }
+
+    private struct HealthCheck: Equatable {
+        let scope: HealthScope
         let focused: Bool
+        let phase: ScenePhase
+    }
+
+    private var healthScope: HealthScope {
+        let turn = conversation.snapshot?.turn
+        let failedTurnId = turn?.status == "failed" && turn?.failure == "auth" ? turn?.id : nil
+        return HealthScope(socket: clientSocket, agentId: agent.id, failedTurnId: failedTurnId)
     }
 
     /// The agent's project, its branch (in a worktree) and where it works.
@@ -106,7 +121,7 @@ struct AgentChatPane: View {
     private func banner(_ conversation: AgentConversation) -> AgentChatBanner? {
         AgentChatBanner.derive(
             turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
-            signedIn: signedIn, nowMs: ConversationSnapshot.nowMs())
+            signedIn: health?.scope == healthScope ? health?.signedIn : nil, nowMs: ConversationSnapshot.nowMs())
     }
 
     /// "Sign in": a terminal running the agent's own login command, through the usual spawn.

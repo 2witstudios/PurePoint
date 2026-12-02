@@ -207,9 +207,9 @@ export type ChatBanner =
 
 /**
  * The banners to show. Usage limit: the turn failed as `usage_limit` or the rate limit is
- * reached (the reset time only while still ahead). Sign-in: the turn failed as `auth`, or the
- * agent reports it is not signed in and no turn has completed since. Lost connection: the turn
- * failed for any other reason. Each clears with the condition behind it.
+ * reached (the reset time only while still ahead). Sign-in: an auth failure awaiting
+ * signed-in health, or signed-out health before a successful turn. Lost connection: the turn
+ * failed for any other reason.
  */
 export function chatBanners(
   snapshot: Snapshot | null,
@@ -219,6 +219,7 @@ export function chatBanners(
   const banners: ChatBanner[] = [];
   const turn = snapshot?.turn;
   const failed = turn?.status === 'failed';
+  const authFailure = failed && turn.failure === 'auth';
   const future = (at: number | undefined) => (at !== undefined && at > now ? at : null);
   const limit = snapshot?.session?.rate_limit;
   if (failed && turn.failure === 'usage_limit') {
@@ -230,11 +231,11 @@ export function chatBanners(
     banners.push({ kind: 'usageLimit', resetsAtMs: future(limit.resets_at_ms) });
   }
   if (
-    (failed && turn.failure === 'auth') ||
+    (authFailure && health?.signed_in !== true) ||
     (health?.signed_in === false && turn?.status !== 'completed')
   ) {
     banners.push({ kind: 'signIn' });
-  } else if (failed && turn.failure !== 'usage_limit') {
+  } else if (failed && !authFailure && turn.failure !== 'usage_limit') {
     banners.push({ kind: 'lostConnection' });
   }
   return banners;

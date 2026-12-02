@@ -517,6 +517,11 @@ final class AgentChatBannerTests: XCTestCase {
         XCTAssertEqual(AgentChatBanner.derive(turn: nil, rateLimit: nil, signedIn: false, nowMs: now), .signIn)
     }
 
+    func testFreshSignedInHealthClearsTheBannerForAnAuthFailure() {
+        let failed = turn("failed", failure: "auth")
+        XCTAssertNil(AgentChatBanner.derive(turn: failed, rateLimit: nil, signedIn: true, nowMs: now))
+    }
+
     func testACompletedTurnClearsTheSignInBanner() {
         XCTAssertNil(AgentChatBanner.derive(turn: turn("completed"), rateLimit: nil, signedIn: false, nowMs: now))
         XCTAssertNil(AgentChatBanner.derive(turn: turn("completed"), rateLimit: nil, nowMs: now))
