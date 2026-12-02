@@ -5,10 +5,6 @@
 //! restarts. Agents drive it with `Request::Browser`; browser panes watch and
 //! drive it over `Request::BrowserAttach`. Both go through the machine's
 //! daemon connection, so a pane works the same for a local or a remote project.
-//!
-//! Launching needs a Unix daemon (BROWSER-012): on Windows every op answers
-//! `BROWSER_UNSUPPORTED`, which leaves the launch and event helpers unused there.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 pub mod cdp;
 pub mod keys;
@@ -32,6 +28,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use cdp::{Cdp, CdpError, CdpEvent};
+use launch::platform;
 use tab::{Tab, Viewport};
 
 /// How long `open`, `navigate` and history moves wait for the page to load.
@@ -98,7 +95,7 @@ type Result<T> = std::result::Result<T, BrowserError>;
 pub struct Instance {
     cdp: Arc<Cdp>,
     pid: Option<u32>,
-    _child: std::sync::Mutex<Option<tokio::process::Child>>,
+    child: std::sync::Mutex<Option<platform::Child>>,
     /// Open tabs, least recently used first: the last is the default tab.
     tabs: std::sync::Mutex<IndexMap<String, Arc<Tab>>>,
     /// The `about:blank` tab Chromium starts with, closed once a real tab exists.
@@ -115,23 +112,19 @@ impl Drop for Instance {
         for tab in self.tabs.lock().unwrap_or_else(|e| e.into_inner()).values() {
             tab.mark_closed();
         }
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            launch::unix::stop_group(pid);
-        }
     }
 }
 
 impl Instance {
-    /// Ends the browser's process group and waits (up to 5 s) for it to exit.
+    /// Stops the browser's process tree and waits (up to 5 s) for it to exit.
     /// Returns whether the exit is confirmed; if not, this instance keeps owning
     /// the process (and its profile), so the caller must not start another on it.
     async fn stop_and_wait(&self, wait: Duration) -> bool {
-        let child = self._child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        match stop_child(self.pid, child, wait).await {
+        let child = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match stop_child(child, wait).await {
             Ok(()) => true,
             Err(child) => {
-                *self._child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
                 false
             }
         }
@@ -408,24 +401,17 @@ async fn refresh_history(cdp: &Cdp, tab: &Tab) {
     tab.set_history_for(revision, index > 0, index + 1 < count);
 }
 
-/// Ends a browser's process group and waits (up to `wait`) for it to exit.
+/// Stops a browser's process tree and waits (up to `wait`) for it to exit.
 /// Hands the child back if its exit is not confirmed; a zero `wait` never
 /// confirms one (tests use it to stand in for a browser that will not exit).
 async fn stop_child(
-    pid: Option<u32>,
-    child: Option<tokio::process::Child>,
+    child: Option<platform::Child>,
     wait: Duration,
-) -> std::result::Result<(), tokio::process::Child> {
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        launch::unix::stop_group(pid);
-    }
-    #[cfg(not(unix))]
-    let _ = pid;
+) -> std::result::Result<(), platform::Child> {
     let Some(mut child) = child else {
         return Ok(()); // already reaped
     };
-    let _ = child.start_kill();
+    child.stop();
     if wait.is_zero() {
         return Err(child);
     }
@@ -436,7 +422,6 @@ async fn stop_child(
 }
 
 /// The browser's first exchange: target discovery on, and its starting tabs.
-#[cfg(unix)]
 async fn initialize(cdp: &Cdp, executable: &Path, log: &Path) -> Result<Vec<String>> {
     cdp.call(
         None,
@@ -479,12 +464,10 @@ pub struct BrowserManager {
     startups: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// A browser whose startup failed and whose exit was not confirmed yet: its
     /// profile is not reused until it has exited.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    lingering: Mutex<HashMap<String, tokio::process::Child>>,
-    /// Profiles this daemon owns: an exclusive `flock` on each, taken before its
+    lingering: Mutex<HashMap<String, platform::Child>>,
+    /// Profiles this daemon owns: an exclusive file lock on each, taken before its
     /// first launch and held until shutdown, so a second daemon (another socket,
     /// same `~/.pu/browser`) can never start a browser on a profile in use here.
-    #[cfg_attr(not(unix), allow(dead_code))]
     profile_locks: std::sync::Mutex<HashMap<String, std::fs::File>>,
     /// Set once shutdown starts: no startup may publish a browser after it.
     closing: std::sync::atomic::AtomicBool,
@@ -562,7 +545,7 @@ impl BrowserManager {
         }
         let lingering: Vec<_> = self.lingering.lock().await.drain().collect();
         for (root, child) in lingering {
-            if let Err(child) = stop_child(None, Some(child), self.exit_wait).await {
+            if let Err(child) = stop_child(Some(child), self.exit_wait).await {
                 self.lingering.lock().await.insert(root.clone(), child);
                 unconfirmed.insert(root);
             }
@@ -701,24 +684,15 @@ impl BrowserManager {
         }
     }
 
-    #[cfg(not(unix))]
-    async fn launch(&self, _root: &str) -> Result<Arc<Instance>> {
-        Err(BrowserError::new(
-            "BROWSER_UNSUPPORTED",
-            "the browser runs on macOS and Linux daemons; open the project from a Mac or Linux machine",
-        ))
-    }
-
-    #[cfg(unix)]
     async fn launch(&self, root: &str) -> Result<Arc<Instance>> {
-        let path_var = std::env::var("PATH").ok();
-        let override_path = std::env::var(launch::BROWSER_ENV).ok();
+        let path_var = std::env::var_os("PATH");
+        let override_path = std::env::var_os(launch::BROWSER_ENV);
         let executable = launch::find_browser(override_path.as_deref(), path_var.as_deref())
             .ok_or_else(|| {
                 BrowserError::new(
                     "BROWSER_NOT_FOUND",
                     format!(
-                        "no Chrome, Chromium or Edge found on this machine; install one or set {} to its executable",
+                        "no Chrome, Chromium, Edge or Brave found on this machine; install one or set {} to its executable",
                         launch::BROWSER_ENV
                     ),
                 )
@@ -728,37 +702,44 @@ impl BrowserManager {
         })?;
         let profile = base.join("profiles").join(launch::profile_key(root));
         let screenshots = base.join("screenshots");
-        for dir in [&profile, &screenshots] {
-            create_private_dir(dir).map_err(|e| {
+        // Each Windows ancestor must have an inheritable private DACL before Chromium
+        // creates files beneath it. Unix keeps the existing profile/screenshot modes.
+        #[cfg(windows)]
+        let dirs = [&base, &base.join("profiles"), &profile, &screenshots];
+        #[cfg(unix)]
+        let dirs = [&profile, &screenshots];
+        for dir in dirs {
+            platform::create_private_dir(dir).map_err(|e| {
                 BrowserError::new("BROWSER_ERROR", format!("{}: {e}", dir.display()))
             })?;
         }
         // A failed earlier startup's browser must be gone before its profile is reused.
         let lingering = self.lingering.lock().await.remove(root);
-        if let Err(child) = stop_child(None, lingering, self.exit_wait).await {
+        if let Err(child) = stop_child(lingering, self.exit_wait).await {
             self.lingering.lock().await.insert(root.to_string(), child);
             return Err(BrowserError::new(
                 "BROWSER_LAUNCH_FAILED",
                 "the project's previous browser has not exited yet; try again shortly",
             ));
         }
-        // Another daemon's browser may be using this profile: only its owner may clear
-        // the singleton files (a live browser's lock must never be removed).
+        // Only the profile's owner may prepare Chromium's singleton files.
         self.own_profile(root, &profile)?;
-        // A daemon that was killed can leave the profile's singleton lock behind;
-        // with it Chromium hands off to a browser that no longer exists and exits.
-        for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
-            let _ = std::fs::remove_file(profile.join(lock));
-        }
-        let as_root = nix::unistd::geteuid().is_root();
-        let args = launch::args(&profile, as_root);
-        let log = base.join("chromium.log");
-        let launched = launch::unix::spawn(&executable, &args, Some(&log)).map_err(|e| {
+        platform::prepare_profile(&profile).await.map_err(|e| {
             BrowserError::new(
-                "BROWSER_LAUNCH_FAILED",
-                format!("could not start {}: {e}", executable.display()),
+                "BROWSER_PROFILE_IN_USE",
+                format!("{}: {e}", profile.display()),
             )
         })?;
+        let args = launch::args(&profile, platform::as_root());
+        let log = base.join("chromium.log");
+        let launched = platform::spawn(&executable, &args, Some(&log))
+            .await
+            .map_err(|e| {
+                BrowserError::new(
+                    "BROWSER_LAUNCH_FAILED",
+                    format!("could not start {}: {e}", executable.display()),
+                )
+            })?;
         let pid = launched.child.id();
         let mut child = Some(launched.child);
         let cdp = Cdp::start(launched.reader, launched.writer);
@@ -767,7 +748,7 @@ impl BrowserManager {
             Ok(initial) => initial,
             Err(error) => {
                 // Own the process until it has exited: a retry reuses its profile.
-                if let Err(child) = stop_child(pid, child.take(), self.exit_wait).await {
+                if let Err(child) = stop_child(child.take(), self.exit_wait).await {
                     self.lingering.lock().await.insert(root.to_string(), child);
                 }
                 return Err(error);
@@ -777,7 +758,7 @@ impl BrowserManager {
         let instance = Arc::new(Instance {
             cdp: cdp.clone(),
             pid,
-            _child: std::sync::Mutex::new(child),
+            child: std::sync::Mutex::new(child),
             tabs: std::sync::Mutex::new(IndexMap::new()),
             initial_targets: std::sync::Mutex::new(initial),
             screenshots,
@@ -792,9 +773,7 @@ impl BrowserManager {
     /// Takes (once per daemon) an exclusive lock on the project's profile, held until
     /// shutdown. Refused while another process holds it; a lock left by a process that
     /// died is released by the kernel, so a stale profile is still reclaimed.
-    #[cfg(unix)]
     fn own_profile(&self, root: &str, profile: &Path) -> Result<()> {
-        use std::os::fd::AsRawFd;
         let mut locks = self.profile_locks.lock().unwrap_or_else(|e| e.into_inner());
         if locks.contains_key(root) {
             return Ok(());
@@ -806,15 +785,23 @@ impl BrowserManager {
             .write(true)
             .open(&path)
             .map_err(|e| BrowserError::new("BROWSER_ERROR", format!("{}: {e}", path.display())))?;
-        // SAFETY: flock on a file descriptor this function owns.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(BrowserError::new(
-                "BROWSER_PROFILE_IN_USE",
-                format!(
-                    "another PurePoint daemon is using this project's browser profile ({}); stop it or use its socket",
-                    profile.display()
-                ),
-            ));
+        match fs4::FileExt::try_lock(&file) {
+            Ok(()) => {}
+            Err(fs4::TryLockError::WouldBlock) => {
+                return Err(BrowserError::new(
+                    "BROWSER_PROFILE_IN_USE",
+                    format!(
+                        "another PurePoint daemon is using this project's browser profile ({}); stop it or use its socket",
+                        profile.display()
+                    ),
+                ));
+            }
+            Err(fs4::TryLockError::Error(e)) => {
+                return Err(BrowserError::new(
+                    "BROWSER_ERROR",
+                    format!("{}: {e}", path.display()),
+                ));
+            }
         }
         locks.insert(root.to_string(), file);
         Ok(())
@@ -1125,7 +1112,7 @@ impl BrowserManager {
     }
 }
 
-/// Stops the browser once it has gone unused, by ending its process group: the
+/// Stops the browser once it has gone unused, by ending its process tree: the
 /// pump then closes its tabs, and the next op starts a fresh browser.
 async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
     loop {
@@ -1138,9 +1125,13 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
         }
         if instance.is_idle(idle) {
             tracing::info!(pid = instance.pid, "stopping idle browser");
-            #[cfg(unix)]
-            if let Some(pid) = instance.pid {
-                launch::unix::stop_group(pid);
+            if let Some(child) = instance
+                .child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                child.stop_tree();
             }
             return;
         }
@@ -1174,16 +1165,6 @@ async fn pump(
             tab.mark_closed();
         }
     }
-}
-
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
 }
 
 /// Adds a scheme to a bare address: local hosts get `http://`, others `https://`.

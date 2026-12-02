@@ -1,7 +1,11 @@
 //! Drives a real headless Chromium through the daemon socket, the way the
 //! CLI (agents) and a browser pane (viewers) do. Skipped when the machine has
 //! no Chrome/Chromium (set `PU_BROWSER` to point at one).
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
+
+#[cfg(windows)]
+#[path = "browser/windows.rs"]
+mod windows;
 
 use std::time::Duration;
 
@@ -25,10 +29,15 @@ const PAGE: &str = r#"<!doctype html>
 </body></html>"#;
 
 fn have_browser() -> bool {
-    let path = std::env::var("PATH").ok();
-    let explicit = std::env::var("PU_BROWSER").ok();
-    pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
-        .is_some_and(|p| p.exists())
+    let path = std::env::var_os("PATH");
+    let explicit = std::env::var_os("PU_BROWSER");
+    let found = pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
+        .is_some_and(|p| p.is_file());
+    assert!(
+        found || std::env::var_os("PU_BROWSER_REQUIRED").is_none(),
+        "no Chromium browser installed on the test runner"
+    );
+    found
 }
 
 /// A tiny HTTP server: `/second` gets a second page, everything else `PAGE`.
@@ -138,7 +147,7 @@ fn browser(root: &str, op: BrowserOp) -> Request {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     let tmp = TempDir::new().unwrap();
@@ -492,7 +501,7 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -528,7 +537,7 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -552,9 +561,9 @@ async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_altgr_text_from_a_viewer_should_type_it_on_linux_chromium() {
+async fn given_altgr_text_from_a_viewer_should_type_it_in_chromium() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_core::protocol::{BrowserKeyAction, modifiers};
@@ -618,7 +627,7 @@ async fn given_altgr_text_from_a_viewer_should_type_it_on_linux_chromium() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -655,7 +664,7 @@ async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_back_to_agents() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     let tmp = TempDir::new().unwrap();
@@ -771,7 +780,7 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewhere() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -861,7 +870,7 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -905,7 +914,7 @@ async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -944,7 +953,7 @@ async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     let tmp = TempDir::new().unwrap();
@@ -1043,7 +1052,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alone() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -1095,7 +1104,7 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to_exit() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
@@ -1116,19 +1125,20 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
             Response::BrowserTab { tab } => tab,
             other => panic!("open: {other:?}"),
         };
-        // Chromium records its pid in the profile's SingletonLock link: "host-pid".
-        let lock = base
+        let profile = base
             .join("profiles")
-            .join(pu_engine::browser::launch::profile_key("/p"))
-            .join("SingletonLock");
-        let target = std::fs::read_link(&lock).expect("Chromium's SingletonLock");
-        let pid: i32 = target
+            .join(pu_engine::browser::launch::profile_key("/p"));
+        #[cfg(unix)]
+        let pid: i32 = std::fs::read_link(profile.join("SingletonLock"))
+            .expect("Chromium's SingletonLock")
             .to_string_lossy()
             .rsplit('-')
             .next()
             .unwrap()
             .parse()
             .unwrap();
+        #[cfg(windows)]
+        let processes = windows::process_tree(&profile).await;
         // Closing the last tab retires the browser (and waits for it) while shutdown
         // runs: shutdown must not return before that browser is gone.
         let closing = tokio::spawn({
@@ -1147,14 +1157,18 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
         });
         tokio::time::sleep(Duration::from_millis(round * 10)).await;
         manager.shutdown().await;
-        // SAFETY: signal 0 only checks that the process exists.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        // A zombie still "exists" to kill(0); it is gone once reaped, which the
-        // manager does before reporting an exit.
-        assert!(
-            !alive,
-            "round {round}: shutdown returned with browser {pid} still running"
-        );
+        #[cfg(unix)]
+        {
+            // A zombie still "exists" to kill(0); it is gone once reaped, which
+            // the manager does before reporting an exit.
+            assert_ne!(
+                unsafe { libc::kill(pid, 0) },
+                0,
+                "round {round}: shutdown returned with browser {pid} still running"
+            );
+        }
+        #[cfg(windows)]
+        windows::assert_exited(&processes);
         let _ = closing.await;
     }
 }
@@ -1162,7 +1176,7 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_the_profile_locked() {
     if !have_browser() {
-        eprintln!("skipping: no Chrome/Chromium on this machine (set PU_BROWSER)");
+        eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};

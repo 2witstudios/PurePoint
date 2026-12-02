@@ -69,6 +69,7 @@ jobs:
     env:
       # Every workspace crate passes natively on Windows (WIN-3.12, WIN-4.5).
       WINDOWS_CRATES: --workspace
+      PU_BROWSER_REQUIRED: "1"
     defaults:
       run:
         shell: bash
@@ -87,6 +88,19 @@ jobs:
           key: windows
       - run: cargo clippy --all-targets $WINDOWS_CRATES
       - run: cargo test --all-targets $WINDOWS_CRATES
+      # Repeat the real CDP suite with Windows 11's inbox browser, independent of
+      # the default browser discovery used by the workspace run above.
+      - name: Browser integration tests against Microsoft Edge
+        shell: pwsh
+        run: |
+          $edge = @(
+            ${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA
+          ) | Where-Object { $_ } | ForEach-Object {
+            Join-Path $_ 'Microsoft\Edge\Application\msedge.exe'
+          } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$edge) { throw 'Microsoft Edge is required on the Windows CI runner' }
+          $env:PU_BROWSER = $edge
+          cargo test -p pu-engine --test browser
       - run: cargo build -p pu-cli -p pu-engine
       # pu refuses a pu-engine other users can write, and the runner's temp folders grant that,
       # so stage the binaries as an install would: in a folder only this user, SYSTEM and
