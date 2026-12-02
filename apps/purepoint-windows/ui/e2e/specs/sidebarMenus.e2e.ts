@@ -71,6 +71,7 @@ describe('Sidebar menus', () => {
   const fixture = DaemonFixture.existing();
   const manifest = join(fixture.projectRoot, '.pu', 'manifest.json');
   let spawned = '';
+  let first = '';
 
   /** The agent's manifest entry, wherever it is (project root or a worktree). */
   function manifestAgent(agentId: string): ManifestAgent | null {
@@ -89,9 +90,25 @@ describe('Sidebar menus', () => {
 
   before(async () => {
     await expect(projectRow('e2e-project')).toBeDisplayed({ wait: 30_000 });
-    const first = await fixture.spawnWorktreeTerminal('menus');
+    first = await fixture.spawnWorktreeTerminal('menus');
     await expect(agentRow(first)).toBeExisting({ wait: 30_000 });
     await expect(worktreeRow('menus')).toBeDisplayed({ wait: 30_000 });
+  });
+
+  it('reveals the disclosure on hover and shows the agent count only when collapsed', async () => {
+    const row = worktreeRow('menus');
+    const disclosure = row.$('.sidebar-disclosure');
+    await row.moveTo();
+    await expect(disclosure).toHaveAttribute('aria-label', 'Collapse');
+    await disclosure.click();
+    await expect(row).toHaveAttribute('aria-expanded', 'false');
+    await expect(row).toHaveAttribute('aria-label', 'pu/menus, 1 agent');
+    await expect($(agentRowSelector(first))).not.toBeExisting();
+    await row.moveTo();
+    await disclosure.click();
+    await expect(row).toHaveAttribute('aria-expanded', 'true');
+    await expect(row).toHaveAttribute('aria-label', 'pu/menus');
+    await expect(agentRow(first)).toBeExisting();
   });
 
   it('spawns a terminal from the worktree add menu', async () => {

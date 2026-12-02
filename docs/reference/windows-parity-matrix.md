@@ -291,7 +291,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for remote pr
 | `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift` | 344 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSKeys.swift` | 109 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSMenus.swift` | 219 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | Windows shares the row height and theme tokens. Its outline still uses the earlier status dots, pills, and disclosure controls. |
+| `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | Windows uses the same row metrics, status glyphs, collapsed attention and counts, and neutral selection. Disclosure and Add appear on hover, selection, or keyboard focus and stay visible on touch. |
 | `Views/Sidebar/SidebarRowStyle.swift` | 91 | — | — | excluded | Native color and animation adapters. Shared theme tokens are recorded in Windows. |
 | `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | The Point Guard button uses the theme-aware PurePoint logo at 16px. |
 | `Views/Terminal/ScrollableTerminal+iOS.swift` | 648 | — | — | excluded | `+iOS` file (iPad build only) |

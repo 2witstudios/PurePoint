@@ -83,7 +83,26 @@ describe('Machines', () => {
   });
 
   it('given the folder picker, should open a project on the machine', async () => {
-    await machineRow('local').$('button[aria-label="Open Remote Project"]').click();
+    const machine = machineRow('local');
+    const add = machine.$('button[aria-label="Open Remote Project"]');
+    const settings = '.sidebar-footer button[aria-label="Settings"]';
+    const focusFooter = () =>
+      browser.execute(
+        (selector) => document.querySelector<HTMLElement>(selector)?.focus(),
+        settings,
+      );
+
+    // The machine has no children yet, so its Add button is the last tab stop in the outline.
+    await $(settings).moveTo();
+    await focusFooter();
+    expect(Number((await add.getCSSProperty('opacity')).value)).toBe(0);
+    await browser.keys(['Shift', 'Tab']);
+    await expect(add).toBeFocused();
+    expect(Number((await add.getCSSProperty('opacity')).value)).toBe(1);
+
+    await focusFooter();
+    await machine.moveTo();
+    await add.click();
     const picker = $('[data-testid="remote-folder-picker"]');
     await expect(picker).toBeDisplayed();
     // It starts at the machine user's home, listing folders through the machine's daemon.
