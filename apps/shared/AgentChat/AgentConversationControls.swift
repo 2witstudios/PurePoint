@@ -74,7 +74,8 @@ protocol AgentConversationControls: AnyObject {
     /// the composer and approval buttons are hidden.
     var canAct: Bool { get }
 
-    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention])
+    /// True after the host acknowledges the submission. The composer owns the draft.
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool
     func interrupt()
     func respond(to request: ConversationRequest, decision: ConversationDecision)
     func setModel(_ model: String)

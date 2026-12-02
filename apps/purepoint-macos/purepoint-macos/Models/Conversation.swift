@@ -694,11 +694,11 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
 /// One change to a conversation.
 nonisolated enum ConversationEvent: Decodable, Sendable {
     case thread(ConversationThread)
-    case turnStarted(turnId: String)
+    case turnStarted(turnId: String, startedAtMs: Int64? = nil)
     case turnAcknowledged(turnId: String)
     case turnEnded(
         turnId: String, status: String, error: String?, failure: String?, retryAtMs: Int64?,
-        usage: ConversationUsage? = nil)
+        usage: ConversationUsage? = nil, endedAtMs: Int64? = nil)
     case capabilities(ConversationCapabilities)
     case item(ConversationItem)
     case textDelta(itemId: String, text: String)
@@ -713,13 +713,18 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
         case turnId = "turn_id"
         case itemId = "item_id"
         case retryAtMs = "retry_at_ms"
+        case startedAtMs = "started_at_ms"
+        case endedAtMs = "ended_at_ms"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
         case "thread": self = .thread(try c.decode(ConversationThread.self, forKey: .thread))
-        case "turn_started": self = .turnStarted(turnId: try c.decode(String.self, forKey: .turnId))
+        case "turn_started":
+            self = .turnStarted(
+                turnId: try c.decode(String.self, forKey: .turnId),
+                startedAtMs: try c.decodeIfPresent(Int64.self, forKey: .startedAtMs))
         case "turn_ended":
             self = .turnEnded(
                 turnId: try c.decode(String.self, forKey: .turnId),
@@ -727,7 +732,8 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
                 error: try c.decodeIfPresent(String.self, forKey: .error),
                 failure: try? c.decodeIfPresent(String.self, forKey: .failure),
                 retryAtMs: try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs),
-                usage: try? c.decodeIfPresent(ConversationUsage.self, forKey: .usage))
+                usage: try? c.decodeIfPresent(ConversationUsage.self, forKey: .usage),
+                endedAtMs: try c.decodeIfPresent(Int64.self, forKey: .endedAtMs))
         case "turn_acknowledged":
             self = .turnAcknowledged(turnId: try c.decode(String.self, forKey: .turnId))
         case "capabilities":
@@ -752,43 +758,40 @@ extension ConversationSnapshot {
 
     /// Apply one event. The same fold as the daemon's reducer
     /// (crates/pu-core/src/conversation/reduce.rs), so a client that applies
-    /// every update holds the daemon's state. `nowMs` stamps what the daemon
-    /// stamps when it applies the same event (turn times, the items a turn's
-    /// end closes).
-    nonisolated mutating func apply(_ event: ConversationEvent, nowMs: Int64 = ConversationSnapshot.nowMs()) {
+    /// every update holds the daemon's state. Times come from daemon events.
+    nonisolated mutating func apply(_ event: ConversationEvent) {
         switch event {
         case .thread(let thread):
             self.thread = thread
-        case .turnStarted(let turnId):
+        case .turnStarted(let turnId, let startedAtMs):
             if turn?.id == turnId, turn?.status == "running" { return }
-            turn = ConversationTurn(id: turnId, status: "running", acknowledged: false, startedAtMs: nowMs)
+            turn = ConversationTurn(id: turnId, status: "running", acknowledged: false, startedAtMs: startedAtMs ?? 0)
         case .turnAcknowledged(let turnId):
             guard turn?.id == turnId, turn?.status == "running" else { return }
             turn?.acknowledged = true
         case .capabilities(let capabilities):
             self.capabilities = capabilities
-        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs, let usage):
+        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs, let usage, let endedAtMs):
             guard turn?.id == turnId, turn?.status == "running" else { return }
             turn?.status = status
             turn?.error = error
             turn?.failure = failure
             turn?.retryAtMs = retryAtMs
-            turn?.endedAtMs = nowMs
+            turn?.endedAtMs = endedAtMs
             turn?.usage = usage
             let closed: ConversationItemStatus = status == "completed" ? .completed : .cancelled
             for index in items.indices where items[index].status == .running {
                 items[index].status = closed
-                items[index].endedAtMs = items[index].endedAtMs ?? nowMs
+                items[index].endedAtMs = items[index].endedAtMs ?? endedAtMs
             }
             requests.removeAll()
         case .item(var item):
-            // Its own times, else the held copy's, else now; the daemon sends
-            // them stamped, so this only fills what an older daemon left out.
+            // The held item may already know a time that a later sparse upsert omits.
             let index = items.lastIndex(where: { $0.id == item.id })
             let held = index.map { items[$0] }
-            item.startedAtMs = item.startedAtMs ?? held?.startedAtMs ?? nowMs
+            item.startedAtMs = item.startedAtMs ?? held?.startedAtMs
             if item.status != .running {
-                item.endedAtMs = item.endedAtMs ?? held?.endedAtMs ?? nowMs
+                item.endedAtMs = item.endedAtMs ?? held?.endedAtMs
             }
             if let index {
                 items[index] = item

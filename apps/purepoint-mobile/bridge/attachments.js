@@ -47,7 +47,7 @@ export const attachChunkBytes = 128 * 1024;
  */
 export async function relayAttachmentChunk(
   r,
-  { daemons, daemonRequest, signal, check },
+  { daemons, daemonRequest, signal, check, machine = undefined },
 ) {
   if (
     typeof r.machine !== "string" ||
@@ -75,7 +75,7 @@ export async function relayAttachmentChunk(
     throw new Error(
       `Attachment chunks are canonical base64 up to ${attachChunkBytes} bytes`,
     );
-  const machine = await daemons.resolve(r.machine);
+  machine ??= await daemons.resolve(r.machine);
   check();
   if (r.offset === 0) {
     const { inventory } = await daemons.inspect(machine, { signal });

@@ -838,6 +838,7 @@ struct AgentScreen: View {
                     conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
                     agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
                     projectRoot: root,
+                    onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
                     onClose: { model.closeScreen(screen: token) })
                 .id(conversation.scope)
             } else {

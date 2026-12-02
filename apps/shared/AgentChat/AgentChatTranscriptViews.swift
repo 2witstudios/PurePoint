@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import ImageIO
 #if os(macOS)
 import AppKit
 #else
@@ -22,6 +23,7 @@ struct AgentChatTranscriptContext {
     var turn: ConversationTurn? = nil
     /// Attachment paths belong to the agent's host.
     var showsLocalAttachments = false
+    var loadAttachment: ((String, Int) async -> Data?)? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
 }
@@ -37,7 +39,9 @@ struct AgentChatTranscriptItems: View {
         ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
             switch entry {
             case .user(let item):
-                AgentChatUserBubble(item: item, showsLocalAttachments: context.showsLocalAttachments)
+                AgentChatUserBubble(
+                    item: item, showsLocalAttachments: context.showsLocalAttachments,
+                    loadAttachment: context.loadAttachment)
             case .agent(_, let blocks):
                 AgentChatAgentSection(blocks: blocks, context: context)
             case .compaction:
@@ -76,6 +80,7 @@ extension ChatMarkdownStyle {
 struct AgentChatTranscript<Content: View>: View {
     /// Changes whenever the content does (the snapshot's revision).
     var followKey: Int
+    var onReachTop: (() -> Void)? = nil
     @ViewBuilder var content: () -> Content
     @State private var follow = AgentChatFollowState()
     @State private var scroller = AgentChatScrollRequester()
@@ -85,7 +90,8 @@ struct AgentChatTranscript<Content: View>: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            let tracking = AgentChatFollowTracking(follow: $follow, scroller: scroller) { requestScroll(proxy) }
+            let tracking = AgentChatFollowTracking(
+                follow: $follow, scroller: scroller, onReachTop: onReachTop) { requestScroll(proxy) }
             ScrollView {
                 // Eager on purpose: a LazyVStack re-lays out selectable text on every pass while
                 // scrolling, and layout never settles (the Point Guard chat's lesson).
@@ -158,6 +164,7 @@ struct AgentChatTranscript<Content: View>: View {
 private struct AgentChatFollowTracking: ViewModifier {
     @Binding var follow: AgentChatFollowState
     let scroller: AgentChatScrollRequester
+    let onReachTop: (() -> Void)?
     let requestScroll: () -> Void
 
     struct Geometry: Equatable {
@@ -205,11 +212,15 @@ private struct AgentChatFollowTracking: ViewModifier {
     }
 
     func scrollEnded(_ geometry: Geometry) {
+        if geometry.offsetY <= 32 { onReachTop?() }
         follow.userEndedScrolling(distanceFromBottom: geometry.distanceFromBottom)
         if follow.shouldFollowNewOutput { requestScroll() }
     }
 
     func geometryChanged(from old: Geometry?, to geometry: Geometry) {
+        if let old, old.offsetY > 32, geometry.offsetY <= 32, !follow.shouldFollowNewOutput {
+            onReachTop?()
+        }
         if follow.resumes(atDistanceFromBottom: geometry.distanceFromBottom) { follow.jumpToLatest() }
         scroller.update(
             contentHeight: geometry.contentHeight, viewportHeight: geometry.viewportHeight,
@@ -367,6 +378,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 struct AgentChatUserBubble: View {
     let item: ConversationItem
     var showsLocalAttachments = false
+    var loadAttachment: ((String, Int) async -> Data?)? = nil
 
     private var text: String {
         if case .userMessage(let text) = item.body { return text }
@@ -377,12 +389,16 @@ struct AgentChatUserBubble: View {
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
-                ForEach(Array(item.attachments.enumerated()), id: \.offset) { _, attachment in
+                ForEach(Array(item.attachments.enumerated()), id: \.offset) { index, attachment in
                     if showsLocalAttachments, attachment.mime.hasPrefix("image/"), attachment.path.hasPrefix("/") {
                         AgentChatThumbnail(url: URL(fileURLWithPath: attachment.path))
                             .frame(width: 72, height: 72)
                             .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
                             .accessibilityLabel(attachment.name)
+                    } else if attachment.mime.hasPrefix("image/"), let loadAttachment {
+                        AgentChatRemoteThumbnail(name: attachment.name) {
+                            await loadAttachment(item.id, index)
+                        }
                     } else {
                         Label(attachment.name, systemImage: "paperclip")
                             .font(AgentChatTheme.captionFont)
@@ -411,6 +427,40 @@ struct AgentChatUserBubble: View {
         topLeadingRadius: AgentChatTheme.radius18, bottomLeadingRadius: AgentChatTheme.radius18,
         bottomTrailingRadius: AgentChatTheme.radius6, topTrailingRadius: AgentChatTheme.radius18,
         style: .continuous)
+}
+
+private struct AgentChatRemoteThumbnail: View {
+    let name: String
+    let load: () async -> Data?
+    @State private var thumbnail: CGImage?
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(decorative: thumbnail, scale: 1)
+                    .resizable().scaledToFill()
+                    .frame(width: 72, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
+                    .accessibilityLabel(name)
+            } else {
+                Label(name, systemImage: "paperclip")
+                    .font(AgentChatTheme.captionFont)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .task {
+            guard thumbnail == nil, let data = await load(), !Task.isCancelled else { return }
+            thumbnail = await Task.detached {
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as CGImage? }
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 216,
+                ] as CFDictionary)
+            }.value
+        }
+    }
 }
 
 /// Places its one child against the trailing edge, offering it `fraction` of the width.

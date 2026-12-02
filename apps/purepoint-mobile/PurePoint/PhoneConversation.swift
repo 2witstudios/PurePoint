@@ -57,15 +57,26 @@ enum PhoneConversationRules {
     /// `held` after `reply`, with the shared reducer (CONV-023). Nil when changes arrive for a
     /// conversation this phone does not hold, so it asks for a snapshot again.
     static func fold(
-        _ held: ConversationSnapshot?, _ reply: Reply, agentId: String,
-        nowMs: Int64 = ConversationSnapshot.nowMs()
+        _ held: ConversationSnapshot?, _ reply: Reply, agentId: String
     ) -> ConversationSnapshot? {
         switch reply {
-        case .snapshot(let snapshot):
-            return snapshot.agentId == agentId ? snapshot : held
+        case .snapshot(var snapshot):
+            guard snapshot.agentId == agentId else { return held }
+            // A poll can replace the live window. Keep the loaded prefix only when
+            // the two windows overlap in the same daemon revision sequence.
+            if let held, snapshot.revision >= held.revision,
+                let firstId = snapshot.items.first?.id,
+                let index = held.items.firstIndex(where: { $0.id == firstId })
+            {
+                let ids = Set(snapshot.items.map(\.id))
+                let prefix = held.items[..<index].filter { !ids.contains($0.id) }
+                snapshot.items.insert(contentsOf: prefix, at: 0)
+                snapshot.omittedItems = max(0, snapshot.omittedItems - prefix.count)
+            }
+            return snapshot
         case .updates(let id, let revision, let events):
             guard id == agentId, var snapshot = held else { return held }
-            for event in events { snapshot.apply(event, nowMs: nowMs) }
+            for event in events { snapshot.apply(event) }
             snapshot.revision = revision
             return snapshot
         }
@@ -133,6 +144,10 @@ final class PhoneConversation: AgentConversationControls {
     private(set) var answering: Set<String> = []
     private(set) var access: PhoneConversationAccess
     var canAct: Bool { access == .act }
+    private(set) var signedIn: Bool?
+    private var signInAvailable = false
+    var canSignIn: Bool { canAct && signInAvailable }
+    var hasOlderItems: Bool { (snapshot?.omittedItems ?? 0) > 0 && !items.isEmpty }
 
     @ObservationIgnored private let request: Request
     @ObservationIgnored private let sleep: Sleep
@@ -143,6 +158,9 @@ final class PhoneConversation: AgentConversationControls {
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var running = false
     @ObservationIgnored private var files: [ConversationFileEntry]?
+    @ObservationIgnored private var historyTask: UUID?
+    @ObservationIgnored private var needsHealth = true
+    @ObservationIgnored private var sending = false
 
     init(
         scope: AgentScope, access: PhoneConversationAccess, draft: String = "", request: @escaping Request,
@@ -172,6 +190,7 @@ final class PhoneConversation: AgentConversationControls {
 
     func stop() {
         running = false
+        historyTask = nil
         pollToken += 1
         pollTask?.cancel()
         pollTask = nil
@@ -181,6 +200,7 @@ final class PhoneConversation: AgentConversationControls {
     func setForeground(_ value: Bool) {
         guard foreground != value else { return }
         foreground = value
+        if value { needsHealth = true }
         restartPolling()
     }
 
@@ -193,6 +213,9 @@ final class PhoneConversation: AgentConversationControls {
             snapshot = nil
             answering = []
             files = nil
+            signedIn = nil
+            signInAvailable = false
+            needsHealth = true
         } else {
             restartPolling()
         }
@@ -230,9 +253,16 @@ final class PhoneConversation: AgentConversationControls {
         } else {
             op = "conversation_get"
         }
+        if needsHealth { fields["include_health"] = true }
         do {
-            let reply = try PhoneConversationRules.reply(try await request(op, fields))
+            let data = try await request(op, fields)
+            let reply = try PhoneConversationRules.reply(data)
             guard token == pollToken, access != .off else { return }
+            if fields["include_health"] as? Bool == true {
+                signedIn = (try? data["signed_in"].decode(Bool.self)) ?? signedIn
+                signInAvailable = (try? data["can_sign_in"].decode(Bool.self)) ?? signInAvailable
+                needsHealth = false
+            }
             let next = PhoneConversationRules.fold(snapshot, reply, agentId: scope.agent)
             if let next {
                 if next != snapshot { snapshot = next }
@@ -249,21 +279,70 @@ final class PhoneConversation: AgentConversationControls {
 
     // MARK: - Actions (AgentConversationControls)
 
-    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) {
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canAct, !text.isEmpty || !attachments.isEmpty else { return }
-        let fields: [String: Any]
-        do { fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions) } catch {
+        guard canAct, !sending, !text.isEmpty || !attachments.isEmpty else { return false }
+        sending = true
+        defer { sending = false }
+        do {
+            let fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
+            let reply = try await relay("conversation_send", fields)
+            guard reply["type"].text == "conversation_sent", reply["agent_id"].text == scope.agent else {
+                throw AgentControlFailure(message: "The computer sent an unexpected conversation reply.")
+            }
+            actionFailure = nil
+            refresh()
+            return true
+        } catch {
             actionFailure = error.localizedDescription
-            return
+            refresh()
+            return false
         }
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-        perform("conversation_send", fields) { [weak self] in
-            // Nothing confirmed: give the text back rather than lose it. It may still have
-            // reached the agent (a lost receipt), so the next poll shows whether it did.
-            guard let self, self.draft.isEmpty else { return }
-            self.draft = text
+    }
+
+    func signIn() async -> String? {
+        guard canSignIn else { return nil }
+        do {
+            let reply = try await relay("conversation_sign_in")
+            guard canAct else { return nil }
+            actionFailure = nil
+            return reply["agent_id"].text
+        } catch {
+            actionFailure = error.localizedDescription
+            return nil
         }
+    }
+
+    func loadOlder() async {
+        guard access != .off, historyTask == nil, hasOlderItems, let anchor = items.first?.id else { return }
+        let task = UUID()
+        historyTask = task
+        defer { if historyTask == task { historyTask = nil } }
+        guard let raw = try? await relay("conversation_get", ["before_item_id": anchor]),
+            case .snapshot(let page) = try? PhoneConversationRules.reply(raw),
+            historyTask == task, access != .off, var current = snapshot,
+            page.agentId == scope.agent, current.items.first?.id == anchor
+        else { return }
+        let held = Set(current.items.map(\.id))
+        current.items.insert(contentsOf: page.items.filter { !held.contains($0.id) }, at: 0)
+        current.omittedItems = page.omittedItems
+        snapshot = current
+    }
+
+    func attachmentData(itemId: String, index: Int) async -> Data? {
+        var result = Data()
+        while access != .off && !Task.isCancelled {
+            guard let reply = try? await relay("conversation_attachment_read", [
+                "item_id": itemId, "attachment_index": index, "offset": result.count,
+            ]), reply["type"].text == "conversation_attachment_data",
+                let encoded = reply["data_base64"].text, let chunk = Data(base64Encoded: encoded),
+                !chunk.isEmpty, result.count + chunk.count <= PhoneConversationRules.maxUploadBytes,
+                let done = try? reply["done"].decode(Bool.self), access != .off && !Task.isCancelled
+            else { return nil }
+            result.append(chunk)
+            if done { return result }
+        }
+        return nil
     }
 
     func interrupt() { perform("conversation_interrupt", [:]) }
@@ -318,11 +397,11 @@ final class PhoneConversation: AgentConversationControls {
     /// The agent's files from the bridge's read-only index (`conversation_files`), loaded once.
     /// Empty when the bridge has none (an older bridge), which hides the `@` menu.
     func listFiles() async -> [ConversationFileEntry] {
-        guard access != .off else { return [] }
+        guard canAct else { return [] }
         if let files { return files }
         do {
             let reply = try await request("conversation_files", ["machine": scope.machine, "agent_id": scope.agent])
-            guard access != .off, reply["type"].text == "conversation_files" else { return [] }
+            guard canAct, reply["type"].text == "conversation_files" else { return [] }
             let loaded = reply["files"].strings.map { ConversationFileEntry(relativePath: $0) }
             files = loaded
             return loaded
@@ -331,9 +410,27 @@ final class PhoneConversation: AgentConversationControls {
         }
     }
 
-    /// The bridge relays no saved prompts, so the iPhone's `/` menu lists the agent's own
-    /// commands only.
-    func listSavedPrompts() async -> [ConversationSavedPrompt] { [] }
+    func listSavedPrompts() async -> [ConversationSavedPrompt] {
+        struct Prompt: Decodable {
+            let name: String
+            let description: String
+            let body: String
+            let file: String
+        }
+        guard canAct, let reply = try? await relay("conversation_templates"),
+            canAct, let prompts = try? reply["prompts"].decode([Prompt].self)
+        else { return [] }
+        return prompts.map {
+            ConversationSavedPrompt(name: $0.name, description: $0.description, body: $0.body, file: $0.file)
+        }
+    }
+
+    private func relay(_ op: String, _ payload: [String: Any] = [:]) async throws -> JSONValue {
+        var fields = payload
+        fields["machine"] = scope.machine
+        fields["agent_id"] = scope.agent
+        return try await request(op, fields)
+    }
 
     private func perform(_ op: String, _ payload: [String: Any], onFailure: (@MainActor () -> Void)? = nil) {
         guard canAct else {

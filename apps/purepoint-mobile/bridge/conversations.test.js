@@ -63,7 +63,7 @@ async function daemon(t, socketPath, label) {
           continue;
         }
         if (r.type === "health")
-          send({ type: "health_report", protocol_version: 17 });
+          send({ type: "health_report", protocol_version: state.version ?? 17 });
         else if (r.type === "inventory")
           send({
             type: "inventory",
@@ -77,6 +77,7 @@ async function daemon(t, socketPath, label) {
                 started_at: "2026-12-01T13:00:00Z",
                 mode: "chat",
                 cwd: state.cwd ?? "/work/app",
+                project_root: "/work/project",
               },
               {
                 id: "ag-term",
@@ -110,6 +111,18 @@ async function daemon(t, socketPath, label) {
               ignored,
             })),
           });
+        else if (r.type === "agent_health")
+          send({ type: "agent_health_report", agents: [{ agent: "claude", signed_in: false }] });
+        else if (r.type === "spawn")
+          send({ type: "spawn_result", agent_id: "ag-login" });
+        else if (r.type === "list_templates")
+          send({ type: "template_list", templates: [{ name: "review", description: "Review changes" }] });
+        else if (r.type === "get_template")
+          send({ type: "template_detail", name: r.name, body: "Review this diff" });
+        else if (r.type === "conversation_attachment_read")
+          send(r.item_id === "image" && r.attachment_index === 0
+            ? { type: "conversation_attachment_data", data_base64: "iVBORw0KGgo=", done: true }
+            : { type: "error", code: "NOT_FOUND", message: "Conversation attachment unavailable" });
         else if (r.type === "attach_file")
           send({
             type: "attach_file_result",
@@ -127,7 +140,7 @@ async function daemon(t, socketPath, label) {
               machine: label,
               ...(state.items
                 ? {
-                    items: state.items.slice(-r.limit),
+                    items: state.items.slice(0, r.before_item_id ? state.items.findIndex((item) => item.id === r.before_item_id) : state.items.length).slice(-r.limit),
                     omitted_items: Math.max(0, state.items.length - r.limit),
                   }
                 : {}),
@@ -217,12 +230,19 @@ function client(f, initial = "control") {
 const conversation = (r) =>
   r.type.startsWith("conversation_") ||
   r.type === "attach_file" ||
-  r.type === "fs_list";
+  r.type === "fs_list" ||
+  r.type === "list_templates" ||
+  r.type === "spawn";
+
+const actOnly = new Set(["conversation_attach", "conversation_files", "conversation_templates", "conversation_sign_in"]);
+const allowedRead = new Set(["conversation_get", "conversation_poll", "conversation_attachment_read"]);
 
 /** A valid phone request for every op. */
 function sample(op) {
   const base = { op, machine: "local", agent_id: "ag-chat" };
   switch (op) {
+    case "conversation_attachment_read":
+      return { ...base, item_id: "image", attachment_index: 0, offset: 0 };
     case "conversation_get":
       return { ...base, limit: 50 };
     case "conversation_poll":
@@ -275,6 +295,7 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
     [...conversationOperations].sort(),
     [
       "conversation_attach",
+      "conversation_attachment_read",
       "conversation_compact",
       "conversation_files",
       "conversation_get",
@@ -285,14 +306,16 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
       "conversation_send",
       "conversation_set_mode",
       "conversation_set_model",
+      "conversation_sign_in",
       "conversation_steer",
+      "conversation_templates",
       "conversation_unqueue",
     ],
   );
   assert.deepEqual(conversationReadOperations, [
     "conversation_get",
     "conversation_poll",
-    "conversation_files",
+    "conversation_attachment_read",
   ]);
   assert.ok(conversationPolling.activeMs < conversationPolling.idleMs);
 });
@@ -302,11 +325,11 @@ test("relays each op by name with its payload unchanged and returns the daemon r
     c = client(f);
   t.after(c.connection.dispose);
   for (const op of conversationOperations) {
-    if (op === "conversation_attach" || op === "conversation_files") continue;
+    if (actOnly.has(op)) continue;
     const { op: _, machine, ...payload } = sample(op);
     f.local.requests.length = 0;
     const reply = await c.request({ version: 1, id: op, clientId: "c", ...sample(op) });
-    assert.deepEqual(f.local.requests, [{ ...payload, type: op }], op);
+    assert.deepEqual(f.local.requests.filter(conversation), [{ ...payload, type: op }], op);
     assert.ok(reply && typeof reply.type === "string", op);
   }
   assert.deepEqual(
@@ -338,7 +361,7 @@ test("a get or poll without a limit asks for the phone's bounded item count", as
     after_revision: 0,
   });
   assert.deepEqual(
-    f.local.requests.map((r) => r.limit),
+    f.local.requests.filter(conversation).map((r) => r.limit),
     [conversationPolling.itemLimit, conversationPolling.itemLimit],
   );
 });
@@ -351,7 +374,7 @@ test("routes to the agent's machine like terminal relays and refuses unknown mac
   assert.equal(reply.snapshot.machine, "studio");
   await c.request({ ...sample("conversation_send"), machine: "studio" });
   assert.deepEqual(
-    f.studio.requests.map((r) => r.type),
+    f.studio.requests.filter(conversation).map((r) => r.type),
     ["conversation_get", "conversation_send"],
   );
   assert.equal(f.local.requests.length, 0);
@@ -403,7 +426,7 @@ test("rejects malformed and oversized requests before they reach a daemon", asyn
   // The phone cannot rename the op through the payload.
   await c.request({ ...sample("conversation_get"), type: "kill" });
   assert.deepEqual(
-    f.local.requests.map((r) => r.type),
+    f.local.requests.filter(conversation).map((r) => r.type),
     ["conversation_get"],
   );
 });
@@ -460,7 +483,7 @@ test("every op under every grant in the unit relay: View reads only, Control act
       const before = f.local.requests.filter(conversation).length;
       const allowed =
         grant === "control" ||
-        (grant === "view" && conversationReadOperations.includes(op));
+        (grant === "view" && allowedRead.has(op));
       if (allowed) await c.request(sample(op));
       else
         await assert.rejects(
@@ -573,7 +596,7 @@ test("end to end over the paired WebSocket: every op under Full, Terminals only,
       const receipt = await request(sample(op));
       const allowed =
         access === "act" ||
-        (access === "read" && conversationReadOperations.includes(op));
+        (access === "read" && allowedRead.has(op));
       assert.equal(receipt.ok, allowed, `${name} ${op}: ${receipt.error}`);
       assert.equal(
         f.local.requests.filter(conversation).length,
@@ -663,7 +686,7 @@ test("changes too large to send whole come back as a fresh snapshot the phone re
   assert.equal(reply.type, "conversation");
   assert.deepEqual(reply.snapshot.items.map((i) => i.id), ["a", "b"]);
   assert.deepEqual(
-    f.local.requests.map((r) => r.type),
+    f.local.requests.filter(conversation).map((r) => r.type),
     ["conversation_poll", "conversation_get"],
   );
   // Changes that fit pass through as they are.
@@ -681,14 +704,14 @@ test("a daemon frame beyond the bridge's read bound asks again for fewer items",
   assert.equal(reply.snapshot.items.at(-1).id, "i8");
   assert.equal(reply.snapshot.omitted_items, 8);
   assert.deepEqual(
-    f.local.requests.map((r) => r.limit),
+    f.local.requests.filter(conversation).map((r) => r.limit),
     [9, 2],
   );
 });
 
-test("lists the chat agent's files for the @ menu, read-only, from its working folder on its machine", async (t) => {
+test("lists the chat agent's files for the @ menu under Control, from its working folder on its machine", async (t) => {
   const f = await fixture(t),
-    c = client(f, "view");
+    c = client(f);
   t.after(c.connection.dispose);
   const reply = await c.request({ op: "conversation_files", machine: "studio", agent_id: "ag-chat" });
   assert.deepEqual(reply, {
@@ -729,7 +752,7 @@ test("the file index is bounded, reports truncation and refuses agents it cannot
 
 test("the file index makes mentions relative to the daemon's canonical Windows folder", async (t) => {
   const f = await fixture(t);
-  const c = client(f, "view");
+  const c = client(f);
   t.after(c.connection.dispose);
   f.studio.state.cwd = "C:/work/app-link";
   f.studio.state.listedRoot = "C:\\work\\app";
@@ -738,4 +761,76 @@ test("the file index makes mentions relative to the daemon's canonical Windows f
 
   const reply = await c.request({ ...sample("conversation_files"), machine: "studio" });
   assert.deepEqual(reply.files, ["src/main.rs"]);
+});
+
+test("refuses incompatible daemons before dispatching a conversation read or action", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  for (const version of [16, 99]) {
+    f.studio.state.version = version;
+    for (const op of ["conversation_get", "conversation_send"]) {
+      await assert.rejects(c.request({ ...sample(op), machine: "studio" }), /protocol.*(update|incompatible)/i);
+    }
+  }
+  assert.deepEqual(f.studio.requests.map((r) => r.type), ["health", "health", "health", "health"]);
+});
+
+test("View only cannot browse composer files even if it can read the transcript", async (t) => {
+  const f = await fixture(t), c = client(f, "view");
+  t.after(c.connection.dispose);
+  await c.request(sample("conversation_get"));
+  await assert.rejects(c.request(sample("conversation_files")), /Control/);
+  assert.ok(!f.local.requests.some((r) => r.type === "fs_list"));
+});
+
+test("gets passive sign-in health and opens only the selected built-in login in a terminal", async (t) => {
+  const f = await fixture(t), c = client(f, "view");
+  t.after(c.connection.dispose);
+  const frame = await c.request({ ...sample("conversation_get"), include_health: true });
+  assert.equal(frame.signed_in, false);
+  await assert.rejects(c.request(sample("conversation_sign_in")), /Control/);
+  c.change("control");
+  const result = await c.request({ ...sample("conversation_sign_in"), command: "ignored", project_root: "/ignored" });
+  assert.equal(result.agent_id, "ag-login");
+  const spawn = f.local.requests.find((r) => r.type === "spawn");
+  assert.equal(spawn.command, "claude auth login");
+  assert.equal(spawn.mode, "terminal");
+  assert.equal(spawn.project_root, "/work/project");
+});
+
+test("looks up only the chat project's saved prompts under a Control grant", async (t) => {
+  const f = await fixture(t), c = client(f, "view");
+  t.after(c.connection.dispose);
+  await assert.rejects(c.request(sample("conversation_templates")), /Control/);
+  c.change("control");
+  const result = await c.request({ ...sample("conversation_templates"), project_root: "/ignored" });
+  assert.deepEqual(result.prompts, [
+    { name: "review", description: "Review changes", body: "Review this diff", file: "review.md" }
+  ]);
+  assert.ok(f.local.requests.filter((r) => ["list_templates", "get_template"].includes(r.type))
+    .every((r) => r.project_root === "/work/project"));
+});
+
+test("retries an oversized history page with the same before-item cursor", async (t) => {
+  const f = await fixture(t), c = client(f, "view");
+  t.after(c.connection.dispose);
+  f.local.state.items = Array.from({ length: 10 }, (_, i) => item(`i${i}`, 2 * MiB));
+  const reply = await c.request({ ...sample("conversation_get"), limit: 9, before_item_id: "i9" });
+  assert.equal(reply.snapshot.items.at(-1).id, "i8");
+  assert.deepEqual(f.local.requests.filter((r) => r.type === "conversation_get").map((r) => r.before_item_id), ["i9", "i9"]);
+});
+
+test("View only reads an authorized transcript attachment through the daemon", async (t) => {
+  const f = await fixture(t), c = client(f, "view");
+  t.after(c.connection.dispose);
+  const read = sample("conversation_attachment_read");
+  const reply = await c.request({ ...read, path: "/ignored" });
+  assert.equal(reply.data_base64, "iVBORw0KGgo=");
+  assert.equal(reply.done, true);
+  assert.deepEqual(f.local.requests.filter((r) => r.type === read.op), [
+    { type: read.op, agent_id: "ag-chat", item_id: "image", attachment_index: 0, offset: 0 },
+  ]);
+  await assert.rejects(c.request({ ...read, item_id: "other" }), /attachment/i);
+  c.change("off");
+  await assert.rejects(c.request(read), /View or Control/);
 });

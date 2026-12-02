@@ -192,7 +192,7 @@ struct ConversationModelTests {
             return
         }
         #expect(snapshot.agentId == "ag-1")
-        guard case .conversationUpdate(let agentId, let revision, .turnStarted(let turnId)) = update else {
+        guard case .conversationUpdate(let agentId, let revision, .turnStarted(let turnId, _)) = update else {
             Issue.record("expected conversationUpdate, got \(update)")
             return
         }
@@ -223,12 +223,10 @@ struct ConversationModelTests {
         struct Update: Decodable {
             let revision: Int
             /// When the daemon applied it: the client stamps what the daemon stamps.
-            let nowMs: Int64
             let event: ConversationEvent
 
             private enum CodingKeys: String, CodingKey {
                 case revision, event
-                case nowMs = "now_ms"
             }
         }
         let initial: ConversationSnapshot
@@ -249,7 +247,7 @@ struct ConversationModelTests {
         var snapshot = stream.initial
 
         for update in stream.updates {
-            snapshot.apply(update.event, nowMs: update.nowMs)
+            snapshot.apply(update.event)
             snapshot.revision = update.revision
         }
 
@@ -341,19 +339,19 @@ struct ConversationModelTests {
         #expect(snapshot.queued[0].state == "handed_over")
     }
 
-    @Test func givenAnItemWithoutTimesShouldStampFirstSightAndTheEndOfRunning() throws {
+    @Test func givenASparseItemUpdateShouldPreserveOnlyTheDaemonTimesItAlreadyReceived() throws {
         var snapshot = try decodeSnapshot()
-        let item = { (text: String, status: String) in
+        let item = { (text: String, status: String, timing: String) in
             try self.event(
                 #"{"type":"item","item":{"id":"m1","status":"\#(status)","type":"assistant_message","#
-                    + #""text":"\#(text)"}}"#)
+                    + #""text":"\#(text)"\#(timing)}}"#)
         }
 
-        snapshot.apply(try item("he", "running"), nowMs: 10)
-        snapshot.apply(try item("hel", "running"), nowMs: 20)
+        snapshot.apply(try item("he", "running", #","started_at_ms":10"#))
+        snapshot.apply(try item("hel", "running", ""))
         let running = try #require(snapshot.items.last)
-        snapshot.apply(try item("hello", "completed"), nowMs: 30)
-        snapshot.apply(try item("hello!", "completed"), nowMs: 40)
+        snapshot.apply(try item("hello", "completed", #","ended_at_ms":30"#))
+        snapshot.apply(try item("hello!", "completed", ""))
 
         #expect(running.startedAtMs == 10)
         #expect(running.endedAtMs == nil)
@@ -366,9 +364,9 @@ struct ConversationModelTests {
 
         snapshot.apply(
             try event(
-                #"{"type":"turn_ended","turn_id":"turn-1","status":"completed","usage":{"total":{"output_tokens":2},"#
+                #"{"type":"turn_ended","turn_id":"turn-1","status":"completed","ended_at_ms":9,"usage":{"total":{"output_tokens":2},"#
                     + #""context_used":3,"cost":{"amount":0.5,"currency":"USD"}}}"#
-            ), nowMs: 9)
+            ))
 
         #expect(snapshot.items[1].status == .completed)
         #expect(snapshot.items[1].endedAtMs == 9)
