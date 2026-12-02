@@ -27,16 +27,9 @@ export function setOpensAgentsAsChat(
   storage.setItem(CHAT_PREFERENCE_KEY, enabled ? 'true' : 'false');
 }
 
-/**
- * The `prefer_chat` to send with a spawn. The daemon decides whether this agent can be driven as
- * a chat on this machine (and falls back to a terminal when its program is too old), so no client
- * keeps a list of agents.
- */
-export function prefersChat(
-  command: string | null | undefined,
-  enabled: boolean = opensAgentsAsChat(),
-): boolean {
-  return enabled && (command ?? '') === '';
+/** Leave the mode to the daemon unless the person chose terminals. */
+export function spawnMode(enabled: boolean = opensAgentsAsChat()): 'terminal' | undefined {
+  return enabled ? undefined : 'terminal';
 }
 
 function appendText(item: Item, text: string): Item {

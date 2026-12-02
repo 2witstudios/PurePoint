@@ -6,7 +6,9 @@ import {
   diffCounts,
   agentHealthSummary,
   isConversationStarting,
-  prefersChat,
+  opensAgentsAsChat,
+  setOpensAgentsAsChat,
+  spawnMode,
   turnFailureText,
 } from './conversation.ts';
 // The one stream every client is tested against. The daemon's own tests build it from recorded
@@ -357,15 +359,22 @@ describe('diffCounts', () => {
   });
 });
 
-describe('prefersChat', () => {
-  it('given the preference on and no terminal command should ask the daemon for a chat', () => {
-    expect(prefersChat(null, true)).toBe(true);
-    expect(prefersChat('', true)).toBe(true);
+describe('spawnMode', () => {
+  test('given a missing preference should leave the choice to the daemon', () => {
+    const storage = { getItem: () => null };
+    expect(spawnMode(opensAgentsAsChat(storage))).toBeUndefined();
   });
 
-  it('given a terminal command or the preference off should not', () => {
-    expect(prefersChat('npm test', true)).toBe(false);
-    expect(prefersChat(null, false)).toBe(false);
+  test('given a stored opt-out should explicitly request terminal mode', () => {
+    const settings = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => settings.get(key) ?? null,
+      setItem: (key: string, value: string) => settings.set(key, value),
+    };
+    setOpensAgentsAsChat(false, storage);
+    expect(spawnMode(opensAgentsAsChat(storage))).toBe('terminal');
+    setOpensAgentsAsChat(true, storage);
+    expect(spawnMode(opensAgentsAsChat(storage))).toBeUndefined();
   });
 });
 

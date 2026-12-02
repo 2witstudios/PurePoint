@@ -345,10 +345,9 @@ nonisolated enum DaemonRequest: Encodable {
         projectRoot: String, prompt: String, agent: String = "claude",
         name: String? = nil, base: String? = nil, root: Bool = false,
         worktree: String? = nil, command: String? = nil, placement: SpawnPlacement? = nil,
-        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses its configured mode.
+        /// `chat` to have the daemon drive the agent, `terminal` for its own UI; nil uses the configured mode or the daemon default.
         mode: String? = nil,
-        /// When neither `mode` nor the agent's config says: a chat if this agent can be driven as
-        /// one on that machine, else a terminal. The daemon knows which agents can; the app does not.
+        /// Legacy hint for older daemons that required clients to ask for the chat default.
         preferChat: Bool = false)
     case conversationGet(agentId: String)
     /// `limit`: only the newest this many items in the first snapshot.

@@ -179,9 +179,7 @@ final class AgentConversationStore {
     }
 }
 
-/// Whether a new agent opens as a chat. The app only says it would like a
-/// chat; the daemon decides whether this agent can be one on that machine and
-/// opens a terminal when it cannot, so the app keeps no list of agents.
+/// The daemon chooses the default mode. A saved opt-out requests a terminal.
 nonisolated enum AgentChatPreference {
     static let defaultsKey = "PP_openAgentsAsChat"
 
@@ -189,8 +187,7 @@ nonisolated enum AgentChatPreference {
         UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
     }
 
-    /// The `prefer_chat` to send with a spawn.
-    static func prefersChat(command: String?, enabled: Bool = isEnabled) -> Bool {
-        enabled && (command?.isEmpty ?? true)
+    static func spawnMode(enabled: Bool = isEnabled) -> String? {
+        enabled ? nil : "terminal"
     }
 }

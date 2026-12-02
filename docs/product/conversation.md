@@ -1,6 +1,6 @@
 # Chat Agents and the Conversation Model
 
-**Maturity: SPECIFIED for the chat redesign scope (session info, controls, attachments, queue and steering, nesting: CONV-015, CONV-016, CONV-024 to CONV-034); CONV-012 to CONV-014 stay open** | ID Prefix: CONV | Dependencies: `architecture/agent-execution.md`, `architecture/ipc-api.md`, `product/agent-lifecycle.md`, `product/agent-read.md`, `product/chat-ui.md`
+**Maturity: SPECIFIED for the chat redesign scope (session info, controls, attachments, queue and steering, nesting: CONV-015, CONV-016, CONV-024 to CONV-034); CONV-012 and CONV-013 are decided; CONV-014 stays open** | ID Prefix: CONV | Dependencies: `architecture/agent-execution.md`, `architecture/ipc-api.md`, `product/agent-lifecycle.md`, `product/agent-read.md`, `product/chat-ui.md`
 
 ## Purpose
 
@@ -31,8 +31,8 @@ A turn is **starting** from the moment its message is submitted until the agent 
 
 **Researched: 2026-11-29, updated 2026-12-01.** Background, the audit of the outside-in observers and the comparison with T3 Code are in `docs/research/unified-conversation-adapter.md`. Findings for each open question:
 
-- *Default to chat (CONV-012).* Claude Code and OpenCode have been run live through the daemon; Codex has been run only to a failed sign-in, and Gemini and Cursor not at all (Verification Status). The macOS app has now been built and its model tests run in CI; the Windows app is unit-tested but not run on Windows; the iPhone app opens chat agents as terminals. Clients already ask for chat with `prefer_chat`, so a daemon default only changes what the CLI and older clients get.
-- *Triggers and swarms (CONV-013).* Idle triggers fire after 30 seconds of output silence (`trigger_executor.rs`), the one place the engine still treats silence as completion (AL-001). A chat agent reports turn completion as an event (`TurnEnded`), so a trigger could fire on it exactly. Chat agents are spawned with `no_trigger` today, and swarm and schedule definitions spawn terminal agents unless an agent's `mode` is `chat`.
+- *Default to chat (CONV-012).* The daemon uses program capability to choose the host. Claude Code, Codex, and OpenCode have signed-in captures from CHAT-1.1. Configured drivers declare the protocol of custom commands.
+- *Triggers and swarms (CONV-013).* Chat drivers emit `TurnEnded` as the turn ends. Terminal agents still use the existing 30-second output-idle threshold for idle triggers.
 - *Point Guard (CONV-014).* The Pi bridge is this adapter in miniature: an app-owned Node bridge to Pi's RPC with `send`, `stop`, `new`, `resume`, `answer` and `history` (PGSET). Under daemon ownership it would survive the app quitting and be reachable from the phone and CLI like any chat agent; the phone's device trust and grants (PGSET) are written against the app-owned bridge and would have to be shown to hold first.
 - *Attachments (CONV-015).* Claude's `stream-json` input and ACP's prompt content both accept image parts (OpenCode advertises `promptCapabilities.image`); Codex takes `localImage` input items. All three were run live with an image (CHAT-1.1); OpenCode delivers the image to any model but only a vision model reads it. Files are already uploaded to the daemon by `attach_file`, which answers with a path.
 - *Windows stream (CONV-016).* The macOS app subscribes (`conversation_subscribe`); the Windows shell's Tauri backend has no subscription transport for conversations, so it polls `conversation_poll`, which returns only the events since the revision it holds.
@@ -49,8 +49,10 @@ A turn is **starting** from the moment its message is submitted until the agent 
 - ! [CONV-007] Messages are queued one turn at a time by the daemon and shown in the snapshot's `queued` list — behaviour is the same whether or not an agent accepts input mid-turn; only an explicit steer (CONV-028) hands a queued message to the agent early.
 - ! [CONV-008] The daemon saves each conversation to `.pu/conversations/<agent>.json` and reopens the agent's session by its native ID — a daemon restart loses no conversation. If the agent cannot reopen that session, the next message starts a new one and the conversation says so.
 - ! [CONV-009] A chat agent reports its turn state through the existing signal snapshot — clients that already show working, waiting and finished need no change to show them for chat agents.
-- ! [CONV-010] Terminal-era commands keep working where they have a meaning: `pu send` submits a message and `pu read` returns the conversation. `pu attach`, `pu logs` and raw key input return `NOT_A_TERMINAL`.
-- ! [CONV-011] The daemon's default mode stays `terminal`. A client that can render a chat sends `prefer_chat` with a spawn and the daemon decides — no client keeps a list of which agents can chat. A spawn's mode is, in order: the `mode` the request names, else the agent's configured `mode`, else chat when the request sends `prefer_chat` and the agent can be one, else terminal. So an older or unported client that names no mode gets a chat only for an agent configured with `mode: chat`, and can then list an agent it cannot show.
+- ! [CONV-010] `pu send` submits a conversation message, and `pu send --keys C-c` interrupts the turn. `pu read` returns the conversation and `pu wait` waits for the turn or a pending request. `pu attach`, `pu logs`, and raw terminal input return `NOT_A_TERMINAL` for a chat agent.
+- ! [CONV-011] The daemon resolves spawn mode centrally. Explicit request mode takes precedence over agent configuration, which takes precedence over the capability-based default in CONV-012. The legacy `prefer_chat` hint still requests the capability-based default.
+- ! [CONV-012] The CLI, apps, swarms, schedules, and point guard tools default to chat when `AgentHealth.chat` is `supported`. Terminal is available through `pu spawn --terminal`, `mode: terminal` in agent configuration, and the desktop chat preference. Terminal agent types, command spawns, and unsupported or unknown chat support always use a terminal.
+- ! [CONV-013] Chat agents can run in swarms and run bound triggers. An `agent_idle` trigger advances on `TurnEnded`. Gates run in the agent’s working directory, and injections, including gate failure messages, are sent through the conversation queue.
 - ! [CONV-017] Every ID the daemon hands out for something the agent named (items, requests, turns it started itself) carries a prefix unique to that process of the agent — agents reuse counters such as `1` after a restart, and a saved conversation must never have a new item replace an old one. IDs PurePoint makes itself are UUIDs.
 - ! [CONV-018] A stop is held until the agent has taken the message, then sent; if the turn has not ended ten seconds after the person asked, the daemon stops the agent's process and ends the turn as interrupted — stopping before the agent has the message can be ignored or strand the session, and Stop must always work. The session reopens on the next message.
 - ! [CONV-019] Every approval can be declined. When an ACP agent offers only ways to allow, the daemon adds a decline option and answers the agent with the protocol's `cancelled` outcome — a person is never left with only "yes".
@@ -76,8 +78,6 @@ A turn is **starting** from the moment its message is submitted until the agent 
 
 The decisions above are firm. These questions are narrowed to the options below and wait on the owner (the epic's checkpoints); they do not affect the chat redesign scope, which is SPECIFIED.
 
-- ? [CONV-012] When should the daemon's own default become `chat` for an agent type? (a) Per agent, at the owned-phase checkpoint, once every client renders conversations and that driver is proven against a signed-in agent; the terminal stays a per-agent setting. (b) Never as a daemon default: keep CONV-011 and let each client ask with `prefer_chat`. (a) gives CLI-only users chat without flags; (b) keeps an older client from meeting an agent it cannot show, except for an agent configured with `mode: chat` in `.pu/config.yaml` when the client names no mode (the iPhone app then lists a chat agent it opens as a terminal).
-- ? [CONV-013] Should triggers and swarms run on chat agents? (a) Yes, firing idle triggers on the real turn-ended event instead of 30 seconds of silence. (b) Not yet: chat agents spawn with no trigger until the observer phase lands. (a) is more accurate; (b) avoids two trigger paths while terminal agents still use the silence rule.
 - ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)? (a) Move it, once the phone trust and device-grant rules are shown to hold under daemon ownership. (b) Keep it app-owned and record that. (a) gives Point Guard one model with every other agent, survival across app restarts and CLI access, at the cost of re-proving the phone's trust rules against a daemon-owned session; (b) keeps those rules as proven and leaves two chat paths to maintain.
 
 ## Interfaces
@@ -102,7 +102,7 @@ agents:
 
 `model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy` and `sandbox` on `thread/start`, ACP gets `session/set_config_option` for the model and mode after `session/new`. Unset, the agent's own default applies.
 
-A spawn that names no mode uses the agent's `mode`; with none, `prefer_chat` from the client; otherwise a terminal. With `prefer_chat`, an agent whose installed program is too old for its chat mode opens as a terminal; asked for explicitly (`mode: chat` or `--chat`), the spawn is refused with the reason.
+A spawn that names no mode uses the agent’s configured mode, then defaults to chat when `AgentHealth.chat` is `supported`. Terminal agents, command spawns, and agents without confirmed chat support use a terminal. For a supported agent, `--terminal` and `--chat` override its configured mode. `--plan` selects native planning mode for a chat driver and retains the terminal agent’s plan launch behavior.
 
 Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex app-server`); `opencode` → acp driver (`opencode acp`). An agent a user names `gemini` or `cursor` also defaults to the acp driver (`<command> --experimental-acp` and `<command> acp`); neither has been run. Claude keeps its configured launch args in chat mode; Codex and ACP servers take different flags and get none of them.
 
@@ -110,7 +110,7 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 
 | Request | Reply |
 |---|---|
-| `spawn` with `mode: "chat"`, or `prefer_chat: true` | `spawn_result` |
+| `spawn` (optional `mode: "chat"` or `mode: "terminal"`) | `spawn_result` |
 | `conversation_get {agent_id, limit?}` | `conversation {snapshot}`. With `limit`, only the newest that many items; `snapshot.omitted_items` counts the rest. |
 | `conversation_subscribe {agent_id, limit?}` | `conversation_subscribed {snapshot}`, then `conversation_update {agent_id, revision, event}` per change. Sent again in full if the subscriber falls behind. Ends with `CONVERSATION_CLOSED` when the agent is killed. Any later request ends the stream. |
 | `conversation_poll {agent_id, after_revision, limit?}` | `conversation_updates {agent_id, revision, events}`: the changes after that revision (none if nothing changed). `conversation {snapshot}` instead when the daemon no longer holds that far back (it keeps the last 2048 changes) or the revision is not one it issued. |
@@ -247,6 +247,10 @@ Chat redesign (protocol 17):
 - REQ-CONV-043: Given an account report, should hold the plan name and never the email address.
 - REQ-CONV-044: Given saved prompts in the project, should offer them with the agent's commands and send the chosen one as message text.
 - REQ-CONV-045: Given a client that does not know an event or item kind added in protocol 17, should keep working (CONV-006).
+- REQ-CONV-046: Given a supported agent and no mode override, should open it as a chat through every spawn path.
+- REQ-CONV-047: Given an explicit or configured terminal mode, a terminal agent type, a command, or unknown or unsupported chat capability, should open a terminal.
+- REQ-CONV-048: Given text sent to a chat agent, should queue it while a turn runs. Given `--keys C-c`, should interrupt the turn. Given other keys, should report which key the chat accepts.
+- REQ-CONV-049: Given a chat agent with an active idle trigger, should run its gates and queue its injections when a turn ends.
 
 ## Edge Cases
 
@@ -297,8 +301,8 @@ To capture a session from a signed-in machine as a fixture, start the daemon wit
 2. Run `pu doctor` and check it matches the machine. Then spawn a Codex agent as a chat with `PU_CONVERSATION_LOG_DIR` set, run a turn that executes a command and edits a file, approve both, and resume after a daemon restart. Commit the captured frames as a fixture and add a replay test beside the existing ones in `crates/pu-core/src/conversation/replay.rs`.
 3. On Windows, spawn a Claude Code or OpenCode chat agent and confirm the process starts (npm `.cmd` shims) and is gone after `pu kill`.
 
-Known gaps: the iPhone app lists chat agents but opens them as terminals, which a chat agent does not have. Swarms and schedules spawn terminal agents unless an agent's `mode` is set to `chat` in `.pu/config.yaml`.
+The iPhone chat pane is delivered in CHAT-5.2.
 
 ## Sum Sheet
 
-ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. DefaultToChat ⇒ everyClientRenders ∧ driverProvenSignedIn. sessionInfoIsAgentsOwn ∧ absentFieldHidden ∧ capabilityGatesControl ∧ confirmedNotOptimistic ∧ queueVisible ∧ (steer ⇒ agentProvedIt) ∧ daemonStampsTimes ∧ subagentsNest ∧ attachmentsViaUpload ∧ grantsGateBridge.
+ownSession ∧ agentsOwnLogin ∧ pureDrivers ∧ oneModel ∧ noEmulation ∧ savedAndResumable ∧ recoversFromLostSession ∧ terminalStillAvailable ∧ idsNeverCollide ∧ stopAlwaysWorks ∧ everyRequestDeclinable ∧ passiveHealth ∧ fixturesAssertOutbound ∧ oneStreamThreeFolds. ChatByDefault ⇒ chatSupportConfirmed ∧ noTerminalOverride. sessionInfoIsAgentsOwn ∧ absentFieldHidden ∧ capabilityGatesControl ∧ confirmedNotOptimistic ∧ queueVisible ∧ (steer ⇒ agentProvedIt) ∧ daemonStampsTimes ∧ subagentsNest ∧ attachmentsViaUpload ∧ grantsGateBridge.
