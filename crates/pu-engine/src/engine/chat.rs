@@ -1275,6 +1275,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_configured_codex_permissions_should_launch_chat_with_that_mode() {
+        let (engine, project, temp) = project().await;
+        let script = temp.path().join("agent.sh");
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: codex\n    mode: chat\n    launchArgs: \"--model test-model --ask-for-approval on-request\"\n",
+            script.display()
+        );
+        std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
+
+        let agent_id = spawned(&engine, &project, "").await;
+
+        let chat = engine.chat(&agent_id).await.expect("a chat agent");
+        assert_eq!(chat.launch().model.as_deref(), Some("test-model"));
+        assert_eq!(chat.launch().permission, PermissionMode::AcceptEdits);
+    }
+
+    #[tokio::test]
     async fn given_controls_the_agent_does_not_support_should_refuse_each_with_not_supported() {
         // given: the stand-in ACP agent reports no steer, compaction or images
         let (engine, pr, _tmp) = project().await;
@@ -1283,6 +1300,18 @@ mod tests {
         std::fs::write(&image, b"png").unwrap();
 
         // when
+        let model = engine
+            .handle_request(Request::ConversationSetModel {
+                agent_id: agent_id.clone(),
+                model: "some-model".into(),
+            })
+            .await;
+        let mode = engine
+            .handle_request(Request::ConversationSetMode {
+                agent_id: agent_id.clone(),
+                mode: "some-mode".into(),
+            })
+            .await;
         let steer = engine
             .handle_request(Request::ConversationSteer {
                 agent_id: agent_id.clone(),
@@ -1307,6 +1336,8 @@ mod tests {
             .await;
 
         // then
+        assert_eq!(code(&model), "NOT_SUPPORTED", "{model:?}");
+        assert_eq!(code(&mode), "NOT_SUPPORTED", "{mode:?}");
         assert_eq!(code(&steer), "NOT_SUPPORTED", "{steer:?}");
         assert_eq!(code(&compact), "NOT_SUPPORTED", "{compact:?}");
         assert_eq!(code(&attach), "NOT_SUPPORTED", "{attach:?}");
