@@ -35,7 +35,7 @@ const lucide: Record<string, unknown> = icons;
 
 describe('SF Symbol icon map', () => {
   it('reads the whole matrix table', () => {
-    expect(table.length).toBeGreaterThanOrEqual(103);
+    expect(table.length).toBeGreaterThanOrEqual(104);
   });
 
   it.each(table)('maps %s to %s', (symbol, lucideName) => {

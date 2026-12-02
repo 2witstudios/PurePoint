@@ -176,6 +176,8 @@ function immediateResult(item: CommandPaletteItem): CommandPaletteResult | null 
       return { kind: 'runSwarm', def: item.swarm };
     case 'files':
       return { kind: 'openFilePane', path: null };
+    case 'browser':
+      return { kind: 'openBrowserPane' };
     case 'file':
       return { kind: 'openFilePane', path: item.file.absolutePath };
     case 'builtIn':

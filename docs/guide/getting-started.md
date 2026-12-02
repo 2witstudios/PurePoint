@@ -76,6 +76,7 @@ Open PurePoint from Applications. Add your project directory. You'll see:
 - **Sidebar**: All worktrees and agents with live status indicators
 - **Terminal**: Click any agent to view its terminal
 - **Command palette** (`Cmd+N`): Spawn new agents or swarms
+- **New Tab** (`Cmd+T`): Open the pane's create dialog to choose an agent, Terminal, Files or Browser
 
 ## Spawn with different agent types
 

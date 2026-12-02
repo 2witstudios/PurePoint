@@ -98,7 +98,7 @@ import {
 import './sidebar.css';
 
 /** `PurePointTheme.sidebarRowHeight`. */
-export const SIDEBAR_ROW_HEIGHT = 24;
+export const SIDEBAR_ROW_HEIGHT = 26;
 /** `NSOutlineView.indentationPerLevel`. */
 const INDENTATION_PER_LEVEL = 12;
 /** Rows drawn above and below the visible ones, so a scroll never shows a gap. */

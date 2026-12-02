@@ -763,6 +763,7 @@ export class ProjectState {
         this.createWorktree(result.name);
         return;
       case 'openFilePane':
+      case 'openBrowserPane':
         return; // Only offered by pane-targeted palettes, which handle it themselves.
     }
   }

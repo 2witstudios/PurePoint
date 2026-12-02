@@ -7,11 +7,13 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   agentContent,
+  browserContent,
   fileContent,
   makeWorkspace,
   paneCount,
@@ -20,11 +22,14 @@ import {
 } from '../../model/workspace.ts';
 import { leaf, split } from '../../model/paneSplit.ts';
 import { makeAgentModel } from '../../model/workspaceModel.ts';
+import { agentsHubStateFor } from '../../state/agentsHubState.ts';
+import { ProjectState } from '../../state/projectState.ts';
 import {
   ManualScheduler,
   MemoryWorkspacePersistence,
 } from '../../state/workspaceRegistry.fixtures.ts';
 import { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
+import { dismissPalette, usePaletteStore } from '../palette/paletteStore.ts';
 import { AppStateContext } from '../shell/appContext.ts';
 import { makeTestApp } from '../shell/testApp.ts';
 import { DraggableSplit } from './DraggableSplit.tsx';
@@ -52,16 +57,24 @@ vi.mock('../terminal/TerminalPane.tsx', () => ({
   ),
 }));
 
+vi.mock('../browser/BrowserPaneView.tsx', () => ({
+  BrowserPaneView: ({ tabId }: { tabId: string | null }) => (
+    <div data-testid="browser-pane" data-tab-id={tabId} />
+  ),
+}));
+
 const root = '/tmp/pp-pane-grid';
 
 afterEach(() => {
   cleanup();
+  dismissPalette();
+  vi.restoreAllMocks();
   useCloseConfirmation.getState().dismiss();
   useTabDrag.getState().end();
 });
 
 /** A registry holding one workspace (agents `ag-1` and `ag-2` stacked in pane 0, `ag-3` in pane 1). */
-function setup(workspace?: Workspace) {
+function setup(workspace?: Workspace, project?: ProjectState) {
   const persistence = new MemoryWorkspacePersistence();
   const registry = new WorkspaceRegistry({ persistence, scheduler: new ManualScheduler() });
   const agents = ['ag-1', 'ag-2', 'ag-3'].map((id) =>
@@ -94,11 +107,21 @@ function setup(workspace?: Workspace) {
       nextLeafId: 2,
       nextSurfaceId: 3,
     });
-  const document = persistence.documentData([layout], null);
-  if (document === null) throw new Error('no layout document');
-  persistence.writeFile(persistence.filePath(root), document);
-  registry.reconcile(root, agents, []);
+  if (project?.isRemote === true) {
+    registry.registerRemoteProject(project.projectId, [layout], () => {});
+  } else {
+    const document = persistence.documentData([layout], null);
+    if (document === null) throw new Error('no layout document');
+    persistence.writeFile(persistence.filePath(root), document);
+    registry.reconcile(root, agents, []);
+  }
   const app = makeTestApp();
+  if (project !== undefined) {
+    app.registry = registry;
+    app.store.setState({ projects: [project] });
+    vi.spyOn(agentsHubStateFor(app), 'loadAll').mockResolvedValue(undefined);
+    vi.spyOn(app, 'fileRoot').mockReturnValue(null);
+  }
   const view = render(
     <AppStateContext value={app}>
       <PaneGridView workspaceId={layout.id} registry={registry} />
@@ -221,8 +244,32 @@ describe('PaneGridView', () => {
     expect(ws().focusedLeafId).toBe(1);
   });
 
-  it("opens a browser from an empty tab, titled 'Browser' until a page loads", () => {
-    const { registry, ws } = setup();
+  it.each([
+    ['local', null, false],
+    ['remote', 'studio', true],
+  ] as const)(
+    'offers Browser in both places only when the project can host it (%s)',
+    async (_location, machineId, expected) => {
+      const { registry } = setup(undefined, new ProjectState({ projectRoot: root, machineId }));
+      act(() => {
+        registry.newTab('ws', 1);
+      });
+      const openBrowser = screen.queryByRole('button', { name: 'Open Browser' });
+      expect(openBrowser !== null).toBe(expected);
+      fireEvent.click(screen.getByRole('button', { name: 'New Agent…' }));
+      await waitFor(() => {
+        const presentation = usePaletteStore.getState().presentation;
+        expect(presentation?.items.some((item) => item.kind === 'files')).toBe(true);
+        expect(presentation?.items.some((item) => item.kind === 'browser')).toBe(expected);
+      });
+    },
+  );
+
+  it("opens a remote browser from an empty tab, titled 'Browser' until a page loads", () => {
+    const { registry, ws } = setup(
+      undefined,
+      new ProjectState({ projectRoot: root, machineId: 'studio' }),
+    );
     let surfaceId: number | null = null;
     act(() => {
       surfaceId = registry.newTab('ws', 1);
@@ -236,8 +283,15 @@ describe('PaneGridView', () => {
     });
     expect(tab(id)).toHaveTextContent('Browser');
     expect(tab(id).querySelector('[data-symbol="globe"]')).not.toBeNull();
-    // The test app has no project for the workspace, so there is no daemon to stream from.
-    expect(screen.getByText('The project is not connected')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-pane')).toBeInTheDocument();
+  });
+
+  it('renders a saved browser tab even when the project uses the local daemon', () => {
+    const { registry } = setup(undefined, new ProjectState({ projectRoot: root }));
+    act(() => {
+      registry.newTab('ws', 1, browserContent('T1', 'https://example.com'));
+    });
+    expect(screen.getByTestId('browser-pane')).toHaveAttribute('data-tab-id', 'T1');
   });
 });
 

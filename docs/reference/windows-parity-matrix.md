@@ -11,6 +11,8 @@ Maps every macOS app source file to its planned counterpart in the Windows app (
 
 Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of this file so parallel leaves don't conflict).
 
+The Windows pane create dialog offers **Browser** beside **Files** for remote projects, and their empty panes offer **Open Browser**. Local projects omit both controls because the Windows daemon does not yet host a browser. Saved browser panes still open and connect to the project's daemon.
+
 ## Source files
 
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
@@ -244,12 +246,14 @@ Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of
 | `Views/Sidebar/SidebarOutlineView+iOS.swift` | 37 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineView.swift` | 37 | `ui/src/views/sidebar/SidebarOutlineView.tsx` | WIN-7.2 | ported | — |
 | `Views/Sidebar/SidebarOutlineViewController+Actions.swift` | 128 | `ui/src/views/sidebar/sidebarOutlineViewControllerActions.ts`, `ui/src/views/sidebar/SidebarContextMenu.tsx` (in-page context and worktree add menus; right-click, the menu key or Shift+F10) | WIN-7.8 | ported | — |
+| `Views/Sidebar/SidebarOutlineViewController+MacCells.swift` | 350 | — | — | excluded | Native AppKit row drawing. |
 | `Views/Sidebar/SidebarOutlineViewController+ProjectDrag.swift` | 54 | `ui/src/views/sidebar/sidebarOutlineViewControllerProjectDrag.ts` (HTML5 drag and drop; a project row's top or bottom half drops before or after it) | WIN-7.8 | ported | — |
 | `Views/Sidebar/SidebarOutlineViewController+iOS.swift` | 593 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSCells.swift` | 344 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSKeys.swift` | 109 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController+iOSMenus.swift` | 219 | — | — | excluded | `+iOS` file (iPad build only) |
-| `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | — |
+| `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | Windows shares the row height and theme tokens. Its outline still uses the earlier status dots, pills, and disclosure controls. |
+| `Views/Sidebar/SidebarRowStyle.swift` | 91 | — | — | excluded | Native color and animation adapters. Shared theme tokens are recorded in Windows. |
 | `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | The Point Guard button uses the theme-aware PurePoint logo at 16px. |
 | `Views/Terminal/ScrollableTerminal+iOS.swift` | 648 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/ScrollableTerminal+iOSSupport.swift` | 380 | — | — | excluded | `+iOS` file (iPad build only) |
@@ -408,7 +412,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `gear` | `settings` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/SidebarFooter.swift` |
 | `gearshape` | `settings` | `Views/Chat/PiPointGuardChatView.swift` |
 | `gearshape.2` | `cog` | `Models/EditorTab.swift` |
-| `globe` | `globe` | `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
+| `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
 | `hand.thumbsup` | `thumbs-up` | `Views/Channel/ChannelHoverRow.swift` |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `ipad` | `tablet` | `Views/Chat/PointGuardSetupView.swift` |
@@ -423,6 +427,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `moon.zzz` | `moon-star` | `Models/TriggerItem.swift` |
 | `number` | `hash` | `Models/EditorTab.swift` |
 | `paintbrush` | `paintbrush` | `Models/EditorTab.swift`, `Views/Settings/SettingsSection.swift` |
+| `pause.fill` | `pause` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `person` | `user` | `Views/Channel/ProjectChannelView.swift`, `Views/Detail/PRRowView.swift` |
 | `person.2` | `users` | `Views/Channel/ProjectChannelView.swift` |
 | `person.3` | `users-round` | `Models/CommandPaletteItem.swift` |
@@ -442,6 +447,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `shield.checkered` | `shield` | `Views/Triggers/TriggerDetailView.swift` |
 | `sidebar.left` | `panel-left` | `ContentView.swift`, `Views/Chat/ConversationSidebarView.swift`, `Views/Chat/PointGuardConversationLayout.swift` (+5) |
 | `sidebar.right` | `panel-right` | `Views/Detail/DiffListView.swift`, `Views/Detail/WorkspaceFilesLayout.swift` |
+| `square` | `square` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `square.and.pencil` | `square-pen` | `Views/Chat/PiPointGuardChatView.swift` |
 | `square.grid.2x2` | `layout-grid` | `Models/PointGuardPlays.swift` |
 | `square.stack` | `square-stack` | `Views/Sidebar/SidebarOutlineViewController+iOS.swift`, `Views/Sidebar/SidebarOutlineViewController.swift` |

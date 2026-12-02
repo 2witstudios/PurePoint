@@ -1,8 +1,4 @@
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
+import Foundation
 
 // The sidebar outline's platform-free model, shared by the Mac `NSOutlineView` controller and
 // its iPad `UICollectionView` twin: what the tree holds, which rows are open and what a row's
@@ -29,6 +25,7 @@ struct SidebarRenderState: Equatable {
     }
 
     struct ProjectRenderState: Equatable {
+        let name: String
         let channelUnread: Int
         let isUnavailable: Bool
         let layoutError: String?
@@ -44,16 +41,20 @@ struct SidebarRenderState: Equatable {
     struct WorktreeRenderState: Equatable {
         let id: String
         let branch: String
+        let agentCount: Int
         let workspaces: [WorkspaceRenderState]
     }
 
     struct WorkspaceRenderState: Equatable {
+        enum ProcessState: Equatable {
+            case files, unresolved, running, broken
+        }
+
         let id: String
         let title: String
         let paneCount: Int
         let tabCount: Int
-        /// `nil` for a workspace holding only file tabs — it has no agent to report on.
-        let status: AgentStatus?
+        let process: ProcessState
         let signal: AgentSignalPresentation?
     }
 }
@@ -62,10 +63,10 @@ struct SidebarRenderState: Equatable {
 extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        activeWorkspaceId: String?
+        activeWorkspaceId: String?, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
-            projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [])
+            projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
         }
         let machineStates = machines.map { machine in
             MachineRenderState(
@@ -81,39 +82,55 @@ extension SidebarRenderState {
 
     /// How a workspace presents itself as one row: named after its first pane's agent,
     /// with the pane count when it holds more than one.
-    static func workspace(_ workspace: Workspace, in project: ProjectState) -> WorkspaceRenderState {
-        let agents = workspace.agentIds.compactMap { project.agent(byId: $0) }
+    static func workspace(_ workspace: Workspace, in project: ProjectState, now: Date = Date()) -> WorkspaceRenderState {
+        let agentIds = workspace.agentIds
+        let agents = agentIds.map { project.agent(byId: $0) }
+        let primary = agents.first ?? nil
         let firstFile = workspace.surfaces.lazy.compactMap { entry -> String? in
             guard case .file(let path) = entry.surface.content else { return nil }
             return path.map { ($0 as NSString).lastPathComponent } ?? "Files"
         }.first
-        let title = agents.first?.displayName ?? workspace.primaryAgentId ?? firstFile ?? workspace.id
-        let status: AgentStatus? =
-            agents.isEmpty
-            ? nil : agents.contains { !$0.status.isAlive } ? .broken : (agents.first?.status ?? .running)
+        let title = primary?.displayName ?? agentIds.first ?? firstFile ?? workspace.id
+        let signals = agents.map { $0?.signalPresentation(available: !project.isUnavailable, now: now) }
+        let attention = ["Permission", "Question", "Error"].lazy.compactMap { label in
+            signals.first { $0?.label == label } ?? nil
+        }.first
+        let process: WorkspaceRenderState.ProcessState
+        if agentIds.isEmpty {
+            process = .files
+        } else if agents.contains(where: { $0?.status.isAlive == false }) {
+            process = .broken
+        } else if agents.contains(where: { $0 == nil }) {
+            process = .unresolved
+        } else {
+            process = .running
+        }
+        let signal = attention ?? (process == .broken ? .unknown : signals.first ?? nil)
         return WorkspaceRenderState(
             id: workspace.id, title: title, paneCount: workspace.paneCount, tabCount: workspace.tabCount,
-            status: status, signal: agents.first.map { $0.signalPresentation(available: !project.isUnavailable) })
+            process: process, signal: signal)
     }
 
-    private static func projectRenderState(_ project: ProjectState, workspaces: [Workspace]) -> ProjectRenderState {
+    private static func projectRenderState(_ project: ProjectState, workspaces: [Workspace], now: Date) -> ProjectRenderState {
         let rootWorkspaces =
             workspaces
             .filter { $0.container == .projectRoot && !$0.isPointGuard }
-            .map { workspace($0, in: project) }
+            .map { workspace($0, in: project, now: now) }
 
         let worktrees = project.worktrees.map { worktree in
             WorktreeRenderState(
                 id: worktree.id,
                 branch: worktree.branch,
+                agentCount: worktree.agents.count,
                 workspaces:
                     workspaces
                     .filter { $0.container == .worktree(worktree.id) }
-                    .map { workspace($0, in: project) }
+                    .map { workspace($0, in: project, now: now) }
             )
         }
 
         return ProjectRenderState(
+            name: project.projectName,
             channelUnread: project.channel.unreadCount,
             isUnavailable: project.isUnavailable,
             layoutError: project.isRemote ? project.registry?.layoutErrorsByProject[project.projectId] : nil,
@@ -129,13 +146,13 @@ extension SidebarRenderState {
 
 @MainActor
 enum SidebarTree {
-    /// The local projects, then a MACHINES section with each machine's projects nested under it.
+    /// The local projects, then a Machines section with each machine's projects nested under it.
     static func build(
-        projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]]
+        projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]], now: Date = Date()
     ) -> [SidebarNode] {
-        var nodes = projects.map { SidebarNode.projectNode($0, workspaces: workspacesByProject[$0.projectId] ?? []) }
+        var nodes = projects.map { SidebarNode.projectNode($0, workspaces: workspacesByProject[$0.projectId] ?? [], now: now) }
         if !machines.isEmpty {
-            nodes.append(SidebarNode.sectionHeaderNode("MACHINES"))
+            nodes.append(SidebarNode.sectionHeaderNode("Machines"))
             for machine in machines {
                 let machineKey = SidebarNode.machineKey(machine.machine.id)
                 nodes.append(
@@ -144,7 +161,7 @@ enum SidebarTree {
                         rowKey: machineKey,
                         children: machine.projects.map {
                             SidebarNode.projectNode(
-                                $0, workspaces: workspacesByProject[$0.projectId] ?? [], parentKey: machineKey)
+                                $0, workspaces: workspacesByProject[$0.projectId] ?? [], parentKey: machineKey, now: now)
                         }))
             }
         }
@@ -163,7 +180,7 @@ enum SidebarTree {
             guard case .machine = parent.kind else { return nil }
             siblings = parent.children
         } else {
-            // Local projects lead the top level, ahead of the MACHINES section.
+            // Local projects lead the top level, ahead of the Machines section.
             siblings = Array(roots.prefix { if case .project = $0.kind { true } else { false } })
         }
         let projects = siblings.compactMap { node -> ProjectState? in
@@ -293,18 +310,188 @@ enum SidebarTree {
     }
 }
 
-// MARK: - Machine status
+// MARK: - Row presentation
 
-extension MachineConnectionState {
-    /// The machine row's status dot.
-    var sidebarStatusColor: NSColor {
+enum SidebarTone {
+    case primary, quiet, icon, accent, error, success
+}
+
+enum SidebarGlyph: Equatable {
+    case project, worktree, machine, working, attention, error, finished, idle, suspended, stopped, running, unresolved, document
+
+    var symbol: String? {
         switch self {
-        case .connected(.running): .systemGreen
-        case .connected(.stopped): .systemOrange
-        case .connected(.incompatible): .systemRed
-        case .connecting, .waitingForNetwork: .systemYellow
-        case .offline: .systemRed
-        case .disconnected: .tertiaryLabelColor
+        case .project: "folder"
+        case .worktree: "arrow.triangle.branch"
+        case .machine: "desktopcomputer"
+        case .working: nil
+        case .attention, .running: "circle.fill"
+        case .error: "xmark"
+        case .finished: "checkmark"
+        case .idle: "circle"
+        case .suspended: "pause.fill"
+        case .stopped: "square"
+        case .unresolved: "ellipsis"
+        case .document: "doc"
         }
+    }
+
+    var tone: SidebarTone {
+        switch self {
+        case .working, .attention: .accent
+        case .error: .error
+        case .finished: .success
+        default: .icon
+        }
+    }
+
+    var pointSize: CGFloat {
+        switch self {
+        case .running: 5
+        case .attention: 7
+        case .idle, .stopped: 8
+        case .suspended, .finished, .error, .unresolved: 9
+        default: 12
+        }
+    }
+}
+
+struct SidebarRowPresentation {
+    struct Note: Equatable {
+        let text: String
+        let tone: SidebarTone
+
+        static let needsYou = Note(text: "Needs you", tone: .accent)
+    }
+
+    struct Count {
+        let symbol: String
+        let label: String
+        let value: Int
+    }
+
+    var title: String
+    var glyph: SidebarGlyph?
+    var nameTone: SidebarTone = .primary
+    var nameSize: CGFloat = 12.5
+    var nameIsMedium = false
+    var notes: [Note] = []
+    var counts: [Count] = []
+    var unreadCount = 0
+    var warning: String?
+    var tooltip: String?
+    var accessibilityLabel: String
+
+    static func projectIsProminent(hasChildren: Bool, unread: Int) -> Bool {
+        hasChildren || unread > 0
+    }
+
+    static func displayBranch(_ branch: String) -> String {
+        branch.hasPrefix("pu/") ? String(branch.dropFirst(3)) : branch
+    }
+}
+
+extension SidebarRenderState.WorkspaceRenderState {
+    var glyph: SidebarGlyph {
+        guard process != .files else { return .document }
+        switch signal?.label {
+        case "Permission", "Question": return .attention
+        case "Error": return .error
+        case _ where process == .broken: return .error
+        case "Working": return .working
+        case "Finished": return .finished
+        case "Idle": return .idle
+        case "Suspended": return .suspended
+        case "Stopped": return .stopped
+        default: return process == .unresolved ? .unresolved : .running
+        }
+    }
+
+    var attentionNote: SidebarRowPresentation.Note? {
+        switch signal?.label {
+        case "Permission", "Question":
+            return signal.map { .init(text: $0.label, tone: .accent) }
+        case "Error": return .init(text: "Error", tone: .error)
+        default: return nil
+        }
+    }
+
+    var counts: [SidebarRowPresentation.Count] {
+        var counts: [SidebarRowPresentation.Count] = []
+        if paneCount > 1 { counts.append(.init(symbol: "rectangle.split.2x2", label: "panes", value: paneCount)) }
+        if tabCount > paneCount { counts.append(.init(symbol: "square.stack", label: "tabs", value: tabCount)) }
+        return counts
+    }
+
+    var description: String {
+        let word: String
+        switch glyph {
+        case .document: word = "Files"
+        case .running: word = "Running"
+        case .unresolved: word = "Status unavailable"
+        case .error where attentionNote == nil: word = "Broken"
+        default: word = signal?.label ?? "Running"
+        }
+        let detail = signal?.detail ?? ""
+        return ([title, word] + (detail.isEmpty ? [] : [detail]) + counts.map { "\($0.value) \($0.label)" })
+            .joined(separator: ", ")
+    }
+}
+
+@MainActor
+extension SidebarNode {
+    var hasDisclosure: Bool { isExpandable && !children.isEmpty }
+
+    func presentation(isExpanded: Bool) -> SidebarRowPresentation {
+        var row: SidebarRowPresentation
+        switch kind {
+        case .project(let project):
+            let unread = project.channel.unreadCount
+            let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: unread)
+            row = SidebarRowPresentation(
+                title: project.projectName, glyph: .project, nameTone: prominent ? .primary : .quiet,
+                nameSize: 13, nameIsMedium: prominent, unreadCount: unread, accessibilityLabel: project.projectName)
+            if project.isUnavailable {
+                row.notes.append(.init(text: "Unavailable", tone: .quiet))
+                row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
+                row.accessibilityLabel += ", unavailable"
+            } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
+                row.warning = "Layout error"
+                row.tooltip = error + " Retrying; choose Retry Layout to try now."
+                row.accessibilityLabel += ", " + error
+            }
+            if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
+        case .worktree(let worktree):
+            row = SidebarRowPresentation(
+                title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree, nameTone: .quiet,
+                tooltip: worktree.branch, accessibilityLabel: worktree.branch)
+            if !isExpanded, !worktree.agents.isEmpty {
+                row.notes.append(.init(text: String(worktree.agents.count), tone: .quiet))
+                row.accessibilityLabel += ", \(worktree.agents.count) agents"
+            }
+        case .workspace(let workspace):
+            guard let state = workspaceState else {
+                return SidebarRowPresentation(title: workspace.id, glyph: .document, accessibilityLabel: workspace.id)
+            }
+            return SidebarRowPresentation(
+                title: state.title, glyph: state.glyph, notes: state.attentionNote.map { [$0] } ?? [],
+                counts: state.counts, tooltip: state.description, accessibilityLabel: state.description)
+        case .machine(let machine):
+            var details = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
+            if let reason = machine.state.offlineDescription { details += " — " + reason }
+            if let error = machine.actionError { details += "\n" + error }
+            row = SidebarRowPresentation(
+                title: machine.machine.name, glyph: .machine, nameSize: 13, nameIsMedium: true,
+                notes: [.init(text: machine.statusText, tone: .quiet)],
+                warning: machine.actionError.map { _ in "Error" }, tooltip: details, accessibilityLabel: details)
+        case .sectionHeader(let title):
+            return SidebarRowPresentation(
+                title: title, nameTone: .quiet, nameSize: 11, nameIsMedium: true, accessibilityLabel: title)
+        }
+        if !isExpanded, subtreeNeedsAttention {
+            row.notes.append(.needsYou)
+            row.accessibilityLabel += ", Needs you"
+        }
+        return row
     }
 }
