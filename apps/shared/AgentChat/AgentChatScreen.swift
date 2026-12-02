@@ -173,4 +173,3 @@ struct AgentChatScreenContent<Transcript: View>: View {
         }
     }
 }
-
