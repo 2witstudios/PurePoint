@@ -270,10 +270,14 @@ export function AgentChatView({
   } | null>(null);
   const [windowFocus, setWindowFocus] = useState(0);
   useEffect(() => {
-    if (autoFocus === false) return;
-    const refresh = () => setWindowFocus((value) => value + 1);
+    if (!autoFocus) return;
+    const refresh = () => {
+      setWindowFocus((value) => value + 1);
+    };
     window.addEventListener('focus', refresh);
-    return () => window.removeEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+    };
   }, [autoFocus]);
 
   const turnStatus = turn?.status;

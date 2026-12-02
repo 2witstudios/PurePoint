@@ -757,7 +757,9 @@ describe('AgentChatView: banners', () => {
         request.type === 'agent_health'
           ? {
               type: 'agent_health_report',
-              agents: [{ agent: 'claude', installed: true, signed_in: signedIn, chat: 'supported' }],
+              agents: [
+                { agent: 'claude', installed: true, signed_in: signedIn, chat: 'supported' },
+              ],
             }
           : undefined,
     );
@@ -781,7 +783,9 @@ describe('AgentChatView: banners', () => {
     signedIn = true;
     rerender(view(true));
 
-    await waitFor(() => expect(screen.queryByText('Claude isn’t signed in')).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByText('Claude isn’t signed in')).not.toBeInTheDocument();
+    });
     expect(sent.filter(({ type }) => type === 'agent_health')).toHaveLength(checksBeforeReturn + 1);
     expect(screen.queryByText('Lost connection to Claude')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'More options' }));
