@@ -114,6 +114,20 @@ impl Client {
         self.write(request).await;
         self.read().await
     }
+
+    /// The browser stream multiplexes replies with frames and state updates.
+    async fn browser_reply(&mut self, root: &str) -> Response {
+        loop {
+            match self.read().await {
+                Response::BrowserFrame { seq, .. } => {
+                    self.write(&browser(root, BrowserOp::FrameAck { tab_id: None, seq }))
+                        .await;
+                }
+                Response::BrowserTabState { .. } => {}
+                reply => return reply,
+            }
+        }
+    }
 }
 
 async fn driver_of(agent: &mut Client, root: &str) -> BrowserDriver {
@@ -358,28 +372,20 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
             },
         ))
         .await;
-    // The viewer's Control lands asynchronously: accept a few Oks while it does,
-    // but bound the whole wait, calls and sleeps included.
-    let takeover = async {
-        loop {
-            let resp = agent
-                .call(&browser(
-                    &root,
-                    BrowserOp::Press {
-                        tab_id: None,
-                        key: "Tab".into(),
-                    },
-                ))
-                .await;
-            match resp {
-                Response::Ok => tokio::time::sleep(Duration::from_millis(50)).await,
-                other => break other,
-            }
-        }
-    };
-    let refused = tokio::time::timeout(Duration::from_secs(10), takeover)
-        .await
-        .expect("Take Control never took effect: agent presses were still accepted");
+    let control = viewer.browser_reply(&root).await;
+    assert!(
+        matches!(&control, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+        "{control:?}"
+    );
+    let refused = agent
+        .call(&browser(
+            &root,
+            BrowserOp::Press {
+                tab_id: None,
+                key: "Tab".into(),
+            },
+        ))
+        .await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_HUMAN_DRIVING"),
         "{refused:?}"
@@ -412,6 +418,15 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
             ))
             .await;
     }
+    // Drain frames until the stream has processed the input preceding this snapshot.
+    viewer
+        .write(&browser(&root, BrowserOp::Snapshot { tab_id: None }))
+        .await;
+    let reply = viewer.browser_reply(&root).await;
+    assert!(
+        matches!(reply, Response::BrowserSnapshot { .. }),
+        "{reply:?}"
+    );
     let mut agent_reader = Client::connect(&sock).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -507,15 +522,11 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")))
-        .with_idle_stop(Duration::from_secs(1));
-    let open = || BrowserOp::Open {
-        url: Some("about:blank".into()),
-    };
-    assert!(matches!(
-        manager.handle("/p", open(), Caller::Agent).await,
-        Response::BrowserTab { .. }
-    ));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        .with_idle_stop(Duration::from_secs(5));
+    let open = || BrowserOp::Open { url: None };
+    let first = manager.handle("/p", open(), Caller::Agent).await;
+    assert!(matches!(first, Response::BrowserTab { .. }), "{first:?}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         let tabs = manager.handle("/p", BrowserOp::List, Caller::Agent).await;
         if matches!(&tabs, Response::BrowserTabs { tabs } if tabs.is_empty()) {
@@ -527,10 +538,8 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(matches!(
-        manager.handle("/p", open(), Caller::Agent).await,
-        Response::BrowserTab { .. }
-    ));
+    let second = manager.handle("/p", open(), Caller::Agent).await;
+    assert!(matches!(second, Response::BrowserTab { .. }), "{second:?}");
     manager.shutdown().await;
 }
 
@@ -994,16 +1003,6 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             .await,
         Response::BrowserAttached { .. }
     ));
-    // The pane's replies, past the frames and state the stream also carries.
-    async fn reply(viewer: &mut Client) -> Response {
-        loop {
-            match viewer.read().await {
-                Response::BrowserFrame { .. } | Response::BrowserTabState { .. } => continue,
-                other => return other,
-            }
-        }
-    }
-
     // Driving another tab is refused, and the other tab is untouched.
     viewer
         .write(&browser(
@@ -1013,7 +1012,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             },
         ))
         .await;
-    let refused = reply(&mut viewer).await;
+    let refused = viewer.browser_reply(&root).await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_OTHER_TAB"),
         "{refused:?}"
@@ -1022,7 +1021,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
     viewer
         .write(&browser(&root, BrowserOp::Open { url: None }))
         .await;
-    let refused = reply(&mut viewer).await;
+    let refused = viewer.browser_reply(&root).await;
     assert!(
         matches!(&refused, Response::Error { code, .. } if code == "BROWSER_NOT_ON_STREAM"),
         "{refused:?}"
@@ -1041,7 +1040,7 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
             },
         ))
         .await;
-    let answered = reply(&mut viewer).await;
+    let answered = viewer.browser_reply(&root).await;
     assert!(
         matches!(&answered, Response::BrowserSnapshot { .. }),
         "{answered:?}"
