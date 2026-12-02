@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
+import * as conversationState from '../../state/agentConversation.ts';
 import { AgentChatBanners } from './AgentChatBanners.tsx';
 import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
 
@@ -1193,6 +1194,46 @@ describe('AgentChatView: composer', () => {
       screen.queryByRole('button', { name: 'Attach files or images' }),
     ).not.toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    'follows attachments=%s even when Retry and the other unrelated actions are absent',
+    async (attachments) => {
+      const useConversation = conversationState.useAgentConversation;
+      const unrelatedActions = new Set([
+        'retry',
+        'compact',
+        'setModel',
+        'setMode',
+        'sendNow',
+        'unqueue',
+      ]);
+      const hook = vi
+        .spyOn(conversationState, 'useAgentConversation')
+        .mockImplementation(function useConversationWithoutActions(agentId, client) {
+          return new Proxy(useConversation(agentId, client), {
+            get(target, property, receiver): unknown {
+              return typeof property === 'string' && unrelatedActions.has(property)
+                ? undefined
+                : Reflect.get(target, property, receiver);
+            },
+          });
+        });
+      try {
+        const { client } = daemon(() =>
+          idle({
+            capabilities: { ...snapshot.capabilities, attachments },
+          }),
+        );
+        renderChat(client);
+        await screen.findByText('fix the test');
+        const attach = screen.queryByRole('button', { name: 'Attach files or images' });
+        if (attachments) expect(attach).toBeEnabled();
+        else expect(attach).not.toBeInTheDocument();
+      } finally {
+        hook.mockRestore();
+      }
+    },
+  );
 
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
     let finishUpload!: (response: Response) => void;
