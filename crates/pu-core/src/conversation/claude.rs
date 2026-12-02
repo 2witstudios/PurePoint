@@ -1211,6 +1211,15 @@ impl ClaudeDriver {
         let request_id = str_at(frame, "request_id").to_owned();
         let body = &frame["request"];
         let name = str_at(body, "tool_name");
+        // A tool request can be Claude's first response to the active turn.
+        let mut stop_held = false;
+        if !request_id.is_empty()
+            && !name.is_empty()
+            && let Some((event, stop)) = self.turns.acknowledge()
+        {
+            out.push(event);
+            stop_held = stop;
+        }
         let input = body["input"].clone();
         let suggestions = body["permission_suggestions"].clone();
         let remembers = suggestions.as_array().is_some_and(|s| !s.is_empty());
@@ -1322,6 +1331,9 @@ impl ClaudeDriver {
                 suggestions,
             },
         );
+        if stop_held {
+            out.extend(self.interrupt());
+        }
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<Effect>) {

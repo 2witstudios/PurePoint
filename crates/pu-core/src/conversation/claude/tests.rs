@@ -1386,3 +1386,31 @@ fn given_the_agent_exits_with_a_message_sent_now_should_take_it_out_of_the_queue
     )));
     assert!(!driver.busy());
 }
+
+#[test]
+fn given_a_first_tool_request_should_acknowledge_only_the_current_turn() {
+    for (tool, kind) in [
+        ("Bash", RequestKind::Command),
+        ("AskUserQuestion", RequestKind::Question),
+    ] {
+        let mut driver = ClaudeDriver::new(options());
+        let request = json!({
+            "type": "control_request", "request_id": "permission-first",
+            "request": {"subtype": "can_use_tool", "tool_name": tool, "input": {}}
+        });
+        let idle = effect_events(driver.handle(&request));
+        assert!(
+            matches!(idle.as_slice(), [Event::Request { request }] if request.turn_id.is_none())
+        );
+
+        driver.send(ids("active"), "active message").unwrap();
+        driver.send(ids("queued"), "queued message").unwrap();
+        let effects = driver.handle(&request);
+        assert!(matches!(
+            effect_events(effects).as_slice(),
+            [Event::TurnAcknowledged { turn_id }, Event::Request { request }]
+                if turn_id == "turn-active" && request.turn_id.as_deref() == Some("turn-active")
+                    && request.kind == kind
+        ));
+    }
+}

@@ -215,3 +215,106 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     assert_eq!(status, 0);
     server.abort();
 }
+
+#[tokio::test]
+async fn given_claude_asks_before_streaming_should_wait_for_the_receiving_turn_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonical().unwrap();
+    let socket = root.join("test.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let server =
+        IpcServer::bind(&socket, Engine::with_project_registry(registry).unwrap()).unwrap();
+    let server = tokio::spawn(async move { server.run().await.unwrap() });
+    assert_eq!(cli(&socket, &root, &["init"]).await.0, 0);
+    let script = root.join("agent.sh");
+    std::fs::write(
+        &script,
+        r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'needs approval'*)
+      echo '{"type":"control_request","request_id":"first-permission","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"pwd"}}}' ;;
+    *'needs an answer'*)
+      echo '{"type":"control_request","request_id":"first-question","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Continue?","options":[{"label":"Yes"}]}]}}}' ;;
+    *'"type":"control_response"'*)
+      echo '{"type":"result","subtype":"success","is_error":false}' ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".pu/config.yaml"),
+        format!(
+            "agents:\n  test-claude:\n    name: test-claude\n    command: /bin/sh {}\n    driver: claude\n    mode: chat\n",
+            script.display(),
+        ),
+    )
+    .unwrap();
+    let (status, spawned) = cli(
+        &socket,
+        &root,
+        &["spawn", "--root", "--agent", "test-claude"],
+    )
+    .await;
+    assert_eq!(status, 0, "{spawned:?}");
+    let target = spawned["agent_id"].as_str().unwrap();
+    let (status, first) = cli(
+        &socket,
+        &root,
+        &["send", target, "needs approval", "--request-id", "first"],
+    )
+    .await;
+    assert_eq!(status, 0, "{first:?}");
+    let (status, second) = cli(
+        &socket,
+        &root,
+        &["send", target, "needs an answer", "--request-id", "second"],
+    )
+    .await;
+    assert_eq!(status, 0, "{second:?}");
+
+    let (status, blocked) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--request-id", "first", "--timeout", "2"],
+    )
+    .await;
+    assert_eq!(status, 3, "{blocked:?}");
+    assert_eq!(blocked["delivery"]["state"], "accepted");
+    assert_eq!(blocked["requests"][0]["kind"], "command");
+    assert_eq!(blocked["requests"][0]["turn_id"], first["turn_id"]);
+    let (status, queued) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--request-id", "second", "--timeout", "1"],
+    )
+    .await;
+    assert_eq!(status, 124, "{queued:?}");
+    assert_eq!(queued["delivery"]["state"], "queued");
+    assert_eq!(queued["requests"], json!([]));
+
+    assert_eq!(cli(&socket, &root, &["approve", target]).await.0, 0);
+    let (status, blocked) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--request-id", "second", "--timeout", "2"],
+    )
+    .await;
+    assert_eq!(status, 3, "{blocked:?}");
+    assert_eq!(blocked["delivery"]["state"], "accepted");
+    assert_eq!(blocked["requests"][0]["kind"], "question");
+    assert_eq!(blocked["requests"][0]["turn_id"], second["turn_id"]);
+    assert_eq!(
+        cli(
+            &socket,
+            &root,
+            &["wait", target, "--request-id", "first", "--timeout", "2"]
+        )
+        .await
+        .0,
+        0
+    );
+    assert_eq!(cli(&socket, &root, &["kill", "--agent", target]).await.0, 0);
+    server.abort();
+}
