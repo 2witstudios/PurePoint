@@ -18,7 +18,11 @@ enum PaneSplitNode { enum Axis { case vertical, horizontal } }
     func pointGuardPrompts() async -> [PointGuardPrompt]? { [] }
     func pointGuardPrompt(named name: String) async -> PointGuardPrompt? { nil }
 }
-struct ProjectFixture { let projectRoot: String }
+struct ProjectFixture {
+    let projectRoot: String
+    var isUnavailable = false
+    var allAgents: [(id: String, name: String)] = []
+}
 @MainActor final class ServiceFixture {
     func start(chat: PiChatModel) {}
     func connectPhone() async {}
