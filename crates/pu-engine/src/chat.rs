@@ -2125,7 +2125,6 @@ impl ChatSession {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut stopped = false;
         let mut failed_open = false;
-        let mut timed_out = false;
         let mut exit: Option<Option<i32>> = None;
         let mut line = Vec::new();
         let startup_deadline = tokio::time::sleep(STARTUP_TIMEOUT);
@@ -2172,13 +2171,22 @@ impl ChatSession {
                 }
                 _ = &mut startup_deadline, if check_startup => {
                     check_startup = false;
-                    let inner = self.inner.lock().await;
-                    if inner.process.as_ref().is_some_and(|p| p.start == Start::Early
-                        && p.background && p.plan != OpenPlan::Resume && p.driver.starting())
-                    {
+                    let mut inner = self.inner.lock().await;
+                    let fresh_background_start = inner.process.as_ref().is_some_and(|p| {
+                        p.start == Start::Early && p.background
+                            && p.plan != OpenPlan::Resume && p.driver.starting()
+                    });
+                    if fresh_background_start {
                         tracing::debug!(agent = %self.agent_id, "chat agent initialization timed out");
-                        timed_out = true;
-                        break;
+                        // Release the session before waiting for exit. The
+                        // first send must not be handed to a dying process.
+                        self.record_stopped(&mut inner);
+                        let process = inner.process.take();
+                        drop(inner);
+                        terminate(&mut child, pid).await;
+                        drop(process);
+                        let _ = done.send(true);
+                        return;
                     }
                 }
                 _ = tick.tick() => {
@@ -2223,7 +2231,7 @@ impl ChatSession {
         let code = match exit {
             Some(code) => code,
             None => {
-                if stopped || failed_open || timed_out {
+                if stopped || failed_open {
                     terminate(&mut child, pid).await;
                 }
                 match tokio::time::timeout(STOP_GRACE, child.wait()).await {
@@ -2259,7 +2267,6 @@ impl ChatSession {
             // next time, so one bad session ID cannot fail every message.
             let unopened = process.start == Start::Explicit
                 && !stopped
-                && !timed_out
                 && !process.opened
                 && (failed_open || (!*process.initialized.borrow() && code != Some(0)));
             let mut retry_notice = None;
