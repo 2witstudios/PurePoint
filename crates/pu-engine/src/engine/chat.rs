@@ -1020,7 +1020,7 @@ fn custom_claude_permission_tool(args: &[String]) -> bool {
 /// The repository picked this agent's program: its config sets the command,
 /// or names an agent that is neither built in nor given a command on this
 /// machine, whose own key is then run as the command.
-fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
+pub(super) fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
     let builtins = pu_core::types::default_agents();
     match &agent_cfg.project_command {
         Some(command) => {
@@ -1033,17 +1033,14 @@ fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool 
     }
 }
 
-/// What a probe's answer is remembered by: the agent, the driver it was
-/// asked about, and the program, which for a relative command depends on the
-/// directory it is run from.
-fn probe_key(agent_type: &str, agent_cfg: &AgentConfig, command: &str, cwd: &str) -> String {
-    let path = Path::new(command);
-    let program = if path.is_relative() && path.components().count() > 1 {
-        Path::new(cwd).join(path).display().to_string()
-    } else {
-        command.to_owned()
-    };
-    format!("{agent_type}\u{0}{:?}\u{0}{program}", agent_cfg.driver)
+/// A lookup can change after the Windows installer updates PATH, so cache by
+/// the resolved program rather than the configured command name.
+fn probe_key(agent_type: &str, agent_cfg: &AgentConfig, program: &Path) -> String {
+    format!(
+        "{agent_type}\u{0}{:?}\u{0}{}",
+        agent_cfg.driver,
+        program.display()
+    )
 }
 
 /// How long one probe command may take before its answer is "unknown".
@@ -1143,13 +1140,6 @@ impl Engine {
         let driver = agent_cfg
             .driver
             .or_else(|| DriverKind::for_agent(agent_type));
-        let command = if agent_cfg.command.trim() == "shell" {
-            String::new()
-        } else {
-            Self::parse_agent_command(agent_cfg, agent_type)
-                .map(|(program, _)| program)
-                .unwrap_or_default()
-        };
         let unknown = AgentHealth {
             agent: agent_type.to_owned(),
             installed: false,
@@ -1163,16 +1153,17 @@ impl Engine {
             tested_version: None,
             chat_fallback_reason: None,
         };
-        if command.is_empty() || command == "shell" {
+        if agent_cfg.command.trim() == "shell" {
             return unknown;
         }
         let env = self.agent_env().await;
-        let located =
-            super::catalog_executable_available(agent_cfg, agent_type, Path::new(cwd), &env);
-        if !located {
+        let Some(program) =
+            super::resolve_catalog_executable(agent_cfg, agent_type, Path::new(cwd), &env)
+        else {
             return unknown;
-        }
-        let key = probe_key(agent_type, agent_cfg, &command, cwd);
+        };
+        let command = program.to_string_lossy();
+        let key = probe_key(agent_type, agent_cfg, &program);
         if let Some((at, health)) = self
             .agent_probes
             .lock()
@@ -1292,10 +1283,14 @@ impl Engine {
                 };
             if health.chat_fallback_reason.is_none() {
                 health.chat_fallback_reason = self
-                    .chat_argument_fallbacks
+                    .chat_fallbacks
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .get(&(cwd.to_owned(), agent_type.to_owned()))
+                    .get(&(
+                        cwd.to_owned(),
+                        agent_type.to_owned(),
+                        agent_cfg.command.clone(),
+                    ))
                     .cloned();
             }
         }
@@ -1320,26 +1315,23 @@ impl Engine {
         cwd: &str,
     ) -> pu_core::protocol::AgentHealth {
         use pu_core::protocol::{AgentHealth, ChatSupport};
-        let command = if agent_cfg.command.trim() == "shell" {
-            String::new()
-        } else {
-            Self::parse_agent_command(agent_cfg, agent_type)
-                .map(|(program, _)| program)
-                .unwrap_or_default()
-        };
-        let key = probe_key(agent_type, agent_cfg, &command, cwd);
-        if let Some((at, health)) = self
-            .agent_probes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            && at.elapsed() < PROBE_TTL
-        {
-            return health.clone();
-        }
         let env = self.agent_env().await;
-        let installed =
-            super::catalog_executable_available(agent_cfg, agent_type, Path::new(cwd), &env);
+        let program = (agent_cfg.command.trim() != "shell")
+            .then(|| super::resolve_catalog_executable(agent_cfg, agent_type, Path::new(cwd), &env))
+            .flatten();
+        if let Some(program) = &program {
+            let key = probe_key(agent_type, agent_cfg, program);
+            if let Some((at, health)) = self
+                .agent_probes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                && at.elapsed() < PROBE_TTL
+            {
+                return health.clone();
+            }
+        }
+        let installed = program.is_some();
         let driver = agent_cfg
             .driver
             .or_else(|| DriverKind::for_agent(agent_type));
@@ -2686,25 +2678,14 @@ done
         };
         let key = super::probe_key;
 
-        // same inputs share an answer
-        assert_eq!(
-            key("claude", &cfg(None), "claude", "/a"),
-            key("claude", &cfg(None), "claude", "/b")
-        );
-        // a different driver does not
+        let program = Path::new("/usr/bin/claude");
         assert_ne!(
-            key("claude", &cfg(None), "claude", "/a"),
-            key("claude", &cfg(Some(DriverKind::Acp)), "claude", "/a")
+            key("claude", &cfg(None), program),
+            key("claude", &cfg(Some(DriverKind::Acp)), program)
         );
-        // a relative command names a different program in another project
         assert_ne!(
-            key("claude", &cfg(None), "./bin/claude", "/a"),
-            key("claude", &cfg(None), "./bin/claude", "/b")
-        );
-        // an absolute one does not
-        assert_eq!(
-            key("claude", &cfg(None), "/usr/bin/claude", "/a"),
-            key("claude", &cfg(None), "/usr/bin/claude", "/b")
+            key("claude", &cfg(None), program),
+            key("claude", &cfg(None), Path::new("/opt/tools/claude"))
         );
     }
 

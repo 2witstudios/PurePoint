@@ -76,6 +76,9 @@ pub(super) struct SaveTriggerParams {
     scope: String,
 }
 
+// Project root, agent type, and the configured command at the time of the spawn.
+type ChatFallbackKey = (String, String, String);
+
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
@@ -120,7 +123,8 @@ pub struct Engine {
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
-    chat_argument_fallbacks: Arc<std::sync::Mutex<HashMap<(String, String), String>>>,
+    /// Last automatic terminal fallback that cannot be recomputed passively.
+    chat_fallbacks: Arc<std::sync::Mutex<HashMap<ChatFallbackKey, String>>>,
     /// Each project's headless browser (`docs/product/browser.md`).
     browsers: Arc<crate::browser::BrowserManager>,
 }
@@ -188,32 +192,27 @@ fn agent_origin(name: &str, ac: &pu_core::types::AgentConfig) -> &'static str {
 
 /// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
 /// A worktree-relative command or its arguments may still fail at launch.
-#[cfg(windows)]
-pub(super) fn catalog_executable_available(
+/// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
+fn catalog_executable_available(
     ac: &pu_core::types::AgentConfig,
     id: &str,
     cwd: &Path,
     env: &[(String, String)],
 ) -> bool {
-    let Ok((command, _)) = Engine::parse_agent_command(ac, id) else {
-        return false;
-    };
-    crate::pty_manager::windows_program_available(&command, env, cwd)
+    resolve_catalog_executable(ac, id, cwd, env).is_some()
 }
 
-/// Root-cwd executable hint using Spawn parsing and login PATH, without running it.
-/// A worktree-relative command or its arguments may still fail at launch.
-#[cfg(unix)]
-pub(super) fn catalog_executable_available(
+fn resolve_catalog_executable(
     ac: &pu_core::types::AgentConfig,
     id: &str,
     cwd: &Path,
     env: &[(String, String)],
-) -> bool {
-    let Ok((command, _)) = Engine::parse_agent_command(ac, id) else {
-        return false;
-    };
-    crate::chat::unix_agent_program(&command, env, cwd).is_some()
+) -> Option<std::path::PathBuf> {
+    let (command, _) = Engine::parse_agent_command(ac, id).ok()?;
+    #[cfg(windows)]
+    return crate::pty_manager::windows_agent_program(&command, env, cwd);
+    #[cfg(unix)]
+    crate::chat::unix_agent_program(&command, env, cwd)
 }
 
 impl Engine {
@@ -257,7 +256,7 @@ impl Engine {
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
-            chat_argument_fallbacks: Arc::default(),
+            chat_fallbacks: Arc::default(),
             browsers: Arc::default(),
         }
     }

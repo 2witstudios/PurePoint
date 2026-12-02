@@ -40,18 +40,14 @@ impl Engine {
             message: format!("agent type '{agent_type}' has an empty or invalid command"),
         };
         let config = agent_cfg.command.trim_start();
+        let (program, tail) = config
+            .split_once(char::is_whitespace)
+            .unwrap_or((config, ""));
         #[cfg(windows)]
-        let quoted = match config.strip_prefix('"') {
-            Some(rest) => Some(rest.split_once('"').ok_or_else(invalid)?),
-            None => None,
+        let (program, tail) = match config.strip_prefix('"') {
+            Some(rest) => rest.split_once('"').ok_or_else(invalid)?,
+            None => (program, tail),
         };
-        #[cfg(unix)]
-        let quoted: Option<(&str, &str)> = None;
-        let (program, tail) = quoted.unwrap_or_else(|| {
-            config
-                .split_once(char::is_whitespace)
-                .unwrap_or((config, ""))
-        });
         if program.is_empty() {
             return Err(invalid());
         }

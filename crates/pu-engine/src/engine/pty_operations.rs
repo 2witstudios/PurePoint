@@ -485,9 +485,26 @@ impl Engine {
     /// Starts from the user's login shell env, then overrides PATH
     /// (prepends ~/.pu/bin + fallback dirs), TERM, and COLORTERM.
     pub(super) async fn agent_env(&self) -> Vec<(String, String)> {
-        let login_env = self.login_env.get_or_init(Self::resolve_login_env).await;
-        let mut env = login_env.clone();
+        #[cfg(unix)]
+        let env = self
+            .login_env
+            .get_or_init(Self::resolve_login_env)
+            .await
+            .clone();
+        #[cfg(windows)]
+        let env = {
+            // An installer can change the registry PATH while the daemon is running.
+            #[cfg(test)]
+            if let Some(env) = self.login_env.get() {
+                return Self::augment_agent_env(env.clone());
+            }
+            Self::resolve_login_env().await
+        };
 
+        Self::augment_agent_env(env)
+    }
+
+    fn augment_agent_env(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
         // Extract login PATH for augmentation
         let login_path = env
             .iter()

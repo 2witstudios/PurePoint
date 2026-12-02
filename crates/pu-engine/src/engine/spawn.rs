@@ -427,26 +427,31 @@ impl Engine {
         };
 
         if automatic_chat {
-            let reason = argument_reason
-                .as_deref()
-                .or_else(|| health.as_ref().and_then(super::chat::chat_health_fallback));
-            if mode == AgentMode::Terminal
-                && let Some(reason) = reason
-            {
-                tracing::warn!(%project_root, %agent_type, %reason, "default agent opened in a terminal");
+            let health_reason = health.as_ref().and_then(super::chat::chat_health_fallback);
+            let reason = argument_reason.as_deref().or(health_reason);
+            if let Some(reason) = reason {
+                tracing::warn!(%project_root, %agent_type, %reason, "default agent mode fell back to terminal");
             }
-            let key = (project_root.clone(), agent_type.clone());
+            let key = (
+                project_root.clone(),
+                agent_type.clone(),
+                agent_cfg.command.clone(),
+            );
             let mut reasons = self
-                .chat_argument_fallbacks
+                .chat_fallbacks
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            // Configured launch args are checked anew by doctor. Remember only
-            // one-off arguments, which do not appear in the agent config.
-            if !extra_args.is_empty()
-                && let Some(reason) = argument_reason
-                && Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &[]).is_ok()
+            // Reports can recompute configured arguments and probe trusted programs.
+            // Save per-spawn arguments and the result of explicitly trying a custom command.
+            let per_spawn = !extra_args.is_empty()
+                && argument_reason.is_some()
+                && Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &[]).is_ok();
+            let project_probe = super::chat::command_chosen_by_project(&agent_type, &agent_cfg)
+                && health.as_ref().is_some_and(|health| health.installed);
+            if (per_spawn || project_probe)
+                && let Some(reason) = reason
             {
-                reasons.insert(key, reason);
+                reasons.insert(key, reason.to_owned());
             } else {
                 reasons.remove(&key);
             }

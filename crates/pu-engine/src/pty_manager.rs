@@ -252,12 +252,12 @@ pub(crate) fn windows_launch(
 
 /// Locate a configured agent without executing it.
 #[cfg(windows)]
-pub(crate) fn windows_program_available(
+pub(crate) fn windows_agent_program(
     command: &str,
     env: &[(String, String)],
     cwd: &std::path::Path,
-) -> bool {
-    conpty::resolve_program(command, env, Some(cwd)).is_ok()
+) -> Option<std::path::PathBuf> {
+    conpty::resolve_program(command, env, Some(cwd)).ok()
 }
 
 /// Resume a process started suspended, once it is in its job.
