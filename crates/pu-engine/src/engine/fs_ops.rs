@@ -281,6 +281,26 @@ fn resolve_existing_prefix(input: &Path) -> Result<PathBuf, Response> {
     Err(not_allowed(input))
 }
 
+fn targets_point_guard_authority(request: &Request, authority: Option<&Path>) -> bool {
+    let Some(authority) = authority else {
+        return false;
+    };
+    let path = match request {
+        Request::FsRead { path, .. }
+        | Request::FsWrite { path, .. }
+        | Request::FsDelete { path }
+        | Request::FsStat { path } => path,
+        _ => return false,
+    };
+    let (Ok(path), Ok(authority)) = (
+        resolve_existing_prefix(Path::new(path)),
+        resolve_existing_prefix(authority),
+    ) else {
+        return false;
+    };
+    pu_core::canon::same_path(&path, &authority)
+}
+
 /// Paths (of `candidates`) that git ignores in the repository containing `dir`.
 /// Non-repositories and git failures report nothing as ignored.
 fn git_ignored(
@@ -1318,7 +1338,14 @@ impl Engine {
             _ => {}
         }
         let roots = self.fs_roots().await;
+        let authority = self
+            .project_registry_path
+            .as_deref()
+            .map(super::point_guard::owner_selection_path);
         tokio::task::spawn_blocking(move || match request {
+            ref request if targets_point_guard_authority(request, authority.as_deref()) => {
+                fs_error("path_not_allowed", "Point Guard owner state is private")
+            }
             Request::FsList {
                 path,
                 include_hidden,

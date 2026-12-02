@@ -10,6 +10,7 @@ pu-core = { path = "../pu-core" }
 pu-transport = { path = "../pu-transport" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha3 = "0.11"
 thiserror = { workspace = true }
 chrono = { workspace = true }
 indexmap = { workspace = true }

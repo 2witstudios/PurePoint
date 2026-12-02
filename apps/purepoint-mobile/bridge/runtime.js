@@ -148,7 +148,7 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         local?.shutdown(),
         remote?.shutdown(),
         admin?.shutdown(),
-        acp?.close(),
+        acp?.close().catch(() => {}),
       ]);
       if (rpc) await closeOwnedRpc(rpc);
       await controller?.drain();
@@ -303,9 +303,17 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       });
     });
     checkCanceled();
+    const socket = path.join(
+      env.POINT_GUARD_PU_HOME ?? path.join(os.homedir(), ".pu"), "daemon.sock",
+    );
+    const authority = `${socket}.projects.point-guard.json`;
     acp = pointGuardAcp({
-      state, cwd,
-      socket: path.join(env.POINT_GUARD_PU_HOME ?? path.join(os.homedir(), ".pu"), "daemon.sock"),
+      state, cwd, socket,
+      publishAuthority: async (selection) => {
+        state.assertHeld();
+        if (selection) await writePrivateJSON(authority, selection, state.assertHeld);
+        else await rm(authority, { force: true });
+      },
     });
     await acp.prepare();
     stage = "listener";

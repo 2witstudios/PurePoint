@@ -91,6 +91,8 @@ const loginCommands = new Map([
 const envelope = new Set([
   "op", "id", "version", "clientId", "machine",
   "include_health",
+  // The ordinary relay never carries Point Guard launch or authorization fields.
+  "authorization", "backend_scope", "session", "command", "args", "cwd", "request",
 ]);
 const agentPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
@@ -259,6 +261,7 @@ async function relayTemplates(agent, ask, check) {
 
 /** Relay one conversation op. `check` re-reads the grant after every await. */
 export async function relayConversation(r, { daemons, signal, check }) {
+  if (!conversationOperation(r.op)) throw new Error("Unsupported conversation operation");
   const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
   if (typeof r.machine !== "string" || typeof agentId !== "string" || !agentPattern.test(agentId))
     throw new Error("Conversation requires machine and agent_id");

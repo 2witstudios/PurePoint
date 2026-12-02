@@ -6,9 +6,11 @@ import path from "node:path";
 import test from "node:test";
 import WebSocket from "ws";
 import { serve } from "./network.js";
+import { serveAdmin } from "./admin.js";
 import { openTrustStore } from "./trust.js";
 import { privateTemp } from "./private-temp.test-helper.js";
-import { pointGuardAcp } from "./point-guard-acp.js";
+import { relayConversation } from "./conversations.js";
+import { pointGuardAcp, pointGuardOperations } from "./point-guard-acp.js";
 
 function localState() {
   return {
@@ -76,6 +78,7 @@ test("paired and owner connections resolve the same local Point Guard while live
   };
   const state = localState();
   const frames = [];
+  let authority;
   let block;
   let started;
   const waiting = () =>
@@ -86,6 +89,9 @@ test("paired and owner connections resolve the same local Point Guard while live
     state,
     cwd: directory,
     socket: "local-test-socket",
+    publishAuthority: async (selection) => {
+      authority = selection;
+    },
     ask: async (socket, frame) => {
       assert.equal(socket, "local-test-socket");
       frames.push(frame);
@@ -123,6 +129,14 @@ test("paired and owner connections resolve the same local Point Guard while live
     pointGuard: route,
     localAdmin: { clientId: owner.clientId, token: owner.credential },
   });
+  const adminToken = "local-private-admin-token-1234567890";
+  const admin = await serveAdmin({
+    token: adminToken,
+    dispatch: async ({ operation, ...configuration }) => {
+      assert.equal(operation, "backend.configure");
+      return route.configure(configuration);
+    },
+  });
   const remote = await serve(controller, {
     host: "127.0.0.1",
     port: 0,
@@ -131,7 +145,12 @@ test("paired and owner connections resolve the same local Point Guard while live
     tls: trust.tls,
   });
   t.after(async () => {
-    await Promise.all([remote.shutdown(), local.shutdown(), route.close()]);
+    await Promise.all([
+      remote.shutdown(),
+      local.shutdown(),
+      route.close(),
+      admin.shutdown(),
+    ]);
     await trust.close();
     await rm(directory, { force: true, recursive: true });
   });
@@ -157,6 +176,60 @@ test("paired and owner connections resolve the same local Point Guard while live
   const onPhone = (op, fields, id) => call(paired, phone, op, fields, id);
   const onDesktop = (op, fields) => call(desktop, owner, op, fields);
 
+  const forged = {
+    kind: "claude",
+    command: path.join(directory, "unauthorized"),
+    cwd: directory,
+    session: randomUUID(),
+    machine: "other-host",
+    authorization: "1".repeat(64),
+    request: {
+      type: "conversation_send",
+      agent_id: "other-agent",
+      text: "unauthorized",
+    },
+  };
+  for (const op of [
+    "point_guard_conversation",
+    "backend.configure",
+    "runtime.configure",
+  ]) {
+    assert.equal((await onPhone(op, forged)).ok, false);
+    assert.equal((await onDesktop(op, forged)).ok, false);
+  }
+  assert.equal(frames.length, 0);
+
+  const adminURL = admin.url;
+  for (const credential of [phone.credential, owner.credential]) {
+    const result = await fetch(adminURL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${credential}`,
+      },
+      body: JSON.stringify({ operation: "backend.configure", ...forged }),
+    });
+    assert.equal(result.status, 401);
+  }
+  const approved = await fetch(adminURL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${adminToken}`,
+    },
+    body: JSON.stringify({
+      operation: "backend.configure",
+      kind: "custom",
+      command: process.execPath,
+    }),
+  });
+  assert.equal(approved.status, 200);
+  assert.equal(
+    (await approved.json()).result.backend.command,
+    process.execPath,
+  );
+  assert.equal(authority.command, process.execPath);
+
   const selection = (await onPhone("point_guard_state")).data;
   assert.deepEqual(selection, (await onDesktop("point_guard_state")).data);
   assert.equal(selection.session, configured.session);
@@ -165,6 +238,7 @@ test("paired and owner connections resolve the same local Point Guard while live
   assert.equal(
     (
       await onPhone("point_guard_get", {
+        ...forged,
         ...scoped,
         machine: "foreign",
         cwd: "/outside",
@@ -173,7 +247,24 @@ test("paired and owner connections resolve the same local Point Guard while live
     ).data.snapshot.agent_id,
     selection.session,
   );
-  assert.equal(frames.at(-1).cwd, directory);
+  assert.equal(authority.cwd, directory);
+  assert.equal(authority.command, process.execPath);
+  assert.equal(frames.at(-1).cwd, undefined);
+  assert.equal(frames.at(-1).command, undefined);
+  assert.equal(selection.authorization, undefined);
+  assert.equal(selection.read_authorization_hash, undefined);
+  assert.equal(selection.write_authorization_hash, undefined);
+  const readAuthorization = frames.at(-1).authorization;
+  assert.notEqual(readAuthorization, forged.authorization);
+  const polled = await onPhone("point_guard_poll", {
+    ...forged,
+    ...scoped,
+    after_revision: 1,
+  });
+  assert.equal(polled.ok, true);
+  assert.equal(polled.data.authorization, undefined);
+  assert.equal(frames.at(-1).authorization, readAuthorization);
+  assert.equal(frames.at(-1).request.type, "conversation_poll");
   assert.equal(frames.at(-1).request.agent_id, selection.session);
   assert.equal(
     (await onPhone("point_guard_get", { session: randomUUID() })).ok,
@@ -184,6 +275,7 @@ test("paired and owner connections resolve the same local Point Guard while live
     (await onPhone("point_guard_send", { ...scoped, text: "pair test" })).ok,
     true,
   );
+  assert.notEqual(frames.at(-1).authorization, readAuthorization);
   const duplicate = randomUUID();
   assert.equal(
     (await onPhone("point_guard_interrupt", scoped, duplicate)).ok,
@@ -227,14 +319,11 @@ test("paired and owner connections resolve the same local Point Guard while live
       (await onPhone("point_guard_get", scoped)).ok,
       terminals !== "off",
     );
-    for (const op of [
-      "point_guard_send",
-      "point_guard_respond",
-      "point_guard_attach",
-      "point_guard_new",
-      "point_guard_select",
-    ])
-      assert.equal((await onPhone(op, scoped)).ok, false);
+    const before = frames.length;
+    for (const [op, level] of pointGuardOperations) {
+      if (level === "send") assert.equal((await onPhone(op, scoped)).ok, false);
+    }
+    assert.equal(frames.length, before);
   }
   const closed = once(paired, "close");
   await trust.revokeDevice(phone.deviceId);
@@ -248,6 +337,7 @@ test("backend and working folder retain independent selections and read-only his
       state,
       cwd,
       socket: "local",
+      publishAuthority: async () => {},
       ask: async (_, frame) => ({
         type: "conversation",
         snapshot: { agent_id: frame.session, requests: [], items: [] },
@@ -281,7 +371,17 @@ test("backend and working folder retain independent selections and read-only his
     }),
     /unavailable/,
   );
-  assert.notEqual((await bridge.configure(claude)).session, second.session);
+  const third = await bridge.configure(claude);
+  assert.notEqual(third.session, second.session);
+  for (const fields of [
+    { session: first.session },
+    { session: third.session, history: first.session },
+  ]) {
+    await assert.rejects(
+      request("point_guard_get", fields),
+      /changed conversations|unavailable/,
+    );
+  }
   assert.equal((await bridge.configure(pi)).session, second.session);
   await bridge.close();
   bridge = mkRoute(directory);
@@ -291,4 +391,20 @@ test("backend and working folder retain independent selections and read-only his
   await anotherFolder.prepare();
   assert.notEqual(anotherFolder.configuration().session, second.session);
   await Promise.all([bridge.close(), anotherFolder.close()]);
+});
+
+test("ordinary conversation relay refuses Point Guard before looking up a machine", async () => {
+  await assert.rejects(
+    relayConversation(
+      { op: "point_guard_conversation", agent_id: "agent", machine: "remote" },
+      {
+        daemons: {
+          resolve: async () =>
+            assert.fail("ordinary relay looked up a machine"),
+        },
+        check: () => {},
+      },
+    ),
+    /Unsupported conversation operation/,
+  );
 });

@@ -1,6 +1,6 @@
 //! Local Point Guard sessions have their own lookup and store. They never appear
 //! in manifests or resolve through ordinary-agent or inventory requests.
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -9,6 +9,7 @@ use base64::Engine as _;
 use pu_core::conversation::{DriverKind, PermissionMode, UserMessage};
 use pu_core::private_fs;
 use pu_core::protocol::{Request, Response};
+use sha3::{Digest, Sha3_256};
 
 use super::Engine;
 use super::chat::{
@@ -63,22 +64,87 @@ fn allowed(request: &Request, session: &str) -> bool {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct OwnerSelection {
+    read_authorization_hash: String,
+    write_authorization_hash: String,
+    backend_scope: String,
+    selected: String,
+    sessions: Vec<String>,
+    cwd: String,
+    command: String,
+    args: Vec<String>,
+}
+
+fn authorization_hash(token: &str) -> String {
+    base64::engine::general_purpose::STANDARD.encode(Sha3_256::digest(token.as_bytes()))
+}
+
+pub(super) fn owner_selection_path(registry: &Path) -> PathBuf {
+    registry.with_extension("point-guard.json")
+}
+
+fn read_owner_selection(registry: &Path) -> io::Result<OwnerSelection> {
+    let path = owner_selection_path(registry);
+    let file = private_fs::open_private_no_follow(&path)?;
+    private_fs::check_private_file(&file, &path)?;
+    serde_json::from_reader(file.take(2 * 1024 * 1024)).map_err(io::Error::other)
+}
+
+fn is_read(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ConversationGet { .. }
+            | Request::ConversationPoll { .. }
+            | Request::ConversationAttachmentRead { .. }
+    )
+}
+
 impl Engine {
     pub(super) async fn handle_point_guard(
         &self,
-        backend_scope: String,
+        authorization: &str,
         id: String,
-        cwd: String,
-        command: String,
-        args: Vec<String>,
         request: Request,
     ) -> Response {
-        if backend_scope.len() != 64
-            || !backend_scope.bytes().all(|byte| byte.is_ascii_hexdigit())
+        let forbidden = || {
+            error(
+                "FORBIDDEN",
+                "Point Guard requires authorization from the local desktop bridge.",
+            )
+        };
+        if authorization.len() != 64 || !authorization.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return forbidden();
+        }
+        let Some(registry) = self.project_registry_path.clone() else {
+            return forbidden();
+        };
+        let Ok(Ok(owner)) =
+            tokio::task::spawn_blocking(move || read_owner_selection(&registry)).await
+        else {
+            return forbidden();
+        };
+        // Only the digest is persisted. The bridge keeps the random credential in memory.
+        let reading = is_read(&request);
+        let expected = if reading {
+            &owner.read_authorization_hash
+        } else {
+            &owner.write_authorization_hash
+        };
+        if *expected != authorization_hash(authorization) {
+            return forbidden();
+        }
+        if owner.backend_scope.len() != 64
+            || !owner
+                .backend_scope
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
             || !valid_session(&id)
-            || !Path::new(&command).is_absolute()
-            || !Path::new(&cwd).is_absolute()
+            || !Path::new(&owner.command).is_absolute()
+            || !Path::new(&owner.cwd).is_absolute()
             || !allowed(&request, &id)
+            || (id != owner.selected && !(reading && owner.sessions.contains(&id)))
         {
             return error(
                 "INVALID_ARGUMENT",
@@ -91,15 +157,14 @@ impl Engine {
                 "The local daemon is shutting down. Inspect history before sending again.",
             );
         }
-        let mut env = self.agent_env().await;
-        crate::signals::strip_inherited(&mut env);
         let launch = Launch {
             kind: DriverKind::Acp,
-            command,
-            args,
-            cwd,
-            env,
+            command: owner.command,
+            args: owner.args,
+            cwd: owner.cwd,
+            env: Vec::new(),
             env_remove: vec![
+                "CLAUDE_CODE_OAUTH_TOKEN".into(),
                 "PU_AGENT_ID".into(),
                 "PU_PROJECT_ROOT".into(),
                 "CLAUDECODE".into(),
@@ -111,7 +176,10 @@ impl Engine {
             version: None,
             version_note: None,
         };
-        let session = match self.open_point_guard(&backend_scope, &id, launch).await {
+        let session = match self
+            .open_point_guard(&owner.backend_scope, &id, launch)
+            .await
+        {
             Ok(session) => session,
             Err(response) => return response,
         };
@@ -226,7 +294,8 @@ impl Engine {
                     format!("Could not reserve Point Guard revisions: {cause}"),
                 )
             })?;
-        let session = ChatSession::point_guard(id, launch, stored, store, window);
+        let session =
+            ChatSession::point_guard(id, launch, stored, store, window, self.login_env.clone());
         sessions.insert(key, session.clone());
         Ok(session)
     }
@@ -250,6 +319,8 @@ mod tests {
     use std::time::Duration;
 
     const ADAPTER: &str = r#"#!/bin/sh
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then exit 1; fi
+touch adapter-started
 while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*)
@@ -297,6 +368,28 @@ done
             }
         }
 
+        fn authorize(&self) {
+            self.select("a", std::slice::from_ref(&self.id));
+        }
+
+        fn select(&self, scope: &str, history: &[String]) {
+            let path = self.root.path().join("projects.point-guard.json");
+            private_fs::write_private_file(
+                &path,
+                &serde_json::to_vec(&serde_json::json!({
+                    "read_authorization_hash": authorization_hash(&"1".repeat(64)),
+                    "write_authorization_hash": authorization_hash(&"2".repeat(64)),
+                    "backend_scope": scope.repeat(64),
+                    "selected": self.id,
+                    "sessions": history,
+                    "cwd": self.root.path(), "command": self.root.path().join("adapter"),
+                    "args": [],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
         fn daemon(&self) -> Engine {
             let path = self.root.path().join("projects.json");
             Engine::with_project_registry(path.clone())
@@ -308,16 +401,8 @@ done
         async fn request(&self, engine: &Engine, request: Request) -> Response {
             engine
                 .handle_request(Request::PointGuardConversation {
-                    backend_scope: "a".repeat(64),
+                    authorization: if is_read(&request) { "1" } else { "2" }.repeat(64),
                     session: self.id.clone(),
-                    cwd: self.root.path().to_string_lossy().into_owned(),
-                    command: self
-                        .root
-                        .path()
-                        .join("adapter")
-                        .to_string_lossy()
-                        .into_owned(),
-                    args: Vec::new(),
                     request: Box::new(request),
                 })
                 .await
@@ -379,9 +464,176 @@ done
     }
 
     #[tokio::test]
-    async fn given_point_guard_acp_should_reopen_exactly_and_answer_only_the_live_request() {
+    async fn given_generic_daemon_ipc_should_not_grant_point_guard_authority() {
         let case = Case::new();
         let engine = case.daemon();
+        let response = case.request(&engine, case.get()).await;
+        assert!(matches!(response, Response::Error { code, .. } if code == "FORBIDDEN"));
+        assert!(engine.login_env.get().is_none());
+    }
+
+    #[tokio::test]
+    async fn given_cold_owner_reads_should_not_launch_or_grant_mutation_authority() {
+        let case = Case::new();
+        case.authorize();
+        let engine = case.daemon();
+        let snapshot = case.wait(&engine, |_| true).await;
+        let raw = case
+            .request(
+                &engine,
+                Request::ConversationPoll {
+                    agent_id: case.id.clone(),
+                    after_revision: snapshot.revision,
+                    limit: Some(5),
+                },
+            )
+            .await;
+        assert!(matches!(raw, Response::ConversationUpdates { .. }));
+        let wire = serde_json::to_string(&raw).unwrap();
+        assert!(!wire.contains("authorization") && !wire.contains("adapter"));
+        assert!(engine.login_env.get().is_none());
+        assert!(!case.root.path().join("adapter-started").exists());
+
+        let raw = serde_json::json!({
+            "type": "point_guard_conversation",
+            "session": case.id,
+            "command": "/tmp/caller-supplied-executable",
+            "cwd": "/tmp",
+            "backend_scope": "f".repeat(64),
+            "request": {"type": "conversation_get", "agent_id": case.id},
+        });
+        let refused = engine
+            .handle_request(serde_json::from_value(raw).unwrap())
+            .await;
+        assert!(matches!(refused, Response::Error { code, .. } if code == "FORBIDDEN"));
+
+        let refused = engine
+            .handle_request(Request::PointGuardConversation {
+                authorization: "1".repeat(64),
+                session: case.id.clone(),
+                request: Box::new(Request::ConversationSend {
+                    agent_id: case.id.clone(),
+                    text: "An ordinary relay cannot send this".into(),
+                    attachments: Vec::new(),
+                    mentions: Vec::new(),
+                }),
+            })
+            .await;
+        assert!(matches!(refused, Response::Error { code, .. } if code == "FORBIDDEN"));
+        assert!(engine.login_env.get().is_none());
+        assert!(!case.root.path().join("adapter-started").exists());
+
+        let foreign = pu_core::id::session_id();
+        let refused = engine
+            .handle_request(Request::PointGuardConversation {
+                authorization: "1".repeat(64),
+                session: foreign.clone(),
+                request: Box::new(Request::ConversationGet {
+                    agent_id: foreign,
+                    limit: None,
+                    before_item_id: None,
+                }),
+            })
+            .await;
+        assert!(matches!(refused, Response::Error { code, .. } if code == "INVALID_ARGUMENT"));
+        assert!(engine.login_env.get().is_none());
+    }
+
+    #[tokio::test]
+    async fn given_registered_daemon_folder_should_keep_owner_selection_private() {
+        let case = Case::new();
+        case.authorize();
+        let registry = case.root.path().join("projects.json");
+        std::fs::write(&registry, serde_json::to_vec(&[case.root.path()]).unwrap()).unwrap();
+        let engine = case.daemon();
+        let source = owner_selection_path(&registry)
+            .to_string_lossy()
+            .into_owned();
+        let ordinary = case.root.path().join("ordinary.txt");
+        std::fs::write(&ordinary, "project file").unwrap();
+        assert!(matches!(
+            engine
+                .handle_request(Request::FsRead {
+                    path: ordinary.to_string_lossy().into_owned(),
+                    max_bytes: 1000,
+                })
+                .await,
+            Response::FsReadResult { .. }
+        ));
+        for request in [
+            Request::FsRead {
+                path: source.clone(),
+                max_bytes: 1000,
+            },
+            Request::FsWrite {
+                path: source,
+                data_base64: "e30=".into(),
+                expected_modified_ms: None,
+                create_dirs: false,
+            },
+        ] {
+            assert!(
+                matches!(engine.handle_request(request).await, Response::Error { code, .. } if code == "path_not_allowed")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn given_an_old_approval_should_reject_it_after_session_and_backend_switches() {
+        let mut case = Case::new();
+        case.authorize();
+        let engine = case.daemon();
+        let mut stale = None;
+        let mut history = Vec::new();
+        for (index, scope) in ["a", "a", "b"].into_iter().enumerate() {
+            if index > 0 {
+                case.id = pu_core::id::session_id();
+            }
+            if scope == "b" {
+                history.clear();
+            }
+            history.push(case.id.clone());
+            case.select(scope, &history);
+            assert!(matches!(
+                case.send(&engine, "Wait for approval").await,
+                Response::ConversationSent { .. }
+            ));
+            let snapshot = case
+                .wait(&engine, |snapshot| !snapshot.requests.is_empty())
+                .await;
+            let id = &snapshot.requests[0].id;
+            if let Some(stale) = stale.as_deref() {
+                assert_ne!(stale, id);
+                assert!(
+                    matches!(case.respond(&engine, stale, "exact/yes").await, Response::Error { code, .. } if code == "NOT_FOUND")
+                );
+                assert_eq!(case.wait(&engine, |_| true).await.requests[0].id, *id);
+            }
+            assert!(matches!(
+                case.respond(&engine, id, "exact/yes").await,
+                Response::Ok
+            ));
+            case.wait(&engine, |snapshot| {
+                snapshot
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.status == TurnStatus::Completed)
+            })
+            .await;
+            stale = Some(id.clone());
+        }
+        engine.stop_all_chats(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn given_point_guard_acp_should_reopen_exactly_and_answer_only_the_live_request() {
+        let case = Case::new();
+        case.authorize();
+        let engine = case.daemon();
+        engine
+            .login_env
+            .set(vec![("CLAUDE_CODE_OAUTH_TOKEN".into(), "synthetic".into())])
+            .unwrap();
         assert!(
             matches!(engine.handle_request(case.get()).await, Response::Error { code, .. } if code == "AGENT_NOT_FOUND")
         );

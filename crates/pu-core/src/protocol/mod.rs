@@ -167,11 +167,9 @@ pub enum Request {
     /// Local Point Guard bridge only. The inner request is an allowlisted conversation
     /// operation; it cannot resolve a manifest agent or another host.
     PointGuardConversation {
-        backend_scope: String,
+        #[serde(default)]
+        authorization: String,
         session: String,
-        cwd: String,
-        command: String,
-        args: Vec<String>,
         request: Box<Request>,
     },
     /// The current state of a chat agent's conversation.

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { access, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
@@ -76,7 +76,13 @@ export function validPointGuardCollections(collections) {
 }
 
 /** One selected session per owner-configured backend and working directory. */
-export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
+export function pointGuardAcp({
+  state,
+  cwd,
+  socket,
+  publishAuthority,
+  ask = daemonRequest,
+}) {
   const current = () => state.value.pointGuardBackend ?? null;
   const collections = () => state.value.pointGuardCollections ?? {};
   const scopeFor = ({ kind, command, args }) =>
@@ -114,14 +120,47 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
     return result;
   };
 
-  const relay = async (backend, id, request) => {
-    const frame = {
-      type: "point_guard_conversation",
-      backend_scope: scopeFor(backend),
-      session: id,
+  let published;
+  const syncAuthority = async () => {
+    const backend = current();
+    if (!backend) {
+      if (published) await publishAuthority(null);
+      published = undefined;
+      return;
+    }
+    const { selected, sessions } = collectionFor(backend);
+    const scope = scopeFor(backend);
+    const identity = digest([scope, selected, sessions]);
+    if (published?.identity === identity) return;
+    const readToken = randomBytes(32).toString("hex");
+    const writeToken = randomBytes(32).toString("hex");
+    const hash = (token) =>
+      createHash("sha3-256").update(token).digest("base64");
+    await publishAuthority({
+      read_authorization_hash: hash(readToken),
+      write_authorization_hash: hash(writeToken),
+      backend_scope: scope,
+      selected,
+      sessions,
       cwd,
       command: backend.command,
       args: backend.args,
+    });
+    published = { identity, readToken, writeToken };
+  };
+
+  const relay = async (id, request, check) => {
+    await syncAuthority();
+    check();
+    const reading = [
+      "conversation_get",
+      "conversation_poll",
+      "conversation_attachment_read",
+    ].includes(request.type);
+    const frame = {
+      type: "point_guard_conversation",
+      authorization: reading ? published.readToken : published.writeToken,
+      session: id,
       request,
     };
     if (Buffer.byteLength(JSON.stringify(frame)) > conversationRequestBytes)
@@ -150,11 +189,15 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
   const checkIdle = async (backend, allowed) => {
     if (!backend) return; // The owner configuration route holds the native controller fence.
     const id = collectionFor(backend).selected;
-    const { snapshot } = await relay(backend, id, {
-      type: "conversation_get",
-      agent_id: id,
-      limit: 1,
-    });
+    const { snapshot } = await relay(
+      id,
+      {
+        type: "conversation_get",
+        agent_id: id,
+        limit: 1,
+      },
+      allowed,
+    );
     allowed();
     if (
       !snapshot ||
@@ -196,6 +239,7 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
           pointGuardBackend: backend,
           pointGuardCollections: next,
         });
+        await syncAuthority();
         return { ...summary(), backend };
       } catch (error) {
         if (["ENOENT", "EACCES"].includes(error.code))
@@ -257,6 +301,7 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
             [scopeFor(backend)]: { selected, sessions },
           },
         });
+        await syncAuthority();
         check();
         return summary();
       }
@@ -325,7 +370,7 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
         request.type === "conversation_get" ||
         request.type === "conversation_poll";
       try {
-        response = await relay(backend, id, request);
+        response = await relay(id, request, check);
         check();
       } catch (error) {
         check();
@@ -342,12 +387,16 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
           limit = Math.max(1, Math.floor(limit / 4))
         ) {
           try {
-            response = await relay(backend, id, {
-              type: "conversation_get",
-              agent_id: id,
-              limit,
-              before_item_id: request.before_item_id,
-            });
+            response = await relay(
+              id,
+              {
+                type: "conversation_get",
+                agent_id: id,
+                limit,
+                before_item_id: request.before_item_id,
+              },
+              check,
+            );
             check();
             break;
           } catch (error) {
@@ -396,10 +445,12 @@ export function pointGuardAcp({ state, cwd, socket, ask = daemonRequest }) {
           },
         });
       }
+      await syncAuthority();
     },
     async close() {
       accepting = false;
       await tail;
+      if (published && state.held !== false) await publishAuthority(null);
     },
   };
 }

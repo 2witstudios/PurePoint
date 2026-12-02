@@ -485,8 +485,13 @@ impl Engine {
     /// Starts from the user's login shell env, then overrides PATH
     /// (prepends ~/.pu/bin + fallback dirs), TERM, and COLORTERM.
     pub(super) async fn agent_env(&self) -> Vec<(String, String)> {
-        let login_env = self.login_env.get_or_init(Self::resolve_login_env).await;
-        let mut env = login_env.clone();
+        Self::agent_env_from(&self.login_env).await
+    }
+
+    pub(crate) async fn agent_env_from(
+        login_env: &super::LoginEnvironment,
+    ) -> Vec<(String, String)> {
+        let mut env = login_env.get_or_init(Self::resolve_login_env).await.clone();
 
         // Extract login PATH for augmentation
         let login_path = env

@@ -309,7 +309,7 @@ pub struct ChatSession {
     pub project_root: String,
     summary: StdMutex<Summary>,
     launch: Launch,
-    point_guard: bool,
+    point_guard_login: Option<Arc<crate::engine::LoginEnvironment>>,
     store: Option<Store>,
     control: StdMutex<Option<Control>>,
     inner: Mutex<Inner>,
@@ -356,7 +356,7 @@ impl ChatSession {
             store,
             on_change,
             revision_window,
-            false,
+            None,
         )
     }
 
@@ -366,6 +366,7 @@ impl ChatSession {
         stored: Option<StoredConversation>,
         store: PathBuf,
         revision_window: Option<RevisionWindow>,
+        login_env: Arc<crate::engine::LoginEnvironment>,
     ) -> Arc<Self> {
         let cwd = launch.cwd.clone();
         Self::restore(
@@ -376,7 +377,7 @@ impl ChatSession {
             Some(store),
             Arc::new(|| {}),
             revision_window,
-            true,
+            Some(login_env),
         )
     }
 
@@ -389,8 +390,9 @@ impl ChatSession {
         store: Option<PathBuf>,
         on_change: Notify,
         revision_window: Option<RevisionWindow>,
-        point_guard: bool,
+        point_guard_login: Option<Arc<crate::engine::LoginEnvironment>>,
     ) -> Arc<Self> {
+        let point_guard = point_guard_login.is_some();
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
         let mut saved_revision = 0;
         let mut restore_changed = false;
@@ -518,7 +520,7 @@ impl ChatSession {
             project_root: project_root.to_owned(),
             summary: StdMutex::new(Summary::of(conversation.snapshot())),
             launch,
-            point_guard,
+            point_guard_login,
             store,
             control: StdMutex::new(None),
             inner: Mutex::new(Inner {
@@ -1034,7 +1036,7 @@ impl ChatSession {
         inner: &mut Inner,
         entry: QueuedEntry,
     ) -> Result<(), ChatError> {
-        if self.point_guard && Self::busy(inner) {
+        if self.point_guard_login.is_some() && Self::busy(inner) {
             return Err(ChatError::InvalidState(
                 "Point Guard is already working. Try again when the current turn ends.".into(),
             ));
@@ -1405,14 +1407,13 @@ impl ChatSession {
             )
         });
         // Kept until a process starts: a start that fails must not lose it.
-        let plan =
-            inner
-                .next_open
-                .unwrap_or(if (agent_spoke || self.point_guard) && native.is_some() {
-                    OpenPlan::Resume
-                } else {
-                    OpenPlan::Fresh { new_id: false }
-                });
+        let plan = inner.next_open.unwrap_or(
+            if (agent_spoke || self.point_guard_login.is_some()) && native.is_some() {
+                OpenPlan::Resume
+            } else {
+                OpenPlan::Fresh { new_id: false }
+            },
+        );
         let (resume, session_id) = match plan {
             OpenPlan::Resume => (native, None),
             OpenPlan::Fresh { new_id: false } => (None, self.launch.session_id.clone()),
@@ -1431,7 +1432,7 @@ impl ChatSession {
                 cwd: self.launch.cwd.clone(),
                 session_id,
                 resume,
-                require_exact_resume: self.point_guard,
+                require_exact_resume: self.point_guard_login.is_some(),
                 permission: self.launch.permission,
                 codex_sandbox: self.launch.codex_sandbox,
                 model: snapshot
@@ -1446,17 +1447,25 @@ impl ChatSession {
         let mut args = self.launch.args.clone();
         args.extend(driver.launch_args());
 
+        let point_guard_env = if let Some(login) = &self.point_guard_login {
+            let mut env = crate::engine::Engine::agent_env_from(login).await;
+            crate::signals::strip_inherited(&mut env);
+            Some(env)
+        } else {
+            None
+        };
+        let env = point_guard_env.as_deref().unwrap_or(&self.launch.env);
         let mut command = agent_command(
             &self.launch.command,
             &args,
-            &self.launch.env,
+            env,
             Path::new(&self.launch.cwd),
         )
         .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         command
             .current_dir(&self.launch.cwd)
             .env_clear()
-            .envs(self.launch.env.iter().cloned())
+            .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1682,7 +1691,7 @@ impl ChatSession {
             return false;
         };
         let effects = process.driver.handle(&frame);
-        let first_native_id = self.point_guard
+        let first_native_id = self.point_guard_login.is_some()
             && inner.conversation.snapshot().thread.native_session_id.is_none()
             && effects.iter().any(|effect| matches!(effect, Effect::Event(event)
                 if matches!(event.as_ref(), Event::Thread { thread } if thread.native_session_id.is_some())));
@@ -1697,7 +1706,9 @@ impl ChatSession {
                 ),
                 _ => false,
             },
-            Effect::Write(frame) => self.point_guard && frame["method"] == "session/prompt",
+            Effect::Write(frame) => {
+                self.point_guard_login.is_some() && frame["method"] == "session/prompt"
+            }
         });
         let broken = process.driver.broken();
         if first_native_id {
@@ -1772,7 +1783,7 @@ impl ChatSession {
         let mut line = Vec::new();
         let startup_deadline = tokio::time::sleep(Duration::from_secs(35));
         tokio::pin!(startup_deadline);
-        let mut waiting_for_acp = self.point_guard;
+        let mut waiting_for_acp = self.point_guard_login.is_some();
         loop {
             tokio::select! {
                 _ = &mut startup_deadline, if waiting_for_acp => {
@@ -1883,7 +1894,7 @@ impl ChatSession {
                 // fail a resume too.
                 let id_taken = tail.iter().any(|l| l.contains("already in use"));
                 inner.next_open = match process.plan {
-                    OpenPlan::Resume if self.point_guard => {
+                    OpenPlan::Resume if self.point_guard_login.is_some() => {
                         retry_notice = Some(
                             "The selected Point Guard conversation could not be reopened. Its history is still available. Check the adapter or start a new conversation.",
                         );
