@@ -66,13 +66,13 @@ describe('Open Project', () => {
     expect(await $$('[data-kind="project"]').length).toBe(before);
   });
 
-  it("given the home folder, should show the daemon's refusal in the banner", async () => {
+  it("given the home folder, should show the daemon's refusal in a dismissible toast", async () => {
     await queuePick(fixture.home);
     await $('button[aria-label="Open"]').click();
-    const banner = $('.daemon-error-banner');
-    await expect(banner).toBeDisplayed({ wait: 30_000 });
-    await expect(banner).toHaveText(
-      expect.stringContaining('register a project directory instead'),
-    );
+    const toast = $('.shell-toast button');
+    await expect(toast).toBeDisplayed({ wait: 10_000 });
+    await expect(toast).toHaveText(expect.stringContaining('register a project directory instead'));
+    await toast.click();
+    await expect(toast).not.toExist();
   });
 });

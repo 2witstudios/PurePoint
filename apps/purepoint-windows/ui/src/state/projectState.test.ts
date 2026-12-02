@@ -251,6 +251,23 @@ describe('ProjectState', () => {
     expect(refused.owner.toasts).toEqual([]);
   });
 
+  it('shows a daemon refusal when the user chose the project from the picker', async () => {
+    const {
+      project,
+      owner: o,
+      requests,
+    } = setup(() => ({
+      type: 'error',
+      code: 'project_root_not_allowed',
+      message: 'Register a project directory instead',
+    }));
+    project.startWatching('picker');
+    await until(() => o.toasts.length > 0);
+    expect(o.toasts).toEqual(['Register a project directory instead']);
+    expect(o.errors).toEqual([]);
+    expect(requests).toHaveLength(1);
+  });
+
   it('gives up after the connect budget', async () => {
     const { project, owner: o, logs } = setup(() => Promise.reject(new Error('pipe closed')));
     project.startWatching();

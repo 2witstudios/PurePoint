@@ -296,7 +296,7 @@ export class ProjectState {
 
   // MARK: Lifecycle
 
-  startWatching(): void {
+  startWatching(source?: 'picker'): void {
     if (this.isRemote) {
       this.startWatchingRemote();
       return;
@@ -331,7 +331,8 @@ export class ProjectState {
           if (response.type === 'error') {
             // At its connection limit: transient, so back off and retry.
             if (response.code === 'BUSY') throw new DaemonClientError('busy');
-            this.env.log(`[Daemon] opening ${root}: ${response.message}`);
+            if (source === 'picker') this.owner?.showError(response.message);
+            else this.env.log(`[Daemon] opening ${root}: ${response.message}`);
             return;
           }
           break;

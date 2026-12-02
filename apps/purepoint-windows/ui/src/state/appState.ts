@@ -158,7 +158,7 @@ export interface AppStateOptions {
   readonly service?: WorkspaceService;
   readonly client?: DaemonRequester;
   /** How an opened project starts (tests pass one that does nothing). */
-  readonly startProject?: (project: ProjectState) => void;
+  readonly startProject?: (project: ProjectState, source?: 'picker') => void;
   /** Whether `restoreProjects` follows the local daemon's project list (off in tests). */
   readonly followsLocalDaemon?: boolean;
   readonly storage?: AppStorage | null;
@@ -259,7 +259,7 @@ export class AppState implements ProjectStateOwner {
   private readonly persistence: CachedWorkspacePersistence | null;
   private readonly service: WorkspaceService;
   private readonly daemon: DaemonRequester;
-  private readonly startProjectFn: (project: ProjectState) => void;
+  private readonly startProjectFn: NonNullable<AppStateOptions['startProject']>;
   private readonly followsLocalDaemon: boolean;
   private readonly storage: AppStorage | null;
   private homeDirectory: string | null;
@@ -293,8 +293,8 @@ export class AppState implements ProjectStateOwner {
     this.service = options.service ?? new DaemonWorkspaceService(this.daemon);
     this.startProjectFn =
       options.startProject ??
-      ((project) => {
-        project.startWatching();
+      ((project, source) => {
+        project.startWatching(source);
       });
     this.followsLocalDaemon = options.followsLocalDaemon ?? true;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
@@ -624,13 +624,13 @@ export class AppState implements ProjectStateOwner {
     this.store.setState({ projectRevision: this.s.projectRevision + 1 });
   }
 
-  private startProject(project: ProjectState): void {
+  private startProject(project: ProjectState, source?: 'picker'): void {
     this.follow(project);
-    this.startProjectFn(project);
+    this.startProjectFn(project, source);
   }
 
   /** Open a project on this PC. */
-  openProject(root: string, resumingSuspendedAgents = true): void {
+  openProject(root: string, resumingSuspendedAgents = true, source?: 'picker'): void {
     if (this.projects.some((project) => project.projectRoot === root)) return;
     const promoted = this.pointGuardProjects.get(root);
     this.pointGuardProjects.delete(root);
@@ -639,7 +639,7 @@ export class AppState implements ProjectStateOwner {
     if (!resumingSuspendedAgents) project.keepsSuspendedAgentsOnNextOpen = true;
     this.store.setState({ projects: [...this.projects, project] });
     if (this.pointGuardFolders.has(root)) this.shownPointGuardFolders.add(root);
-    this.startProject(project);
+    this.startProject(project, source);
     this.initializeActiveProjectIfNeeded(root);
     this.persistOpenProjects();
   }
