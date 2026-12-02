@@ -101,3 +101,48 @@ export class MemoryStorage implements Storage {
     this.items.set(key, value);
   }
 }
+
+/** The Swift sidebar signal fixture, with a deterministic clock. */
+export function sidebarSignalAgent(
+  id: string,
+  state: 'working' | 'question' | 'permission' | 'error' | 'broken',
+  now: number,
+): AgentModel {
+  return {
+    ...makeAgent(id, state === 'broken' ? 'broken' : 'running'),
+    signal: {
+      schema_version: 1,
+      identity: {
+        agent_id: id,
+        worktree_id: null,
+        launch_id: 'sample-launch',
+        generation: 0,
+        native_session_id: 'sample-session',
+      },
+      activity: state === 'working' ? 'working' : 'idle',
+      pending_attention:
+        state === 'permission' || state === 'question'
+          ? [
+              {
+                request_id: id + '-request',
+                kind: state,
+                event_id: 'request',
+                turn_id: null,
+                confidence: 'authoritative',
+                actionability: { macos: false, ios: false },
+              },
+            ]
+          : [],
+      outcome:
+        state === 'error'
+          ? { kind: 'errored', event_id: 'error', turn_id: null, confidence: 'authoritative' }
+          : null,
+      observation: {
+        state: 'current',
+        last_received_at_ms: now - 1000,
+        expires_at_ms: now + 60_000,
+      },
+      evidence: null,
+    },
+  };
+}

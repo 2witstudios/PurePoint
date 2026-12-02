@@ -5,8 +5,27 @@
 // and WIN-8.14), so here a node holds a plain snapshot of what the sidebar reads from them —
 // `ProjectSnapshot` and `MachineSnapshot` below. Whoever owns the live state builds the snapshots.
 
-import type { AgentModel, WorktreeModel } from './workspaceModel.ts';
-import { type Workspace, containersEqual, isPointGuard, worktreeContainer } from './workspace.ts';
+import {
+  type AgentModel,
+  type WorktreeModel,
+  agentDisplayName,
+  agentSignalPresentation,
+  isAgentAlive,
+} from './workspaceModel.ts';
+import {
+  type AgentSignalPresentation,
+  UNKNOWN_SIGNAL_PRESENTATION,
+} from './agentSignalSnapshot.ts';
+import {
+  type Workspace,
+  containersEqual,
+  isPointGuard,
+  paneCount,
+  tabCount,
+  workspaceAgentIds,
+  workspaceSurfaces,
+  worktreeContainer,
+} from './workspace.ts';
 import { lastPathComponent, parseProjectKey } from './projectKey.ts';
 import type { SshFailureCause } from './machineConnectionPolicy.ts';
 
@@ -102,6 +121,59 @@ export function projectAgent(project: ProjectSnapshot, id: string): AgentModel |
   return project.rootAgents.find((candidate) => candidate.id === id) ?? null;
 }
 
+export type WorkspaceRenderState = {
+  readonly id: string;
+  readonly title: string;
+  readonly paneCount: number;
+  readonly tabCount: number;
+  readonly agentIds: readonly string[];
+  readonly process: 'files' | 'broken' | 'unresolved' | 'running';
+  readonly signal: AgentSignalPresentation | null;
+};
+
+export const attentionLabels = ['Permission', 'Question', 'Error'] as const;
+
+/** Name the row after the first agent, while surfacing attention from any pane or tab. */
+export function workspaceRenderState(
+  workspace: Workspace,
+  project: ProjectSnapshot,
+  now = Date.now(),
+): WorkspaceRenderState {
+  const ids = workspaceAgentIds(workspace);
+  const agents = ids.map((id) => projectAgent(project, id));
+  const primary = agents[0];
+  const firstFile = workspaceSurfaces(workspace)
+    .map(({ surface }) => surface.content)
+    .find((content) => content.kind === 'file');
+  const fileTitle =
+    firstFile === undefined
+      ? null
+      : firstFile.path === null
+        ? 'Files'
+        : lastPathComponent(firstFile.path);
+  const title = (primary == null ? ids[0] : agentDisplayName(primary)) ?? fileTitle ?? workspace.id;
+  const signals = agents.map((agent) =>
+    agent === null ? null : agentSignalPresentation(agent, !project.isUnavailable, now),
+  );
+  const attention = attentionLabels
+    .map((label) => signals.find((signal) => signal?.label === label))
+    .find((signal) => signal !== undefined);
+  let process: WorkspaceRenderState['process'] = 'running';
+  if (ids.length === 0) process = 'files';
+  else if (agents.some((agent) => agent !== null && !isAgentAlive(agent))) process = 'broken';
+  else if (agents.includes(null)) process = 'unresolved';
+  return {
+    id: workspace.id,
+    title,
+    paneCount: paneCount(workspace),
+    tabCount: tabCount(workspace),
+    agentIds: ids,
+    process,
+    signal:
+      attention ?? (process === 'broken' ? UNKNOWN_SIGNAL_PRESENTATION : (signals[0] ?? null)),
+  };
+}
+
 /** Swift `DaemonAvailability`. */
 export type DaemonAvailability =
   /** `legacyRelay`: the machine's `pu` lacks `--mux` (MACH-013); see `HealthProbe`. */
@@ -187,7 +259,11 @@ export type SidebarNode =
       /** The owning project's key id, which a worktree's menu actions address. */
       readonly projectId: string;
     })
-  | (NodeBase & { readonly kind: 'workspace'; readonly workspace: Workspace })
+  | (NodeBase & {
+      readonly kind: 'workspace';
+      readonly workspace: Workspace;
+      readonly workspaceState: WorkspaceRenderState;
+    })
   /** The "MACHINES" section title below the local projects. */
   | (NodeBase & { readonly kind: 'sectionHeader'; readonly title: string })
   | (NodeBase & { readonly kind: 'machine'; readonly machine: MachineSnapshot });
@@ -222,8 +298,8 @@ export function sectionHeaderNode(title: string): SidebarNode {
   return {
     kind: 'sectionHeader',
     title,
-    id: 'section:' + title,
-    rowKey: rowKey('section', title),
+    id: 'section:' + title.toUpperCase(),
+    rowKey: rowKey('section', title.toUpperCase()),
     children: [],
   };
 }
@@ -241,10 +317,16 @@ export function machineNode(
   };
 }
 
-function workspaceNode(workspace: Workspace, parentKey: string): SidebarNode {
+function workspaceNode(
+  workspace: Workspace,
+  parentKey: string,
+  project: ProjectSnapshot,
+  now: number,
+): SidebarNode {
   return {
     kind: 'workspace',
     workspace,
+    workspaceState: workspaceRenderState(workspace, project, now),
     id: workspace.id,
     rowKey: rowKey('workspace', workspace.id, parentKey),
     children: [],
@@ -259,11 +341,12 @@ export function projectNode(
   project: ProjectSnapshot,
   workspaces: readonly Workspace[],
   parentKey: string | null = null,
+  now = Date.now(),
 ): SidebarNode {
   const projectKey = rowKey('project', project.projectId, parentKey);
   const children: SidebarNode[] = workspaces
     .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
-    .map((workspace) => workspaceNode(workspace, projectKey));
+    .map((workspace) => workspaceNode(workspace, projectKey, project, now));
   for (const worktree of project.worktrees) {
     const worktreeKey = rowKey('worktree', worktree.id, projectKey);
     const container = worktreeContainer(worktree.id);
@@ -275,7 +358,7 @@ export function projectNode(
       rowKey: worktreeKey,
       children: workspaces
         .filter((workspace) => containersEqual(workspace.container, container))
-        .map((workspace) => workspaceNode(workspace, worktreeKey)),
+        .map((workspace) => workspaceNode(workspace, worktreeKey, project, now)),
     });
   }
   return { kind: 'project', project, id: project.projectId, rowKey: projectKey, children };

@@ -1,6 +1,6 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarFooter.swift (WIN-7.2).
 //
-// The bar under the outline: Settings, then New (the command palette) and Open (a project folder),
+// The bar under the outline: Settings, Add Machine, Open (a project folder) and New (the command palette),
 // each with its accelerator from the key binding store.
 //
 // Differences from Swift:
@@ -72,6 +72,8 @@ export function SidebarFooter({
 }) {
   const app = useAppState();
   const bindings = useKeyBindingStore((state) => state.bindings);
+  const openShortcut = displayString(bindings.openProject);
+  const newShortcut = displayString(bindings.newAgent);
 
   return (
     <div className="sidebar-footer">
@@ -101,25 +103,28 @@ export function SidebarFooter({
       <button
         type="button"
         className="sidebar-footer-button"
-        aria-label="New"
-        onClick={() => {
-          showFooterCommandPalette(app, selection, openPalette);
-        }}
-      >
-        <Icon name="plus" size={12} />
-        <span>New</span>
-        <span className="sidebar-footer-shortcut">{displayString(bindings.newAgent)}</span>
-      </button>
-      <button
-        type="button"
-        className="sidebar-footer-button"
         aria-label="Open"
+        data-action="open"
+        title={`Open (${openShortcut})`}
         onClick={() => {
           appLifecycleHooks.openProject(app);
         }}
       >
         <span>Open</span>
-        <span className="sidebar-footer-shortcut">{displayString(bindings.openProject)}</span>
+        <span className="sidebar-footer-shortcut">{openShortcut}</span>
+      </button>
+      <button
+        type="button"
+        className="sidebar-footer-button"
+        aria-label="New"
+        data-filled="true"
+        title={`New (${newShortcut})`}
+        onClick={() => {
+          showFooterCommandPalette(app, selection, openPalette);
+        }}
+      >
+        <span>New</span>
+        <span className="sidebar-footer-shortcut">{newShortcut}</span>
       </button>
     </div>
   );
