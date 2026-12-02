@@ -78,38 +78,44 @@ pub(crate) fn cache_for_delivery(
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    let cached = (|| {
-        let base = cache_root()?;
-        std::fs::create_dir_all(
-            base.parent()
-                .and_then(Path::parent)
-                .expect("upload directory"),
-        )?;
-        private_dir(base.parent().expect("upload directory"))?;
-        private_dir(&base)?;
-        let agent = base.join(component(agent_id)?);
-        private_dir(&agent)?;
-        let item = agent.join(component(item_id)?);
-        private_dir(&item)?;
-        message
-            .attachments
-            .iter()
-            .zip(bytes)
-            .enumerate()
-            .map(|(index, (part, bytes))| {
-                let path = item.join(copy_name(index, &part.path));
-                private_fs::write_private_file(&path, &bytes)?;
-                Ok(if kind == DriverKind::Codex {
-                    PreparedAttachment::PrivatePath(path.to_string_lossy().into_owned())
-                } else {
-                    PreparedAttachment::Bytes(bytes)
-                })
+    cache_root()
+        .and_then(|root| copy_parts(&root, kind, agent_id, item_id, message, bytes))
+        .map_err(|error| {
+            ChatError::InvalidState(format!("could not save attachment copy: {error}"))
+        })
+}
+
+fn copy_parts(
+    root: &Path,
+    kind: DriverKind,
+    agent_id: &str,
+    item_id: &str,
+    message: &UserMessage,
+    bytes: Vec<std::sync::Arc<[u8]>>,
+) -> io::Result<Vec<PreparedAttachment>> {
+    let uploads = root.parent().expect("upload directory");
+    std::fs::create_dir_all(uploads.parent().expect("PurePoint directory"))?;
+    private_dir(uploads)?;
+    private_dir(root)?;
+    let agent = root.join(component(agent_id)?);
+    private_dir(&agent)?;
+    let item = agent.join(component(item_id)?);
+    private_dir(&item)?;
+    message
+        .attachments
+        .iter()
+        .zip(bytes)
+        .enumerate()
+        .map(|(index, (part, bytes))| {
+            let path = item.join(copy_name(index, &part.path));
+            private_fs::write_private_file(&path, &bytes)?;
+            Ok(if kind == DriverKind::Codex {
+                PreparedAttachment::PrivatePath(path.to_string_lossy().into_owned())
+            } else {
+                PreparedAttachment::Bytes(bytes)
             })
-            .collect::<io::Result<Vec<_>>>()
-    })();
-    cached.map_err(|error| {
-        ChatError::InvalidState(format!("could not save attachment copy: {error}"))
-    })
+        })
+        .collect()
 }
 
 fn component(value: &str) -> io::Result<&str> {
@@ -169,19 +175,37 @@ pub(crate) fn read_cached(
 ) -> Result<(Vec<u8>, bool), ChatError> {
     let missing = || ChatError::AttachmentNotFound(item_id.to_owned(), index);
     let root = cache_root().map_err(|_| missing())?;
-    let agent = root.join(component(agent_id).map_err(|_| missing())?);
-    let item = agent.join(component(item_id).map_err(|_| missing())?);
-    for directory in [&root, &agent, &item] {
-        verify_private_dir(directory).map_err(|_| missing())?;
-    }
-    let path = item.join(copy_name(index, &attachment.path));
-    let mut file = private_fs::open_private_no_follow(&path).map_err(|_| missing())?;
-    let real = opened_path(&file).map_err(|_| missing())?;
-    let item = item.canonical().map_err(|_| missing())?;
-    if real != item.join(copy_name(index, &attachment.path)) {
-        return Err(missing());
-    }
+    let mut file =
+        open_cached(&root, agent_id, item_id, index, attachment).map_err(|_| missing())?;
     read_chunk(&mut file, offset).map_err(|error| ChatError::InvalidState(error.to_string()))
+}
+
+fn open_cached(
+    root: &Path,
+    agent_id: &str,
+    item_id: &str,
+    index: usize,
+    attachment: &Attachment,
+) -> io::Result<File> {
+    let uploads = root.parent().expect("upload directory");
+    // Resolve the trusted base, then build the expected path without following
+    // any of the cache's directory entries. Compare against the opened handle.
+    let base = uploads.parent().expect("PurePoint directory").canonical()?;
+    let uploads = base.join("attachments");
+    let root = uploads.join(CACHE_DIR);
+    let agent = root.join(component(agent_id)?);
+    let item = agent.join(component(item_id)?);
+    for directory in [&uploads, &root, &agent, &item] {
+        verify_private_dir(directory)?;
+    }
+
+    let path = item.join(copy_name(index, &attachment.path));
+    let file = private_fs::open_private_no_follow(&path)?;
+    private_fs::check_private_file(&file, &path)?;
+    if opened_path(&file)? != path {
+        return Err(io::Error::other("attachment cache entry moved"));
+    }
+    Ok(file)
 }
 
 fn read_chunk(file: &mut File, offset: u64) -> io::Result<(Vec<u8>, bool)> {
@@ -261,4 +285,61 @@ fn opened_path(_file: &File) -> io::Result<PathBuf> {
         io::ErrorKind::Unsupported,
         "cannot verify an opened attachment on this platform",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_a_saved_attachment_should_read_the_same_private_copy_in_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("attachments").join(CACHE_DIR);
+        let original = dir.path().join("original.png");
+        std::fs::write(&original, b"original").unwrap();
+        let attachment = Attachment {
+            path: original.to_string_lossy().into_owned(),
+            mime: "image/png".into(),
+        };
+        let message = UserMessage {
+            attachments: vec![attachment.clone()],
+            ..UserMessage::default()
+        };
+        let mut content = vec![b'a'; CHUNK_BYTES as usize];
+        content.extend_from_slice(b"end");
+        let prepared = copy_parts(
+            &root,
+            DriverKind::Codex,
+            "ag-test",
+            "user-test",
+            &message,
+            vec![content.into()],
+        )
+        .unwrap();
+        std::fs::write(original, b"replacement").unwrap();
+
+        let [PreparedAttachment::PrivatePath(path)] = prepared.as_slice() else {
+            panic!("Codex must receive a private path");
+        };
+        assert_eq!(Path::new(path), root.join("ag-test/user-test/0.png"));
+        let mut cache = open_cached(&root, "ag-test", "user-test", 0, &attachment).unwrap();
+        let (first, done) = read_chunk(&mut cache, 0).unwrap();
+        assert_eq!(first, vec![b'a'; CHUNK_BYTES as usize]);
+        assert!(!done);
+        assert_eq!(
+            read_chunk(&mut cache, CHUNK_BYTES).unwrap(),
+            (b"end".to_vec(), true)
+        );
+        assert!(read_chunk(&mut cache, CHUNK_BYTES + 4).is_err());
+        assert!(open_cached(&root, "ag-test", "user-test", 1, &attachment).is_err());
+        assert!(open_cached(&root, "ag-other", "user-test", 0, &attachment).is_err());
+        #[cfg(unix)]
+        {
+            let target = dir.path().join("other.png");
+            std::fs::write(&target, b"outside").unwrap();
+            std::fs::remove_file(path).unwrap();
+            std::os::unix::fs::symlink(target, path).unwrap();
+            assert!(open_cached(&root, "ag-test", "user-test", 0, &attachment).is_err());
+        }
+    }
 }

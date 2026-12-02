@@ -415,13 +415,12 @@ impl Engine {
             session.stop().await;
         }
         // Also covers an agent this daemon never loaded a session for.
-        let stores: Vec<PathBuf> = agent_ids
-            .iter()
-            .map(|id| Self::chat_store(Path::new(project_root), id))
-            .collect();
+        let project = PathBuf::from(project_root);
+        let agent_ids = agent_ids.to_vec();
         tokio::task::spawn_blocking(move || {
-            for store in stores {
-                let _ = std::fs::remove_file(store);
+            for id in agent_ids {
+                let _ = std::fs::remove_file(Self::chat_store(&project, &id));
+                crate::chat_attachments::remove_agent_cache(&id);
             }
         })
         .await
@@ -2131,6 +2130,25 @@ done
         assert!(recovered.items.iter().any(|item| matches!(
             &item.body, ItemBody::UserMessage { text, .. } if text == "pending prompt"
         )));
+    }
+
+    #[tokio::test]
+    async fn given_a_preview_request_for_an_item_without_an_attachment_should_return_not_found() {
+        let (engine, project, _tmp) = project().await;
+        let agent_id = spawned(&engine, &project, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        for item_id in ["missing", done.items[0].id.as_str()] {
+            let reply = engine
+                .handle_request(Request::ConversationAttachmentRead {
+                    agent_id: agent_id.clone(),
+                    item_id: item_id.into(),
+                    attachment_index: 0,
+                    offset: 0,
+                })
+                .await;
+            assert_eq!(code(&reply), "NOT_FOUND");
+        }
     }
 
     #[test]
