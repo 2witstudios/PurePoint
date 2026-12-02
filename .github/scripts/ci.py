@@ -11,7 +11,12 @@ RUST_ROOT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}
 LOCK_HELPER = {"crates/pu-cli/Cargo.toml", "crates/pu-cli/src/bin/point_guard_lock.rs"}
 MOBILE = "apps/purepoint-mobile/"
 # macOS sources the iPhone app also compiles (CHAT-3.1: the conversation model).
-MOBILE_SHARED_MAC = {"apps/purepoint-macos/purepoint-macos/Models/Conversation.swift"}
+MOBILE_SHARED_MAC = {
+    "apps/purepoint-macos/purepoint-macos/" + path for path in (
+        "Models/Conversation.swift", "Models/EditorTab.swift", "Platform/AppKitShims+iOS.swift",
+        "Services/ChatSyntaxHighlighting.swift", "Services/SyntaxHighlightManager.swift", "Theme/EditorTheme.swift",
+    )
+}
 RUNTIME_TARGETS = [
     {"runner": "macos-26", "architecture": "arm64"},
     {"runner": "macos-26-intel", "architecture": "x64"},

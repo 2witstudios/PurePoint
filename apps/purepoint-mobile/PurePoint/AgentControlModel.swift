@@ -450,6 +450,21 @@ import UserNotifications
         }
     }
 
+    func openSignInTerminal(agentId: String, from scope: AgentScope) async {
+        for attempt in 0..<4 {
+            guard selected == scope, permission == .control else { return }
+            await refresh()
+            guard selected == scope, permission == .control else { return }
+            if let machine = machines.first(where: { $0.id == scope.machine }),
+                let agent = machine.agents.first(where: { $0.id == agentId && !$0.isChat })
+            {
+                open(machine: machine, agent: agent, context: generation)
+                return
+            }
+            if attempt < 3 { try? await Task.sleep(for: .milliseconds(250)) }
+        }
+    }
+
     private func resumeAfterReconnect() {
         guard let scope = resumeScope else { return }
         resumeScope = nil

@@ -7,8 +7,8 @@
  * `{op: "conversation_send", machine, agent_id, text, ...}`; the bridge drops
  * the envelope (`op`, `id`, `version`, `clientId`, `machine`), sends the rest
  * to that machine's daemon as `{type: op, ...}` and returns the daemon's reply
- * frame unchanged. Daemon errors come back unchanged too (message and code),
- * so an op an older daemon does not know yet fails with its own refusal.
+ * frame unchanged for ordinary reads and actions. The bridge checks the
+ * daemon protocol before dispatching conversation requests.
  */
 import { daemonRequest } from "./daemon.js";
 import { relayAttachmentChunk } from "./attachments.js";
@@ -18,8 +18,6 @@ export const conversationReadOperations = Object.freeze([
   "conversation_get",
   "conversation_poll",
   "conversation_attachment_read",
-  // The chat agent's files for the composer's `@` menu (bridge-side, daemon `fs_list`).
-  "conversation_files",
 ]);
 /** Ops that act on a conversation: Terminals only and Full. */
 export const conversationActOperations = Object.freeze([
@@ -32,6 +30,9 @@ export const conversationActOperations = Object.freeze([
   "conversation_unqueue",
   "conversation_compact",
   "conversation_retry",
+  "conversation_files",
+  "conversation_templates",
+  "conversation_sign_in",
   // One chunk of a file for `conversation_send.attachments` (daemon `attach_file`).
   "conversation_attach",
 ]);
@@ -81,7 +82,16 @@ export const conversationReplyBytes = 3 * 1024 * 1024;
 export const conversationFrameBytes = 16 * 1024 * 1024;
 /** A string kept in a single item too large to send whole. */
 const itemStringBytes = 64 * 1024;
-const envelope = new Set(["op", "id", "version", "clientId", "machine"]);
+export const conversationProtocolVersion = 17;
+const loginCommands = new Map([
+  ["claude", "claude auth login"],
+  ["codex", "codex login"],
+  ["opencode", "opencode auth login"],
+]);
+const envelope = new Set([
+  "op", "id", "version", "clientId", "machine",
+  "include_health",
+]);
 const agentPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 
@@ -141,31 +151,25 @@ export function fitConversation(reply, limit = conversationReplyBytes) {
  * The chat agent's files, relative to its working folder, for the `@` menu.
  * Read-only: the daemon's `fs_list`, which serves registered projects only.
  */
-async function relayFiles(r, { daemons, signal, check }) {
-  if (typeof r.machine !== "string" || typeof r.agent_id !== "string" || !agentPattern.test(r.agent_id))
-    throw new Error("Conversation requires machine and agent_id");
-  const machine = await daemons.resolve(r.machine);
-  check();
-  const { inventory } = await daemons.inspect(machine, { signal });
-  check();
-  const agent = inventory.agents.find((a) => a.id === r.agent_id);
+async function readChatAgent(agentId, ask) {
+  const inventory = await ask({ type: "inventory", kind: "agents" });
+  const agent = inventory.agents?.find((a) => a.id === agentId);
   if (!agent) throw new Error("Agent not found");
   if (agent.mode !== "chat") throw new Error("Agent is not a chat agent");
+  return agent;
+}
+
+async function relayFiles(agent, ask) {
   if (typeof agent.cwd !== "string" || !agent.cwd)
     throw new Error("The agent's folder is unknown");
-  const listing = await daemonRequest(
-    machine.socket,
-    {
-      type: "fs_list",
-      path: agent.cwd,
-      recursive: true,
-      include_hidden: true,
-      // Folders count too; ask for headroom so the file limit is still reached.
-      max_entries: conversationFileLimit * 4,
-    },
-    { signal, timeout: 30000, maxFrameBytes: conversationFrameBytes },
-  );
-  check();
+  const listing = await ask({
+    type: "fs_list",
+    path: agent.cwd,
+    recursive: true,
+    include_hidden: true,
+    // Folders count too; ask for headroom so the file limit is still reached.
+    max_entries: conversationFileLimit * 4,
+  });
   if (
     listing.type !== "fs_list_result" ||
     typeof listing.path !== "string" ||
@@ -192,59 +196,116 @@ async function relayFiles(r, { daemons, signal, check }) {
   return { type: "conversation_files", root, files, truncated };
 }
 
+async function chatHealth(agent, ask) {
+  if (!agent.project_root) return {};
+  const can_sign_in = loginCommands.has(agent.agent_type);
+  try {
+    const health = await ask({ type: "agent_health", project_root: agent.project_root });
+    const status = health.agents?.find((entry) => entry.agent === agent.agent_type);
+    return {
+      signed_in: typeof status?.signed_in === "boolean" ? status.signed_in : null,
+      can_sign_in,
+    };
+  } catch {
+    return { can_sign_in };
+  }
+}
+
+async function launchLogin(agent, ask) {
+  const command = loginCommands.get(agent.agent_type);
+  if (!command || !agent.project_root) throw new Error("Sign in is unavailable for this agent");
+  const reply = await ask({
+    type: "spawn",
+    project_root: agent.project_root,
+    agent: "terminal",
+    mode: "terminal",
+    command,
+    root: true,
+    prompt: "",
+    no_auto: true,
+    no_trigger: true,
+  });
+  if (reply.type !== "spawn_result" || typeof reply.agent_id !== "string")
+    throw new Error("Agent daemon did not open a sign-in terminal");
+  return { agent_id: reply.agent_id };
+}
+
+async function relayTemplates(agent, ask, check) {
+  if (!agent.project_root) return { type: "conversation_templates", prompts: [] };
+  const project_root = agent.project_root;
+  const listing = await ask({ type: "list_templates", project_root });
+  if (listing.type !== "template_list" || !Array.isArray(listing.templates))
+    throw new Error("Invalid daemon template list");
+  const reply = { type: "conversation_templates", prompts: [] };
+  for (const entry of listing.templates) {
+    if (typeof entry.name !== "string") continue;
+    let detail;
+    try {
+      detail = await ask({ type: "get_template", project_root, name: entry.name });
+    } catch {
+      check();
+      continue;
+    }
+    if (detail.type !== "template_detail" || typeof detail.body !== "string") continue;
+    const prompt = {
+      name: entry.name, description: entry.description ?? "", body: detail.body, file: `${entry.name}.md`,
+    };
+    if (bytes(prompt) > conversationRequestBytes) continue;
+    if (bytes(reply) + bytes(prompt) + 1 > conversationReplyBytes) break;
+    reply.prompts.push(prompt);
+  }
+  return reply;
+}
+
 /** Relay one conversation op. `check` re-reads the grant after every await. */
 export async function relayConversation(r, { daemons, signal, check }) {
-  if (r.op === "conversation_attach")
-    return relayAttachmentChunk(r, { daemons, daemonRequest, signal, check });
-  if (r.op === "conversation_files") return relayFiles(r, { daemons, signal, check });
-  if (typeof r.machine !== "string")
+  const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
+  if (typeof r.machine !== "string" || typeof agentId !== "string" || !agentPattern.test(agentId))
     throw new Error("Conversation requires machine and agent_id");
-  const payload = {};
-  for (const [key, value] of Object.entries(r))
-    if (!envelope.has(key)) payload[key] = value;
-  if (typeof payload.agent_id !== "string" || !agentPattern.test(payload.agent_id))
-    throw new Error("Conversation requires machine and agent_id");
-  const reads = conversationReadOperations.includes(r.op);
-  const readsAttachment = r.op === "conversation_attachment_read";
-  if (reads && !readsAttachment && payload.limit === undefined)
-    payload.limit = conversationPolling.itemLimit;
-  let request;
-  if (readsAttachment) {
-    const { agent_id, item_id, attachment_index, offset } = payload;
-    if (typeof item_id !== "string" || item_id.length === 0 || item_id.length > 512)
-      throw new Error("Conversation attachment requires an item id");
-    if (!Number.isSafeInteger(attachment_index) || attachment_index < 0)
-      throw new Error("Invalid conversation attachment index");
-    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 64 * 1024 * 1024)
-      throw new Error("Invalid conversation attachment offset");
-    request = { type: r.op, agent_id, item_id, attachment_index, offset };
-  } else {
-    request = { ...payload, type: r.op };
-  }
+  const payload = Object.fromEntries(Object.entries(r).filter(([key]) => !envelope.has(key)));
+  const reads = r.op === "conversation_get" || r.op === "conversation_poll";
+  if (reads && payload.limit === undefined) payload.limit = conversationPolling.itemLimit;
+  const request = { ...payload, type: r.op };
   if (bytes(request) > conversationRequestBytes)
-    throw new Error(
-      `Conversation requests are at most ${conversationRequestBytes} bytes; attach files instead`,
-    );
+    throw new Error(`Conversation requests are at most ${conversationRequestBytes} bytes; attach files instead`);
+
   const machine = await daemons.resolve(r.machine);
   check();
-  const ask = async (frame) => {
+  const ask = async (frame, options = {}) => {
     const reply = await daemonRequest(machine.socket, frame, {
-      signal,
-      timeout: 30000,
-      maxFrameBytes: conversationFrameBytes,
+      signal, timeout: 30000, maxFrameBytes: conversationFrameBytes, ...options,
     });
     check();
     return reply;
   };
-  if (!reads) return ask(request);
-  if (readsAttachment) {
-    const reply = await ask(request);
-    if (reply.type === "error") return reply;
+  const health = await ask({ type: "health" }, { timeout: 5000 });
+  if (health.type !== "health_report" || health.protocol_version !== conversationProtocolVersion) {
+    throw Object.assign(
+      new Error(`Conversation protocol incompatible. Update the phone or computer (expected ${conversationProtocolVersion}, received ${health.protocol_version ?? "unknown"}).`),
+      { daemonCode: "PROTOCOL_MISMATCH" },
+    );
+  }
+  if (r.op === "conversation_attach")
+    return relayAttachmentChunk(r, { daemons, daemonRequest, signal, check, machine });
+  if (r.op === "conversation_attachment_read") {
+    const { item_id, attachment_index, offset } = r;
+    if (typeof item_id !== "string" || item_id.length === 0 || item_id.length > 512 ||
+        !Number.isSafeInteger(attachment_index) || attachment_index < 0 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 64 * 1024 * 1024)
+      throw new Error("Invalid conversation attachment");
+    const reply = await ask({ type: r.op, agent_id: agentId, item_id, attachment_index, offset });
     if (reply.type !== "conversation_attachment_data" || typeof reply.done !== "boolean" ||
         typeof reply.data_base64 !== "string" || bytes(reply) > conversationReplyBytes)
       throw new Error("Invalid conversation attachment reply");
     return reply;
   }
+  if (r.op === "conversation_files" || r.op === "conversation_templates" || r.op === "conversation_sign_in") {
+    const agent = await readChatAgent(agentId, ask);
+    if (r.op === "conversation_files") return relayFiles(agent, ask);
+    if (r.op === "conversation_templates") return relayTemplates(agent, ask, check);
+    return launchLogin(agent, ask);
+  }
+  if (!reads) return ask(request);
   let reply;
   try {
     reply = await ask(request);
@@ -265,14 +326,23 @@ export async function relayConversation(r, { daemons, signal, check }) {
     }
     for (;;) {
       try {
-        const get = { type: "conversation_get", agent_id: payload.agent_id, limit };
-        if (typeof payload.before_item_id === "string") get.before_item_id = payload.before_item_id;
-        reply = await ask(get);
+        reply = await ask({
+          type: "conversation_get", agent_id: agentId, limit,
+          ...(payload.before_item_id === undefined ? {} : { before_item_id: payload.before_item_id }),
+        });
         break;
       } catch (error) {
         if (!error.frameTooLarge || limit === 1) throw error;
         limit = Math.max(1, Math.floor(limit / 4));
       }
+    }
+  }
+  if (r.include_health === true) {
+    try {
+      reply = { ...reply, ...await chatHealth(await readChatAgent(agentId, ask), ask) };
+      check();
+    } catch {
+      check();
     }
   }
   return reply.type === "conversation" ? fitConversation(reply) : reply;

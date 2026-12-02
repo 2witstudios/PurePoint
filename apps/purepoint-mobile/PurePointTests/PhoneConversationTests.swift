@@ -1,4 +1,7 @@
 import XCTest
+#if os(iOS)
+import SwiftUI
+#endif
 @testable import PurePoint
 
 /// The iPhone's chat agent client (CHAT-5.2) against fixture bridge replies.
@@ -52,6 +55,10 @@ final class PhoneConversationTests: XCTestCase {
                         "revision": .number(Double(fields["after_revision"] as? Int ?? 0)), "events": .array([]),
                     ])
                 }
+                if op == "conversation_send" {
+                    return .object(["type": .string("conversation_sent"),
+                                    "agent_id": .string(fields["agent_id"] as? String ?? "")])
+                }
                 return .object(["type": .string("ok")])
             }
             let next = queue.removeFirst()
@@ -73,6 +80,17 @@ final class PhoneConversationTests: XCTestCase {
     func settle() async {
         for _ in 0..<20 { await Task.yield() }
     }
+
+    #if os(iOS)
+    func testGivenASwiftFenceShouldHighlightTheWholeNestedCommentWithTreeSitter() throws {
+        let comment = "/* outer /* inner */ outer */"
+        let code = comment + "\nlet answer = 42"
+        let highlighted = try XCTUnwrap(ChatCodeHighlighter.treeSitter.highlight(code, "swift"))
+        XCTAssertTrue(highlighted.runs.contains { run in
+            run.foregroundColor != nil && String(highlighted[run.range].characters) == comment
+        })
+    }
+    #endif
 
     // MARK: - Rules
 
@@ -101,7 +119,7 @@ final class PhoneConversationTests: XCTestCase {
     func testGivenUpdatesShouldFoldThemWithTheSharedReducerAndTakeTheReplyRevision() throws {
         let held = PhoneConversationRules.fold(nil, try PhoneConversationRules.reply(Self.json(Self.snapshotFixture)), agentId: "ag-chat")
         let next = PhoneConversationRules.fold(
-            held, try PhoneConversationRules.reply(Self.json(Self.updatesFixture)), agentId: "ag-chat", nowMs: 5000)
+            held, try PhoneConversationRules.reply(Self.json(Self.updatesFixture)), agentId: "ag-chat")
         XCTAssertEqual(next?.revision, 7)
         XCTAssertEqual(next?.items.map(\.id), ["i1", "i2", "i3"])
         XCTAssertEqual(next?.items.last?.body, .assistantMessage(text: "Looking now"))
@@ -236,6 +254,104 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertNil(conversation.error)
     }
 
+    func testGivenTurnEventsInOnePollShouldKeepTheirDistinctDaemonTimes() async throws {
+        let bridge = Bridge()
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        bridge.answer("conversation_poll", try Self.json(#"""
+        {"type":"conversation_updates","agent_id":"ag-chat","revision":6,"events":[
+          {"type":"turn_started","turn_id":"t2","started_at_ms":3000},
+          {"type":"item","item":{"id":"i3","turn_id":"t2","status":"running","type":"reasoning","text":"Think","started_at_ms":3100}},
+          {"type":"turn_ended","turn_id":"t2","status":"completed","ended_at_ms":5500}
+        ]}
+        """#))
+        let conversation = conversation(bridge)
+        await conversation.pollOnce()
+        await conversation.pollOnce()
+        XCTAssertEqual(conversation.snapshot?.turn?.startedAtMs, 3000)
+        XCTAssertEqual(conversation.snapshot?.turn?.endedAtMs, 5500)
+        XCTAssertEqual(conversation.items.last?.endedAtMs, 5500)
+    }
+
+    func testGivenFailedSendShouldReportFailureSoTheDraftKeepsImagesAndMentions() async throws {
+        let bridge = Bridge()
+        bridge.fail("conversation_send", "Disconnected")
+        let phone = conversation(bridge, draft: "Look at @README.md")
+        let attachment = ConversationAttachment(path: "/uploads/shot.png", mime: "image/png", name: "shot.png")
+        let mention = ConversationMention(path: "README.md")
+        let sent = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
+        XCTAssertFalse(sent)
+        XCTAssertEqual(phone.draft, "Look at @README.md")
+        let retried = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
+        XCTAssertTrue(retried)
+        let payloads = bridge.calls.filter { $0.op == "conversation_send" }.map(\.fields)
+        XCTAssertEqual(payloads.map { $0["attachments"] as? [[String: String]] }, [
+            [["path": attachment.path, "mime": attachment.mime]], [["path": attachment.path, "mime": attachment.mime]],
+        ])
+        XCTAssertEqual(payloads.map { $0["mentions"] as? [[String: String]] }, [
+            [["path": mention.path]], [["path": mention.path]],
+        ])
+    }
+
+    func testGivenOlderHistoryShouldPrependItAndKeepTheLiveRevisionAndTurn() async throws {
+        let bridge = Bridge()
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        let phone = conversation(bridge, access: .read)
+        await phone.pollOnce()
+        bridge.answer("conversation_get", try Self.json(#"""
+        {"type":"conversation","snapshot":{"agent_id":"ag-chat","revision":2,"thread":{"driver":"claude"},"capabilities":{},"items":[
+          {"id":"older","status":"completed","type":"user_message","text":"Earlier"}],"requests":[],"omitted_items":0}}
+        """#))
+        await phone.loadOlder(before: "i1")
+        XCTAssertEqual(bridge.calls.last?.fields["before_item_id"] as? String, "i1")
+        XCTAssertEqual(phone.items.map(\.id), ["older", "i1", "i2"])
+        XCTAssertEqual(phone.snapshot?.revision, 3)
+        XCTAssertEqual(phone.snapshot?.turn?.id, "t1")
+        await phone.loadOlder(before: "i1")
+        XCTAssertEqual(bridge.ops().count, 2)
+    }
+
+    func testGivenAnImageInTheTranscriptShouldReadItsBytesInOrder() async throws {
+        let bridge = Bridge()
+        bridge.answer("conversation_attachment_read", try Self.json(#"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#))
+        bridge.answer("conversation_attachment_read", try Self.json(#"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#))
+        let phone = conversation(bridge, access: .read)
+        let data = await phone.fetchAttachment(itemId: "image", index: 0)
+        XCTAssertEqual(data, Data([1, 2, 3]))
+        XCTAssertEqual(bridge.calls.map { $0.fields["offset"] as? Int }, [0, 2])
+    }
+
+    func testGivenHealthOnOpenShouldOfferSignInOnlyWithControl() async throws {
+        let bridge = Bridge()
+        let frame = Self.snapshotFixture.replacingOccurrences(of: #"{"type":"conversation","#,
+            with: #"{"type":"conversation","signed_in":false,"can_sign_in":true,"#)
+        bridge.answer("conversation_get", try Self.json(frame))
+        let phone = conversation(bridge, access: .read)
+        await phone.pollOnce()
+        XCTAssertEqual(phone.signedIn, false)
+        XCTAssertFalse(phone.canSignIn)
+        let blocked = await phone.signIn()
+        XCTAssertNil(blocked)
+        phone.setAccess(.act)
+        XCTAssertTrue(phone.canSignIn)
+        bridge.answer("conversation_sign_in", try Self.json(#"{"agent_id":"ag-login"}"#))
+        let launched = await phone.signIn()
+        XCTAssertEqual(launched, "ag-login")
+    }
+
+    func testGivenSavedPromptsShouldLoadThemOnlyWithControl() async throws {
+        let bridge = Bridge()
+        bridge.answer("conversation_templates", try Self.json(#"""
+        {"type":"conversation_templates","prompts":[{"name":"review","description":"Review changes","body":"Review this diff","file":"review.md"}]}
+        """#))
+        let phone = conversation(bridge, access: .read)
+        let blocked = await phone.listSavedPrompts()
+        XCTAssertTrue(blocked.isEmpty)
+        phone.setAccess(.act)
+        let prompts = await phone.listSavedPrompts()
+        XCTAssertEqual(prompts.map(\.body), ["Review this diff"])
+        XCTAssertEqual(bridge.ops(), ["conversation_templates"])
+    }
+
     func testGivenViewOnlyShouldReadButSendNoActionAndRefuseUploads() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
@@ -323,7 +439,7 @@ final class PhoneConversationTests: XCTestCase {
         bridge.answer(
             "conversation_files",
             try Self.json(#"{"type":"conversation_files","root":"/w","files":["src/main.rs","README.md"],"truncated":false}"#))
-        let conversation = conversation(bridge, access: .read)
+        let conversation = conversation(bridge)
         let files = await conversation.listFiles()
         XCTAssertEqual(files.map(\.relativePath), ["src/main.rs", "README.md"])
         XCTAssertEqual(files.first?.name, "main.rs")

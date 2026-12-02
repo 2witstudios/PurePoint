@@ -27,3 +27,12 @@ for target in (value for value in objects.values() if value.get("isa") == "PBXNa
         config = objects[key]
         assert config["buildSettings"].get("ONLY_ACTIVE_ARCH", settings[config["name"]]["ONLY_ACTIVE_ARCH"]) == settings[config["name"]]["ONLY_ACTIVE_ARCH"]
 print("Xcode SwiftTerm product/framework graph and app/test architecture checks passed")
+
+# The iPhone chat host must link the same pinned parser and language grammars as iPad.
+linked = {objects[key].get("productName") for key in products}
+assert {"Neon", "TreeSitterSwift", "TreeSitterRust", "TreeSitterTypeScript"} <= linked
+sources = next(objects[key] for key in app["buildPhases"] if objects[key]["isa"] == "PBXSourcesBuildPhase")
+source_names = {Path(objects[objects[key]["fileRef"]]["path"]).name for key in sources["files"]}
+assert {"ChatSyntaxHighlighting.swift", "SyntaxHighlightManager.swift"} <= source_names
+chat_view = Path(__file__).resolve().parents[1] / "PurePoint/AgentConversationView.swift"
+assert "codeHighlighter: .treeSitter" in chat_view.read_text()

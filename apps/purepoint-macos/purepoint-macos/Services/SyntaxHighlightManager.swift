@@ -260,9 +260,9 @@ final class SyntaxHighlightManager {
                         withExtension: "bundle"
                     )
                 else { return nil }
-                let xmlQueriesURL = xmlBundle.appendingPathComponent(
-                    "Contents/Resources/xml", isDirectory: true
-                )
+                let flat = xmlBundle.appendingPathComponent("xml", isDirectory: true)
+                let xmlQueriesURL = FileManager.default.fileExists(atPath: flat.path)
+                    ? flat : xmlBundle.appendingPathComponent("Contents/Resources/xml", isDirectory: true)
                 config = try LanguageConfiguration(
                     tree_sitter_xml(), name: "XML", queriesURL: xmlQueriesURL
                 )

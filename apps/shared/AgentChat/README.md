@@ -59,12 +59,9 @@ the builds fails in CI.
   chips, hands pasted and dropped images to the composer, and passes Escape to the host.
 - `ChatImagePicker.swift`: the attach seam: `NSOpenPanel` on macOS, Photos and Files on iOS.
   Hosts show it only when the agent accepts attachments (CONV-005).
-- `ChatRegexHighlighter.swift`: the iPhone's code highlighter. `ChatMarkdownCodeView` takes a
-  `ChatCodeHighlighter` (environment `chatCodeHighlighter`): macOS and iPad inject tree-sitter
-  (`ChatCodeHighlighter.treeSitter`, `SyntaxHighlightManager.highlightRuns`). The iPhone
-  project does not carry the tree-sitter grammars (five are local packages that only the macOS
-  CI restructures, and `SyntaxHighlightManager` depends on the Mac app's editor theme, whose
-  `Theme` collides with the iPhone's), so it injects this regex highlighter instead.
+- Apple chat hosts use `ChatCodeHighlighter.treeSitter` with the editor's pinned grammars
+  and queries. The shared source checks can run with the regex highlighter independently
+  of the Xcode package graph.
 
 ## Tests
 

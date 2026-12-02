@@ -49,6 +49,33 @@
 		CC0200000000000000000007 /* AgentConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000007 /* AgentConversationView.swift */; };
 		CC0200000000000000000008 /* PhoneConversationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000008 /* PhoneConversationTests.swift */; };
 		CC0200000000000000000005 /* AgentControlScenarios.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0100000000000000000005 /* AgentControlScenarios.swift */; };
+		C35201010000000000000001 /* EditorTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000001 /* EditorTab.swift */; };
+		C35201010000000000000002 /* AppKitShims+iOS.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000002 /* AppKitShims+iOS.swift */; };
+		C35201010000000000000003 /* ChatSyntaxHighlighting.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000003 /* ChatSyntaxHighlighting.swift */; };
+		C35201010000000000000004 /* SyntaxHighlightManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000004 /* SyntaxHighlightManager.swift */; };
+		C35201010000000000000005 /* EditorTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C35201020000000000000005 /* EditorTheme.swift */; };
+		FBAD02092F80000000000000 /* TreeSitterXML in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01092F80000000000000 /* TreeSitterXML */; };
+		FBAD02132F80000000000000 /* TreeSitterRust in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01132F80000000000000 /* TreeSitterRust */; };
+		FBAD02042F80000000000000 /* TreeSitterGo in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01042F80000000000000 /* TreeSitterGo */; };
+		FBAD020D2F80000000000000 /* TreeSitterLua in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010D2F80000000000000 /* TreeSitterLua */; };
+		FBAD02052F80000000000000 /* TreeSitterRuby in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01052F80000000000000 /* TreeSitterRuby */; };
+		FBAD02142F80000000000000 /* TreeSitterJSON in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01142F80000000000000 /* TreeSitterJSON */; };
+		FBAD020E2F80000000000000 /* TreeSitterCSS in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010E2F80000000000000 /* TreeSitterCSS */; };
+		FBAD02012F80000000000000 /* TreeSitterPHP in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01012F80000000000000 /* TreeSitterPHP */; };
+		FBAD02152F80000000000000 /* TreeSitterBash in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01152F80000000000000 /* TreeSitterBash */; };
+		FBAD02062F80000000000000 /* TreeSitterScala in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01062F80000000000000 /* TreeSitterScala */; };
+		FBAD02102F80000000000000 /* TreeSitterJavaScript in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01102F80000000000000 /* TreeSitterJavaScript */; };
+		FBAD020F2F80000000000000 /* TreeSitterPython in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010F2F80000000000000 /* TreeSitterPython */; };
+		FBAD020A2F80000000000000 /* TreeSitterCSharp in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010A2F80000000000000 /* TreeSitterCSharp */; };
+		FBAD02072F80000000000000 /* TreeSitterHaskell in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01072F80000000000000 /* TreeSitterHaskell */; };
+		FBAD02112F80000000000000 /* TreeSitterSwift in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01112F80000000000000 /* TreeSitterSwift */; };
+		FBAD02022F80000000000000 /* TreeSitterMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01022F80000000000000 /* TreeSitterMarkdown */; };
+		FBAD02162F80000000000000 /* TreeSitterTypeScript in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01162F80000000000000 /* TreeSitterTypeScript */; };
+		FBAD020B2F80000000000000 /* TreeSitterCPP in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010B2F80000000000000 /* TreeSitterCPP */; };
+		FBAD02032F80000000000000 /* TreeSitterHTML in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01032F80000000000000 /* TreeSitterHTML */; };
+		FBAD02082F80000000000000 /* TreeSitterTOML in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01082F80000000000000 /* TreeSitterTOML */; };
+		FBAD02122F80000000000000 /* Neon in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD01122F80000000000000 /* Neon */; };
+		FBAD020C2F80000000000000 /* TreeSitterYAML in Frameworks */ = {isa = PBXBuildFile; productRef = FBAD010C2F80000000000000 /* TreeSitterYAML */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -106,6 +133,11 @@
 		CC0100000000000000000007 /* AgentConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConversationView.swift; sourceTree = "<group>"; };
 		CC0100000000000000000008 /* PhoneConversationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneConversationTests.swift; sourceTree = "<group>"; };
 		CC0100000000000000000005 /* AgentControlScenarios.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentControlScenarios.swift; sourceTree = "<group>"; };
+		C35201020000000000000001 /* EditorTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTab.swift"; path = "../purepoint-macos/purepoint-macos/Models/EditorTab.swift"; sourceTree = SOURCE_ROOT; };
+		C35201020000000000000002 /* AppKitShims+iOS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppKitShims+iOS.swift"; path = "../purepoint-macos/purepoint-macos/Platform/AppKitShims+iOS.swift"; sourceTree = SOURCE_ROOT; };
+		C35201020000000000000003 /* ChatSyntaxHighlighting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ChatSyntaxHighlighting.swift"; path = "../purepoint-macos/purepoint-macos/Services/ChatSyntaxHighlighting.swift"; sourceTree = SOURCE_ROOT; };
+		C35201020000000000000004 /* SyntaxHighlightManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SyntaxHighlightManager.swift"; path = "../purepoint-macos/purepoint-macos/Services/SyntaxHighlightManager.swift"; sourceTree = SOURCE_ROOT; };
+		C35201020000000000000005 /* EditorTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EditorTheme.swift"; path = "../purepoint-macos/purepoint-macos/Theme/EditorTheme.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,6 +145,28 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBAD02092F80000000000000 /* TreeSitterXML in Frameworks */,
+				FBAD02132F80000000000000 /* TreeSitterRust in Frameworks */,
+				FBAD02042F80000000000000 /* TreeSitterGo in Frameworks */,
+				FBAD020D2F80000000000000 /* TreeSitterLua in Frameworks */,
+				FBAD02052F80000000000000 /* TreeSitterRuby in Frameworks */,
+				FBAD02142F80000000000000 /* TreeSitterJSON in Frameworks */,
+				FBAD020E2F80000000000000 /* TreeSitterCSS in Frameworks */,
+				FBAD02012F80000000000000 /* TreeSitterPHP in Frameworks */,
+				FBAD02152F80000000000000 /* TreeSitterBash in Frameworks */,
+				FBAD02062F80000000000000 /* TreeSitterScala in Frameworks */,
+				FBAD02102F80000000000000 /* TreeSitterJavaScript in Frameworks */,
+				FBAD020F2F80000000000000 /* TreeSitterPython in Frameworks */,
+				FBAD020A2F80000000000000 /* TreeSitterCSharp in Frameworks */,
+				FBAD02072F80000000000000 /* TreeSitterHaskell in Frameworks */,
+				FBAD02112F80000000000000 /* TreeSitterSwift in Frameworks */,
+				FBAD02022F80000000000000 /* TreeSitterMarkdown in Frameworks */,
+				FBAD02162F80000000000000 /* TreeSitterTypeScript in Frameworks */,
+				FBAD020B2F80000000000000 /* TreeSitterCPP in Frameworks */,
+				FBAD02032F80000000000000 /* TreeSitterHTML in Frameworks */,
+				FBAD02082F80000000000000 /* TreeSitterTOML in Frameworks */,
+				FBAD02122F80000000000000 /* Neon in Frameworks */,
+				FBAD020C2F80000000000000 /* TreeSitterYAML in Frameworks */,
 				CC0300000000000000000001 /* SwiftTerm in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -130,6 +184,11 @@
 		AA11223344556677889900AF /* AgentChat */ = {
 			isa = PBXGroup;
 			children = (
+				C35201020000000000000001 /* EditorTab.swift */,
+				C35201020000000000000002 /* AppKitShims+iOS.swift */,
+				C35201020000000000000003 /* ChatSyntaxHighlighting.swift */,
+				C35201020000000000000004 /* SyntaxHighlightManager.swift */,
+				C35201020000000000000005 /* EditorTheme.swift */,
 				AA11223344556677889900A0 /* AgentChatTheme.swift */,
 				C0A7C0A70000000000000001 /* AgentConversationControls.swift */,
 				AA11223344556677889900A1 /* AgentChatView.swift */,
@@ -244,6 +303,28 @@
 			);
 			name = PurePoint;
 			packageProductDependencies = (
+				FBAD01012F80000000000000 /* TreeSitterPHP */,
+				FBAD01022F80000000000000 /* TreeSitterMarkdown */,
+				FBAD01032F80000000000000 /* TreeSitterHTML */,
+				FBAD01042F80000000000000 /* TreeSitterGo */,
+				FBAD01052F80000000000000 /* TreeSitterRuby */,
+				FBAD01062F80000000000000 /* TreeSitterScala */,
+				FBAD01072F80000000000000 /* TreeSitterHaskell */,
+				FBAD01082F80000000000000 /* TreeSitterTOML */,
+				FBAD01092F80000000000000 /* TreeSitterXML */,
+				FBAD010A2F80000000000000 /* TreeSitterCSharp */,
+				FBAD010B2F80000000000000 /* TreeSitterCPP */,
+				FBAD010C2F80000000000000 /* TreeSitterYAML */,
+				FBAD010D2F80000000000000 /* TreeSitterLua */,
+				FBAD010E2F80000000000000 /* TreeSitterCSS */,
+				FBAD010F2F80000000000000 /* TreeSitterPython */,
+				FBAD01102F80000000000000 /* TreeSitterJavaScript */,
+				FBAD01112F80000000000000 /* TreeSitterSwift */,
+				FBAD01122F80000000000000 /* Neon */,
+				FBAD01132F80000000000000 /* TreeSitterRust */,
+				FBAD01142F80000000000000 /* TreeSitterJSON */,
+				FBAD01152F80000000000000 /* TreeSitterBash */,
+				FBAD01162F80000000000000 /* TreeSitterTypeScript */,
 				CC0300000000000000000002 /* SwiftTerm */,
 			);
 			productName = PurePoint;
@@ -279,6 +360,28 @@
 			mainGroup = 452638CCE5B924A906BF0695;
 			productRefGroup = 49E15581A88655E81B8BC22E /* Products */;
 			packageReferences = (
+				FB5707582F6834CC0077135F /* XCRemoteSwiftPackageReference "tree-sitter-php" */,
+				FB5707692F6840320077135F /* XCRemoteSwiftPackageReference "tree-sitter-markdown" */,
+				FB57076C2F68417C0077135F /* XCRemoteSwiftPackageReference "tree-sitter-html" */,
+				FB5707722F6841F30077135F /* XCRemoteSwiftPackageReference "tree-sitter-go" */,
+				FB5707752F6842360077135F /* XCRemoteSwiftPackageReference "tree-sitter-ruby" */,
+				FB5707782F6842540077135F /* XCRemoteSwiftPackageReference "tree-sitter-scala" */,
+				FB57077B2F6842700077135F /* XCRemoteSwiftPackageReference "tree-sitter-haskell" */,
+				FB57077E2F6842C30077135F /* XCRemoteSwiftPackageReference "tree-sitter-toml" */,
+				FB5707812F68430B0077135F /* XCRemoteSwiftPackageReference "tree-sitter-xml" */,
+				FB57078B2F6847D90077135F /* XCRemoteSwiftPackageReference "tree-sitter-c-sharp" */,
+				FB57078D2F6847F10077135F /* XCRemoteSwiftPackageReference "tree-sitter-cpp" */,
+				FB57E1262F67B8090077135F /* XCRemoteSwiftPackageReference "tree-sitter-swift" */,
+				FB57E12D2F67BC020077135F /* XCRemoteSwiftPackageReference "Neon" */,
+				FB57E1302F67BCE90077135F /* XCRemoteSwiftPackageReference "tree-sitter-rust" */,
+				FB57E1332F67BD090077135F /* XCRemoteSwiftPackageReference "tree-sitter-json" */,
+				FB57E1362F67BD5B0077135F /* XCRemoteSwiftPackageReference "tree-sitter-bash" */,
+				FB57E12C2F67BB8F0077135F /* XCRemoteSwiftPackageReference "tree-sitter-typescript" */,
+				FB57269B2F6851B90077135F /* XCLocalSwiftPackageReference "../purepoint-macos/LocalPackages/tree-sitter-css" */,
+				FB5726A12F6851EE0077135F /* XCLocalSwiftPackageReference "../purepoint-macos/LocalPackages/tree-sitter-javascript" */,
+				FB57269E2F6851DA0077135F /* XCLocalSwiftPackageReference "../purepoint-macos/LocalPackages/tree-sitter-python" */,
+				FB5726952F6851440077135F /* XCLocalSwiftPackageReference "../purepoint-macos/LocalPackages/tree-sitter-yaml" */,
+				FB5726982F68515E0077135F /* XCLocalSwiftPackageReference "../purepoint-macos/LocalPackages/tree-sitter-lua" */,
 				CC0300000000000000000003 /* SwiftTerm */,
 			);
 			projectDirPath = "";
@@ -313,6 +416,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C35201010000000000000001 /* EditorTab.swift in Sources */,
+				C35201010000000000000002 /* AppKitShims+iOS.swift in Sources */,
+				C35201010000000000000003 /* ChatSyntaxHighlighting.swift in Sources */,
+				C35201010000000000000004 /* SyntaxHighlightManager.swift in Sources */,
+				C35201010000000000000005 /* EditorTheme.swift in Sources */,
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
 				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
@@ -476,6 +584,29 @@
 		};
 /* End XCBuildConfiguration section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		FB57269B2F6851B90077135F /* XCLocalSwiftPackageReference "LocalPackages/tree-sitter-css" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../purepoint-macos/LocalPackages/tree-sitter-css";
+		};
+		FB5726A12F6851EE0077135F /* XCLocalSwiftPackageReference "LocalPackages/tree-sitter-javascript" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../purepoint-macos/LocalPackages/tree-sitter-javascript";
+		};
+		FB57269E2F6851DA0077135F /* XCLocalSwiftPackageReference "LocalPackages/tree-sitter-python" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../purepoint-macos/LocalPackages/tree-sitter-python";
+		};
+		FB5726952F6851440077135F /* XCLocalSwiftPackageReference "LocalPackages/tree-sitter-yaml" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../purepoint-macos/LocalPackages/tree-sitter-yaml";
+		};
+		FB5726982F68515E0077135F /* XCLocalSwiftPackageReference "LocalPackages/tree-sitter-lua" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../purepoint-macos/LocalPackages/tree-sitter-lua";
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		CC0300000000000000000003 /* SwiftTerm */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -485,12 +616,253 @@
 				version = 1.11.2;
 			};
 		};
+		FB5707582F6834CC0077135F /* XCRemoteSwiftPackageReference "tree-sitter-php" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-php";
+			requirement = {
+				kind = revision;
+				revision = 015ce839db5ae9ceda763bf12e071867fbe8cc89;
+			};
+		};
+		FB5707692F6840320077135F /* XCRemoteSwiftPackageReference "tree-sitter-markdown" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter-grammars/tree-sitter-markdown";
+			requirement = {
+				kind = revision;
+				revision = f969cd3ae3f9fbd4e43205431d0ae286014c05b5;
+			};
+		};
+		FB57076C2F68417C0077135F /* XCRemoteSwiftPackageReference "tree-sitter-html" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-html";
+			requirement = {
+				kind = revision;
+				revision = 73a3947324f6efddf9e17c0ea58d454843590cc0;
+			};
+		};
+		FB5707722F6841F30077135F /* XCRemoteSwiftPackageReference "tree-sitter-go" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-go";
+			requirement = {
+				kind = revision;
+				revision = 2346a3ab1bb3857b48b29d779a1ef9799a248cd7;
+			};
+		};
+		FB5707752F6842360077135F /* XCRemoteSwiftPackageReference "tree-sitter-ruby" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-ruby";
+			requirement = {
+				kind = revision;
+				revision = ad907a69da0c8a4f7a943a7fe012712208da6dee;
+			};
+		};
+		FB5707782F6842540077135F /* XCRemoteSwiftPackageReference "tree-sitter-scala" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-scala";
+			requirement = {
+				kind = revision;
+				revision = 14c5cfd2b8e0f057ba0f4f72ee4812b0ae6cdce3;
+			};
+		};
+		FB57077B2F6842700077135F /* XCRemoteSwiftPackageReference "tree-sitter-haskell" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-haskell";
+			requirement = {
+				kind = revision;
+				revision = 0975ef72fc3c47b530309ca93937d7d143523628;
+			};
+		};
+		FB57077E2F6842C30077135F /* XCRemoteSwiftPackageReference "tree-sitter-toml" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter-grammars/tree-sitter-toml";
+			requirement = {
+				kind = revision;
+				revision = 64b56832c2cffe41758f28e05c756a3a98d16f41;
+			};
+		};
+		FB5707812F68430B0077135F /* XCRemoteSwiftPackageReference "tree-sitter-xml" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter-grammars/tree-sitter-xml";
+			requirement = {
+				kind = revision;
+				revision = 5000ae8f22d11fbe93939b05c1e37cf21117162d;
+			};
+		};
+		FB57078B2F6847D90077135F /* XCRemoteSwiftPackageReference "tree-sitter-c-sharp" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-c-sharp";
+			requirement = {
+				kind = revision;
+				revision = 88366631d598ce6595ec655ce1591b315cffb14c;
+			};
+		};
+		FB57078D2F6847F10077135F /* XCRemoteSwiftPackageReference "tree-sitter-cpp" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-cpp";
+			requirement = {
+				kind = revision;
+				revision = 8b5b49eb196bec7040441bee33b2c9a4838d6967;
+			};
+		};
+		FB57E1262F67B8090077135F /* XCRemoteSwiftPackageReference "tree-sitter-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/alex-pinkus/tree-sitter-swift";
+			requirement = {
+				kind = revision;
+				revision = 277b583bbb024f20ba88b95c48bf5a6a0b4f2287;
+			};
+		};
+		FB57E12D2F67BC020077135F /* XCRemoteSwiftPackageReference "Neon" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ChimeHQ/Neon";
+			requirement = {
+				kind = revision;
+				revision = 484d6fb9e0c4fb679a1d5f5ddaf2cac2ecf21165;
+			};
+		};
+		FB57E1302F67BCE90077135F /* XCRemoteSwiftPackageReference "tree-sitter-rust" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-rust";
+			requirement = {
+				kind = revision;
+				revision = 261b20226c04ef601adbdf185a800512a5f66291;
+			};
+		};
+		FB57E1332F67BD090077135F /* XCRemoteSwiftPackageReference "tree-sitter-json" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-json";
+			requirement = {
+				kind = revision;
+				revision = 001c28d7a29832b06b0e831ec77845553c89b56d;
+			};
+		};
+		FB57E1362F67BD5B0077135F /* XCRemoteSwiftPackageReference "tree-sitter-bash" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-bash";
+			requirement = {
+				kind = revision;
+				revision = a06c2e4415e9bc0346c6b86d401879ffb44058f7;
+			};
+		};
+		FB57E12C2F67BB8F0077135F /* XCRemoteSwiftPackageReference "tree-sitter-typescript" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/tree-sitter/tree-sitter-typescript";
+			requirement = {
+				kind = revision;
+				revision = 75b3874edb2dc714fb1fd77a32013d0f8699989f;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 /* Begin XCSwiftPackageProductDependency section */
 		CC0300000000000000000002 /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = CC0300000000000000000003 /* SwiftTerm */;
 			productName = SwiftTerm;
+		};
+		FBAD01012F80000000000000 /* TreeSitterPHP */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB5707582F6834CC0077135F /* XCRemoteSwiftPackageReference "tree-sitter-php" */;
+			productName = TreeSitterPHP;
+		};
+		FBAD01022F80000000000000 /* TreeSitterMarkdown */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB5707692F6840320077135F /* XCRemoteSwiftPackageReference "tree-sitter-markdown" */;
+			productName = TreeSitterMarkdown;
+		};
+		FBAD01032F80000000000000 /* TreeSitterHTML */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57076C2F68417C0077135F /* XCRemoteSwiftPackageReference "tree-sitter-html" */;
+			productName = TreeSitterHTML;
+		};
+		FBAD01042F80000000000000 /* TreeSitterGo */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB5707722F6841F30077135F /* XCRemoteSwiftPackageReference "tree-sitter-go" */;
+			productName = TreeSitterGo;
+		};
+		FBAD01052F80000000000000 /* TreeSitterRuby */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB5707752F6842360077135F /* XCRemoteSwiftPackageReference "tree-sitter-ruby" */;
+			productName = TreeSitterRuby;
+		};
+		FBAD01062F80000000000000 /* TreeSitterScala */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB5707782F6842540077135F /* XCRemoteSwiftPackageReference "tree-sitter-scala" */;
+			productName = TreeSitterScala;
+		};
+		FBAD01072F80000000000000 /* TreeSitterHaskell */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57077B2F6842700077135F /* XCRemoteSwiftPackageReference "tree-sitter-haskell" */;
+			productName = TreeSitterHaskell;
+		};
+		FBAD01082F80000000000000 /* TreeSitterTOML */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57077E2F6842C30077135F /* XCRemoteSwiftPackageReference "tree-sitter-toml" */;
+			productName = TreeSitterTOML;
+		};
+		FBAD01092F80000000000000 /* TreeSitterXML */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB5707812F68430B0077135F /* XCRemoteSwiftPackageReference "tree-sitter-xml" */;
+			productName = TreeSitterXML;
+		};
+		FBAD010A2F80000000000000 /* TreeSitterCSharp */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57078B2F6847D90077135F /* XCRemoteSwiftPackageReference "tree-sitter-c-sharp" */;
+			productName = TreeSitterCSharp;
+		};
+		FBAD010B2F80000000000000 /* TreeSitterCPP */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57078D2F6847F10077135F /* XCRemoteSwiftPackageReference "tree-sitter-cpp" */;
+			productName = TreeSitterCPP;
+		};
+		FBAD010C2F80000000000000 /* TreeSitterYAML */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TreeSitterYAML;
+		};
+		FBAD010D2F80000000000000 /* TreeSitterLua */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TreeSitterLua;
+		};
+		FBAD010E2F80000000000000 /* TreeSitterCSS */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TreeSitterCSS;
+		};
+		FBAD010F2F80000000000000 /* TreeSitterPython */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TreeSitterPython;
+		};
+		FBAD01102F80000000000000 /* TreeSitterJavaScript */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TreeSitterJavaScript;
+		};
+		FBAD01112F80000000000000 /* TreeSitterSwift */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57E1262F67B8090077135F /* XCRemoteSwiftPackageReference "tree-sitter-swift" */;
+			productName = TreeSitterSwift;
+		};
+		FBAD01122F80000000000000 /* Neon */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57E12D2F67BC020077135F /* XCRemoteSwiftPackageReference "Neon" */;
+			productName = Neon;
+		};
+		FBAD01132F80000000000000 /* TreeSitterRust */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57E1302F67BCE90077135F /* XCRemoteSwiftPackageReference "tree-sitter-rust" */;
+			productName = TreeSitterRust;
+		};
+		FBAD01142F80000000000000 /* TreeSitterJSON */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57E1332F67BD090077135F /* XCRemoteSwiftPackageReference "tree-sitter-json" */;
+			productName = TreeSitterJSON;
+		};
+		FBAD01152F80000000000000 /* TreeSitterBash */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57E1362F67BD5B0077135F /* XCRemoteSwiftPackageReference "tree-sitter-bash" */;
+			productName = TreeSitterBash;
+		};
+		FBAD01162F80000000000000 /* TreeSitterTypeScript */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = FB57E12C2F67BB8F0077135F /* XCRemoteSwiftPackageReference "tree-sitter-typescript" */;
+			productName = TreeSitterTypeScript;
 		};
 /* End XCSwiftPackageProductDependency section */
 

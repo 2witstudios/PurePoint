@@ -11,13 +11,15 @@ struct AgentConversationView: View {
     var project: String?
     var branch: String?
     var projectRoot: String?
+    var onOpenSignInTerminal: ((String) async -> Void)? = nil
     let onClose: () -> Void
 
     var body: some View {
         let banner = self.banner
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
-            codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner
+            codeHighlighter: .treeSitter, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner,
+            onSignIn: signInAction
         ) {
             AgentChatTranscript(
                 followKey: conversation.snapshot?.revision ?? 0,
@@ -34,21 +36,32 @@ struct AgentConversationView: View {
     private var banner: AgentChatBanner? {
         AgentChatBanner.derive(
             turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
+            signedIn: conversation.signedIn,
             nowMs: ConversationSnapshot.nowMs())
+    }
+
+    private var signInAction: (() -> Void)? {
+        guard conversation.canSignIn, let onOpenSignInTerminal else { return nil }
+        return {
+            Task {
+                if let agentId = await conversation.signIn() { await onOpenSignInTerminal(agentId) }
+            }
+        }
     }
 
     private func transcriptBanner(_ banner: AgentChatBanner) -> some View {
         let retry: (() -> Void)? = conversation.canAct ? { conversation.retry() } : nil
         return AgentChatBannerView(
-            banner: banner, agentName: agentLabel, onRetry: retry, canNotify: conversation.canAct)
+            banner: banner, agentName: agentLabel, onRetry: retry, onSignIn: signInAction,
+            canNotify: conversation.canAct)
     }
 
     @ViewBuilder private var transcript: some View {
         AgentChatTranscriptItems(
             items: conversation.items,
-            context: AgentChatTranscriptContext(agentName: agentLabel, projectRoot: projectRoot,
-                                                turn: conversation.snapshot?.turn,
-                                                fetchAttachment: conversation.fetchAttachment))
+            context: AgentChatTranscriptContext(
+                agentName: agentLabel, projectRoot: projectRoot, turn: conversation.snapshot?.turn,
+                fetchAttachment: conversation.fetchAttachment))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
