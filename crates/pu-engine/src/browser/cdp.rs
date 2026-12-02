@@ -1,7 +1,7 @@
 //! A minimal Chrome DevTools Protocol client over a byte stream.
 //!
-//! Chromium started with `--remote-debugging-pipe` reads commands on fd 3 and
-//! writes replies and events on fd 4, each message a JSON object followed by
+//! Chromium started with `--remote-debugging-pipe` reads commands on one pipe
+//! and writes replies and events on the other, each message a JSON object followed by
 //! a NUL byte. Commands are matched to replies by `id`; everything else is an
 //! event, fanned out to subscribers. Sessions use flat mode: a command for a
 //! tab carries that tab's `sessionId`, and so do its events.

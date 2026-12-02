@@ -245,25 +245,22 @@ describe('PaneGridView', () => {
   });
 
   it.each([
-    ['local', null, false],
-    ['remote', 'studio', true],
-  ] as const)(
-    'offers Browser in both places only when the project can host it (%s)',
-    async (_location, machineId, expected) => {
-      const { registry } = setup(undefined, new ProjectState({ projectRoot: root, machineId }));
-      act(() => {
-        registry.newTab('ws', 1);
-      });
-      const openBrowser = screen.queryByRole('button', { name: 'Open Browser' });
-      expect(openBrowser !== null).toBe(expected);
-      fireEvent.click(screen.getByRole('button', { name: 'New Agent…' }));
-      await waitFor(() => {
-        const presentation = usePaletteStore.getState().presentation;
-        expect(presentation?.items.some((item) => item.kind === 'files')).toBe(true);
-        expect(presentation?.items.some((item) => item.kind === 'browser')).toBe(expected);
-      });
-    },
-  );
+    ['local', null],
+    ['remote', 'studio'],
+  ] as const)('offers Browser in both places for a %s project', async (_location, machineId) => {
+    const { registry } = setup(undefined, new ProjectState({ projectRoot: root, machineId }));
+    act(() => {
+      registry.newTab('ws', 1);
+    });
+    const openBrowser = screen.queryByRole('button', { name: 'Open Browser' });
+    expect(openBrowser).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New Agent…' }));
+    await waitFor(() => {
+      const presentation = usePaletteStore.getState().presentation;
+      expect(presentation?.items.some((item) => item.kind === 'files')).toBe(true);
+      expect(presentation?.items.some((item) => item.kind === 'browser')).toBe(true);
+    });
+  });
 
   it("opens a remote browser from an empty tab, titled 'Browser' until a page loads", () => {
     const { registry, ws } = setup(

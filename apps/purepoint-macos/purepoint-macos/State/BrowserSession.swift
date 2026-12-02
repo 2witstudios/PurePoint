@@ -378,9 +378,9 @@ final class BrowserSession {
     static func describe(code: String, message: String) -> String {
         switch code {
         case "BROWSER_NOT_FOUND":
-            "No Chrome, Chromium or Edge on the project's machine. Install one there, or set PU_BROWSER for its daemon."
+            "No Chrome, Chromium, Edge or Brave on the project's machine. Install one there, or set PU_BROWSER for its daemon."
         case "BROWSER_UNSUPPORTED":
-            "The browser runs on macOS and Linux machines."
+            "This daemon does not support project browsers. Update PurePoint on the project’s machine and restart its daemon."
         default:
             message
         }
