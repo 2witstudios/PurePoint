@@ -102,6 +102,30 @@ impl Conversation {
             Event::Item { item } => Event::Item {
                 item: self.stamped(item, now_ms),
             },
+            Event::TurnStarted {
+                turn_id,
+                started_at_ms,
+            } => Event::TurnStarted {
+                turn_id,
+                started_at_ms: started_at_ms.or(Some(now_ms)),
+            },
+            Event::TurnEnded {
+                turn_id,
+                status,
+                ended_at_ms,
+                error,
+                failure,
+                retry_at_ms,
+                usage,
+            } => Event::TurnEnded {
+                turn_id,
+                status,
+                ended_at_ms: ended_at_ms.or(Some(now_ms)),
+                error,
+                failure,
+                retry_at_ms,
+                usage,
+            },
             other => other,
         }
     }
@@ -127,7 +151,10 @@ impl Conversation {
                 self.snapshot.thread = thread.clone();
                 changed
             }
-            Event::TurnStarted { turn_id } => {
+            Event::TurnStarted {
+                turn_id,
+                started_at_ms,
+            } => {
                 if self
                     .snapshot
                     .turn
@@ -143,7 +170,7 @@ impl Conversation {
                         failure: None,
                         retry_at_ms: None,
                         error: None,
-                        started_at_ms: now_ms,
+                        started_at_ms: started_at_ms.unwrap_or(now_ms),
                         ended_at_ms: None,
                         usage: None,
                     });
@@ -163,13 +190,19 @@ impl Conversation {
             },
             Event::TurnEnded {
                 turn_id,
+                ended_at_ms,
                 status,
                 error,
                 failure,
                 retry_at_ms,
                 usage,
             } => {
-                let ended = self.end_turn(turn_id, *status, error.clone(), now_ms);
+                let ended = self.end_turn(
+                    turn_id,
+                    *status,
+                    error.clone(),
+                    ended_at_ms.unwrap_or(now_ms),
+                );
                 if ended && let Some(turn) = self.snapshot.turn.as_mut() {
                     turn.failure = *failure;
                     turn.retry_at_ms = *retry_at_ms;
@@ -365,6 +398,24 @@ mod tests {
     }
 
     #[test]
+    fn given_turn_times_on_the_wire_should_ignore_the_local_clock_when_folding() {
+        let mut conversation = conversation();
+        let started =
+            serde_json::from_str(r#"{"type":"turn_started","turn_id":"t","started_at_ms":100}"#)
+                .unwrap();
+        let ended = serde_json::from_str(
+            r#"{"type":"turn_ended","turn_id":"t","status":"completed","ended_at_ms":500}"#,
+        )
+        .unwrap();
+        conversation.apply(&started, 1000);
+        conversation.apply(&message("running", "streaming", ItemStatus::Running), 200);
+        conversation.apply(&ended, 1000);
+        assert_eq!(conversation.snapshot().items[0].ended_at_ms, Some(500));
+        let turn = conversation.snapshot().turn.as_ref().unwrap();
+        assert_eq!((turn.started_at_ms, turn.ended_at_ms), (100, Some(500)));
+    }
+
+    #[test]
     fn given_two_events_for_one_item_should_keep_one_item_with_the_latest_content() {
         // given
         let mut c = conversation();
@@ -448,6 +499,7 @@ mod tests {
         let mut c = conversation();
         c.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t1".into(),
             },
             10,
@@ -458,6 +510,7 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
                 turn_id: "t1".into(),
@@ -482,6 +535,7 @@ mod tests {
         let mut c = conversation();
         c.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t2".into(),
             },
             10,
@@ -490,6 +544,7 @@ mod tests {
         // when
         let changed = c.apply(
             &Event::TurnEnded {
+                ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
                 turn_id: "t1".into(),
@@ -531,6 +586,7 @@ mod tests {
         let mut c = conversation();
         c.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t1".into(),
             },
             1,
@@ -578,6 +634,7 @@ mod tests {
         let mut c = conversation();
         c.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t1".into(),
             },
             1,
@@ -609,6 +666,7 @@ mod tests {
         let mut c = conversation();
         c.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t1".into(),
             },
             1,
@@ -617,6 +675,7 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                ended_at_ms: None,
                 turn_id: "t1".into(),
                 status: TurnStatus::Failed,
                 error: Some("limit".into()),
@@ -845,9 +904,19 @@ mod tests {
         assert_eq!(item, c.snapshot().items[0]);
         assert_eq!((item.started_at_ms, item.ended_at_ms), (Some(10), Some(25)));
         let other = Event::TurnStarted {
+            started_at_ms: None,
             turn_id: "t".into(),
         };
-        assert_eq!(c.stamp(other.clone(), 1), other);
+        let stamped = c.stamp(other, 1);
+        c.apply(&stamped, 500);
+        assert_eq!(c.snapshot().turn.as_ref().unwrap().started_at_ms, 1);
+        assert!(matches!(
+            stamped,
+            Event::TurnStarted {
+                started_at_ms: Some(1),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -857,6 +926,7 @@ mod tests {
         let mut c = conversation();
         c.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t1".into(),
             },
             1,
@@ -877,6 +947,7 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                ended_at_ms: None,
                 turn_id: "t1".into(),
                 status: TurnStatus::Completed,
                 error: None,

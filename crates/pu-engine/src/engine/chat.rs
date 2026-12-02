@@ -38,6 +38,7 @@ fn chat_error(e: ChatError) -> Response {
             "NOT_SUPPORTED"
         }
         ChatError::NotQueued(_)
+        | ChatError::AttachmentNotFound(_, _)
         | ChatError::Driver(DriverError::UnknownRequest(_) | DriverError::UnknownQueued(_)) => {
             "NOT_FOUND"
         }
@@ -220,9 +221,6 @@ impl Engine {
             if let Some(existing) = chats.get(agent_id) {
                 return existing.clone();
             }
-            let held = stored
-                .as_ref()
-                .is_some_and(|s| !s.snapshot.queued.is_empty());
             let session = ChatSession::from_store(
                 agent_id,
                 project_root,
@@ -235,17 +233,55 @@ impl Engine {
                 self.watch_chat_triggers(&session);
             }
             chats.insert(agent_id.to_owned(), session.clone());
-            if held {
-                // Messages saved while queued go on as the session reopens (CONV-008).
-                let session = session.clone();
-                tokio::spawn(async move { session.resume_queue().await });
-            }
             (session, !self.chat_heartbeat.swap(true, Ordering::SeqCst))
         };
         if first {
             self.start_chat_heartbeat();
         }
         session
+    }
+
+    /// Resume persisted work from daemon startup, independently of conversation reads.
+    pub fn start_chat_queue_recovery(self: &Arc<Self>) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let roots = engine.registered_projects();
+            let pending = tokio::task::spawn_blocking(move || {
+                roots
+                    .into_iter()
+                    .flat_map(|root| {
+                        let root = Path::new(&root);
+                        let Ok(manifest) = pu_core::manifest::read_manifest(root) else {
+                            return Vec::new();
+                        };
+                        manifest
+                            .all_agents()
+                            .into_iter()
+                            .filter(|agent| agent.mode.is_chat() && !agent.suspended)
+                            .filter_map(|agent| {
+                                let stored =
+                                    std::fs::read(Self::chat_store(root, &agent.id)).ok()?;
+                                let stored: StoredConversation =
+                                    serde_json::from_slice(&stored).ok()?;
+                                stored
+                                    .snapshot
+                                    .queued
+                                    .iter()
+                                    .any(|q| q.state == pu_core::conversation::QueueState::Held)
+                                    .then(|| agent.id.clone())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            for agent_id in pending {
+                if let Ok(session) = engine.chat(&agent_id).await {
+                    session.resume_queue().await;
+                }
+            }
+        });
     }
 
     /// Status reports for chat agents carry a lease like any other signal.
@@ -491,10 +527,20 @@ impl Engine {
         &self,
         agent_id: &str,
         limit: Option<usize>,
+        before_item_id: Option<&str>,
     ) -> Response {
         match self.chat(agent_id).await {
             Ok(session) => {
-                let snapshot = session.snapshot().await;
+                let mut snapshot = session.snapshot().await;
+                if let Some(id) = before_item_id {
+                    let Some(index) = snapshot.items.iter().position(|item| item.id == id) else {
+                        return Response::Error {
+                            code: "NOT_FOUND".into(),
+                            message: format!("conversation item {id} is no longer available"),
+                        };
+                    };
+                    snapshot.items.truncate(index);
+                }
                 Response::Conversation {
                     snapshot: Box::new(match limit {
                         Some(limit) => snapshot.tail(limit),
@@ -523,7 +569,7 @@ impl Engine {
                 revision: updates.last().map_or(after_revision, |u| u.revision),
                 events: updates.into_iter().map(|u| u.event).collect(),
             },
-            None => self.handle_conversation_get(agent_id, limit).await,
+            None => self.handle_conversation_get(agent_id, limit, None).await,
         }
     }
 
@@ -556,6 +602,27 @@ impl Engine {
         };
         self.wake_chat(&session).await;
         sent_or_error(agent_id, session.send_message(message).await)
+    }
+
+    pub(super) async fn handle_conversation_attachment_read(
+        &self,
+        agent_id: &str,
+        item_id: &str,
+        index: usize,
+        offset: u64,
+    ) -> Response {
+        use base64::Engine as _;
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        match session.read_attachment(item_id, index, offset).await {
+            Ok((bytes, done)) => Response::ConversationAttachmentData {
+                data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                done,
+            },
+            Err(error) => chat_error(error),
+        }
     }
 
     pub(super) async fn handle_conversation_set_model(
@@ -1121,6 +1188,7 @@ mod tests {
     async fn conversation(engine: &Engine, agent_id: &str) -> Snapshot {
         match engine
             .handle_request(Request::ConversationGet {
+                before_item_id: None,
                 limit: Default::default(),
                 agent_id: agent_id.into(),
             })
@@ -1633,6 +1701,7 @@ mod tests {
         assert!(!store.exists());
         let response = engine
             .handle_request(Request::ConversationGet {
+                before_item_id: None,
                 limit: Default::default(),
                 agent_id: agent_id.clone(),
             })
@@ -1980,6 +2049,7 @@ done
         // when
         let response = engine
             .handle_request(Request::ConversationGet {
+                before_item_id: None,
                 agent_id,
                 limit: Some(1),
             })
@@ -1992,6 +2062,75 @@ done
         assert_eq!(snapshot.items, done.items[done.items.len() - 1..]);
         assert_eq!(snapshot.omitted_items, done.items.len() as u64 - 1);
         assert_eq!(snapshot.revision, done.revision);
+    }
+
+    #[tokio::test]
+    async fn given_a_history_cursor_should_return_only_older_items_and_the_remaining_count() {
+        let (engine, project, _tmp) = project().await;
+        let agent_id = spawned(&engine, &project, "list the files").await;
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        let last = done.items.len() - 1;
+        let request = serde_json::from_value(serde_json::json!({
+            "type": "conversation_get", "agent_id": agent_id,
+            "before_item_id": done.items[last].id, "limit": 1
+        }))
+        .unwrap();
+
+        let Response::Conversation { snapshot } = engine.handle_request(request).await else {
+            panic!("expected a page of the conversation")
+        };
+        assert_eq!(snapshot.items, done.items[last - 1..last]);
+        assert_eq!(snapshot.omitted_items, (last - 1) as u64);
+        assert_eq!(snapshot.revision, done.revision);
+    }
+
+    #[tokio::test]
+    async fn given_a_saved_queue_should_never_resume_work_from_read_requests() {
+        use pu_core::conversation::{QueueState, QueuedMessage};
+
+        let (first, project, _tmp) = project().await;
+        let agent_id = spawned(&first, &project, "").await;
+        let mut snapshot = conversation(&first, &agent_id).await;
+        snapshot.queued.push(QueuedMessage {
+            id: "queued".into(),
+            text: "pending prompt".into(),
+            state: QueueState::Held,
+        });
+        let path = Engine::chat_store(Path::new(&project), &agent_id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+
+        let reader = Engine::new();
+        reader
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+        reader
+            .handle_request(Request::ConversationPoll {
+                agent_id: agent_id.clone(),
+                after_revision: 0,
+                limit: None,
+            })
+            .await;
+        let (start, mut events) = reader.subscribe_conversation(&agent_id).await.unwrap();
+        assert_eq!(start.queued.len(), 1);
+        assert_eq!(conversation(&reader, &agent_id).await.queued.len(), 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), events.recv())
+                .await
+                .is_err()
+        );
+        assert!(reader.chat(&agent_id).await.unwrap().pid().await.is_none());
+
+        let reader = std::sync::Arc::new(reader);
+        reader.start_chat_queue_recovery();
+        let recovered = until(&reader, &agent_id, |snapshot| snapshot.is_running()).await;
+        assert!(recovered.queued.is_empty());
+        assert!(recovered.items.iter().any(|item| matches!(
+            &item.body, ItemBody::UserMessage { text, .. } if text == "pending prompt"
+        )));
     }
 
     #[test]

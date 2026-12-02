@@ -363,6 +363,7 @@
     },
     {
       "event": {
+        "started_at_ms": 1020,
         "turn_id": "turn-p1",
         "type": "turn_started"
       },
@@ -574,6 +575,7 @@
     },
     {
       "event": {
+        "ended_at_ms": 1140,
         "status": "completed",
         "turn_id": "turn-p1",
         "type": "turn_ended"
@@ -609,6 +611,7 @@
     },
     {
       "event": {
+        "started_at_ms": 1170,
         "turn_id": "turn-p2",
         "type": "turn_started"
       },
@@ -784,6 +787,7 @@
     },
     {
       "event": {
+        "ended_at_ms": 1290,
         "status": "completed",
         "turn_id": "turn-p2",
         "type": "turn_ended"
@@ -819,6 +823,7 @@
     },
     {
       "event": {
+        "started_at_ms": 1320,
         "turn_id": "turn-p3",
         "type": "turn_started"
       },
@@ -847,6 +852,7 @@
     },
     {
       "event": {
+        "ended_at_ms": 1370,
         "status": "interrupted",
         "turn_id": "turn-p3",
         "type": "turn_ended"
@@ -856,6 +862,7 @@
     },
     {
       "event": {
+        "started_at_ms": 1380,
         "turn_id": "turn-limit",
         "type": "turn_started"
       },
@@ -864,6 +871,7 @@
     },
     {
       "event": {
+        "ended_at_ms": 1390,
         "error": "You've hit your limit",
         "failure": "usage_limit",
         "retry_at_ms": 1800000000000,
@@ -982,6 +990,7 @@
     },
     {
       "event": {
+        "started_at_ms": 1420,
         "turn_id": "turn-v17",
         "type": "turn_started"
       },
@@ -1248,6 +1257,7 @@
     },
     {
       "event": {
+        "ended_at_ms": 1570,
         "status": "completed",
         "turn_id": "turn-v17",
         "type": "turn_ended",

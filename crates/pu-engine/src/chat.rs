@@ -14,12 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use pu_core::canon::CanonicalPath;
 use pu_core::conversation::{
     Conversation, Decision, Driver, DriverError, DriverKind, Effect, Event, ItemBody, ItemStatus,
     NoticeLevel, OpenOptions, PermissionMode, QueueState, QueuedMessage, SendIds, Snapshot, Thread,
     TurnStatus, UserMessage, driver,
 };
+#[cfg(all(test, unix))]
+use pu_core::{canon::CanonicalPath, conversation::PreparedAttachment};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
@@ -95,6 +96,8 @@ pub enum ChatError {
     /// The message is no longer queued: it was removed or has started.
     #[error("no queued message with id {0}")]
     NotQueued(String),
+    #[error("no saved attachment at index {1} on conversation item {0}")]
+    AttachmentNotFound(String, usize),
     #[error("{0}")]
     InvalidState(String),
 }
@@ -107,6 +110,8 @@ struct QueuedEntry {
     /// Shown in the snapshot's `queued` list.
     #[serde(skip)]
     shown: bool,
+    #[serde(skip)]
+    prepared: Option<Vec<Arc<[u8]>>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -125,6 +130,7 @@ impl QueuedEntry {
             },
             work,
             shown: false,
+            prepared: None,
         }
     }
 
@@ -610,8 +616,9 @@ impl ChatSession {
         {
             return Err(ChatError::Unsupported("attachments"));
         }
-        self.validate_attachments(&mut message)?;
-        let entry = QueuedEntry::new(Work::Message(message));
+        let prepared = self.prepare_attachments(&mut message)?;
+        let mut entry = QueuedEntry::new(Work::Message(message));
+        entry.prepared = Some(prepared);
         let turn_id = entry.ids.turn_id.clone();
         self.enqueue(&mut inner, entry).await?;
         Ok(turn_id)
@@ -691,10 +698,22 @@ impl ChatSession {
                 "a compaction waits for the running turn".into(),
             ));
         };
-        self.validate_attachments(&mut message)?;
+        let prepared = match &inner.queue[at].prepared {
+            Some(prepared) => prepared.clone(),
+            None => self.prepare_attachments(&mut message)?,
+        };
         let ids = inner.queue[at].ids.clone();
+        let prepared = crate::chat_attachments::cache_for_delivery(
+            self.launch.kind,
+            &self.agent_id,
+            &ids.message_id,
+            &message,
+            prepared,
+        )?;
         let process = inner.process.as_mut().expect("busy implies a process");
-        let mut effects = process.driver.send_message(ids.clone(), &message)?;
+        let mut effects = process
+            .driver
+            .send_prepared(ids.clone(), &message, &prepared)?;
         // Should the agent refuse it now, the driver still holds the
         // message and sends it next: never lost.
         match process.driver.send_now(&ids.message_id) {
@@ -703,13 +722,16 @@ impl ChatSession {
                 tracing::warn!(agent = %self.agent_id, "send now fell back to next turn: {e}")
             }
         }
+        let kind = process.driver.kind();
         let entry = inner.queue.remove(at).expect("found above");
-        if entry.shown {
-            self.run(
-                &mut inner,
-                vec![Effect::Event(Event::Unqueued {
-                    id: entry.ids.message_id.clone(),
-                })],
+        if kind == DriverKind::Codex {
+            // Codex owns the input until it acknowledges the steering RPC or
+            // starts a fallback turn. Its Unqueued event retires the chip.
+            effects.insert(
+                0,
+                Effect::Event(Event::Queued {
+                    message: entry.shown_as(QueueState::HandedOver),
+                }),
             );
         }
         Self::attach_message_parts(&mut effects, &ids.message_id, &message);
@@ -806,8 +828,9 @@ impl ChatSession {
         if !message.attachments.is_empty() && !snapshot.capabilities.attachments {
             return Err(ChatError::Unsupported("attachments"));
         }
-        self.validate_attachments(&mut message)?;
-        let entry = QueuedEntry::new(Work::Message(message));
+        let prepared = self.prepare_attachments(&mut message)?;
+        let mut entry = QueuedEntry::new(Work::Message(message));
+        entry.prepared = Some(prepared);
         let turn_id = entry.ids.turn_id.clone();
         self.enqueue(&mut inner, entry).await?;
         Ok(turn_id)
@@ -836,37 +859,44 @@ impl ChatSession {
             .any(|q| q.id == queued_id && q.state == QueueState::HandedOver)
     }
 
-    /// Use the resolved path for delivery and recheck before releasing queued input.
-    fn validate_attachments(&self, message: &mut UserMessage) -> Result<(), ChatError> {
-        if message.attachments.is_empty() {
-            return Ok(());
+    fn prepare_attachments(&self, message: &mut UserMessage) -> Result<Vec<Arc<[u8]>>, ChatError> {
+        crate::chat_attachments::prepare(
+            Path::new(&self.project_root),
+            Path::new(&self.launch.cwd),
+            message,
+        )
+    }
+
+    pub async fn read_attachment(
+        &self,
+        item_id: &str,
+        index: usize,
+        offset: u64,
+    ) -> Result<(Vec<u8>, bool), ChatError> {
+        let attachment = {
+            let inner = self.inner.lock().await;
+            inner
+                .conversation
+                .snapshot()
+                .items
+                .iter()
+                .find(|item| item.id == item_id)
+                .and_then(|item| match &item.body {
+                    ItemBody::UserMessage {
+                        attachments: Some(parts),
+                        ..
+                    } => parts.get(index).cloned(),
+                    _ => None,
+                })
         }
-        let uploads = pu_core::paths::global_pu_dir()
-            .ok()
-            .map(|path| path.join("attachments"));
-        let roots: Vec<_> = [
-            PathBuf::from(&self.project_root),
-            PathBuf::from(&self.launch.cwd),
-        ]
-        .into_iter()
-        .chain(uploads)
-        .filter_map(|path| path.canonical().ok())
-        .collect();
-        for attachment in &mut message.attachments {
-            let path = Path::new(&self.launch.cwd).join(&attachment.path);
-            let path = path
-                .canonical()
-                .ok()
-                .filter(|real| real.is_file() && roots.iter().any(|root| real.starts_with(root)))
-                .ok_or_else(|| {
-                    ChatError::InvalidState(format!(
-                        "attachment {} is not an uploaded file or a file in the project",
-                        attachment.path
-                    ))
-                })?;
-            attachment.path = path.to_string_lossy().into_owned();
-        }
-        Ok(())
+        .ok_or_else(|| ChatError::AttachmentNotFound(item_id.to_owned(), index))?;
+        let agent_id = self.agent_id.clone();
+        let item_id = item_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::chat_attachments::read_cached(&agent_id, &item_id, index, &attachment, offset)
+        })
+        .await
+        .map_err(|error| ChatError::InvalidState(error.to_string()))?
     }
 
     fn attach_message_parts(effects: &mut [Effect], message_id: &str, message: &UserMessage) {
@@ -948,12 +978,25 @@ impl ChatSession {
             };
             let process = inner.process.as_mut().expect("checked above");
             let sent = match &mut entry.work {
-                Work::Message(message) => self.validate_attachments(message).and_then(|()| {
-                    process
-                        .driver
-                        .send_message(entry.ids.clone(), message)
-                        .map_err(ChatError::from)
-                }),
+                Work::Message(message) => entry
+                    .prepared
+                    .take()
+                    .map_or_else(|| self.prepare_attachments(message), Ok)
+                    .and_then(|prepared| {
+                        crate::chat_attachments::cache_for_delivery(
+                            self.launch.kind,
+                            &self.agent_id,
+                            &entry.ids.message_id,
+                            message,
+                            prepared,
+                        )
+                    })
+                    .and_then(|prepared| {
+                        process
+                            .driver
+                            .send_prepared(entry.ids.clone(), message, &prepared)
+                            .map_err(ChatError::from)
+                    }),
                 Work::Compact => process.driver.compact().map_err(ChatError::from),
             };
             let mut effects = Vec::new();
@@ -1225,6 +1268,7 @@ impl ChatSession {
 
     /// The agent was killed: delete its saved conversation for good.
     pub fn forget(&self) {
+        crate::chat_attachments::remove_agent_cache(&self.agent_id);
         if let Some(store) = &self.store {
             store.forgotten.store(true, Ordering::SeqCst);
             if let Ok(mut frames) = store.frames.lock() {
@@ -2239,14 +2283,14 @@ mod tests {
         };
 
         let mut valid = message(Path::new("inside.png"));
-        chat.validate_attachments(&mut valid).unwrap();
+        chat.prepare_attachments(&mut valid).unwrap();
         assert_eq!(
             PathBuf::from(&valid.attachments[0].path),
             inside.canonical().unwrap()
         );
         for path in [outside.as_path(), Path::new("missing.png")] {
             assert!(matches!(
-                chat.validate_attachments(&mut message(path)),
+                chat.prepare_attachments(&mut message(path)),
                 Err(ChatError::InvalidState(_))
             ));
         }
@@ -2255,10 +2299,81 @@ mod tests {
             let link = project.join("link.png");
             std::os::unix::fs::symlink(outside, &link).unwrap();
             assert!(matches!(
-                chat.validate_attachments(&mut message(&link)),
+                chat.prepare_attachments(&mut message(&link)),
                 Err(ChatError::InvalidState(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn given_an_attachment_replaced_after_validation_should_deliver_the_validated_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let images = project.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("shot.png"), b"approved").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("shot.png"), b"outside").unwrap();
+        let chat = session(&project, "cat >/dev/null");
+        let mut message = UserMessage {
+            attachments: vec![pu_core::conversation::Attachment {
+                path: "images/shot.png".into(),
+                mime: "image/png".into(),
+            }],
+            ..Default::default()
+        };
+        let prepared = chat.prepare_attachments(&mut message).unwrap();
+
+        std::fs::rename(&images, project.join("original")).unwrap();
+        std::os::unix::fs::symlink(outside, images).unwrap();
+
+        let [delivered] = prepared.as_slice() else {
+            panic!("ACP must receive prepared bytes");
+        };
+        assert_eq!(delivered.as_ref(), b"approved");
+        let mut driver = driver::open(DriverKind::Acp, OpenOptions::default());
+        driver.start();
+        driver.handle(&serde_json::json!({
+            "id": 1, "result": {"agentCapabilities":{"promptCapabilities":{"image":true}}}
+        }));
+        let ids = SendIds {
+            message_id: "m".into(),
+            turn_id: "t".into(),
+        };
+        driver
+            .send_prepared(
+                ids,
+                &message,
+                &[PreparedAttachment::Bytes(delivered.clone())],
+            )
+            .unwrap();
+        let frames = driver.handle(&serde_json::json!({"id": 2, "result": {"sessionId":"s"}}));
+        assert!(
+            frames
+                .iter()
+                .any(|effect| matches!(effect, Effect::Write(frame)
+            if frame["params"]["prompt"][0]["data"] == "YXBwcm92ZWQ="))
+        );
+        assert!(chat.prepare_attachments(&mut message).is_err());
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_turn_still_starting_should_keep_steered_input_visible_and_cancellable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = session(dir.path(), "cat >/dev/null").launch.clone();
+        launch.kind = DriverKind::Codex;
+        let chat = ChatSession::new("ag-test", "/project", launch, None, None, Arc::new(|| {}));
+        chat.send("starting").await.unwrap();
+        chat.send("waiting").await.unwrap();
+        let id = chat.snapshot().await.queued[0].id.clone();
+
+        chat.steer(&id).await.unwrap();
+
+        assert_eq!(chat.snapshot().await.queued[0].id, id);
+        chat.unqueue(&id).await.unwrap();
+        assert!(chat.snapshot().await.queued.is_empty());
+        assert_eq!(user_texts(&chat.snapshot().await), ["starting"]);
     }
 
     #[tokio::test]
@@ -3132,6 +3247,7 @@ done
         );
         stored.apply(
             &Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: "t1".into(),
             },
             1,

@@ -111,7 +111,7 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | Request | Reply |
 |---|---|
 | `spawn` (optional `mode: "chat"` or `mode: "terminal"`) | `spawn_result` |
-| `conversation_get {agent_id, limit?}` | `conversation {snapshot}`. With `limit`, only the newest that many items; `snapshot.omitted_items` counts the rest. |
+| `conversation_get {agent_id, limit?, before_item_id?}` | `conversation {snapshot}` with items strictly older than the cursor, or the most recent items when the cursor is absent. The limit selects the newest items in that range. `snapshot.omitted_items` counts entries older than the returned page. An unknown cursor returns `NOT_FOUND`. |
 | `conversation_subscribe {agent_id, limit?}` | `conversation_subscribed {snapshot}`, then `conversation_update {agent_id, revision, event}` per change. Sent again in full if the subscriber falls behind. Ends with `CONVERSATION_CLOSED` when the agent is killed. Any later request ends the stream. |
 | `conversation_poll {agent_id, after_revision, limit?}` | `conversation_updates {agent_id, revision, events}`: the changes after that revision (none if nothing changed). `conversation {snapshot}` instead when the daemon no longer holds that far back (it keeps the last 2048 changes) or the revision is not one it issued. |
 | `conversation_send {agent_id, text}` | `conversation_sent {agent_id, turn_id}` |

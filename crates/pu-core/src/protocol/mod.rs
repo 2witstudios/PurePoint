@@ -170,6 +170,10 @@ pub enum Request {
         /// Only the newest this many items; the snapshot says how many were left out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
+        /// Limit the page to items strictly older than this item.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        before_item_id: Option<String>,
     },
     /// What changed after a revision the client already holds, for clients
     /// that poll instead of subscribing. Replies with `conversation_updates`,
@@ -208,6 +212,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         mentions: Vec<crate::conversation::Mention>,
+    },
+    /// Read a preview chunk from an attachment on a conversation item.
+    ConversationAttachmentRead {
+        agent_id: String,
+        item_id: String,
+        attachment_index: usize,
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        offset: u64,
     },
     /// Change the agent's model. Needs `set_model`.
     ConversationSetModel {
@@ -828,6 +840,10 @@ pub enum Response {
     ConversationSent {
         agent_id: String,
         turn_id: String,
+    },
+    ConversationAttachmentData {
+        data_base64: String,
+        done: bool,
     },
     ConversationUpdates {
         agent_id: String,

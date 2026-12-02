@@ -156,20 +156,21 @@ impl Live {
             self.absorb(effects);
             return;
         }
-        let (images, _files): (Vec<Attachment>, Vec<NamedTempFile>) = out["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b["type"] == "image")
-            .map(|b| {
-                let file = write_temp(&decode64(b["source"]["data"].as_str().unwrap()), "png");
-                let attachment = Attachment {
-                    path: file.path().to_str().unwrap().to_owned(),
-                    mime: b["source"]["media_type"].as_str().unwrap().to_owned(),
-                };
-                (attachment, file)
-            })
-            .unzip();
+        let (images, prepared): (Vec<Attachment>, Vec<PreparedAttachment>) =
+            out["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "image")
+                .map(|b| {
+                    let bytes = decode64(b["source"]["data"].as_str().unwrap());
+                    let attachment = Attachment {
+                        path: "fixture.png".into(),
+                        mime: b["source"]["media_type"].as_str().unwrap().to_owned(),
+                    };
+                    (attachment, PreparedAttachment::Bytes(bytes.into()))
+                })
+                .unzip();
         let message = UserMessage {
             text: text.to_owned(),
             attachments: images,
@@ -177,7 +178,7 @@ impl Live {
         };
         let effects = self
             .driver
-            .send_message_with_ids(ids.clone(), &message)
+            .send_message_with_ids(ids.clone(), &message, &prepared)
             .expect("send accepted");
         self.absorb(effects);
         match (uuid, out["priority"].as_str()) {
@@ -983,6 +984,7 @@ fn given_a_message_sent_now_should_hold_back_others_until_it_has_run() {
     // then
     assert!(writes(&ended).is_empty(), "the held one waits its turn");
     assert!(begun.contains(&Event::TurnStarted {
+        started_at_ms: None,
         turn_id: "turn-2".into()
     }));
     assert!(driver.busy());
@@ -1033,7 +1035,7 @@ fn given_mentions_should_add_each_as_an_at_path_unless_the_text_already_names_it
     };
 
     // when
-    let effects = driver.send_message(&message).unwrap();
+    let effects = driver.send_message(&message, &[]).unwrap();
 
     // then
     assert_eq!(
@@ -1059,7 +1061,9 @@ fn given_an_image_should_send_its_bytes_with_the_type_they_show() {
     };
 
     // when
-    let effects = driver.send_message(&message).unwrap();
+    let effects = driver
+        .send_message(&message, &[PreparedAttachment::Bytes(jpeg.into())])
+        .unwrap();
 
     // then
     assert_eq!(
@@ -1084,8 +1088,11 @@ fn given_an_attachment_that_is_not_an_image_or_cannot_be_read_should_refuse_it_a
     };
 
     // when
-    let not_image = driver.send_message(&with(text.path().to_str().unwrap()));
-    let missing = driver.send_message(&with("/nonexistent/pu.png"));
+    let not_image = driver.send_message(
+        &with(text.path().to_str().unwrap()),
+        &[PreparedAttachment::Bytes(b"hello".as_slice().into())],
+    );
+    let missing = driver.send_message(&with("/nonexistent/pu.png"), &[]);
 
     // then
     assert!(not_image.is_err());

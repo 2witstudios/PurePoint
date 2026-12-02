@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 
+use super::PreparedAttachment;
 use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 use super::{
     Account, Capabilities, CommandKind, Cost, Decision, Driver, DriverError, DriverKind, Effect,
@@ -186,13 +187,18 @@ impl ClaudeDriver {
     /// Submit a message with images and `@` mentions. Images go as base64
     /// `image` content blocks (`claude-commands:90`); mentions as `@path` in
     /// the text, which Claude expands itself (`claude-commands:77–88`).
-    pub fn send_message(&mut self, message: &UserMessage) -> Result<Vec<Effect>, DriverError> {
+    pub fn send_message(
+        &mut self,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
         self.send_message_with_ids(
             SendIds {
                 message_id: uuid::Uuid::new_v4().to_string(),
                 turn_id: uuid::Uuid::new_v4().to_string(),
             },
             message,
+            attachments,
         )
     }
 
@@ -201,6 +207,7 @@ impl ClaudeDriver {
         &mut self,
         ids: SendIds,
         message: &UserMessage,
+        attachments: &[PreparedAttachment],
     ) -> Result<Vec<Effect>, DriverError> {
         let text = with_mentions(&message.text, &message.mentions);
         if text.trim().is_empty() && message.attachments.is_empty() {
@@ -210,8 +217,18 @@ impl ClaudeDriver {
         if !text.is_empty() {
             content.push(json!({"type": "text", "text": text}));
         }
-        for attachment in &message.attachments {
-            content.push(image_block(&attachment.path, &attachment.mime)?);
+        if message.attachments.len() != attachments.len() {
+            return Err(DriverError::InvalidDecision(
+                "attachment content is missing".into(),
+            ));
+        }
+        for (attachment, prepared) in message.attachments.iter().zip(attachments) {
+            let PreparedAttachment::Bytes(bytes) = prepared else {
+                return Err(DriverError::InvalidDecision(
+                    "attachment needs image bytes".into(),
+                ));
+            };
+            content.push(image_block(&attachment.path, &attachment.mime, bytes)?);
         }
         let item = Item::new(
             ids.message_id.clone(),
@@ -369,7 +386,10 @@ impl ClaudeDriver {
                     id: message.ids.message_id.clone(),
                 }));
             }
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
+            out.push(Effect::Event(Event::TurnStarted {
+                turn_id,
+                started_at_ms: None,
+            }));
             out.push(Effect::Write(message.frame()));
         }
     }
@@ -736,7 +756,10 @@ impl ClaudeDriver {
                 if self.turns.current().is_none()
                     && let Some(turn_id) = self.open_turn(&message)
                 {
-                    out.push(Effect::Event(Event::TurnStarted { turn_id }));
+                    out.push(Effect::Event(Event::TurnStarted {
+                        turn_id,
+                        started_at_ms: None,
+                    }));
                     if let Some((event, _)) = self.turns.acknowledge() {
                         out.push(event);
                     }
@@ -1383,6 +1406,7 @@ impl ClaudeDriver {
             ..self.usage()
         });
         out.push(Effect::Event(Event::TurnEnded {
+            ended_at_ms: None,
             failure,
             retry_at_ms,
             turn_id,
@@ -1546,7 +1570,41 @@ impl Driver for ClaudeDriver {
                 text: text.to_owned(),
                 ..Default::default()
             },
+            &[],
         )
+    }
+
+    fn send_message(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_message_with_ids(ids, message, &[])
+    }
+
+    fn send_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_message_with_ids(ids, message, attachments)
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        ClaudeDriver::set_model(self, model)
+    }
+    fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
+        ClaudeDriver::set_mode(self, mode)
+    }
+    fn send_now(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
+        ClaudeDriver::send_now(self, id)
+    }
+    fn cancel_queued(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
+        ClaudeDriver::cancel_queued(self, id)
+    }
+    fn compact(&mut self) -> Result<Vec<Effect>, DriverError> {
+        ClaudeDriver::compact(self)
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
@@ -1635,6 +1693,7 @@ impl Driver for ClaudeDriver {
         let mut out = Vec::new();
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::Event(Event::TurnEnded {
+                ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
                 turn_id,
@@ -1665,9 +1724,11 @@ impl Driver for ClaudeDriver {
                 out.push(Effect::Event(Event::Unqueued { id }));
             }
             out.push(Effect::Event(Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: turn_id.clone(),
             }));
             out.push(Effect::Event(Event::TurnEnded {
+                ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
                 turn_id,
@@ -1686,7 +1747,7 @@ impl Driver for ClaudeDriver {
 }
 
 fn not_queued(id: &str) -> DriverError {
-    DriverError::InvalidDecision(format!("no queued message with id {id}"))
+    DriverError::UnknownQueued(id.to_owned())
 }
 
 fn message_body(text: String, reasoning: bool) -> ItemBody {
@@ -1736,16 +1797,14 @@ fn with_mentions(text: &str, mentions: &[super::Mention]) -> String {
 
 /// An image content block from an uploaded file (`claude-commands:90`). The
 /// media type is the file's own when its bytes say, else the one given.
-fn image_block(path: &str, mime: &str) -> Result<Value, DriverError> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| DriverError::InvalidDecision(format!("cannot read {path}: {e}")))?;
-    let media_type = sniff_image(&bytes)
+fn image_block(path: &str, mime: &str, bytes: &[u8]) -> Result<Value, DriverError> {
+    let media_type = sniff_image(bytes)
         .map(str::to_owned)
         .or_else(|| mime.starts_with("image/").then(|| mime.to_owned()))
         .ok_or_else(|| DriverError::InvalidDecision(format!("{path} is not an image")))?;
     Ok(json!({
         "type": "image",
-        "source": {"type": "base64", "media_type": media_type, "data": base64(&bytes)},
+        "source": {"type": "base64", "media_type": media_type, "data": base64(bytes)},
     }))
 }
 

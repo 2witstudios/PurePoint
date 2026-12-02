@@ -78,6 +78,13 @@ pub enum DriverError {
     UnknownQueued(String),
 }
 
+/// Host-owned attachment content, in the same order as the message metadata.
+#[derive(Debug, Clone)]
+pub enum PreparedAttachment {
+    Bytes(std::sync::Arc<[u8]>),
+    PrivatePath(String),
+}
+
 pub trait Driver: Send {
     fn kind(&self) -> DriverKind;
     fn capabilities(&self) -> Capabilities;
@@ -126,6 +133,19 @@ pub trait Driver: Send {
         }
         self.send(ids, &message.text)
     }
+    /// Submit a message with attachment content prepared by the host.
+    fn send_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        if !attachments.is_empty() {
+            return Err(DriverError::Unsupported("attachments"));
+        }
+        self.send_message(ids, message)
+    }
+
     /// Change the model (`Capabilities::set_model`).
     fn set_model(&mut self, _model: &str) -> Result<Vec<Effect>, DriverError> {
         Err(DriverError::Unsupported("changing the model"))
@@ -271,6 +291,7 @@ impl Turns {
         self.stop_held = false;
         vec![
             Effect::Event(Event::TurnStarted {
+                started_at_ms: None,
                 turn_id: turn_id.clone(),
             }),
             Effect::Event(Event::TurnAcknowledged { turn_id }),
