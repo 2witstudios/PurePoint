@@ -163,6 +163,25 @@ impl Serialize for DaemonError {
     }
 }
 
+/// A failed request can be retried safely only if it never reached the write phase
+/// or the operation is idempotent.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestFailure {
+    #[serde(flatten)]
+    pub source: DaemonError,
+    pub may_have_reached_daemon: bool,
+}
+
+impl From<DaemonError> for RequestFailure {
+    fn from(source: DaemonError) -> Self {
+        Self {
+            source,
+            may_have_reached_daemon: false,
+        }
+    }
+}
+
 /// This user's daemon behind a socket path (`%USERPROFILE%\.pu\daemon.sock` by default).
 pub struct LocalConnector {
     endpoint: pu_transport::Endpoint,
@@ -355,14 +374,35 @@ impl DaemonClient {
         request: &Request,
         timeout: Duration,
     ) -> Result<Response, DaemonError> {
+        self.request_tracked_with_timeout(request, timeout)
+            .await
+            .map_err(|failure| failure.source)
+    }
+
+    pub async fn request_tracked(&self, request: &Request) -> Result<Response, RequestFailure> {
+        self.request_tracked_with_timeout(request, timeout_for(request))
+            .await
+    }
+
+    async fn request_tracked_with_timeout(
+        &self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<Response, RequestFailure> {
+        let mut may_have_reached_daemon = false;
         let exchange = async {
             let (read, mut write) = self.open().await?;
+            may_have_reached_daemon = true;
             write_request(&mut write, request).await?;
             LineReader::new(read).next_response().await
         };
         tokio::time::timeout(timeout, exchange)
             .await
             .unwrap_or(Err(DaemonError::Timeout(timeout)))
+            .map_err(|source| RequestFailure {
+                source,
+                may_have_reached_daemon,
+            })
     }
 
     /// A long-lived connection: a line reader and the write half.
@@ -442,6 +482,21 @@ pub(crate) mod tests {
 
     fn client(socket: &Path) -> DaemonClient {
         DaemonClient::local(socket).unwrap()
+    }
+
+    #[tokio::test]
+    async fn tracks_whether_a_failed_request_crossed_the_connection_boundary() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let socket = tmp.path().join("tracked.sock");
+        let client = client(&socket);
+        let no_server = client.request_tracked(&Request::Health).await.unwrap_err();
+        assert!(!no_server.may_have_reached_daemon);
+
+        let server = fake_daemon(&socket, Reply::Close);
+        let no_reply = client.request_tracked(&Request::Health).await.unwrap_err();
+        assert!(no_reply.may_have_reached_daemon);
+        assert_eq!(no_reply.source, DaemonError::Eof);
+        server.abort();
     }
 
     /// A local daemon behind a machine gate, as `SshRelayConnector` gates a machine's

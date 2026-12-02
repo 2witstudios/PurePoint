@@ -63,7 +63,7 @@ describe('openProjectWithPicker', () => {
     const pick = vi.fn(() => Promise.resolve('D:\\code\\site'));
     await expect(openProjectWithPicker(app, pick)).resolves.toBe('D:\\code\\site');
     expect(pick).toHaveBeenCalledWith({ title: 'Choose a project directory' });
-    expect(app.openProject).toHaveBeenCalledWith('D:\\code\\site');
+    expect(app.openProject).toHaveBeenCalledWith('D:\\code\\site', true, 'picker');
   });
 
   it('given Cancel, should open nothing', async () => {
@@ -77,7 +77,7 @@ describe('openProjectWithPicker', () => {
     const app = { openProject: vi.fn() };
     appLifecycleHooks.openProject(app);
     await vi.waitFor(() => {
-      expect(app.openProject).toHaveBeenCalledWith('C:\\picked');
+      expect(app.openProject).toHaveBeenCalledWith('C:\\picked', true, 'picker');
     });
   });
 });

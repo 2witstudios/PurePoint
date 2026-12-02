@@ -106,6 +106,7 @@ struct SidebarButtonStyle: ButtonStyle {
     }
 
     private func fill(pressed: Bool) -> NSColor {
+        if navigation && selected { return Theme.sidebarDestinationSelection }
         if pressed || selected { return Theme.sidebarSelection }
         if hovered { return Theme.sidebarHover }
         return filled ? Theme.sidebarChip : .clear

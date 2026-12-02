@@ -101,7 +101,7 @@ export const DEFAULT_PROJECT_ENVIRONMENT: ProjectEnvironment = {
 
 /** The AppState members a project reaches (Swift's `weak var appState`). */
 export interface ProjectStateOwner {
-  setDaemonError(message: string | null): void;
+  showError(message: string): void;
   projectState(id: string): ProjectState | null;
   setActiveProjectRoot(root: string | null): void;
   setPendingSelectAgentId(agentId: string | null): void;
@@ -140,7 +140,7 @@ export interface ProjectStateOptions {
   readonly channel?: ChannelState;
 }
 
-/** How long to keep retrying daemon start + init before surfacing an error. */
+/** How long to keep retrying daemon start + init before giving up on the open attempt. */
 export const DAEMON_CONNECT_BUDGET_MS = 20_000;
 /** The delayed resubscribe after a remote daemon was lost. */
 export const REMOTE_RESUBSCRIBE_DELAY_MS = 5_000;
@@ -151,6 +151,14 @@ function errorMessage(error: unknown): string {
     return String(error.message);
   }
   return String(error);
+}
+
+function isCancellation(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' ||
+      (error instanceof DaemonClientError && error.code === 'cancelled'))
+  );
 }
 
 type Token = object;
@@ -187,6 +195,7 @@ export class ProjectState {
 
   private openTask: Token | null = null;
   private refreshTask: Token | null = null;
+  private refreshPending = false;
   private remoteLayoutTask: Token | null = null;
   private resubscribeTask: Token | null = null;
   private manifestWatch: Promise<WatchId | null> | null = null;
@@ -287,7 +296,7 @@ export class ProjectState {
 
   // MARK: Lifecycle
 
-  startWatching(): void {
+  startWatching(source?: 'picker'): void {
     if (this.isRemote) {
       this.startWatchingRemote();
       return;
@@ -299,7 +308,7 @@ export class ProjectState {
 
     const task: Token = {};
     this.openTask = task;
-    this.refreshTask = null;
+    this.cancelRefresh();
     this.stopManifestWatch();
     this.store.setState({ hasLoadedWorktrees: false });
     const layout = this.layout;
@@ -322,7 +331,8 @@ export class ProjectState {
           if (response.type === 'error') {
             // At its connection limit: transient, so back off and retry.
             if (response.code === 'BUSY') throw new DaemonClientError('busy');
-            this.owner?.setDaemonError(response.message);
+            if (source === 'picker') this.owner?.showError(response.message);
+            else this.env.log(`[Daemon] opening ${root}: ${response.message}`);
             return;
           }
           break;
@@ -330,7 +340,10 @@ export class ProjectState {
           if (!current()) return;
           attempt += 1;
           if (this.env.now() >= deadline) {
-            this.owner?.setDaemonError(errorMessage(error));
+            this.logBackground(
+              error,
+              `opening ${root}, giving up after ${String(attempt)} attempts`,
+            );
             return;
           }
           this.env.log(
@@ -357,7 +370,7 @@ export class ProjectState {
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (!current()) return;
-        this.owner?.setDaemonError(errorMessage(error));
+        this.logBackground(error, `loading ${root} after opening it`);
         return;
       }
       if (!keepsSuspendedAgents) this.resumeSuspendedAgents();
@@ -371,7 +384,7 @@ export class ProjectState {
   private startWatchingRemote(): void {
     const task: Token = {};
     this.openTask = task;
-    this.refreshTask = null;
+    this.cancelRefresh();
     this.resubscribeTask = null;
     this.store.setState({ hasLoadedWorktrees: false });
     this.startRemoteLayoutRestore();
@@ -466,7 +479,7 @@ export class ProjectState {
     this.openTask = null;
     this.remoteLayoutTask = null;
     this.resubscribeTask = null;
-    this.refreshTask = null;
+    this.cancelRefresh();
     this.stopManifestWatch();
     if (this.subscribed) {
       this.subscribed = false;
@@ -547,8 +560,22 @@ export class ProjectState {
         if (changed) this.registry?.adoptLocalLayoutIfChanged(this.projectId);
       });
     }
+    if (this.refreshTask !== null) {
+      this.refreshPending = true;
+      return;
+    }
+    this.startRefresh(root);
+  }
+
+  private cancelRefresh(): void {
+    this.refreshTask = null;
+    this.refreshPending = false;
+  }
+
+  private startRefresh(root: string): void {
     const task: Token = {};
     this.refreshTask = task;
+    this.refreshPending = false;
     void (async () => {
       try {
         const snapshot = await this.service.loadWorkspace(root);
@@ -557,8 +584,12 @@ export class ProjectState {
         this.apply(snapshot);
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
-        if (this.refreshTask !== task) return;
-        this.owner?.setDaemonError(errorMessage(error));
+        if (this.refreshTask === task) this.logBackground(error, `refreshing ${root}`);
+      } finally {
+        if (this.refreshTask === task) {
+          this.refreshTask = null;
+          if (this.refreshPending) this.startRefresh(root);
+        }
       }
     })();
   }
@@ -860,10 +891,12 @@ export class ProjectState {
         .then(
           (response) => {
             if (response.type === 'error') {
-              this.owner?.setDaemonError(`Resume failed for ${name}: ${response.message}`);
+              this.env.log(`[Daemon] resuming ${name}: ${response.message}`);
             }
           },
-          () => {},
+          (error: unknown) => {
+            this.logBackground(error, `resuming ${name}`);
+          },
         );
     }
   }
@@ -915,6 +948,39 @@ export class ProjectState {
     return this.env.sendReleasingWatchers(request, (r) => this.client.send(r));
   }
 
+  private logBackground(error: unknown, context: string): void {
+    if (!isCancellation(error)) this.env.log(`[Daemon] ${context}: ${errorMessage(error)}`);
+  }
+
+  private async sendRetryingOnce(request: Request): Promise<Response> {
+    try {
+      return await this.send(request);
+    } catch (error) {
+      const transportFailure =
+        error !== null &&
+        typeof error === 'object' &&
+        'mayHaveReachedDaemon' in error &&
+        typeof error.mayHaveReachedDaemon === 'boolean';
+      const idempotent =
+        request.type === 'health' ||
+        request.type === 'status' ||
+        (request.type === 'kill' &&
+          typeof request.target === 'object' &&
+          'agent' in request.target);
+      // Even a rename that failed before delivery may be superseded while waiting to retry.
+      if (
+        request.type === 'rename' ||
+        isCancellation(error) ||
+        !transportFailure ||
+        (error.mayHaveReachedDaemon && !idempotent)
+      )
+        throw error;
+      this.logBackground(error, `retrying ${request.type}`);
+      await this.env.sleep(250);
+      return this.send(request);
+    }
+  }
+
   /** Fire-and-forget daemon command with standard error handling. */
   private sendDaemonCommand(request: Request): void {
     this.sendDaemonRequest(request, () => {});
@@ -926,17 +992,18 @@ export class ProjectState {
     onSuccess: (response: Response) => void,
     onFailure?: () => void,
   ): void {
-    void this.send(request).then(
+    void this.sendRetryingOnce(request).then(
       (response) => {
         if (response.type === 'error') {
-          this.owner?.setDaemonError(response.message);
+          this.owner?.showError(response.message);
           onFailure?.();
         } else {
           onSuccess(response);
         }
       },
       (error: unknown) => {
-        this.owner?.setDaemonError(errorMessage(error));
+        if (isCancellation(error)) return;
+        this.logBackground(error, `${request.type} request`);
         onFailure?.();
       },
     );

@@ -55,14 +55,27 @@ export function retryInstall(store = useInstallerBannerStore): void {
 
 export function ShellBanners({ installerStore = useInstallerBannerStore }) {
   const app = useAppState();
+  const toast = useStore(app.store, (state) => state.toast);
   const daemonError = useStore(app.store, (state) => state.daemonError);
   const installer = useStore(installerStore, (state) => state.installer);
   const installerDismissed = useStore(installerStore, (state) => state.dismissed);
   const installerMessage = installerDismissed ? null : installerBannerMessage(installer);
 
-  if (daemonError === null && installerMessage === null) return null;
+  if (daemonError === null && installerMessage === null && toast === null) return null;
   return (
     <div className="shell-banners">
+      {toast !== null && (
+        <div className="shell-toast" role="status">
+          <button
+            type="button"
+            onClick={() => {
+              app.dismissToast();
+            }}
+          >
+            {toast}
+          </button>
+        </div>
+      )}
       {installerMessage !== null && (
         <DaemonErrorBanner
           message={`Couldn't install the command-line tools: ${installerMessage}`}

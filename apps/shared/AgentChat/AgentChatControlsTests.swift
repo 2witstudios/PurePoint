@@ -539,6 +539,16 @@ final class AgentChatComposerRuleTests: XCTestCase {
         XCTAssertNil(AgentChatComposerGating.label(current: nil, options: options))
     }
 
+    func testGivenListedModelsWithoutAConfirmedModelShouldShowTheModelMenu() {
+        let s = snapshot(
+            capabilities: #"{"set_model":true}"#,
+            session: #"{"models":[{"id":"opus","label":"Opus"},{"id":"sonnet","label":"Sonnet"}]}"#)
+        XCTAssertTrue(AgentChatComposerGating(snapshot: s).modelChip)
+        XCTAssertNil(s.session.currentModel)
+        XCTAssertEqual(AgentChatComposerGating.modelLabel(current: s.session.currentModel, options: s.session.models), "Model")
+        XCTAssertEqual(AgentChatComposerGating.modelLabel(current: "sonnet", options: s.session.models), "Sonnet")
+    }
+
     func testImageMimeTypes() {
         XCTAssertEqual(AgentChatSendRule.mime(forFileName: "shot.PNG"), "image/png")
         XCTAssertEqual(AgentChatSendRule.mime(forFileName: "a.jpeg"), "image/jpeg")

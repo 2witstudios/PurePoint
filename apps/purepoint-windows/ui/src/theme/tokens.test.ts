@@ -8,6 +8,7 @@ import purePointThemeSwift from '../../../../purepoint-macos/purepoint-macos/The
 import terminalThemeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/TerminalTheme.swift?raw';
 import themeSwift from '../../../../purepoint-macos/purepoint-macos/Theme/Theme.swift?raw';
 import agentChatThemeSwift from '../../../../shared/AgentChat/AgentChatTheme.swift?raw';
+import phoneAgentsSwift from '../../../../purepoint-mobile/PurePoint/AgentsView.swift?raw';
 import tokensCss from './tokens.css?raw';
 import {
   EXCLUDED_SWIFT_TOKENS,
@@ -155,6 +156,35 @@ describe('agent chat tokens (CHAT-3.1)', () => {
 });
 
 describe('tokens.css', () => {
+  it('matches the dark workspace sidebar on iPhone', () => {
+    const palette = /enum WorkspaceSidebarPalette \{([^}]+)\}/.exec(phoneAgentsSwift)?.[1] ?? '';
+    const colors = new Map(
+      Array.from(palette.matchAll(/static let (\w+) = Color\(hex: 0x([0-9A-F]{6})\)/g), (match) => [
+        match[1] ?? '',
+        `#${(match[2] ?? '').toLowerCase()}`,
+      ]),
+    );
+    expect(colors).toEqual(
+      new Map(
+        Object.entries({
+          background: dark.get('--pp-sidebar-background'),
+          text: dark.get('--pp-sidebar-text'),
+          secondaryText: dark.get('--pp-sidebar-secondary-text'),
+          icon: dark.get('--pp-sidebar-icon'),
+          projectIcon: dark.get('--pp-sidebar-project-icon'),
+          success: dark.get('--pp-sidebar-success'),
+          error: dark.get('--pp-sidebar-error'),
+        }),
+      ),
+    );
+    const accent =
+      /static let accent = Color\(hex: 0x([0-9A-F]{6})\)/.exec(phoneAgentsSwift)?.[1] ?? '';
+    const opacity =
+      /static let selection = Theme\.accent\.opacity\(([\d.]+)\)/.exec(palette)?.[1] ?? '';
+    expect(`#${accent.toLowerCase()}`).toBe(dark.get('--pp-point-guard-accent'));
+    expect(dark.get('--pp-sidebar-destination-selection')).toBe(`rgba(255, 122, 26, ${opacity})`);
+  });
+
   it('defines the same dark overrides for data-theme and prefers-color-scheme', () => {
     expect(mediaDark).toEqual(dark);
   });

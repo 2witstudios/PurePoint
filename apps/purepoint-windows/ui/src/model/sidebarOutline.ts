@@ -441,7 +441,6 @@ type SidebarCount = { readonly label: 'panes' | 'tabs'; readonly value: number }
 export type SidebarRowPresentation = {
   readonly title: string;
   readonly glyph: SidebarGlyph | null;
-  readonly nameTone: 'primary' | 'quiet';
   readonly nameSize: number;
   readonly nameIsMedium: boolean;
   readonly notes: readonly SidebarNote[];
@@ -518,7 +517,6 @@ function rowPresentation(
   return {
     title,
     glyph,
-    nameTone: 'primary',
     nameSize: 12.5,
     nameIsMedium: false,
     notes: [],
@@ -574,7 +572,6 @@ function presentProject(project: ProjectSnapshot, hasChildren: boolean): Sidebar
           tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
         };
   return rowPresentation(title, 'project', {
-    nameTone: prominent ? 'primary' : 'quiet',
     nameSize: 13,
     nameIsMedium: prominent,
     unreadCount,
@@ -616,7 +613,6 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
       const { branch, agents } = node.worktree;
       const count = !isExpanded ? agents.length : 0;
       return rowPresentation(displayBranch(branch), 'worktree', {
-        nameTone: 'quiet',
         tooltip: branch,
         notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
         accessibilityLabel:
@@ -627,7 +623,6 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
       return workspacePresentation(node.workspaceState);
     case 'sectionHeader':
       return rowPresentation(node.title, null, {
-        nameTone: 'quiet',
         nameSize: 11,
         nameIsMedium: true,
       });

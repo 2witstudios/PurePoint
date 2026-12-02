@@ -17,7 +17,7 @@ final class SidebarMacRowView: NSTableRowView {
 
     override func drawBackground(in dirtyRect: NSRect) {
         guard isSelected || isHovered else { return }
-        isSelected ? Theme.sidebarSelection.setFill() : Theme.sidebarHover.setFill()
+        isSelected ? Theme.sidebarDestinationSelection.setFill() : Theme.sidebarHover.setFill()
         backgroundPath.fill()
         if isSelected && isEmphasized {
             NSColor.keyboardFocusIndicatorColor.setStroke()

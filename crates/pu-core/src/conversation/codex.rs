@@ -61,7 +61,9 @@ const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
 
 enum Call {
     Initialize,
-    ProbeSandbox,
+    ProbeSandbox {
+        open_thread: bool,
+    },
     OpenThread,
     /// A turn (`turn/start` or `review/start`), with the held settings it
     /// carries.
@@ -223,6 +225,8 @@ pub struct CodexDriver {
     pending: HashMap<String, Pending>,
     models: Vec<ModelInfo>,
     current_model: Option<String>,
+    initialized: bool,
+    models_read: bool,
     /// The thread's reasoning effort, kept across a model change.
     effort: Option<String>,
     current_mode: Option<Mode>,
@@ -253,6 +257,8 @@ impl CodexDriver {
         };
         Self {
             current_model: options.model.clone(),
+            initialized: false,
+            models_read: false,
             current_mode: Mode::from_permission(options.permission),
             options,
             turns: Turns::default(),
@@ -294,12 +300,22 @@ impl CodexDriver {
                 "Codex does not offer the model {model}"
             )));
         }
+        Ok(self.select_model(model))
+    }
+
+    fn select_model(&mut self, model: &str) -> Vec<Effect> {
+        let images = self.takes_images();
         let next_model = self
             .in_flight_settings()
             .and_then(|settings| settings.model.as_deref())
             .or(self.current_model.as_deref());
         self.held.model = (next_model != Some(model)).then(|| model.to_owned());
-        Ok(Vec::new())
+        let mut out = vec![self.session(SessionInfoUpdate {
+            current_model: Some(model.to_owned()),
+            ..Default::default()
+        })];
+        self.capabilities_event(images, &mut out);
+        out
     }
 
     /// Hold a mode (`ask`, `accept_edits` or `auto`) for the next turn.
@@ -311,7 +327,10 @@ impl CodexDriver {
             .and_then(|settings| settings.mode)
             .or(self.current_mode);
         self.held.mode = (next_mode != Some(mode)).then_some(mode);
-        Ok(Vec::new())
+        Ok(vec![self.session(SessionInfoUpdate {
+            current_mode: Some(mode.id().to_owned()),
+            ..Default::default()
+        })])
     }
 
     fn in_flight_settings(&self) -> Option<&Settings> {
@@ -451,7 +470,7 @@ impl CodexDriver {
         if msg.text.trim().is_empty() && msg.attachments.is_empty() && msg.mentions.is_empty() {
             return Err(DriverError::EmptyMessage);
         }
-        if !msg.attachments.is_empty() && !self.takes_images() {
+        if !msg.attachments.is_empty() && self.models_read && !self.takes_images() {
             return Err(DriverError::InvalidDecision(format!(
                 "{} does not take images",
                 self.current_model.as_deref().unwrap_or("this model")
@@ -521,10 +540,27 @@ impl CodexDriver {
     }
 
     fn takes_images(&self) -> bool {
-        self.current_model
-            .as_deref()
+        self.selected_model()
             .and_then(|id| self.models.iter().find(|m| m.id == id))
             .is_some_and(|m| m.images)
+    }
+
+    fn selected_model(&self) -> Option<&str> {
+        self.held
+            .model
+            .as_deref()
+            .or_else(|| {
+                self.in_flight_settings()
+                    .and_then(|settings| settings.model.as_deref())
+            })
+            .or(self.current_model.as_deref())
+    }
+
+    fn selected_mode(&self) -> Option<Mode> {
+        self.held
+            .mode
+            .or_else(|| self.in_flight_settings().and_then(|settings| settings.mode))
+            .or(self.current_mode)
     }
 
     fn session(&self, update: SessionInfoUpdate) -> Effect {
@@ -549,7 +585,7 @@ impl CodexDriver {
         let images = self.takes_images();
         self.current_model = Some(model.clone());
         out.push(self.session(SessionInfoUpdate {
-            current_model: Some(model.clone()),
+            current_model: self.selected_model().map(str::to_owned),
             ..Default::default()
         }));
         if self.thread.model.as_deref() != Some(model.as_str()) {
@@ -627,7 +663,13 @@ impl CodexDriver {
             self.begin_next(out);
             return;
         };
-        if self.steering() || self.in_flight_settings().is_some() {
+        if self.steering()
+            || self.in_flight_settings().is_some()
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::ProbeSandbox { .. }))
+        {
             return;
         }
         if self.turns.current().is_none() && !self.compacting && self.compact_held {
@@ -655,15 +697,14 @@ impl CodexDriver {
                 message: msg,
                 paths,
             }) => {
-                let models_allow_images = self.held.model.as_deref().map_or_else(
-                    || self.takes_images(),
-                    |id| {
-                        self.models
-                            .iter()
-                            .any(|model| model.id == id && model.images)
-                    },
-                );
-                if !msg.attachments.is_empty() && !models_allow_images {
+                if !msg.attachments.is_empty() && !self.models_read {
+                    self.unsent = Some(Work::Message {
+                        message: msg,
+                        paths,
+                    });
+                    return;
+                }
+                if !msg.attachments.is_empty() && !self.takes_images() {
                     self.end_turn(
                         TurnStatus::Failed,
                         Some("The model for this turn does not take images.".into()),
@@ -829,20 +870,16 @@ impl CodexDriver {
                     self.open_failed(format!("Codex could not start: {error}"), out);
                     return;
                 }
+                self.initialized = true;
                 out.push(Effect::Write(json!({"method": "initialized"})));
-                if self.options.permission == PermissionMode::Plan {
-                    // The active Plan thread opens read-only, so ask Codex for
-                    // the underlying policy using an ephemeral, turnless thread.
-                    let mut params = json!({"cwd": self.options.cwd, "ephemeral": true});
-                    if let Some(sandbox) = self.options.codex_sandbox {
-                        params["sandbox"] = sandbox.thread_value().into();
-                    }
-                    out.push(self.call(Call::ProbeSandbox, "thread/start", params));
+                if self.options.restore_only && self.options.resume.is_none() {
+                    out.push(self.offers());
+                    out.push(self.read(Read::Models, SESSION_READS[0], json!({})));
                 } else {
-                    out.push(self.open_thread());
+                    out.push(self.begin_open());
                 }
             }
-            Call::ProbeSandbox => {
+            Call::ProbeSandbox { open_thread } => {
                 if error.is_none() {
                     self.thread_sandbox = reported_sandbox(result);
                     let thread_id = str_at(&result["thread"], "id");
@@ -854,7 +891,11 @@ impl CodexDriver {
                         ));
                     }
                 }
-                out.push(self.open_thread());
+                if open_thread {
+                    out.push(self.open_thread());
+                } else {
+                    self.pump(out);
+                }
             }
             Call::OpenThread => {
                 if let Some(error) = error {
@@ -870,6 +911,10 @@ impl CodexDriver {
             }
             Call::StartTurn(settings) => match error {
                 Some(error) => {
+                    out.push(self.selection());
+                    out.push(Effect::event(Event::Capabilities {
+                        capabilities: self.capabilities(),
+                    }));
                     if settings != Settings::default() {
                         let id =
                             scoped(&self.options.id_scope, &format!("settings-{}", frame["id"]));
@@ -915,12 +960,64 @@ impl CodexDriver {
                 }
             }
             Call::Read(read) => {
-                if error.is_none() {
+                if matches!(read, Read::Models) {
+                    self.models_read = true;
+                    if error.is_none() {
+                        self.read_result(read, result, out);
+                    }
+                    self.pump(out);
+                } else if error.is_none() {
                     self.read_result(read, result, out);
                 }
             }
             Call::Other => {}
         }
+    }
+
+    /// Read the normal policy from an ephemeral thread so a Plan chat can
+    /// restore it when leaving the read-only Plan sandbox.
+    fn probe_sandbox(&mut self, open_thread: bool) -> Effect {
+        let mut params = json!({"cwd": self.options.cwd, "ephemeral": true});
+        if let Some(sandbox) = self.options.codex_sandbox {
+            params["sandbox"] = sandbox.thread_value().into();
+        }
+        self.call(Call::ProbeSandbox { open_thread }, "thread/start", params)
+    }
+
+    fn begin_open(&mut self) -> Effect {
+        if self.options.permission == PermissionMode::Plan && !self.options.restore_only {
+            self.probe_sandbox(true)
+        } else {
+            self.open_thread()
+        }
+    }
+
+    fn selection(&self) -> Effect {
+        self.session(SessionInfoUpdate {
+            current_model: self.selected_model().map(str::to_owned),
+            current_mode: self.selected_mode().map(|mode| mode.id().to_owned()),
+            ..Default::default()
+        })
+    }
+
+    fn offers(&self) -> Effect {
+        self.session(SessionInfoUpdate {
+            current_model: self.selected_model().map(str::to_owned),
+            modes: Some(
+                Mode::ALL
+                    .into_iter()
+                    .chain((self.options.permission == PermissionMode::Plan).then_some(Mode::Plan))
+                    .map(|m| ModeOption {
+                        id: m.id().to_owned(),
+                        label: m.label().to_owned(),
+                        description: None,
+                    })
+                    .collect(),
+            ),
+            current_mode: self.selected_mode().map(|m| m.id().to_owned()),
+            commands: Some(self.commands()),
+            ..Default::default()
+        })
     }
 
     fn open_thread(&mut self) -> Effect {
@@ -1002,27 +1099,7 @@ impl CodexDriver {
                 self.current_mode = None;
             }
         }
-        out.push(
-            self.session(SessionInfoUpdate {
-                current_model: self.current_model.clone(),
-                modes: Some(
-                    Mode::ALL
-                        .into_iter()
-                        .chain(
-                            (self.options.permission == PermissionMode::Plan).then_some(Mode::Plan),
-                        )
-                        .map(|m| ModeOption {
-                            id: m.id().to_owned(),
-                            label: m.label().to_owned(),
-                            description: None,
-                        })
-                        .collect(),
-                ),
-                current_mode: self.current_mode.map(|m| m.id().to_owned()),
-                commands: Some(self.commands()),
-                ..Default::default()
-            }),
-        );
+        out.push(self.offers());
         let cwd = self.options.cwd.clone();
         out.push(self.read(Read::Models, SESSION_READS[0], json!({})));
         out.push(self.read(Read::Skills, SESSION_READS[1], json!({"cwds": [cwd]})));
@@ -1045,7 +1122,7 @@ impl CodexDriver {
         {
             self.current_mode = Some(mode);
             out.push(self.session(SessionInfoUpdate {
-                current_mode: Some(mode.id().to_owned()),
+                current_mode: self.selected_mode().map(|mode| mode.id().to_owned()),
                 ..Default::default()
             }));
         }
@@ -1126,15 +1203,9 @@ impl CodexDriver {
                         }
                     })
                     .collect();
-                if self.current_model.is_none() {
-                    self.current_model = list
-                        .iter()
-                        .find(|m| m["isDefault"].as_bool().unwrap_or(false))
-                        .map(|m| str_at(m, "id").to_owned());
-                }
                 out.push(self.session(SessionInfoUpdate {
                     models: Some(models),
-                    current_model: self.current_model.clone(),
+                    current_model: self.selected_model().map(str::to_owned),
                     ..Default::default()
                 }));
                 self.capabilities_event(images, out);
@@ -1846,6 +1917,29 @@ impl Driver for CodexDriver {
         ]
     }
 
+    fn starting(&self) -> bool {
+        !self.initialized
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::OpenThread | Call::ProbeSandbox { .. }))
+    }
+
+    fn activate(&mut self) -> Vec<Effect> {
+        if !std::mem::take(&mut self.options.restore_only) || !self.initialized {
+            return Vec::new();
+        }
+        if self.options.resume.is_none() {
+            return vec![self.begin_open()];
+        }
+        if self.options.permission == PermissionMode::Plan && self.options.codex_sandbox.is_none() {
+            // Automatic recovery may only resume the saved thread. Restore
+            // this policy when there is explicit work and a probe is allowed.
+            return vec![self.probe_sandbox(false)];
+        }
+        Vec::new()
+    }
+
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {
         let mut out = Vec::new();
         match (frame.get("method").and_then(Value::as_str), frame.get("id")) {
@@ -1900,6 +1994,13 @@ impl Driver for CodexDriver {
 
     fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
         CodexDriver::set_model(self, model)
+    }
+    fn set_listed_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        if self.models_read {
+            self.set_model(model)
+        } else {
+            Ok(self.select_model(model))
+        }
     }
     fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
         CodexDriver::set_mode(self, mode)

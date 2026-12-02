@@ -420,9 +420,14 @@ describe('turnFailureText', () => {
 
 describe('agentHealthSummary', () => {
   it('given an agent that is not installed should say only that', () => {
-    expect(agentHealthSummary({ agent: 'codex', installed: false, chat: 'unknown' })).toBe(
-      'Not installed',
-    );
+    expect(
+      agentHealthSummary({
+        agent: 'codex',
+        installed: false,
+        chat: 'unknown',
+        chat_fallback_reason: 'agent program not found',
+      }),
+    ).toBe('Not installed');
   });
 
   it('given a signed-in agent that can chat should say so', () => {
@@ -435,6 +440,17 @@ describe('agentHealthSummary', () => {
         chat: 'supported',
       }),
     ).toBe('Version 2.1.333 · signed in · opens as a chat');
+  });
+
+  it('shows a launch flag that makes the default open in a terminal', () => {
+    expect(
+      agentHealthSummary({
+        agent: 'codex',
+        installed: true,
+        chat: 'supported',
+        chat_fallback_reason: "launch flag --profile isn't supported in chat",
+      }),
+    ).toBe("Installed · opens in a terminal (launch flag --profile isn't supported in chat)");
   });
 
   it('given a program too old for chats should say it opens in a terminal', () => {

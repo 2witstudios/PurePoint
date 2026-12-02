@@ -12,7 +12,11 @@ import {
   type ScrollableTerminalOptions,
   TerminalGeometry,
 } from './scrollableTerminal.ts';
-import { TerminalPaneController, type TerminalSurface } from './terminalPaneView.ts';
+import {
+  TerminalPaneController,
+  type TerminalPaneOptions,
+  type TerminalSurface,
+} from './terminalPaneView.ts';
 
 class FakeSurface implements TerminalSurface {
   readonly element = document.createElement('div');
@@ -70,7 +74,9 @@ interface FakeSession extends AttachSession {
   calls: string[];
 }
 
-function harness(extra: { isAgentAlive?: () => boolean } = {}) {
+function harness(
+  extra: Pick<TerminalPaneOptions, 'isAgentAlive' | 'attachmentClient' | 'machineId'> = {},
+) {
   const sessions: FakeSession[] = [];
   const surfaces: FakeSurface[] = [];
   const open = vi.fn((agentId: string, options: AttachOpenOptions, handlers: AttachHandlers) => {
@@ -86,7 +92,10 @@ function harness(extra: { isAgentAlive?: () => boolean } = {}) {
         calls.push(`input:${typeof data === 'string' ? data : Array.from(data).join(',')}`);
         return Promise.resolve();
       },
-      deliver: () => Promise.resolve(true),
+      deliver: (data) => {
+        calls.push(`deliver:${String(data)}`);
+        return Promise.resolve(true);
+      },
       resize: (cols, rows) => {
         calls.push(`resize:${String(cols)}x${String(rows)}`);
         return Promise.resolve();
@@ -152,6 +161,35 @@ describe('TerminalPaneController', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('uploads a terminal image to the owning daemon and types the returned path without Enter', async () => {
+    const send = vi.fn(() =>
+      Promise.resolve({
+        type: 'attach_file_result' as const,
+        received: 3,
+        path: '/remote/screen shot.png',
+      }),
+    );
+    const { pane, surface, host, sessions } = harness({
+      attachmentClient: { send },
+      machineId: 'remote-1',
+    });
+    pane.mount(host);
+    await flush();
+    const image = new Blob(['abc'], { type: 'image/png' });
+    surface.options.onPasteImage?.(image);
+    await vi.waitFor(() => {
+      expect(sessions[0]?.calls).toContain("deliver: '/remote/screen shot.png' ");
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        type: 'attach_file',
+        data_base64: 'YWJj',
+        done: true,
+      }),
+    );
+    pane.dispose();
   });
 
   it('opens the terminal and attaches at its measured size on the first layout', async () => {

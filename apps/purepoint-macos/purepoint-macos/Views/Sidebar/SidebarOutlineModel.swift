@@ -313,7 +313,7 @@ enum SidebarTree {
 // MARK: - Row presentation
 
 enum SidebarTone {
-    case primary, quiet, icon, accent, error, success
+    case primary, quiet, icon, project, accent, error, success
 }
 
 enum SidebarGlyph: Equatable {
@@ -338,9 +338,10 @@ enum SidebarGlyph: Equatable {
 
     var tone: SidebarTone {
         switch self {
+        case .project: .project
         case .working, .attention: .accent
         case .error: .error
-        case .finished: .success
+        case .running, .finished: .success
         default: .icon
         }
     }
@@ -449,7 +450,7 @@ extension SidebarNode {
             let unread = project.channel.unreadCount
             let prominent = SidebarRowPresentation.projectIsProminent(hasChildren: !children.isEmpty, unread: unread)
             row = SidebarRowPresentation(
-                title: project.projectName, glyph: .project, nameTone: prominent ? .primary : .quiet,
+                title: project.projectName, glyph: .project,
                 nameSize: 13, nameIsMedium: prominent, unreadCount: unread, accessibilityLabel: project.projectName)
             if project.isUnavailable {
                 row.notes.append(.init(text: "Unavailable", tone: .quiet))
@@ -463,7 +464,7 @@ extension SidebarNode {
             if unread > 0 { row.accessibilityLabel += ", \(unread) unread channel messages" }
         case .worktree(let worktree):
             row = SidebarRowPresentation(
-                title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree, nameTone: .quiet,
+                title: SidebarRowPresentation.displayBranch(worktree.branch), glyph: .worktree,
                 tooltip: worktree.branch, accessibilityLabel: worktree.branch)
             if !isExpanded, !worktree.agents.isEmpty {
                 row.notes.append(.init(text: String(worktree.agents.count), tone: .quiet))
