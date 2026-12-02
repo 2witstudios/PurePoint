@@ -10,7 +10,9 @@ subagent shows its live duration. Readers activate a header to reveal output, di
 or child activity. The expanded cards on the artboards show what readers see after opening them.
 Approval and question cards show their answer controls immediately.
 
-v0.11.1 removes the logo and overflow menu from the header strip shown in the original artboards. The title starts at the leading padding. The logo remains in the welcome state and conversation content, and marks live agent tabs in the pane tab bar. On every client, "Compact now" is in Usage. "Retry" is on the lost-connection banner and on the failed-message banner that appears after successful sign-in. The header offers Usage when the user can compact a conversation before the agent reports token counts.
+v0.11.1 removes the logo and overflow menu from the header strip shown in the original artboards. The title starts at the leading padding. The logo marks live agent tabs in the pane tab bar. On every client, "Compact now" is in Usage. "Retry" is on the lost-connection banner and on the failed-message banner that appears after successful sign-in. The header offers Usage when the user can compact a conversation before the agent reports token counts.
+
+**2026-12-02 owner decision.** The archived artboards show a logo beside agent replies. In the app, agent replies and the live working indicator begin at the transcript column’s leading edge. Replies, activity rows, code blocks and cards can use the full column width. Screen readers identify each speaker. The logo remains on the welcome screen, in approval, question, plan and subagent cards, in the sign-in banner, and in pane tabs and the sidebar.
 
 | File | Screen |
 |---|---|

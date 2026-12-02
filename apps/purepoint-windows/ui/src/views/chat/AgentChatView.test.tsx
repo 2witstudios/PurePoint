@@ -247,7 +247,7 @@ describe('AgentChatView: transcript', () => {
     expect(screen.getByText('running 42 tests')).toBeInTheDocument();
   });
 
-  it('given a fenced code block should highlight it and copy its exact text', async () => {
+  it('given a reply with code should identify both speakers accessibly, omit the reply logo and copy the exact code', async () => {
     const writeText = vi.fn(() => Promise.resolve());
     Object.assign(navigator, { clipboard: { writeText } });
     const items: Item[] = [
@@ -263,7 +263,12 @@ describe('AgentChatView: transcript', () => {
 
     renderChat(client);
 
-    const code = await screen.findByTestId('agent-chat-code');
+    const user = await screen.findByRole('group', { name: 'You' });
+    expect(within(user).getByText('show me')).toBeInTheDocument();
+    const reply = screen.getByRole('group', { name: 'Claude' });
+    expect(within(reply).getByText('Here:')).toBeInTheDocument();
+    expect(reply.querySelector('.pure-point-logo')).toBeNull();
+    const code = within(reply).getByTestId('agent-chat-code');
     expect(within(code).getByText('swift')).toBeInTheDocument();
     await act(async () => {
       fireEvent.click(within(code).getByRole('button', { name: 'Copy' }));
@@ -370,6 +375,7 @@ describe('AgentChatView: transcript', () => {
 
     const toggle = await screen.findByRole('button', { name: /Explore agent/ });
     const card = screen.getByTestId('agent-chat-subagent');
+    expect(toggle.querySelector('.pure-point-logo')).toBeInTheDocument();
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(toggle).toHaveTextContent('20s');
     expect(within(card).queryByText('Chat agents render everywhere.')).not.toBeInTheDocument();
@@ -766,7 +772,9 @@ describe('AgentChatView: banners', () => {
 
     renderChat(client, { signIn });
 
-    expect(await screen.findByText('Claude isn’t signed in')).toBeInTheDocument();
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('Claude isn’t signed in');
+    expect(banner.querySelector('.pure-point-logo')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     expect(signIn).toHaveBeenCalledWith('claude /login');
   });
@@ -851,6 +859,7 @@ describe('AgentChatView: approvals', () => {
     renderChat(client);
 
     const card = await screen.findByTestId('agent-chat-request');
+    expect(card.querySelector('.pure-point-logo')).toBeInTheDocument();
     expect(within(card).getByText('Run this command?')).toBeInTheDocument();
     expect(within(card).getByText('git push')).toBeInTheDocument();
     expect(within(card).getByRole('button', { name: 'Deny' })).toBeInTheDocument();
@@ -947,7 +956,9 @@ describe('AgentChatView: approvals', () => {
     const { client, sent } = daemon(() => question);
     renderChat(client);
 
-    const answer = await screen.findByRole('button', { name: 'Answer' });
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(card.querySelector('.pure-point-logo')).toBeInTheDocument();
+    const answer = within(card).getByRole('button', { name: 'Answer' });
     expect(answer).toBeDisabled();
     expect(screen.getByPlaceholderText('Something else…')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: /Move/ }));
@@ -984,6 +995,7 @@ describe('AgentChatView: approvals', () => {
     renderChat(client);
 
     const card = await screen.findByTestId('agent-chat-request');
+    expect(card.querySelector('.pure-point-logo')).toBeInTheDocument();
     expect(within(card).getAllByRole('listitem')).toHaveLength(2);
     expect(within(card).getByRole('button', { name: 'Start building' })).toBeInTheDocument();
     expect(within(card).getByRole('button', { name: 'Keep planning' })).toBeInTheDocument();

@@ -19,7 +19,7 @@ Snapshot (conversation.md)          Client
   capabilities  ───────────────►    Which controls exist at all
 ```
 
-- **Transcript.** A column at most 720 wide, centred. User messages are right-aligned bubbles; everything the agent does in one turn sits in one section beside a 24-point PurePoint logo.
+- **Transcript.** A column at most 720 wide, centred. User messages are right-aligned bubbles; each agent turn starts at the leading edge and spans the full column. Screen readers identify the speaker for both user bubbles and agent turns.
 - **Activity group.** Consecutive tool and command items in one turn fold into one summary line ("Read 3 files, searched 2, ran 1") that expands to one row per item.
 - **Cards.** File changes, subagents, approvals, questions and plans are cards: 14-radius, a header row, a body.
 - **Composer.** One rounded field with chips for attachments, mode and model, a send button that becomes Stop while the agent works, and the queue above it.
@@ -32,7 +32,7 @@ Snapshot (conversation.md)          Client
 ## Decisions
 
 - ! [CHATUI-001] The chat views are shared SwiftUI in `apps/shared/AgentChat/`, compiled into the macOS, iPad and iPhone targets, with platform seams only for the composer text view (NSTextView / UITextView) and pickers; Windows is a React port of the same views — one design, one behaviour, three hosts (plan DEC-1).
-- ! [CHATUI-002] The PurePoint logo is the only avatar and the welcome centrepiece; there are no prompt-suggestion cards — owner direction.
+- ! [CHATUI-002] The PurePoint logo is the welcome centrepiece and also appears in approval, question, plan and subagent cards and the sign-in banner. Agent sections have no visible logo, name or avatar (owner decision, 2026-12-02). The welcome screen has no prompt-suggestion cards.
 - ! [CHATUI-003] No explanatory copy, helper hints, empty-state explanations or disclaimers anywhere in the chat; labels are exactly the design's short ones (Copy table) — owner direction. Icon-only buttons carry an accessibility label, which is not shown as text.
 - ! [CHATUI-004] A control the agent does not support is hidden, never disabled or faked (CONV-005); a value the agent has not sent is not shown (CONV-024).
 - ! [CHATUI-005] Activity is grouped by the client from the item list, not by the daemon — the model stays one item per thing the agent did, and each client can expand a group to its items.
@@ -52,7 +52,7 @@ Snapshot (conversation.md)          Client
 ### Transcript (Conversation.dc.html)
 
 - REQ-CHATUI-003: Given a user message, should show it as a right-aligned bubble (max 80% of the column, radius 18 with a 6 tail corner at bottom right, 15-point text), with its image attachments as thumbnails above the text.
-- REQ-CHATUI-004: Given assistant text, should render it as markdown (paragraphs, lists, emphasis, links in the accent-light colour, inline code on a #222227 chip) at 15 points with 1.65 line height, beside the logo.
+- REQ-CHATUI-004: Given assistant text, should render it as markdown (paragraphs, lists, emphasis, links in the accent-light colour, inline code on a #222227 chip) at 15 points with 1.65 line height. Text, activity rows, code blocks and cards in the agent turn share the transcript column’s leading edge and available width.
 - REQ-CHATUI-005: Given a reasoning item, should show "Thought · {duration}" when it has ended and "Thinking" while it runs; it expands to the reasoning text, and does not expand when the agent sent no text.
 - REQ-CHATUI-006: Given consecutive read, search, command, web search and other tool items in one turn with no assistant text, file change, subagent, request or plan between them, should show them as one activity group.
 - REQ-CHATUI-007: Given an activity group, should start closed with a one-line summary. Show counts in order of first appearance, joined by commas, with the first word capitalised ("Read N file(s)", "searched N", "ran N", "searched the web N", "used N tool(s)"). Append ", N failed" when any item failed.
@@ -225,4 +225,4 @@ Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everythi
 
 ## Sum Sheet
 
-oneDesignEveryClient ∧ sharedSwiftViews ∧ windowsPortSameTokens ∧ logoNotPlaceholders ∧ noSuggestionCards ∧ noHelperCopy ∧ hiddenNotDisabled ∧ clientGroupsActivity ∧ daemonTimesOnly ∧ followUnlessScrolledUp ∧ planPanelOrChip ∧ capabilityGatesEveryControl ∧ iPhoneThroughBridgeUnderGrants.
+oneDesignEveryClient ∧ sharedSwiftViews ∧ windowsPortSameTokens ∧ fullWidthAgentTurns ∧ accessibleSpeakerLabels ∧ noSuggestionCards ∧ noHelperCopy ∧ hiddenNotDisabled ∧ clientGroupsActivity ∧ daemonTimesOnly ∧ followUnlessScrolledUp ∧ planPanelOrChip ∧ capabilityGatesEveryControl ∧ iPhoneThroughBridgeUnderGrants.

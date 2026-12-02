@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 // The agent chat transcript and its cards (CHAT-3.2, CHAT-3.3), shared by macOS, iPad and
-// iPhone: user bubbles, agent sections beside the logo, the Thought line, activity groups, code
+// iPhone: user bubbles, full-width agent sections, the Thought line, activity groups, code
 // blocks, diff, command and subagent cards, the compaction divider, notices and the banners.
 // What to draw comes from `AgentChatTranscriptModel.swift`; every color, size and radius from
 // `AgentChatTheme`.
@@ -468,7 +468,8 @@ struct AgentChatUserBubble: View {
                 .padding(.vertical, AgentChatTheme.space12)
                 .background(AgentChatTheme.chip, in: Self.shape)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("You")
     }
 
     /// 18 on every corner but the tail, bottom right, which is 6.
@@ -539,22 +540,31 @@ private struct AgentChatTrailingFraction: Layout {
     }
 }
 
-/// Everything the agent did in one stretch, beside the 24-point logo.
+/// Everything the agent did in one stretch, across the transcript column.
 struct AgentChatAgentSection: View {
     let blocks: [AgentChatBlock]
     let context: AgentChatTranscriptContext
 
     var body: some View {
-        HStack(alignment: .top, spacing: AgentChatTheme.space14) {
-            AgentChatAvatar(size: AgentChatTheme.avatarSize)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: AgentChatTheme.space14) {
-                ForEach(blocks) { block in
-                    AgentChatBlockView(block: block, context: context)
-                }
+        VStack(alignment: .leading, spacing: AgentChatTheme.space14) {
+            ForEach(blocks) { block in
+                AgentChatBlockView(block: block, context: context)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: context.agentName))
+    }
+}
+
+struct AgentChatWorkingIndicator: View {
+    let agentName: String
+
+    var body: some View {
+        TypingDots()
+            .frame(height: AgentChatTheme.space24)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(agentName) is working")
     }
 }
 
@@ -617,7 +627,7 @@ private struct AgentChatMessageActions: ViewModifier {
     }
 }
 
-/// The plain logo used as the agent's avatar (the welcome state rings it: `AgentChatLogo`).
+/// The plain logo used in the subagent card and sign-in banner.
 struct AgentChatAvatar: View {
     var size: CGFloat
 

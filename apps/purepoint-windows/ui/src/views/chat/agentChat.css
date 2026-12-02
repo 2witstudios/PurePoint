@@ -585,16 +585,6 @@
 
 .agent-chat-section {
   display: flex;
-  gap: 14px;
-}
-
-.agent-chat-section > .pure-point-logo {
-  margin-top: 2px;
-}
-
-.agent-chat-section-body {
-  display: flex;
-  flex: 1 1 auto;
   flex-direction: column;
   gap: 14px;
   min-width: 0;

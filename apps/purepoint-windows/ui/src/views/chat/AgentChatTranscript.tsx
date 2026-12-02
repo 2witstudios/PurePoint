@@ -1,5 +1,5 @@
 // The agent chat transcript (Conversation.dc.html, States.dc.html; CHAT-4.1): user bubbles on the
-// right, one section per agent turn beside the logo holding the "Thought" line, activity groups,
+// right, one full-width section per agent turn holding the "Thought" line, activity groups,
 // markdown text with highlighted code, diff cards, subagent cards and the live running line, and
 // the compaction divider and notices across the column. The grouping is model/agentChatTranscript.
 import { memo, useEffect, useRef, useState } from 'react';
@@ -17,7 +17,6 @@ import {
 } from '../../model/agentChatTranscript.ts';
 import type { Attachment, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffCard, SubagentCard } from './AgentChatCards.tsx';
-import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { ChatIcon, CopyButton } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 
@@ -26,6 +25,7 @@ const renderCode = (language: string, code: string) => (
 );
 
 export interface TranscriptContext {
+  readonly agentName: string;
   readonly turn: Turn | undefined;
   readonly now: number;
   /** The directory the agent works in, for relative paths. */
@@ -358,7 +358,12 @@ const Section = memo(function Section({
         ) ?? [];
       return (
         <div className="agent-chat-user-row">
-          <div className="agent-chat-user" data-testid="agent-chat-user">
+          <div
+            className="agent-chat-user"
+            data-testid="agent-chat-user"
+            role="group"
+            aria-label="You"
+          >
             {images.length > 0 && (
               <div className="agent-chat-user-images">
                 {images.map(({ attachment, index }) => (
@@ -398,22 +403,24 @@ const Section = memo(function Section({
     case 'agent': {
       const text = sectionText(section.blocks);
       return (
-        <section className="agent-chat-section" data-testid="agent-chat-section">
-          <PurePointLogo size={24} />
-          <div className="agent-chat-section-body">
-            {section.blocks.map((block) => (
-              <Block
-                key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}
-                block={block}
-                context={context}
-              />
-            ))}
-            {text.trim() !== '' && (
-              <div className="agent-chat-section-actions">
-                <CopyButton text={text} showLabel={false} className="agent-chat-icon-button" />
-              </div>
-            )}
-          </div>
+        <section
+          className="agent-chat-section"
+          data-testid="agent-chat-section"
+          role="group"
+          aria-label={context.agentName}
+        >
+          {section.blocks.map((block) => (
+            <Block
+              key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}
+              block={block}
+              context={context}
+            />
+          ))}
+          {text.trim() !== '' && (
+            <div className="agent-chat-section-actions">
+              <CopyButton text={text} showLabel={false} className="agent-chat-icon-button" />
+            </div>
+          )}
         </section>
       );
     }
