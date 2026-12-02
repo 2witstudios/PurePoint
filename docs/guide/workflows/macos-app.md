@@ -10,13 +10,16 @@ Multiple projects can be open simultaneously, each with its own agents and workt
 
 ## Sidebar
 
-The sidebar shows all worktrees and agents with live status indicators:
+Each workspace has one row. Its leading glyph shows the agent state.
 
-- Green: streaming (actively working)
-- Yellow: waiting (idle)
-- Red: broken (exited)
+- A rotating arc means Working.
+- An accent dot with Permission or Question means the agent is waiting for you. A red × with Error means the agent reported an error.
+- A check means Finished, a hollow circle means Idle, pause bars mean Suspended, and a hollow square means Stopped.
+- A small solid dot means the process is Running and has no current signal. A red × without a word means the process broke. A document icon marks a file-only workspace.
 
-Click any agent to view its terminal in the main area.
+Hover over a workspace for the full status and any details. If a collapsed project, worktree, or machine contains an agent waiting for you or reporting an error, it shows **Needs you**. Open the row to find the agent.
+
+On Mac, hover over a row with children to reveal its disclosure chevron. The **+** appears on hover or selection for projects and worktrees. Use Left and Right Arrow to collapse and expand with the keyboard. On iPad, disclosure and add controls stay visible for touch.
 
 ## Command palette
 
