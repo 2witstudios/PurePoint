@@ -24,7 +24,7 @@ use pu_core::types::{AgentConfig, AgentEntry, AgentLocation};
 use pu_core::{config, paths};
 
 use super::Engine;
-use crate::chat::{ChatError, ChatSession, Launch, StoredConversation, Update};
+use crate::chat::{ChatError, ChatSession, Launch, Recovery, Restore, StoredConversation, Update};
 
 /// Status reports carry a lease; this is how long one stays current.
 const SIGNAL_LEASE_MS: i64 = 30_000;
@@ -334,7 +334,7 @@ impl Engine {
         Ok(session)
     }
 
-    /// Restore only processes that were running, independently of conversation reads.
+    /// Restore running agents and dispatch held messages independently of conversation reads.
     pub fn start_chat_recovery(self: &Arc<Self>) {
         let engine = self.clone();
         tokio::spawn(async move {
@@ -351,19 +351,33 @@ impl Engine {
                             .all_agents()
                             .into_iter()
                             .filter(|agent| {
-                                agent.mode.is_chat()
-                                    && agent.status.is_alive()
-                                    && !agent.suspended
-                                    && Self::chat_recovery_path(root, &agent.id).is_file()
+                                agent.mode.is_chat() && agent.status.is_alive() && !agent.suspended
                             })
-                            .map(|agent| agent.id.clone())
+                            .filter_map(|agent| {
+                                let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
+                                    .ok()
+                                    .and_then(|bytes| {
+                                        serde_json::from_slice::<StoredConversation>(&bytes).ok()
+                                    })
+                                    .is_some_and(|stored| stored.has_held_message());
+                                let intent = if has_queue {
+                                    Restore::Queued
+                                } else if Recovery::is_running(&Self::chat_recovery_path(
+                                    root, &agent.id,
+                                )) {
+                                    Restore::Running
+                                } else {
+                                    return None;
+                                };
+                                Some((agent.id.clone(), intent))
+                            })
                             .collect::<Vec<_>>()
                     })
                     .collect::<Vec<_>>()
             })
             .await
             .unwrap_or_default();
-            for (index, agent_id) in running.into_iter().enumerate() {
+            for (index, (agent_id, intent)) in running.into_iter().enumerate() {
                 if index != 0 {
                     // Give each agent time to start before adding another process.
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -371,8 +385,8 @@ impl Engine {
                 if engine.chat_shutdown.load(Ordering::Acquire) {
                     break;
                 }
-                if let Ok(session) = engine.load_chat(&agent_id, true).await {
-                    session.restore_process().await;
+                if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await {
+                    session.restore_process(intent).await;
                 }
             }
         });
@@ -446,16 +460,18 @@ impl Engine {
     /// conversation if this daemon has not loaded it yet.
     #[allow(clippy::result_large_err)]
     pub(crate) async fn chat(&self, agent_id: &str) -> Result<Arc<ChatSession>, Response> {
-        self.load_chat(agent_id, false).await
+        self.load_chat(agent_id, None).await
     }
 
     #[allow(clippy::result_large_err)]
     async fn load_chat(
         &self,
         agent_id: &str,
-        restoring: bool,
+        restoring: Option<Restore>,
     ) -> Result<Arc<ChatSession>, Response> {
-        if !restoring && let Some(session) = self.live_chat(agent_id) {
+        if restoring.is_none()
+            && let Some(session) = self.live_chat(agent_id)
+        {
             return Ok(session);
         }
         let Some((project_root, entry, cwd, in_worktree)) = self.find_chat_entry(agent_id).await
@@ -495,13 +511,13 @@ impl Engine {
         let launch = self
             .chat_launch(&project_root, agent_cfg, &entry, &cwd, in_worktree, &args)
             .await?;
-        if restoring
+        if let Some(intent) = restoring
             && (entry.suspended
                 || !entry.status.is_alive()
-                || !launch.matches_recovery_file(&Self::chat_recovery_path(
-                    Path::new(&project_root),
-                    agent_id,
-                )))
+                || !launch.may_restore(
+                    &Self::chat_recovery_path(Path::new(&project_root), agent_id),
+                    intent,
+                ))
         {
             return Err(Response::Error {
                 code: "INVALID_STATE".into(),
@@ -2631,10 +2647,12 @@ done
     }
 
     #[tokio::test]
-    async fn given_a_running_chat_and_a_changed_project_command_should_skip_recovery() {
+    async fn given_a_changed_project_program_should_leave_restored_work_held() {
         let (first, project, tmp) = project().await;
-        let agent_id = spawned(&first, &project, "").await;
-        until(&first, &agent_id, |s| s.thread.native_session_id.is_some()).await;
+        let agent_id = spawned(&first, &project, "sleep").await;
+        let chat = first.live_chat(&agent_id).unwrap();
+        chat.send("keep this held").await.unwrap();
+        until(&first, &agent_id, |s| s.is_running() && s.queued.len() == 1).await;
         first.stop_all_chats(Duration::from_secs(3)).await;
 
         let ran = tmp.path().join("replacement-ran");
@@ -2650,9 +2668,16 @@ done
                 project_root: project,
             })
             .await;
+        assert!(
+            restarted
+                .load_chat(&agent_id, Some(crate::chat::Restore::Queued))
+                .await
+                .is_err()
+        );
         let restored = restarted.chat(&agent_id).await.unwrap();
-        restored.restore_process().await;
+        restored.restore_process(crate::chat::Restore::Queued).await;
         assert!(restored.pid().await.is_none());
+        assert_eq!(restored.snapshot().await.queued[0].text, "keep this held");
         assert!(!ran.exists());
     }
 
@@ -2697,6 +2722,14 @@ done
                 .is_err()
         );
         assert!(reader.chat(&agent_id).await.unwrap().pid().await.is_none());
+        let reader = std::sync::Arc::new(reader);
+        reader.start_chat_recovery();
+        let recovered = until(&reader, &agent_id, |snapshot| snapshot.is_running()).await;
+        assert!(recovered.queued.is_empty());
+        assert!(recovered.items.iter().any(|item| matches!(
+            &item.body, ItemBody::UserMessage { text, .. } if text == "pending prompt"
+        )));
+        reader.live_chat(&agent_id).unwrap().stop().await;
     }
 
     #[tokio::test]

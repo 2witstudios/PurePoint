@@ -1925,12 +1925,10 @@ impl Driver for CodexDriver {
 
     fn starting(&self) -> bool {
         !self.initialized
-            || self.calls.values().any(|call| {
-                matches!(
-                    call,
-                    Call::OpenThread | Call::ProbeSandbox { .. } | Call::Read(Read::Models)
-                )
-            })
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::OpenThread | Call::ProbeSandbox { .. }))
     }
 
     fn activate(&mut self) -> Vec<Effect> {

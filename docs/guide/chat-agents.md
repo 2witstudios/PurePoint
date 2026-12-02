@@ -101,7 +101,7 @@ What a chat can do depends on the agent, and PurePoint shows only what the agent
 ## Good to know
 
 - Opening a chat starts its agent in the background without sending a message. After 15 idle minutes, a chat that can reopen its session or has never run a turn stops its process and keeps its controls. The next message or model or mode change starts the agent again.
-- On daemon restart, chats whose processes were running recover in staggered starts. Messages still in the queue wait for you to send or steer. A turn interrupted by the restart can be retried.
+- On daemon restart, chats whose processes were running or have held messages recover in staggered starts. The daemon resumes queued messages in order. You can retry a turn interrupted by the restart. If the project changed an agent's launch, its queued messages wait for explicit action.
 - Conversations are saved in `.pu/conversations/` and survive a daemon restart. Killing the agent deletes its conversation.
 - Messages you send while the agent is working are queued and run one at a time. A bound idle trigger runs when a turn ends. Its gates run in the agent’s working directory, and its injections join the same queue. The sequence waits for each injected turn to end before advancing.
 - If the agent says something without being asked (a background task finishing, for example), it appears as a turn of its own.

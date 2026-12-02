@@ -133,7 +133,7 @@ async fn given_parent_pid_should_exit_within_two_seconds_of_parent_death() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn given_a_daemon_crash_should_reopen_running_chats_without_resending_work() {
+async fn given_a_daemon_crash_should_reopen_running_chats_and_keep_delivering_held_work() {
     use pu_core::conversation::{Snapshot, TurnStatus};
     use pu_core::types::AgentMode;
 
@@ -163,6 +163,12 @@ while IFS= read -r frame; do
     *'"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}' ;;
     *'"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"native"}}' ;;
     *'"session/load"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"native"}}' ;;
+    *'"session/prompt"'*)
+      case "$frame" in
+        *'in progress'*) ;;
+        *) id=$(printf '%s\n' "$frame" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+           printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+      esac ;;
   esac
 done
 "#).unwrap();
@@ -213,7 +219,7 @@ done
     };
     assert_eq!(suspended, std::slice::from_ref(&stopped));
     let stopped_frames = input(&stopped);
-    for text in ["in progress", "queued before crash"] {
+    for text in ["in progress", "queued before crash", "queued second"] {
         assert!(matches!(
             send(
                 &socket,
@@ -229,7 +235,7 @@ done
             Response::ConversationSent { .. }
         ));
     }
-    wait_for(|| saved().is_some_and(|s| s.is_running() && s.queued.len() == 1)).await;
+    wait_for(|| saved().is_some_and(|s| s.is_running() && s.queued.len() == 2)).await;
     first.kill().await.unwrap();
 
     let mut restarted = engine(home.path(), &socket).spawn().unwrap();
@@ -255,6 +261,15 @@ done
         "daemons should stagger restores"
     );
 
+    wait_for(|| {
+        saved().is_some_and(|s| {
+            s.queued.is_empty()
+                && s.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+    })
+    .await;
     let Response::Conversation { snapshot } = send(
         &socket,
         &Request::ConversationGet {
@@ -270,13 +285,21 @@ done
     assert_eq!(snapshot.thread.native_session_id.as_deref(), Some("native"));
     assert_eq!(
         snapshot.turn.as_ref().map(|t| t.status),
-        Some(TurnStatus::Interrupted)
+        Some(TurnStatus::Completed)
     );
-    assert_eq!(snapshot.queued[0].text, "queued before crash");
+    assert!(snapshot.queued.is_empty());
     send(&socket, &Request::Shutdown).await.unwrap();
     assert!(restarted.wait().await.unwrap().success());
     assert_eq!(input(&running).matches("session/new").count(), 1);
-    assert_eq!(input(&running).matches("session/prompt").count(), 1);
+    let frames = input(&running);
+    let prompts: Vec<_> = frames
+        .lines()
+        .filter(|frame| frame.contains("session/prompt"))
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[0].contains("in progress"));
+    assert!(prompts[1].contains("queued before crash"));
+    assert!(prompts[2].contains("queued second"));
     assert_eq!(input(&stopped), stopped_frames);
     assert_eq!(input(&also_running).matches("session/new").count(), 1);
     assert!(!input(&also_running).contains("session/prompt"));

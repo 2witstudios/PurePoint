@@ -31,6 +31,7 @@ use crate::chat_revision::RevisionWindow;
 /// How long a process with nothing to do is kept before it is stopped.
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const WAIT_FOR_BACKGROUND_START: Duration = Duration::from_secs(20);
 const EMPTY_SESSION_DELETE_TIMEOUT: Duration = Duration::from_millis(400);
 const STOP_GRACE: Duration = Duration::from_secs(3);
 const STDERR_TAIL_LINES: usize = 20;
@@ -178,6 +179,7 @@ struct Process {
     /// Prefix for every ID made up while this process runs.
     scope: String,
     plan: OpenPlan,
+    start: Start,
     /// The agent produced conversation content, so its session is real.
     opened: bool,
     /// No person has asked this process to send a turn or change its settings.
@@ -289,6 +291,13 @@ pub(crate) struct StoredConversation {
 }
 
 impl StoredConversation {
+    pub(crate) fn has_held_message(&self) -> bool {
+        self.snapshot
+            .queued
+            .iter()
+            .any(|message| message.state == QueueState::Held)
+    }
+
     fn capture(inner: &Inner) -> Self {
         Self {
             snapshot: inner.conversation.snapshot().clone(),
@@ -308,8 +317,10 @@ impl From<Snapshot> for StoredConversation {
 
 /// Private daemon state, separate from the debounced conversation snapshot.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Recovery {
+pub(crate) struct Recovery {
     launch: [u8; 32],
+    #[serde(default = "running_by_default")]
+    running: bool,
     native: Option<String>,
     acknowledged: bool,
     prompted: bool,
@@ -317,7 +328,15 @@ struct Recovery {
     mode: Option<String>,
 }
 
+fn running_by_default() -> bool {
+    true
+}
+
 impl Recovery {
+    pub(crate) fn is_running(path: &Path) -> bool {
+        Self::read(path).is_some_and(|record| record.running)
+    }
+
     fn for_launch(launch: &Launch) -> Option<Self> {
         let mut program_files = Vec::new();
         if launch.project_program {
@@ -349,6 +368,7 @@ impl Recovery {
         .ok()?;
         Some(Self {
             launch: Sha256::digest(bytes).into(),
+            running: true,
             native: None,
             acknowledged: false,
             prompted: false,
@@ -373,18 +393,44 @@ fn file_identity(path: &Path) -> Option<(PathBuf, u64, std::time::SystemTime)> {
 }
 
 impl Launch {
-    pub(crate) fn matches_recovery_file(&self, path: &Path) -> bool {
-        Recovery::read(path)
-            .zip(Recovery::for_launch(self))
-            .is_some_and(|(stored, current)| stored.launch == current.launch)
+    pub(crate) fn may_restore(&self, path: &Path, intent: Restore) -> bool {
+        self.can_restore(
+            Recovery::read(path).as_ref(),
+            Recovery::for_launch(self).as_ref(),
+            path.exists(),
+            intent,
+        )
     }
+
+    fn can_restore(
+        &self,
+        stored: Option<&Recovery>,
+        current: Option<&Recovery>,
+        has_record: bool,
+        intent: Restore,
+    ) -> bool {
+        match stored {
+            Some(stored) => {
+                current.is_some_and(|record| record.launch == stored.launch)
+                    && (stored.running || intent == Restore::Queued)
+            }
+            // Older daemons saved queues without recording launch identity.
+            None => intent == Restore::Queued && !self.project_program && !has_record,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Restore {
+    Running,
+    Queued,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Start {
     Explicit,
     Early,
-    Restore,
+    Restore(Restore),
 }
 
 struct Store {
@@ -785,7 +831,8 @@ impl ChatSession {
             .filter(|process| process.background && !*process.initialized.borrow())
             .map(|process| process.initialized.subscribe());
         if let Some(mut start) = start {
-            let _ = start.wait_for(|ready| *ready).await;
+            let _ = tokio::time::timeout(WAIT_FOR_BACKGROUND_START, start.wait_for(|ready| *ready))
+                .await;
         }
     }
 
@@ -1437,7 +1484,7 @@ impl ChatSession {
         inner.allow_background_start = false;
         inner.shutting_down |= shutdown;
         if !shutdown {
-            self.clear_recovery(&mut inner);
+            self.record_stopped(&mut inner);
         }
         let generation = inner.generation;
         drop(inner);
@@ -1445,24 +1492,59 @@ impl ChatSession {
     }
 
     pub(crate) async fn start_early(self: &Arc<Self>) {
-        self.start_background(Start::Early).await;
+        let _ = self.start_background(Start::Early).await;
     }
 
-    pub(crate) async fn restore_process(self: &Arc<Self>) {
-        self.start_background(Start::Restore).await;
-    }
-
-    async fn start_background(self: &Arc<Self>, start: Start) {
-        let mut inner = self.inner.lock().await;
-        if std::mem::take(&mut inner.allow_background_start)
-            && let Err(error) = self.ensure_process(&mut inner, start)
+    pub(crate) async fn restore_process(self: &Arc<Self>, intent: Restore) {
+        let started = self.start_background(Start::Restore(intent)).await;
+        if intent == Restore::Queued
+            && let Some((generation, mut ready)) = started
         {
-            tracing::debug!(agent = %self.agent_id, %error, "chat agent did not open");
+            let session = self.clone();
+            tokio::spawn(async move {
+                // Keep the messages in the host queue until the session opens.
+                // A failed restore leaves the work held for the next attempt.
+                if ready.wait_for(|ready| *ready).await.is_err() {
+                    return;
+                }
+                let mut inner = session.inner.lock().await;
+                if inner.generation == generation
+                    && !inner.shutting_down
+                    && inner.process.is_some()
+                    && inner.recovery.as_ref().is_none_or(|record| record.running)
+                    && !session
+                        .store
+                        .as_ref()
+                        .is_some_and(|store| store.forgotten.load(Ordering::SeqCst))
+                    && let Err(error) = session.pump(&mut inner).await
+                {
+                    tracing::debug!(agent = %session.agent_id, %error, "could not resume chat queue");
+                }
+            });
         }
+    }
+
+    async fn start_background(
+        self: &Arc<Self>,
+        start: Start,
+    ) -> Option<(u64, watch::Receiver<bool>)> {
+        let mut inner = self.inner.lock().await;
+        if !std::mem::take(&mut inner.allow_background_start) {
+            return None;
+        }
+        if let Err(error) = self.ensure_process(&mut inner, start) {
+            tracing::debug!(agent = %self.agent_id, %error, "chat agent did not open");
+            return None;
+        }
+        inner
+            .process
+            .as_ref()
+            .map(|process| (inner.generation, process.initialized.subscribe()))
     }
 
     fn write_recovery(&self, inner: &Inner) {
         if let (Some(store), Some(recovery)) = (&self.store, &inner.recovery)
+            && !store.forgotten.load(Ordering::SeqCst)
             && let Err(error) =
                 std::fs::create_dir_all(store.recovery_path.parent().expect("store directory"))
                     .and_then(|()| serde_json::to_vec(recovery).map_err(std::io::Error::other))
@@ -1474,19 +1556,11 @@ impl ChatSession {
         }
     }
 
-    fn clear_recovery(&self, inner: &mut Inner) {
-        inner.recovery = None;
-        if let Some(store) = &self.store {
-            let result = std::fs::remove_file(&store.recovery_path).and_then(|()| {
-                pu_core::private_fs::sync_dir(
-                    store.recovery_path.parent().expect("store directory"),
-                )
-            });
-            if let Err(error) = result
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(agent = %self.agent_id, %error, "could not clear running chat");
-            }
+    fn record_stopped(&self, inner: &mut Inner) {
+        if let Some(record) = inner.recovery.as_mut()
+            && std::mem::replace(&mut record.running, false)
+        {
+            self.write_recovery(inner);
         }
     }
 
@@ -1514,6 +1588,7 @@ impl ChatSession {
         crate::chat_attachments::remove_agent_cache(&self.agent_id);
         if let Some(store) = &self.store {
             store.forgotten.store(true, Ordering::SeqCst);
+            let _ = std::fs::remove_file(&store.recovery_path);
             if let Ok(mut frames) = store.frames.lock() {
                 frames.remove();
             }
@@ -1551,23 +1626,33 @@ impl ChatSession {
             .store
             .as_ref()
             .and_then(|_| Recovery::for_launch(&self.launch));
-        let recovering = if start == Start::Restore {
-            let Some(recovery) = self
-                .store
-                .as_ref()
-                .and_then(|store| Recovery::read(&store.recovery_path))
-                .filter(|recovery| {
-                    current_launch
-                        .as_ref()
-                        .is_some_and(|current| recovery.launch == current.launch)
-                })
-            else {
-                return Ok(());
+        let recorded = self
+            .store
+            .as_ref()
+            .and_then(|store| Recovery::read(&store.recovery_path));
+        let restoring = matches!(start, Start::Restore(_));
+        if let Start::Restore(intent) = start {
+            let intent = if inner.queue.is_empty() {
+                Restore::Running
+            } else {
+                intent
             };
-            Some(recovery)
-        } else {
-            None
-        };
+            if !self.launch.can_restore(
+                recorded.as_ref(),
+                current_launch.as_ref(),
+                self.store
+                    .as_ref()
+                    .is_some_and(|store| store.recovery_path.exists()),
+                intent,
+            ) {
+                return Ok(());
+            }
+        }
+        let recovering = recorded.filter(|record| {
+            current_launch
+                .as_ref()
+                .is_some_and(|current| record.launch == current.launch)
+        });
         let snapshot = inner.conversation.snapshot();
         let native = recovering
             .as_ref()
@@ -1590,9 +1675,7 @@ impl ChatSession {
                 DriverKind::Claude | DriverKind::Codex => recovering
                     .as_ref()
                     .map_or(known_history, |record| record.acknowledged),
-                DriverKind::Acp => {
-                    snapshot.capabilities.resume || agent_spoke || start == Start::Restore
-                }
+                DriverKind::Acp => snapshot.capabilities.resume || agent_spoke || restoring,
             };
         let plan = inner.next_open.unwrap_or(if native_ready {
             OpenPlan::Resume
@@ -1610,6 +1693,7 @@ impl ChatSession {
                     .map(|_| pu_core::id::session_id()),
             ),
         };
+        let opening_native = resume.clone().or_else(|| session_id.clone());
         let resuming = resume.is_some();
         let model = recovering
             .as_ref()
@@ -1633,7 +1717,7 @@ impl ChatSession {
                 model,
                 id_scope: scope.clone(),
                 agent_version: self.launch.version.clone(),
-                restore_only: start == Start::Restore,
+                restore_only: restoring,
             },
         );
         let mut args = self.launch.args.clone();
@@ -1659,13 +1743,15 @@ impl ChatSession {
         }
         let (mut child, containment) = spawn_contained(&mut command)
             .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
-        inner.next_open = None;
-        inner.recovery = recovering.or_else(|| {
-            current_launch.map(|mut record| {
-                record.acknowledged = resuming;
-                record.prompted = resuming && known_history;
-                record
-            })
+        if start == Start::Explicit {
+            inner.next_open = None;
+        }
+        inner.recovery = recovering.or(current_launch).map(|mut record| {
+            record.running = true;
+            record.native = opening_native;
+            record.acknowledged = resuming;
+            record.prompted = resuming && (record.prompted || known_history);
+            record
         });
         self.write_recovery(inner);
         let stdin = child.stdin.take().expect("piped");
@@ -1686,7 +1772,12 @@ impl ChatSession {
             done: done_rx,
         });
         let mut effects = driver.start();
-        if start == Start::Restore {
+        if self.launch.kind == DriverKind::Claude {
+            let mut capabilities = inner.conversation.snapshot().capabilities;
+            capabilities.steer = driver.capabilities().steer;
+            effects.push(Effect::event(Event::Capabilities { capabilities }));
+        }
+        if restoring {
             if let Some(recovery) = &inner.recovery
                 && (recovery.model.is_some() || recovery.mode.is_some())
             {
@@ -1719,6 +1810,7 @@ impl ChatSession {
             pid,
             scope,
             plan,
+            start,
             opened: false,
             background,
             initialized: watch::Sender::new(false),
@@ -1844,8 +1936,7 @@ impl ChatSession {
                     if let Some(recovery) = inner.recovery.as_mut() {
                         let changed = match &event {
                             Event::Thread { thread }
-                                if thread.native_session_id.is_some()
-                                    && thread.native_session_id != recovery.native =>
+                                if thread.native_session_id != recovery.native =>
                             {
                                 if recovery.native.is_some() {
                                     recovery.acknowledged = false;
@@ -2034,6 +2125,7 @@ impl ChatSession {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut stopped = false;
         let mut failed_open = false;
+        let mut timed_out = false;
         let mut exit: Option<Option<i32>> = None;
         let mut line = Vec::new();
         let startup_deadline = tokio::time::sleep(STARTUP_TIMEOUT);
@@ -2081,9 +2173,11 @@ impl ChatSession {
                 _ = &mut startup_deadline, if check_startup => {
                     check_startup = false;
                     let inner = self.inner.lock().await;
-                    if inner.process.as_ref().is_some_and(|p| p.driver.starting()) {
+                    if inner.process.as_ref().is_some_and(|p| p.start == Start::Early
+                        && p.background && p.plan != OpenPlan::Resume && p.driver.starting())
+                    {
                         tracing::debug!(agent = %self.agent_id, "chat agent initialization timed out");
-                        failed_open = true;
+                        timed_out = true;
                         break;
                     }
                 }
@@ -2101,7 +2195,6 @@ impl ChatSession {
                         // Taken under the same lock that decided, so a message
                         // sent from here on starts a new process instead of
                         // being written to this one as it dies.
-                        self.clear_recovery(&mut inner);
                         let discard = self.discard_empty_session(&mut inner, generation);
                         if let Some(id) = discard
                             && wait_for_delete(&mut stdout, &mut line, id).await
@@ -2110,7 +2203,14 @@ impl ChatSession {
                             thread.native_session_id = None;
                             self.run(&mut inner, vec![Effect::event(Event::Thread { thread })]);
                         }
-                        let process = inner.process.take();
+                        self.record_stopped(&mut inner);
+                        let mut process = inner.process.take();
+                        if self.launch.kind == DriverKind::Claude
+                            && let Some(process) = process.as_mut()
+                        {
+                            let effects = process.driver.closed(None);
+                            self.run(&mut inner, effects);
+                        }
                         drop(inner);
                         terminate(&mut child, pid).await;
                         drop(process);
@@ -2123,7 +2223,7 @@ impl ChatSession {
         let code = match exit {
             Some(code) => code,
             None => {
-                if stopped || failed_open {
+                if stopped || failed_open || timed_out {
                     terminate(&mut child, pid).await;
                 }
                 match tokio::time::timeout(STOP_GRACE, child.wait()).await {
@@ -2146,8 +2246,8 @@ impl ChatSession {
         if inner.generation == generation
             && let Some(mut process) = inner.process.take()
         {
-            if !inner.shutting_down {
-                self.clear_recovery(&mut inner);
+            if !(stopped && inner.shutting_down) {
+                self.record_stopped(&mut inner);
             }
             let was_running = inner.conversation.snapshot().is_running();
             let tail: Vec<String> = stderr
@@ -2157,7 +2257,11 @@ impl ChatSession {
                 .unwrap_or_default();
             // The session could not be opened this way: try the other way
             // next time, so one bad session ID cannot fail every message.
-            let unopened = !stopped && !process.opened && (failed_open || code != Some(0));
+            let unopened = process.start == Start::Explicit
+                && !stopped
+                && !timed_out
+                && !process.opened
+                && (failed_open || (!*process.initialized.borrow() && code != Some(0)));
             let mut retry_notice = None;
             if unopened {
                 // Only the agent saying the ID is taken means the session
@@ -2683,6 +2787,183 @@ mod tests {
         )
     }
 
+    fn reopen_test_launch(dir: &Path) -> Launch {
+        fake_launch(
+            dir,
+            &FAKE_ACP_TURNS.replace(
+                r#"*'"session/new"'*|*'"session/load"'*)"#,
+                r#"*'"session/load"'*)
+      touch loading
+      if [ -f refuse ]; then rm refuse; exit 17; fi
+      while [ -f hold ]; do sleep 0.02; done
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_turns"}}' ;;
+    *'"session/new"'*)"#,
+            ),
+        )
+    }
+
+    async fn saved_warm_acp(dir: &Path, launch: Launch) -> Arc<ChatSession> {
+        let path = dir.join("conversation.json");
+        let make = |stored| {
+            ChatSession::from_store(
+                "ag-reopen",
+                "/project",
+                launch.clone(),
+                stored,
+                Some(path.clone()),
+                Arc::new(|| {}),
+                None,
+            )
+        };
+        let chat = make(None);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.start_early().await;
+        until(&mut updates, |event| {
+            matches!(event, Event::Thread { thread }
+            if thread.native_session_id.is_some())
+        })
+        .await;
+        chat.stop_for_shutdown().await;
+        chat.flush(Duration::from_secs(2)).await;
+        make(Some(
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn given_a_slow_reopen_should_accept_the_first_message_on_the_same_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = saved_warm_acp(dir.path(), reopen_test_launch(dir.path())).await;
+        let hold = dir.path().join("hold");
+        std::fs::write(&hold, "").unwrap();
+        chat.restore_process(Restore::Running).await;
+        let pid = chat.pid().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dir.path().join("loading").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (_, mut updates) = chat.subscribe().await;
+        let send = tokio::spawn({
+            let chat = chat.clone();
+            async move { chat.send("stay in this session").await.unwrap() }
+        });
+        tokio::task::yield_now().await;
+        tokio::time::pause();
+        tokio::time::advance(STARTUP_TIMEOUT * 2).await;
+        send.await.unwrap();
+        tokio::time::resume();
+        assert_eq!(chat.pid().await, Some(pid));
+        std::fs::remove_file(hold).unwrap();
+        until(&mut updates, turns_ended(1)).await;
+        let frames = outgoing_frames(dir.path());
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|f| f["method"] == "session/new")
+                .count(),
+            1
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|f| f["method"] == "session/prompt")
+                .count(),
+            1
+        );
+        assert_eq!(
+            chat.snapshot().await.thread.native_session_id.as_deref(),
+            Some("ses_turns")
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_failed_background_restore_should_reopen_the_same_session_on_the_next_send() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = saved_warm_acp(dir.path(), reopen_test_launch(dir.path())).await;
+        std::fs::write(dir.path().join("refuse"), "").unwrap();
+        chat.restore_process(Restore::Running).await;
+        tokio::time::timeout(Duration::from_secs(5), chat.exited())
+            .await
+            .unwrap();
+        assert!(chat.snapshot().await.items.is_empty());
+        let (_, mut updates) = chat.subscribe().await;
+        chat.send("retry the same session").await.unwrap();
+        until(&mut updates, turns_ended(1)).await;
+        let frames = outgoing_frames(dir.path());
+        let loads: Vec<_> = frames
+            .iter()
+            .filter(|f| f["method"] == "session/load")
+            .collect();
+        assert_eq!(loads.len(), 2);
+        assert!(
+            loads
+                .iter()
+                .all(|f| f["params"]["sessionId"] == "ses_turns")
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|f| f["method"] == "session/new")
+                .count(),
+            1
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_claude_idles_out_should_clear_steer_and_keep_saved_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  case "$frame" in
+    *'"initialize"'*)
+      echo '{"type":"control_response","response":{"request_id":"pu-init","subtype":"success","response":{"models":[{"value":"chosen"}],"current_permission_mode":"default"}}}'
+      if [ ! -f advertised ]; then
+        touch advertised
+        echo '{"type":"system","subtype":"init","capabilities":["interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
+      fi ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Claude;
+        let chat = ChatSession::new(
+            "ag-claude-idle",
+            "/project",
+            launch,
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        chat.start_early().await;
+        until(
+            &mut updates,
+            |event| matches!(event, Event::Capabilities { capabilities } if capabilities.steer),
+        )
+        .await;
+        chat.inner.lock().await.last_activity -= IDLE_STOP;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        chat.exited().await;
+        tokio::time::resume();
+        let idle = chat.snapshot().await;
+        assert!(!idle.capabilities.steer);
+        assert!(
+            idle.capabilities.set_model
+                && idle.capabilities.set_mode
+                && idle.capabilities.attachments
+        );
+        assert_eq!(idle.session.models[0].id, "chosen");
+        chat.set_model("chosen").await.unwrap();
+        assert!(!chat.snapshot().await.capabilities.steer);
+        chat.stop().await;
+    }
+
     #[tokio::test]
     async fn given_a_timed_out_background_start_should_retry_the_first_message_on_a_new_process() {
         let dir = tempfile::tempdir().unwrap();
@@ -2743,7 +3024,9 @@ mod tests {
         chat.stop().await;
         chat.start_early().await;
         assert!(chat.pid().await.is_none());
-        assert!(!dir.path().join("conversation.running.json").exists());
+        assert!(!Recovery::is_running(
+            &dir.path().join("conversation.running.json")
+        ));
     }
 
     #[tokio::test]
@@ -2793,7 +3076,9 @@ done
             chat.pid().await.is_none(),
             "an unused non-reloadable ACP process idles out"
         );
-        assert!(!dir.path().join("conversation.running.json").exists());
+        assert!(!Recovery::is_running(
+            &dir.path().join("conversation.running.json")
+        ));
         let saved = chat.snapshot().await;
         assert!(
             saved.capabilities.attachments
@@ -2915,7 +3200,7 @@ done
         let restored = make(Some(
             serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap(),
         ));
-        restored.restore_process().await;
+        restored.restore_process(Restore::Running).await;
         assert!(restored.pid().await.is_some());
         // Only the original process opened a thread. An unused Codex thread
         // has no native history to reopen.
@@ -3015,7 +3300,7 @@ done
             serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap(),
         ));
         let (_, mut updates) = restored.subscribe().await;
-        restored.restore_process().await;
+        restored.restore_process(Restore::Running).await;
         until(&mut updates, |event| matches!(event, Event::SessionInfo { session } if session.current_mode.as_deref() == Some("default"))).await;
         let args = std::fs::read_to_string(dir.path().join("launch.args")).unwrap();
         assert!(args.contains("--session-id\nblank-claude\n"));
