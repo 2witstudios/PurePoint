@@ -194,6 +194,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for local and
 | `Views/Channel/ChannelHoverRow.swift` | 40 | `ui/src/views/channel/ChannelHoverRow.tsx` | WIN-8.10 | ported | — |
 | `Views/Channel/ChannelReferenceView.swift` | 37 | `ui/src/views/channel/ChannelReferenceView.tsx` | WIN-8.10 | ported | — |
 | `Views/Channel/ProjectChannelView.swift` | 268 | `ui/src/views/channel/ProjectChannelView.tsx`, `ui/src/views/channel/channel.css` | WIN-8.10 | ported | — |
+| `Views/Chat/AcpPointGuardChatView.swift` | 278 | `ui/src/views/chat/AcpPointGuardChat.tsx` uses the shared rich agent chat and dedicated Point Guard routing | WIN-9.5 | ported | — |
 | `Views/Chat/AgentChatPane.swift` | 106 | — | — | excluded | CHAT-3.1: the Mac/iPad host of the shared `apps/shared/AgentChat/AgentChatView.swift`; Windows has its own port, `ui/src/views/chat/AgentChatView.tsx`, under the CHAT epic (CHAT-4.x), not a WIN leaf |
 | `Views/Chat/ConversationSidebarView.swift` | 200 | — | — | excluded | DEC-11: legacy chat (iPad DEC-9) |
 | `Views/Chat/PiPointGuardChatView.swift` | 776 | `ui/src/views/chat/PiPointGuardChatView.tsx`, `ui/src/views/chat/chatSidebarEvents.ts` (Toggle Chat Sidebar); e2e `ui/e2e/specs/pointGuard.e2e.ts` | WIN-9.5 | ported | — |
