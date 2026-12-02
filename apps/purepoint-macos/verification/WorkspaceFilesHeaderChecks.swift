@@ -88,7 +88,7 @@ struct InlineCodeView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextView {
         let view = NSTextView()
         view.isEditable = false
-        view.backgroundColor = .systemPink
+        view.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1)
         return view
     }
     func updateNSView(_ view: NSTextView, context: Context) {
@@ -226,6 +226,35 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         settle()
     }
 
+    func visiblePreview(in scroll: NSScrollView) -> NSTextView? {
+        let sidebar = inspector.convert(inspector.bounds, to: nil)
+        for case let preview as NSTextView in descendants(of: scroll) {
+            let frame = preview.convert(preview.bounds, to: nil)
+            if frame.minY < sidebar.maxY - PaneTabBar.height, frame.maxY > sidebar.minY,
+                preview.bounds.height > sidebar.height
+            {
+                return preview
+            }
+        }
+        return nil
+    }
+
+    func waitForPreview(in scroll: NSScrollView) -> NSTextView {
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        repeat {
+            if let preview = visiblePreview(in: scroll) { return preview }
+            settle()
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        preconditionFailure("Expanded \(state.mode.rawValue) preview did not lay out in the viewport")
+    }
+
+    func scrollPreview(_ preview: NSTextView, fraction: CGFloat, toDepth depth: CGFloat, in view: NSScrollView) {
+        let sidebarTop = inspector.convert(inspector.bounds, to: nil).maxY
+        let frame = preview.convert(preview.bounds, to: nil)
+        let delta = (sidebarTop - depth) - (frame.maxY - fraction * frame.height)
+        scroll(view, to: view.contentView.bounds.minY + delta)
+    }
+
     func snapshot(_ name: String) -> NSBitmapImageRep {
         let sidebar = inspector.convert(inspector.bounds, to: nil)
         let strip = NSRect(x: sidebar.minX, y: sidebar.maxY - 90, width: sidebar.width, height: 90)
@@ -246,8 +275,20 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
 
     func isPreviewVisible(_ image: NSBitmapImageRep, depth: CGFloat) -> Bool {
         let y = Int(depth * CGFloat(image.pixelsHigh) / 90)
-        let pixel = image.colorAt(x: image.pixelsWide / 2, y: y)!.usingColorSpace(.deviceRGB)!
+        // Sample the fixture's solid gutter, away from the text and scroller.
+        let pixel = image.colorAt(x: image.pixelsWide * 3 / 4, y: y)!.usingColorSpace(.sRGB)!
         return pixel.redComponent > 0.8 && pixel.greenComponent < 0.5
+    }
+
+    func hasTreeRowInk(_ image: NSBitmapImageRep) -> Bool {
+        let scale = CGFloat(image.pixelsHigh) / 90
+        for y in Int(35 * scale)..<Int(85 * scale) {
+            let background = image.colorAt(x: image.pixelsWide * 3 / 4, y: y)
+            for x in Int(24 * scale)..<Int(100 * scale) {
+                if image.colorAt(x: x, y: y) != background { return true }
+            }
+        }
+        return false
     }
 
     func headerImage(width: CGFloat, count: Int) -> NSBitmapImageRep {
@@ -305,26 +346,46 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     state.togglePreview("file-0.swift")
     settle()
     let files = fileScrollView()
+    let firstPreview = waitForPreview(in: files)
     let headerHeight = PaneTabBar.height + 1  // Include the divider.
     let filesHeader = topPixels(snapshot("files-top"), height: headerHeight)
-    for offset: CGFloat in [75, 530, 2000] {
-        scroll(files, to: offset)
-        let image = snapshot("files-\(Int(offset))")
+    // Align to measured content. The lazy stack can revise its estimated document height
+    // as rows enter the viewport, so a fixed offset need not land on the same content.
+    for (index, fraction) in [CGFloat(0.25), 0.5].enumerated() {
+        let previewTop = firstPreview.convert(firstPreview.bounds, to: nil).maxY
+        scrollPreview(firstPreview, fraction: fraction, toDepth: 45, in: files)
+        let image = snapshot("files-preview-\(index + 1)")
         precondition(
             topPixels(image, height: headerHeight) == filesHeader,
-            "Files content drew above the selector divider at offset \(offset)")
+            "Expanded preview drew above the selector divider at fraction \(fraction)")
         precondition(
-            isPreviewVisible(image, depth: 45) == (offset < 1000),
-            "Expected to scroll through an expanded preview and into tree rows")
+            firstPreview.convert(firstPreview.bounds, to: nil).maxY > previewTop
+                && isPreviewVisible(image, depth: 45),
+            "Expected preview paint inside the viewport after scrolling to fraction \(fraction)")
         checkHeaderTargets()
     }
-    func scrollToEnd(_ view: NSScrollView) {
+    scrollPreview(firstPreview, fraction: 1, toDepth: headerHeight - 8, in: files)
+    let treeRows = snapshot("files-tree-rows")
+    precondition(
+        topPixels(treeRows, height: headerHeight) == filesHeader,
+        "File rows drew above the selector divider")
+    precondition(
+        !isPreviewVisible(treeRows, depth: 45) && hasTreeRowInk(treeRows),
+        "Expected tree rows after scrolling past the expanded preview")
+    checkHeaderTargets()
+
+    func scrollToEnd(_ view: NSScrollView, expectingPreview: Bool = false) {
         // Lazy rows can change the estimated document height as they are realized.
-        for _ in 0..<5 {
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        repeat {
             scroll(view, to: view.documentView!.frame.maxY - view.contentView.bounds.height)
-            if abs(view.documentVisibleRect.maxY - view.documentView!.bounds.maxY) < 1 { return }
-        }
-        preconditionFailure("Did not reach end of tree")
+            if abs(view.documentVisibleRect.maxY - view.documentView!.bounds.maxY) < 1,
+                !expectingPreview || visiblePreview(in: view) != nil
+            {
+                return
+            }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        preconditionFailure("Did not reach end of tree with expected preview state")
     }
     scrollToEnd(files)
     precondition(
@@ -334,7 +395,7 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
 
     state.togglePreview("file-149.swift")
     settle()
-    scrollToEnd(files)
+    scrollToEnd(files, expectingPreview: true)
     let bottomPreview = snapshot("files-bottom-preview")
     precondition(
         topPixels(bottomPreview, height: headerHeight) == filesHeader && isPreviewVisible(bottomPreview, depth: 45),
@@ -345,6 +406,7 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     state.toggleFile(state.files[0])
     settle()
     let changes = fileScrollView()
+    _ = waitForPreview(in: changes)
     let pinnedHeaderHeight = headerHeight + 30
     let pinnedHeader = topPixels(snapshot("changes-top"), height: pinnedHeaderHeight)
     scroll(changes, to: 500)
