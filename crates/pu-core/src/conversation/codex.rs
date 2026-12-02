@@ -35,6 +35,7 @@ use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Value, json};
 
+use super::PreparedAttachment;
 use super::driver::{Turns, content_text, pretty, scoped, str_at};
 use super::{
     Account, Capabilities, CommandKind, Decision, Driver, DriverError, DriverKind, Effect, Event,
@@ -68,6 +69,7 @@ enum Call {
     Steer {
         waiting: Box<Waiting>,
         turn_id: String,
+        cancel_fallback: bool,
     },
     Compact,
     Read(Read),
@@ -164,13 +166,17 @@ struct ModelInfo {
 }
 
 enum Work {
-    Message(UserMessage),
+    Message {
+        message: UserMessage,
+        paths: Vec<String>,
+    },
     Review(Option<String>),
 }
 
 struct Waiting {
     ids: SendIds,
     work: Work,
+    tracked: bool,
 }
 
 struct Pending {
@@ -199,6 +205,8 @@ pub struct CodexDriver {
     native_turn: Option<String>,
     /// Messages not yet sent, oldest first. Shown when they are sent.
     waiting: VecDeque<Waiting>,
+    /// A queued message starting its own fallback turn, pending confirmation.
+    starting_queued: Option<String>,
     /// The current turn's work, held until the thread is open.
     unsent: Option<Work>,
     interrupt_sent: bool,
@@ -247,6 +255,7 @@ impl CodexDriver {
             open_error: None,
             native_turn: None,
             waiting: VecDeque::new(),
+            starting_queued: None,
             unsent: None,
             interrupt_sent: false,
             failure: None,
@@ -319,7 +328,8 @@ impl CodexDriver {
             .waiting
             .iter()
             .position(|w| w.ids.message_id == queued_id)
-            .ok_or_else(|| DriverError::UnknownRequest(queued_id.to_owned()))?;
+            .ok_or_else(|| DriverError::UnknownQueued(queued_id.to_owned()))?;
+        self.waiting[at].tracked = true;
         let mut out = Vec::new();
         let Some(turn_id) = self.turn() else {
             let waiting = self.waiting.remove(at).expect("found above");
@@ -327,7 +337,7 @@ impl CodexDriver {
             self.pump(&mut out);
             return Ok(out);
         };
-        let steerable = matches!(self.waiting[at].work, Work::Message(_))
+        let steerable = matches!(self.waiting[at].work, Work::Message { .. })
             && self.turns.acknowledged()
             && !self.turns.interrupting
             && !self.compacting
@@ -340,15 +350,16 @@ impl CodexDriver {
             ));
         };
         let waiting = self.waiting.remove(at).expect("found above");
-        let Work::Message(message) = &waiting.work else {
+        let Work::Message { message, paths } = &waiting.work else {
             unreachable!("checked above")
         };
-        let input = self.input(message);
+        let input = self.input(message, paths);
         let params = json!({"threadId": thread_id, "expectedTurnId": native, "input": input});
         out.push(self.call(
             Call::Steer {
                 waiting: Box::new(waiting),
                 turn_id,
+                cancel_fallback: false,
             },
             "turn/steer",
             params,
@@ -358,13 +369,33 @@ impl CodexDriver {
 
     /// Drop a message this driver still holds, so it is never sent.
     pub fn cancel_queued(&mut self, queued_id: &str) -> Result<Vec<Effect>, DriverError> {
-        let at = self
+        if let Some(at) = self
             .waiting
             .iter()
             .position(|w| w.ids.message_id == queued_id)
-            .ok_or_else(|| DriverError::UnknownRequest(queued_id.to_owned()))?;
-        self.waiting.remove(at);
-        Ok(Vec::new())
+        {
+            let waiting = self.waiting.remove(at).expect("found above");
+            return Ok(waiting.unqueued().into_iter().collect());
+        }
+        for call in self.calls.values_mut() {
+            if let Call::Steer {
+                waiting,
+                cancel_fallback,
+                ..
+            } = call
+                && waiting.ids.message_id == queued_id
+            {
+                // The RPC may already have reached Codex. If it refuses, never retry it.
+                *cancel_fallback = true;
+                return Ok(Vec::new());
+            }
+        }
+        if self.starting_queued.as_deref() == Some(queued_id) {
+            let mut effects = self.interrupt();
+            self.pump(&mut effects);
+            return Ok(effects);
+        }
+        Err(DriverError::UnknownQueued(queued_id.to_owned()))
     }
 
     /// Compact the conversation (`thread/compact/start`). Held while a turn
@@ -408,7 +439,21 @@ impl CodexDriver {
         ids: SendIds,
         msg: &UserMessage,
     ) -> Result<Vec<Effect>, DriverError> {
-        if msg.text.trim().is_empty() && msg.attachments.is_empty() {
+        let paths = msg
+            .attachments
+            .iter()
+            .map(|attachment| self.absolute(&attachment.path))
+            .collect();
+        self.send_with_paths(ids, msg, paths)
+    }
+
+    fn send_with_paths(
+        &mut self,
+        ids: SendIds,
+        msg: &UserMessage,
+        paths: Vec<String>,
+    ) -> Result<Vec<Effect>, DriverError> {
+        if msg.text.trim().is_empty() && msg.attachments.is_empty() && msg.mentions.is_empty() {
             return Err(DriverError::EmptyMessage);
         }
         if !msg.attachments.is_empty() && !self.takes_images() {
@@ -441,11 +486,21 @@ impl CodexDriver {
                 } else {
                     format!("${name} {rest}")
                 };
-                Work::Message(msg)
+                Work::Message {
+                    message: msg,
+                    paths,
+                }
             }
-            _ => Work::Message(msg.clone()),
+            _ => Work::Message {
+                message: msg.clone(),
+                paths,
+            },
         };
-        self.waiting.push_back(Waiting { ids, work });
+        self.waiting.push_back(Waiting {
+            ids,
+            work,
+            tracked: false,
+        });
         let mut out = Vec::new();
         self.pump(&mut out);
         Ok(out)
@@ -513,13 +568,13 @@ impl CodexDriver {
 
     /// Codex's input items for a message: the text, each image as a
     /// `localImage`, each mention as a `mention`, a listed skill as `skill`.
-    fn input(&self, msg: &UserMessage) -> Vec<Value> {
+    fn input(&self, msg: &UserMessage, paths: &[String]) -> Vec<Value> {
         let mut input = Vec::new();
         if !msg.text.is_empty() {
             input.push(json!({"type": "text", "text": msg.text, "text_elements": []}));
         }
-        for attachment in &msg.attachments {
-            input.push(json!({"type": "localImage", "path": self.absolute(&attachment.path)}));
+        for path in paths {
+            input.push(json!({"type": "localImage", "path": path}));
         }
         for mention in &msg.mentions {
             let path = self.absolute(&mention.path);
@@ -559,11 +614,13 @@ impl CodexDriver {
                 out.push(failed(turn_id, &error));
             }
             while let Some(waiting) = self.waiting.pop_front() {
+                out.extend(waiting.unqueued());
                 let turn_id = waiting.ids.turn_id.clone();
                 out.push(Effect::Event(Event::Item {
                     item: waiting.item(),
                 }));
                 out.push(Effect::Event(Event::TurnStarted {
+                    started_at_ms: None,
                     turn_id: turn_id.clone(),
                 }));
                 out.push(failed(turn_id, &error));
@@ -599,7 +656,10 @@ impl CodexDriver {
             return;
         }
         match self.unsent.take() {
-            Some(Work::Message(msg)) => {
+            Some(Work::Message {
+                message: msg,
+                paths,
+            }) => {
                 let models_allow_images = self.held.model.as_deref().map_or_else(
                     || self.takes_images(),
                     |id| {
@@ -616,7 +676,7 @@ impl CodexDriver {
                     );
                     return;
                 }
-                let mut params = json!({"threadId": thread_id, "input": self.input(&msg)});
+                let mut params = json!({"threadId": thread_id, "input": self.input(&msg, &paths)});
                 let settings = std::mem::take(&mut self.held);
                 if let Some(model) = &settings.model {
                     params["model"] = model.clone().into();
@@ -678,10 +738,22 @@ impl CodexDriver {
             _ => unreachable!("a user message"),
         };
         // Shown here, so the submission itself is not shown again.
-        let _ = self.turns.submit(waiting.ids.clone(), &text);
+        match &waiting.work {
+            Work::Message { message, .. } => {
+                self.turns.submit_message(waiting.ids.clone(), message)
+            }
+            Work::Review(_) => self.turns.submit(waiting.ids.clone(), &text),
+        }
+        .expect("validated when submitted");
+        if waiting.tracked {
+            self.starting_queued = Some(waiting.ids.message_id.clone());
+        }
         let (turn_id, _) = self.turns.next().expect("just submitted");
         out.push(Effect::Event(Event::Item { item }));
-        out.push(Effect::Event(Event::TurnStarted { turn_id }));
+        out.push(Effect::Event(Event::TurnStarted {
+            turn_id,
+            started_at_ms: None,
+        }));
         self.unsent = Some(waiting.work);
     }
 
@@ -697,7 +769,14 @@ impl CodexDriver {
         }
     }
 
+    fn finish_queued_start(&mut self, out: &mut Vec<Effect>) {
+        if let Some(id) = self.starting_queued.take() {
+            out.push(Effect::Event(Event::Unqueued { id }));
+        }
+    }
+
     fn end_turn(&mut self, status: TurnStatus, error: Option<String>, out: &mut Vec<Effect>) {
+        self.finish_queued_start(out);
         let interrupted = self.turns.interrupting;
         self.interrupt_sent = false;
         self.native_turn = None;
@@ -718,6 +797,7 @@ impl CodexDriver {
                 .then(|| self.failure.take().unwrap_or(FailureKind::Other));
             self.failure = None;
             out.push(Effect::Event(Event::TurnEnded {
+                ended_at_ms: None,
                 failure,
                 retry_at_ms: (failure == Some(FailureKind::UsageLimit))
                     .then_some(self.limit_reset_at_ms)
@@ -798,6 +878,7 @@ impl CodexDriver {
                     self.end_turn(TurnStatus::Failed, Some(error), out);
                 }
                 None => {
+                    self.finish_queued_start(out);
                     let id = str_at(&result["turn"], "id");
                     if self.turns.current().is_some()
                         && self.native_turn.is_none()
@@ -813,14 +894,21 @@ impl CodexDriver {
                     self.pump(out);
                 }
             },
-            Call::Steer { waiting, turn_id } => {
-                if error.is_some() {
-                    // The turn could not take it: it runs as the next turn.
+            Call::Steer {
+                waiting,
+                turn_id,
+                cancel_fallback,
+            } => {
+                if error.is_some() && !cancel_fallback {
+                    // The turn could not take it. Keep the message visible for the next turn.
                     self.waiting.push_front(*waiting);
                 } else {
-                    let mut item = waiting.item();
-                    item.turn_id = Some(turn_id);
-                    out.push(Effect::Event(Event::Item { item }));
+                    out.extend(waiting.unqueued());
+                    if error.is_none() {
+                        let mut item = waiting.item();
+                        item.turn_id = Some(turn_id);
+                        out.push(Effect::Event(Event::Item { item }));
+                    }
                 }
                 self.pump(out);
             }
@@ -1312,6 +1400,7 @@ impl CodexDriver {
                 out.extend(self.turns.begin_unsolicited(scope));
                 // Codex has registered the turn: a stop can now take effect.
                 if let Some((event, _)) = self.turns.acknowledge() {
+                    self.finish_queued_start(out);
                     out.push(event);
                 }
                 if self.turns.interrupting {
@@ -1606,9 +1695,17 @@ impl CodexDriver {
 }
 
 impl Waiting {
+    fn unqueued(&self) -> Option<Effect> {
+        self.tracked.then(|| {
+            Effect::Event(Event::Unqueued {
+                id: self.ids.message_id.clone(),
+            })
+        })
+    }
+
     fn item(&self) -> Item {
         match &self.work {
-            Work::Message(msg) => {
+            Work::Message { message: msg, .. } => {
                 user_item(&self.ids.message_id, Some(self.ids.turn_id.clone()), msg)
             }
             Work::Review(instructions) => Item::new(
@@ -1653,6 +1750,7 @@ fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
 
 fn failed(turn_id: String, error: &str) -> Effect {
     Effect::Event(Event::TurnEnded {
+        ended_at_ms: None,
         failure: None,
         retry_at_ms: None,
         turn_id,
@@ -1725,6 +1823,53 @@ impl Driver for CodexDriver {
                 ..Default::default()
             },
         )
+    }
+
+    fn send_message(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_prepared(ids, message, &[])
+    }
+
+    fn send_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        if message.attachments.len() != attachments.len() {
+            return Err(DriverError::InvalidDecision(
+                "attachment content is missing".into(),
+            ));
+        }
+        let paths = attachments
+            .iter()
+            .map(|attachment| match attachment {
+                PreparedAttachment::PrivatePath(path) => Ok(path.clone()),
+                _ => Err(DriverError::InvalidDecision(
+                    "attachment needs a private local path".into(),
+                )),
+            })
+            .collect::<Result<_, _>>()?;
+        self.send_with_paths(ids, message, paths)
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        CodexDriver::set_model(self, model)
+    }
+    fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
+        CodexDriver::set_mode(self, mode)
+    }
+    fn send_now(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
+        CodexDriver::send_now(self, id)
+    }
+    fn cancel_queued(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
+        CodexDriver::cancel_queued(self, id)
+    }
+    fn compact(&mut self) -> Result<Vec<Effect>, DriverError> {
+        Ok(CodexDriver::compact(self))
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
@@ -1819,8 +1964,17 @@ impl Driver for CodexDriver {
         };
         self.open_error = Some(error.clone());
         for (_, call) in self.calls.drain() {
-            if let Call::Steer { waiting, .. } = call {
-                self.waiting.push_front(*waiting);
+            if let Call::Steer {
+                waiting,
+                cancel_fallback,
+                ..
+            } = call
+            {
+                if cancel_fallback {
+                    out.extend(waiting.unqueued());
+                } else {
+                    self.waiting.push_front(*waiting);
+                }
             }
         }
         if self.turns.current().is_some() {

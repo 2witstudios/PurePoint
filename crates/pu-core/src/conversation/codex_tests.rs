@@ -498,6 +498,42 @@ fn given_late_and_rejected_steering_should_send_the_message_next_without_a_dupli
 }
 
 #[test]
+fn given_a_rejected_steer_should_leave_the_message_cancellable_before_the_fallback() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    replay.text("first");
+    let start = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": start["id"], "result": {"turn": {"id": "active"}}}));
+    replay.feed(json!({"method": "turn/started", "params": {
+        "threadId": thread, "turn": {"id": "active"}
+    }}));
+    replay.text("discard me");
+    let id = replay.driver.waiting.back().unwrap().ids.message_id.clone();
+    replay.apply(vec![Effect::Event(Event::Queued {
+        message: crate::conversation::QueuedMessage {
+            id: id.clone(),
+            text: "discard me".into(),
+            state: crate::conversation::QueueState::HandedOver,
+        },
+    })]);
+
+    let effects = replay.driver.send_now(&id).unwrap();
+    replay.apply(effects);
+    let steer = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": steer["id"], "error": {"message": "stale turn id"}}));
+    assert_eq!(replay.snapshot().queued[0].id, id);
+    let effects = replay.driver.cancel_queued(&id).unwrap();
+    replay.apply(effects);
+    replay.feed(json!({"method": "turn/completed", "params": {
+        "threadId": thread, "turn": {"id": "active", "status": "completed"}
+    }}));
+    assert!(replay.snapshot().queued.is_empty());
+    assert!(replay.writes.is_empty());
+    assert!(!replay.snapshot().items.iter().any(|item| item.id == id));
+}
+
+#[test]
 fn given_codex_updates_should_report_names_notices_search_plans_and_model_capabilities() {
     let mut replay = Replay::new(PermissionMode::AgentDefault, None);
     replay.play(STARTUP);

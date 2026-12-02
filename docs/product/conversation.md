@@ -70,7 +70,7 @@ A turn is **starting** from the moment its message is submitted until the agent 
 - ! [CONV-030] Usage is the agent's own numbers: context used is the last model call's input (including cache reads and writes) plus output, against the agent's reported window; cost is the agent's cumulative figure and is absent for an agent that reports none — PurePoint never estimates tokens or prices.
 - ! [CONV-031] `conversation_compact` runs the agent's own compaction (Claude `/compact`, Codex `thread/compact/start`, ACP the `compact` command) and its result is a `compaction` item — a divider in every client, from the agent's own boundary.
 - ! [CONV-032] `conversation_retry` sends the last failed or interrupted turn's message, attachments and mentions again as a new turn — the failed turn stays in the transcript as it was.
-- ! [CONV-033] The iPhone reaches conversations only through the Point Guard bridge, under the device's grant: View only may read (`conversation_get`, `conversation_poll`); Terminals only and Full may read and act (send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry, and attachment upload) — the same split the bridge already applies to terminals (PGSET).
+- ! [CONV-033] The iPhone reaches conversations only through the Point Guard bridge, under the device's grant: View only may read (`conversation_get`, `conversation_poll`, and `conversation_attachment_read`); Terminals only and Full may read and act (send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry, and attachment upload) — the same split the bridge already applies to terminals (PGSET).
 - ! [CONV-034] Saved prompts from `list_templates` join the agent's commands in the composer's `/` menu, sent as message text — they are PurePoint's own and work with every agent.
 - ! [CONV-023] One event stream (`crates/pu-core/tests/fixtures/conversation/shared-stream.json`, built from the recordings by the daemon's tests) is replayed by the Rust reducer, the Swift model and the TypeScript model, and each must reach the same final snapshot — three folds of one model cannot be allowed to drift.
 
@@ -111,10 +111,11 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | Request | Reply |
 |---|---|
 | `spawn` (optional `mode: "chat"` or `mode: "terminal"`) | `spawn_result` |
-| `conversation_get {agent_id, limit?}` | `conversation {snapshot}`. With `limit`, only the newest that many items; `snapshot.omitted_items` counts the rest. |
+| `conversation_get {agent_id, limit?, before_item_id?}` | `conversation {snapshot}` with items strictly older than the cursor, or the most recent items when the cursor is absent. The limit selects the newest items in that range. `snapshot.omitted_items` counts entries older than the returned page. An unknown cursor returns `NOT_FOUND`. |
 | `conversation_subscribe {agent_id, limit?}` | `conversation_subscribed {snapshot}`, then `conversation_update {agent_id, revision, event}` per change. Sent again in full if the subscriber falls behind. Ends with `CONVERSATION_CLOSED` when the agent is killed. Any later request ends the stream. |
 | `conversation_poll {agent_id, after_revision, limit?}` | `conversation_updates {agent_id, revision, events}`: the changes after that revision (none if nothing changed). `conversation {snapshot}` instead when the daemon no longer holds that far back (it keeps the last 2048 changes) or the revision is not one it issued. |
 | `conversation_send {agent_id, text}` | `conversation_sent {agent_id, turn_id}` |
+| `conversation_attachment_read {agent_id, item_id, attachment_index, offset}` | `conversation_attachment_data {data_base64, done}`. Reads bytes from the daemon's private copy of the indexed attachment. The index and byte offset are zero-based. An unknown item, index or copy returns `NOT_FOUND`. |
 | `conversation_interrupt {agent_id}` | `ok` |
 | `conversation_respond {agent_id, request_id, decision}` | `ok` |
 | `conversation_send {agent_id, text, attachments?, mentions?}` (17) | `conversation_sent {agent_id, turn_id}`; queued (`snapshot.queued`) when a turn is running. `attachments` are `[{path, mime}]` with `path` from `attach_file` (or a file in the project; missing files and paths outside those roots are refused with `INVALID_STATE`); refused with `NOT_SUPPORTED` when the driver does not report `attachments`. `mentions` are `[{path}]` normally relative to the agent's working directory. The agent decides whether to read the named file. |
@@ -243,7 +244,7 @@ Chat redesign (protocol 17):
 - REQ-CONV-039: Given a usage limit report with a reset time, should hold its status and reset time in session info; given a turn refused for it, should fail the turn as `usage_limit` (REQ-CONV-017).
 - REQ-CONV-040: Given a retry, should send the last failed or interrupted turn's message, attachments and mentions as a new turn, and leave the failed turn as it was.
 - REQ-CONV-041: Given a `conversation_poll` from the Windows shell, should keep answering with the changes since its revision (CONV-016), session info and queue events included.
-- REQ-CONV-042: Given an iPhone with the View only grant, should relay only `conversation_get` and `conversation_poll`; given Terminals only or Full, should also relay send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry and attachment uploads.
+- REQ-CONV-042: Given an iPhone with the View only grant, should relay only `conversation_get`, `conversation_poll`, and `conversation_attachment_read`; given Terminals only or Full, should also relay send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry and attachment uploads.
 - REQ-CONV-043: Given an account report, should hold the plan name and never the email address.
 - REQ-CONV-044: Given saved prompts in the project, should offer them with the agent's commands and send the chosen one as message text.
 - REQ-CONV-045: Given a client that does not know an event or item kind added in protocol 17, should keep working (CONV-006).

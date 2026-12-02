@@ -810,9 +810,11 @@ fn given_the_shared_stream_fixture_should_match_what_the_reducer_makes_of_the_re
     // with session info, a queue, nesting, timing and the newer item bodies,
     // and late capabilities.
     events.push(Event::TurnStarted {
+        started_at_ms: None,
         turn_id: "turn-limit".into(),
     });
     events.push(Event::TurnEnded {
+        ended_at_ms: None,
         turn_id: "turn-limit".into(),
         status: TurnStatus::Failed,
         error: Some("You've hit your limit".into()),
@@ -1091,6 +1093,7 @@ fn protocol_17_turn() -> Vec<Event> {
         },
         queued("q1", "also add tests", QueueState::Held),
         Event::TurnStarted {
+            started_at_ms: None,
             turn_id: "turn-v17".into(),
         },
         item(
@@ -1143,6 +1146,7 @@ fn protocol_17_turn() -> Vec<Event> {
             },
         ),
         Event::TurnEnded {
+            ended_at_ms: None,
             turn_id: "turn-v17".into(),
             status: TurnStatus::Completed,
             error: None,

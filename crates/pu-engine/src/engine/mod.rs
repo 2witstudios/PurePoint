@@ -706,8 +706,13 @@ impl Engine {
                 agent_id,
             } => self.handle_resume(&project_root, &agent_id).await,
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
-            Request::ConversationGet { agent_id, limit } => {
-                self.handle_conversation_get(&agent_id, limit).await
+            Request::ConversationGet {
+                agent_id,
+                limit,
+                before_item_id,
+            } => {
+                self.handle_conversation_get(&agent_id, limit, before_item_id.as_deref())
+                    .await
             }
             Request::ConversationPoll {
                 agent_id,
@@ -721,7 +726,7 @@ impl Engine {
             // The IPC server answers this itself so the snapshot and the
             // stream that follows it have no gap; here it only validates.
             Request::ConversationSubscribe { agent_id, limit } => {
-                self.handle_conversation_get(&agent_id, limit).await
+                self.handle_conversation_get(&agent_id, limit, None).await
             }
             Request::ConversationSend {
                 agent_id,
@@ -735,6 +740,20 @@ impl Engine {
                     mentions,
                 };
                 self.handle_conversation_message(&agent_id, message).await
+            }
+            Request::ConversationAttachmentRead {
+                agent_id,
+                item_id,
+                attachment_index,
+                offset,
+            } => {
+                self.handle_conversation_attachment_read(
+                    &agent_id,
+                    &item_id,
+                    attachment_index,
+                    offset,
+                )
+                .await
             }
             Request::ConversationSetModel { agent_id, model } => {
                 self.handle_conversation_set_model(&agent_id, &model).await

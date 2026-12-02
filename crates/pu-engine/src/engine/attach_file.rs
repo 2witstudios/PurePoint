@@ -70,6 +70,9 @@ fn sweep_stale(dir: &Path, now: SystemTime, ttl: Duration) {
         return;
     };
     for entry in entries.flatten() {
+        if entry.file_name() == crate::chat_attachments::CACHE_DIR {
+            continue;
+        }
         let stale = entry
             .metadata()
             .and_then(|m| m.modified())

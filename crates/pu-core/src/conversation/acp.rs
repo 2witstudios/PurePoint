@@ -10,6 +10,7 @@ use std::path::Path;
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use super::PreparedAttachment;
 use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 
 /// An option this driver adds when the agent offers no way to say no. The
@@ -103,15 +104,16 @@ pub struct AcpDriver {
     /// True while the agent replays an earlier session's history on load.
     replaying: bool,
     /// The current turn's message, held until the session is open.
-    unsent: Option<UserMessage>,
+    unsent: Option<(UserMessage, Vec<PreparedAttachment>)>,
     /// Images and mentions sent with a message, by turn ID. Made into
     /// prompt parts only when sent: before the handshake it is not known
     /// whether the agent takes images.
-    extras: HashMap<String, UserMessage>,
+    extras: HashMap<String, (UserMessage, Vec<PreparedAttachment>)>,
     /// Messages this driver numbered itself (`send_message`, `compact`).
     own_sends: u64,
     /// The agent takes image prompt parts.
     prompt_image: bool,
+    prompt_embedded: bool,
     model_control: Option<Control>,
     mode_control: Option<Control>,
     models: Vec<ModelOption>,
@@ -152,6 +154,7 @@ impl AcpDriver {
             extras: HashMap::new(),
             own_sends: 0,
             prompt_image: false,
+            prompt_embedded: false,
             model_control: None,
             mode_control: None,
             models: Vec::new(),
@@ -202,6 +205,7 @@ impl AcpDriver {
             self.extras.clear();
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::Event(Event::TurnEnded {
+                    ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
                     turn_id,
@@ -212,10 +216,12 @@ impl AcpDriver {
             }
             while let Some((turn_id, _)) = self.turns.next() {
                 out.push(Effect::Event(Event::TurnStarted {
+                    started_at_ms: None,
                     turn_id: turn_id.clone(),
                 }));
                 self.turns.finish();
                 out.push(Effect::Event(Event::TurnEnded {
+                    ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
                     turn_id,
@@ -229,10 +235,13 @@ impl AcpDriver {
         if self.unsent.is_none()
             && let Some((turn_id, text)) = self.turns.next()
         {
-            let mut message = self.extras.remove(&turn_id).unwrap_or_default();
+            let (mut message, attachments) = self.extras.remove(&turn_id).unwrap_or_default();
             message.text = text;
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
-            self.unsent = Some(message);
+            out.push(Effect::Event(Event::TurnStarted {
+                turn_id,
+                started_at_ms: None,
+            }));
+            self.unsent = Some((message, attachments));
         }
         let Some(session_id) = self.session_id.clone() else {
             return;
@@ -242,6 +251,7 @@ impl AcpDriver {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::Event(Event::TurnEnded {
+                    ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
                     turn_id,
@@ -261,8 +271,8 @@ impl AcpDriver {
         {
             return;
         }
-        if let Some(message) = self.unsent.take() {
-            let prompt = self.prompt(&message, out);
+        if let Some((message, attachments)) = self.unsent.take() {
+            let prompt = self.prompt(&message, &attachments, out);
             let params = json!({"sessionId": session_id, "prompt": prompt});
             out.push(self.call(Call::Prompt, "session/prompt", params));
         }
@@ -795,54 +805,92 @@ impl AcpDriver {
         if !self.commands.iter().any(|c| c.name == "compact") {
             return Vec::new();
         }
-        self.send_message(&UserMessage {
-            text: "/compact".into(),
-            ..Default::default()
-        })
+        self.send_message(
+            &UserMessage {
+                text: "/compact".into(),
+                ..Default::default()
+            },
+            &[],
+        )
         .unwrap_or_default()
     }
 
     /// Submit a message with its images and file mentions, numbering it
     /// and its turn here. Queued like [`Driver::send`].
-    pub fn send_message(&mut self, msg: &UserMessage) -> Result<Vec<Effect>, DriverError> {
+    pub fn send_message(
+        &mut self,
+        msg: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
         self.own_sends += 1;
         let n = self.own_sends;
         let ids = SendIds {
             message_id: scoped(&self.options.id_scope, &format!("user-{n}")),
             turn_id: scoped(&self.options.id_scope, &format!("turn-{n}")),
         };
-        self.send_with_ids(ids, msg)
+        self.send_with_ids(ids, msg, attachments)
     }
 
     /// Submit a message under IDs the host chose. Images become `image`
-    /// prompt parts (when the agent takes them), other files and mentions
-    /// `resource_link` parts, after the text.
+    /// prompt parts, other attachments become embedded resources when supported,
+    /// and mentions remain resource links.
     pub fn send_with_ids(
         &mut self,
         ids: SendIds,
         msg: &UserMessage,
+        attachments: &[PreparedAttachment],
     ) -> Result<Vec<Effect>, DriverError> {
+        if msg.attachments.len() != attachments.len()
+            || attachments
+                .iter()
+                .any(|attachment| !matches!(attachment, PreparedAttachment::Bytes(_)))
+        {
+            return Err(DriverError::InvalidDecision(
+                "attachment content is missing".into(),
+            ));
+        }
         let turn_id = ids.turn_id.clone();
         let mut out = vec![self.turns.submit_message(ids, msg)?];
         if !msg.attachments.is_empty() || !msg.mentions.is_empty() {
-            self.extras.insert(turn_id, msg.clone());
+            self.extras
+                .insert(turn_id, (msg.clone(), attachments.to_vec()));
         }
         self.pump(&mut out);
         Ok(out)
     }
 
     /// The prompt for a message: its text, then each image as an `image`
-    /// part (when the agent takes images), each other file and each mention
-    /// as a `resource_link`.
-    fn prompt(&mut self, msg: &UserMessage, out: &mut Vec<Effect>) -> Vec<Value> {
+    /// part (when the agent takes images), embedded files, and mention links.
+    fn prompt(
+        &mut self,
+        msg: &UserMessage,
+        attachments: &[PreparedAttachment],
+        out: &mut Vec<Effect>,
+    ) -> Vec<Value> {
         let mut parts = Vec::new();
         if !msg.text.is_empty() {
             parts.push(json!({"type": "text", "text": msg.text}));
         }
-        for attachment in &msg.attachments {
+        for (attachment, prepared) in msg.attachments.iter().zip(attachments) {
             let path = self.absolute(&attachment.path);
             if !attachment.mime.starts_with("image/") {
-                parts.push(resource_link(&path));
+                if self.prompt_embedded
+                    && let PreparedAttachment::Bytes(bytes) = prepared
+                {
+                    parts.push(json!({
+                        "type": "resource",
+                        "resource": {
+                            "uri": file_uri(&path),
+                            "mimeType": attachment.mime,
+                            "blob": base64::engine::general_purpose::STANDARD.encode(bytes),
+                        },
+                    }));
+                } else {
+                    out.push(self.warn(format!(
+                        "{} was not sent: this agent does not take embedded files.",
+                        file_name(&path)
+                    )));
+                }
                 continue;
             }
             if !self.prompt_image {
@@ -853,16 +901,12 @@ impl AcpDriver {
                 out.push(self.warn(text));
                 continue;
             }
-            match std::fs::read(&path) {
-                Ok(bytes) => parts.push(json!({
+            if let PreparedAttachment::Bytes(bytes) = prepared {
+                parts.push(json!({
                     "type": "image",
                     "mimeType": attachment.mime,
                     "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-                })),
-                Err(error) => {
-                    let text = format!("{} was not sent: {error}", file_name(&path));
-                    out.push(self.warn(text));
-                }
+                }));
             }
         }
         for mention in &msg.mentions {
@@ -904,6 +948,9 @@ impl AcpDriver {
                 let agent = &result["agentCapabilities"];
                 self.can_load = agent["loadSession"].as_bool().unwrap_or(false);
                 self.prompt_image = agent["promptCapabilities"]["image"]
+                    .as_bool()
+                    .unwrap_or(false);
+                self.prompt_embedded = agent["promptCapabilities"]["embeddedContext"]
                     .as_bool()
                     .unwrap_or(false);
                 // Only now is it known what this agent can do.
@@ -1047,6 +1094,7 @@ impl AcpDriver {
                 });
                 if let Some(turn_id) = self.turns.finish() {
                     out.push(Effect::Event(Event::TurnEnded {
+                        ended_at_ms: None,
                         failure: if status == TurnStatus::Failed {
                             failure.or(Some(FailureKind::Other))
                         } else {
@@ -1242,6 +1290,7 @@ impl Driver for AcpDriver {
                 text: text.to_owned(),
                 ..Default::default()
             },
+            &[],
         )
     }
 
@@ -1250,7 +1299,16 @@ impl Driver for AcpDriver {
         ids: SendIds,
         message: &UserMessage,
     ) -> Result<Vec<Effect>, DriverError> {
-        self.send_with_ids(ids, message)
+        self.send_with_ids(ids, message, &[])
+    }
+
+    fn send_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_with_ids(ids, message, attachments)
     }
 
     fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
@@ -1352,6 +1410,7 @@ impl Driver for AcpDriver {
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::Event(Event::TurnEnded {
+                ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
                 turn_id,

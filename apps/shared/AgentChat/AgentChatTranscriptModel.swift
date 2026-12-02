@@ -232,6 +232,36 @@ nonisolated struct AgentChatActivityRow: Equatable, Identifiable, Sendable {
 
 // MARK: - Transcript
 
+/// One request per visit to the top. Geometry can change several times during a page load.
+nonisolated struct AgentChatHistoryPaging {
+    private var requestedAtTop = false
+    private var loading = false
+
+    mutating func request(atTop: Bool, cursor: String?) -> String? {
+        if !atTop {
+            requestedAtTop = false
+            return nil
+        }
+        if loading {
+            requestedAtTop = true
+            return nil
+        }
+        guard let cursor, !requestedAtTop else { return nil }
+        requestedAtTop = true
+        loading = true
+        return cursor
+    }
+
+    mutating func finish() {
+        loading = false
+    }
+
+    static func restoredOffset(offset: CGFloat, oldHeight: CGFloat, newHeight: CGFloat) -> CGFloat? {
+        guard newHeight > oldHeight else { return nil }
+        return offset + (newHeight - oldHeight)
+    }
+}
+
 /// A tool card reveals its details only after the reader activates its header.
 nonisolated struct AgentChatToolDisclosure {
     private(set) var isOpen = false

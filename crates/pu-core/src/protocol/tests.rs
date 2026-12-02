@@ -3017,3 +3017,16 @@ fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
         assert_eq!(serde_json::to_string(&parsed).unwrap(), json, "{name}");
     }
 }
+
+#[test]
+fn given_a_conversation_attachment_preview_should_round_trip_chunk_requests_and_replies() {
+    let request = r#"{"type":"conversation_attachment_read","agent_id":"ag-a","item_id":"user-a","attachment_index":2,"offset":65536}"#;
+    let response = r#"{"type":"conversation_attachment_data","data_base64":"YQ==","done":true}"#;
+    let request: Request = serde_json::from_str(request).unwrap();
+    let response: Response = serde_json::from_str(response).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap()["offset"], 65536);
+    assert_eq!(
+        serde_json::to_value(response).unwrap()["data_base64"],
+        "YQ=="
+    );
+}

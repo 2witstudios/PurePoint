@@ -19,7 +19,11 @@ struct AgentConversationView: View {
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
             codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner
         ) {
-            AgentChatTranscript(followKey: conversation.snapshot?.revision ?? 0) {
+            AgentChatTranscript(
+                followKey: conversation.snapshot?.revision ?? 0,
+                historyCursor: conversation.snapshot?.historyCursor,
+                loadOlder: conversation.loadOlder
+            ) {
                 transcript
                 if let banner { transcriptBanner(banner) }
             }
@@ -40,15 +44,11 @@ struct AgentConversationView: View {
     }
 
     @ViewBuilder private var transcript: some View {
-        let omitted = conversation.snapshot?.omittedItems ?? 0
-        if omitted > 0 {
-            Text("\(omitted) earlier \(omitted == 1 ? "item" : "items") not shown")
-                .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
-        }
         AgentChatTranscriptItems(
             items: conversation.items,
             context: AgentChatTranscriptContext(agentName: agentLabel, projectRoot: projectRoot,
-                                                turn: conversation.snapshot?.turn))
+                                                turn: conversation.snapshot?.turn,
+                                                fetchAttachment: conversation.fetchAttachment))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })

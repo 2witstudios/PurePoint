@@ -14,12 +14,13 @@ import type { Usage } from './Usage';
  */
 export type Event =
   | { type: 'thread'; thread: Thread }
-  | { type: 'turn_started'; turn_id: string }
+  | { type: 'turn_started'; turn_id: string; started_at_ms?: number }
   | { type: 'turn_acknowledged'; turn_id: string }
   | {
       type: 'turn_ended';
       turn_id: string;
       status: TurnStatus;
+      ended_at_ms?: number;
       error?: string;
       failure?: FailureKind;
       retry_at_ms?: number;

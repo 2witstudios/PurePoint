@@ -121,6 +121,10 @@ export type Request =
        * Only the newest this many items; the snapshot says how many were left out.
        */
       limit?: number | null;
+      /**
+       * Limit the page to items strictly older than this item.
+       */
+      before_item_id?: string;
     }
   | { type: 'conversation_poll'; agent_id: string; after_revision: number; limit?: number | null }
   | { type: 'agent_health'; project_root: string }
@@ -145,6 +149,13 @@ export type Request =
        * Files named with `@`, relative to the agent's working directory.
        */
       mentions?: Array<Mention>;
+    }
+  | {
+      type: 'conversation_attachment_read';
+      agent_id: string;
+      item_id: string;
+      attachment_index: number;
+      offset: number;
     }
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }

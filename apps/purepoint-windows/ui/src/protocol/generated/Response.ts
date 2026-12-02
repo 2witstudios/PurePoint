@@ -142,6 +142,7 @@ export type Response =
       event: Event;
     }
   | { type: 'conversation_sent'; agent_id: string; turn_id: string }
+  | { type: 'conversation_attachment_data'; data_base64: string; done: boolean }
   | {
       type: 'conversation_updates';
       agent_id: string;
