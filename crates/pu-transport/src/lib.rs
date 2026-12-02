@@ -13,6 +13,9 @@
 //! The socket path stays the stem of the pid, lock and `.projects.json` files
 //! on every platform; only the stream changes.
 
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;

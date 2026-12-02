@@ -9,6 +9,7 @@
 // modifier on a KeyboardEvent, so only Shift, Alt and the Win key disqualify it.
 import type { Request, Response } from '../protocol';
 import { bytesToBase64 } from '../model/piChatDomain';
+import { shellEscape } from '../model/shellEscape';
 import { daemonRequest } from './daemon';
 
 /** Raw bytes per `attach_file` request: base64 keeps each well under the daemon's 1 MB limit. */
@@ -117,6 +118,31 @@ export async function readDroppedFile(file: DroppedFile, isDirectory = false): P
   }
   if (buffer.byteLength > MAX_BYTES) throw AttachmentUploadError.tooLarge(file.name);
   return new Uint8Array(buffer);
+}
+
+interface PendingFile {
+  readonly file: DroppedFile;
+  readonly isDirectory: boolean;
+}
+
+/** Read one file at a time, and stop before opening the next file after a failure. */
+export async function uploadEach(
+  files: readonly PendingFile[],
+  upload: (data: Uint8Array, name: string) => Promise<string>,
+): Promise<string[]> {
+  const paths: string[] = [];
+  for (const { file, isDirectory } of files) {
+    paths.push(await upload(await readDroppedFile(file, isDirectory), file.name));
+  }
+  return paths;
+}
+
+/** Quote paths for the owning host and keep them separated from existing and future input. */
+export function typedLine(paths: readonly string[]): string {
+  const escaped = paths.map((path) =>
+    /^[a-z]:[\\/]|^\\\\/i.test(path) ? `'${path.replaceAll("'", "''")}'` : shellEscape(path),
+  );
+  return escaped.length === 0 ? '' : ` ${escaped.join(' ')} `;
 }
 
 /** The files of a drop, each with whether it is a folder (`webkitGetAsEntry`). */

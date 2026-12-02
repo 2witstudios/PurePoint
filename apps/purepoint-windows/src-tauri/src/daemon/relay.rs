@@ -180,11 +180,7 @@ pub fn start_args(host: &str, shell: RemoteShell) -> Vec<OsString> {
 }
 
 pub(crate) fn command(ssh: &PathBuf) -> Command {
-    let mut command = Command::new(ssh);
-    // ssh.exe is a console program; the app has no console to lend it.
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    command
+    Command::from(pu_core::process::command(ssh))
 }
 
 /// Where a machine's daemon is: resolved on every connection, so registry edits apply.

@@ -11,7 +11,7 @@
 //   Point Guard does not name agents (WIN-7.8).
 // - Hide on This PC (`onHideProject`) is `AppState.closeProject`, which hides a remote project on
 //   this PC only. The terminal view cache drops hidden terminals on its own (WIN-7.3).
-// - A remote project's removal error goes to the daemon banner.
+// - A remote project's removal error is shown on its machine row.
 // - A machine row's add button opens the remote folder picker (WIN-8.14; the Mac adds remote
 //   projects from the CLI or another device, the iPad from this picker).
 
@@ -85,7 +85,15 @@ export function wireCallbacks(
       const project = app.projectState(projectId);
       if (project === null) return;
       app.removeProject(project).catch((error: unknown) => {
-        app.setDaemonError(`Could not remove ${project.projectName}: ${errorMessage(error)}`);
+        if (error instanceof Error && error.name === 'AbortError') return;
+        const machine = app.machine(project);
+        if (project.machineId === null) {
+          app.showError(`Could not remove ${project.projectName}: ${errorMessage(error)}`);
+        } else if (machine !== null) {
+          machine.actionError = `Could not remove ${project.projectName}: ${errorMessage(error)}`;
+        } else {
+          app.reportBackground(error, `removing ${project.projectRoot}`);
+        }
       });
     },
 

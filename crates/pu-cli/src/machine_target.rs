@@ -716,7 +716,7 @@ pub fn relay_for(socket: &Path) -> Option<Relay> {
 pub async fn probe_remote_os(machine: &Machine) -> Result<RemoteOs, CliError> {
     machines::validate_ssh_host(&machine.ssh_host).map_err(core_error)?;
     let program = ssh_program();
-    let run = tokio::process::Command::new(&program)
+    let run = tokio::process::Command::from(pu_core::process::command(&program))
         .args(os_probe_args(&machine.ssh_host))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
@@ -784,7 +784,7 @@ impl Relay {
     /// Start `ssh <host> <relay>` for one daemon connection.
     pub fn open(&self) -> Result<RelayConnection, CliError> {
         let program = ssh_program();
-        let mut child = tokio::process::Command::new(&program)
+        let mut child = tokio::process::Command::from(pu_core::process::command(&program))
             .args(relay_args(&self.machine.ssh_host, self.os))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

@@ -131,6 +131,8 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [importing, setImporting] = useState(0);
   const [sending, setSending] = useState(false);
+  const submissionInFlight = useRef(false);
+  const submissionVersion = useRef(0);
   const [templates, setTemplates] = useState<TemplateInfo[] | null>(null);
   const [files, setFiles] = useState<PaletteFileEntry[] | null>(null);
   const [selected, setSelected] = useState(0);
@@ -160,7 +162,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     }
   }, [draft, welcome]);
 
-  const trigger: ChatComposerTrigger | null = findComposerTrigger(draft, caret);
+  const trigger: ChatComposerTrigger | null = sending ? null : findComposerTrigger(draft, caret);
   const triggerKey = trigger === null ? null : `${trigger.kind}:${String(trigger.range.start)}`;
 
   // Load what the menus list the first time each opens.
@@ -206,7 +208,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   };
 
   const choose = async (index: number) => {
-    if (menu === null || trigger === null) return;
+    if (menu === null || trigger === null || submissionInFlight.current) return;
     if (menu.kind === 'files') {
       const row = menu.rows[index];
       if (row === undefined) return;
@@ -218,7 +220,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     const row = menu.rows[index];
     if (row === undefined) return;
     if (row.kind === 'prompt') {
+      const beforeSubmit = submissionVersion.current;
       const body = (await props.templateBody(row.template.name)) ?? '';
+      if (submissionVersion.current !== beforeSubmit) return;
       const result = insertCompletion(draft, trigger.range, body);
       edit(result.text, result.caret);
       return;
@@ -228,7 +232,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   };
 
   const attach = async (picked: readonly File[]) => {
-    if (attachments === null) return;
+    if (attachments === null || submissionInFlight.current) return;
     const images = picked.filter(isImageFile);
     setImporting((count) => count + images.length);
     for (const image of images) {
@@ -261,37 +265,36 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const showStop = props.canStop && !hasContent;
 
   const submit = async () => {
-    if (!canSend) return;
-    const text = draft.trim();
+    if (!canSend || submissionInFlight.current) return;
+    submissionInFlight.current = true;
+    submissionVersion.current += 1;
     setSending(true);
-    const held = pending;
+    const text = draft.trim();
     const sentMentions = mentionsInText(text, mentions);
-    setDraft('');
-    setCaret(0);
-    setMentions([]);
-    setPending([]);
     try {
-      const uploaded = held.flatMap(({ path, file }): Attachment[] =>
+      const uploaded = pending.flatMap(({ path, file }): Attachment[] =>
         path === null ? [] : [{ path, mime: file.mimeType }],
       );
-      props.onSent?.();
       const sent = await props.onSend(
         text,
         uploaded,
         sentMentions.map((path) => ({ path })),
       );
-      if (!sent) {
-        // Nothing was sent: give the draft back rather than lose it.
-        setDraft((current) => (current === '' ? text : current));
-        setMentions((current) => (current.length === 0 ? sentMentions : current));
-        setPending((current) => (current.length === 0 ? held : current));
+      if (sent) {
+        setDraft('');
+        setCaret(0);
+        setMentions([]);
+        setPending([]);
+        props.onSent?.();
       }
     } finally {
+      submissionInFlight.current = false;
       setSending(false);
     }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (submissionInFlight.current) return;
     const action = chatComposerKeyAction({
       key: event.key,
       shiftKey: event.shiftKey,
@@ -453,6 +456,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               <AttachmentChip
                 key={entry.file.id}
                 file={entry.file}
+                disabled={sending}
                 onRemove={() => {
                   setPending((current) => current.filter((candidate) => candidate !== entry));
                 }}
@@ -479,12 +483,14 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
             aria-label={`Message ${agent}`}
             placeholder={`Message ${agent}`}
             value={draft}
+            readOnly={sending}
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={menu !== null}
             aria-controls={menu === null ? undefined : listId}
             aria-activedescendant={menu === null ? undefined : optionId(active)}
             onChange={(event) => {
+              if (submissionInFlight.current) return;
               setDraft(event.target.value);
               setCaret(event.target.selectionStart);
               setSelected(0);
@@ -521,6 +527,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
                 type="button"
                 className="agent-chat-attach"
                 aria-label="Attach files or images"
+                disabled={sending}
                 onClick={() => picker.current?.click()}
               >
                 <ChatIcon name="plus" size={17} />

@@ -20,6 +20,8 @@ Knobs (env):
                     landing mid-redraw, so the box cannot be read)
   SUBMIT_LOG        file that receives one JSON line per submitted turn
   BOX_LOG           file overwritten with the box contents on every redraw
+  HOLD_DRAW_FOR     when the box equals this text, log it before waiting
+  BOX_DRAW_RELEASE  file the test creates to release that redraw
 """
 import json, os, select, sys, termios, threading, time, tty
 
@@ -33,6 +35,8 @@ no_echo = os.environ.get("NO_ECHO") == "1"
 ignore_ctrl_u = os.environ.get("IGNORE_CTRL_U") == "1"
 log_path = os.environ.get("SUBMIT_LOG")
 box_log = os.environ.get("BOX_LOG")
+hold_draw_for = os.environ.get("HOLD_DRAW_FOR")
+box_draw_release = os.environ.get("BOX_DRAW_RELEASE")
 printable = 0
 COLS = 60
 
@@ -56,6 +60,9 @@ def draw():
     if box_log:
         with open(box_log, "w") as f:
             f.write(text)
+    if text == hold_draw_for:
+        while not os.path.exists(box_draw_release):
+            time.sleep(0.01)
     rows = ["\x1b[2J\x1b[H"]
     for t in transcript[-8:]:
         rows.append("\x1b[1m> " + t + "\x1b[0m\r\n")

@@ -937,7 +937,7 @@ async fn run_ssh(
     use tokio::io::AsyncWriteExt;
     let program = machine_target::ssh_program();
     let started = Instant::now();
-    let mut child = tokio::process::Command::new(&program)
+    let mut child = tokio::process::Command::from(pu_core::process::command(&program))
         .args(args)
         .stdin(if stdin.is_some() {
             std::process::Stdio::piped()
