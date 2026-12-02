@@ -17,13 +17,8 @@ import {
 } from '../../model/agentChatTranscript.ts';
 import { detectEditorLanguage } from '../../model/editorLanguage.ts';
 import type { FileChange, Item, Turn } from '../../protocol';
-import {
-  ChatIcon,
-  ChatLogo,
-  CopyButton,
-  HighlightedText,
-  useHighlightedLines,
-} from './agentChatParts.tsx';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
+import { ChatIcon, CopyButton, HighlightedText, useHighlightedLines } from './agentChatParts.tsx';
 import '../diff/highlight.css';
 
 // MARK: - Code
@@ -204,7 +199,7 @@ export function SubagentCard({
           setOpen((value) => !value);
         }}
       >
-        <ChatLogo size={20} />
+        <PurePointLogo size={20} />
         <span className="agent-chat-subagent-title agent-chat-ellipsis">
           {subagentTitle(item)}
         </span>{' '}

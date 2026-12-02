@@ -18,8 +18,8 @@ import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts
 import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import type { SfSymbolName } from '../../theme/icons.ts';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { WorkspaceSidebarToggle } from '../detail/WorkspaceFilesSidebar.tsx';
-import { ChatLogo } from '../chat/agentChatParts.tsx';
 import { PointGuardPaneControls } from '../chat/PointGuardPaneControls.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { terminalHost } from '../terminal/terminals.ts';
@@ -301,7 +301,7 @@ function PaneTab({ workspaceId, surface, isActive, isFocusedPane, registry }: Pa
     >
       {icon === 'purePoint' ? (
         <span className="pane-tab-icon pane-tab-logo">
-          <ChatLogo size={11} appearance="dark" />
+          <PurePointLogo size={11} appearance="dark" />
         </span>
       ) : (
         <Icon name={icon} size={11} className="pane-tab-icon" data-tint={tint} />

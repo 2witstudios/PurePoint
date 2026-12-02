@@ -1,0 +1,32 @@
+.pure-point-logo {
+  display: inline-flex;
+  flex: none;
+}
+
+.pure-point-logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.pure-point-logo-dark {
+  display: none;
+}
+
+:root[data-theme='dark'] .pure-point-logo-dark {
+  display: block;
+}
+
+:root[data-theme='dark'] .pure-point-logo-light {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .pure-point-logo-dark {
+    display: block;
+  }
+
+  :root:not([data-theme='light']) .pure-point-logo-light {
+    display: none;
+  }
+}

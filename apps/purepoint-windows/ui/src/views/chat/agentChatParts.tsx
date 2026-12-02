@@ -1,5 +1,5 @@
-// Small pieces every part of the agent chat uses (CHAT-4.x): the PurePoint logo (the only avatar,
-// CHATUI-002), the design's icons, a clock that ticks only while something runs, lezer highlighting
+// Small pieces every part of the agent chat uses (CHAT-4.x):
+// the design's icons, a clock that ticks only while something runs, lezer highlighting
 // for code and diffs, the Copy button and the dropdown menus for mode and model.
 import {
   type KeyboardEvent,
@@ -17,42 +17,6 @@ import {
   loadedLanguage,
   loadLanguage,
 } from '../../services/codeHighlight.ts';
-import logoDark from './assets/PurePointLogo-Dark.png';
-import logoLight from './assets/PurePointLogo.png';
-
-// MARK: - Logo
-
-/** The PurePoint logo: the white silhouette in dark appearance, the dark one in light. */
-export function ChatLogo({
-  size,
-  label,
-  appearance,
-}: {
-  size: number;
-  label?: string;
-  appearance?: 'light' | 'dark';
-}) {
-  const a11y = label === undefined ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label };
-  return (
-    <span className="agent-chat-logo" style={{ width: size, height: size }} {...a11y}>
-      {appearance === undefined ? (
-        <>
-          <img className="agent-chat-logo-dark" src={logoDark} width={size} height={size} alt="" />
-          <img
-            className="agent-chat-logo-light"
-            src={logoLight}
-            width={size}
-            height={size}
-            alt=""
-          />
-        </>
-      ) : (
-        <img src={appearance === 'dark' ? logoDark : logoLight} width={size} height={size} alt="" />
-      )}
-    </span>
-  );
-}
-
 // MARK: - Icons
 
 type IconName =

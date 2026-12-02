@@ -4,7 +4,8 @@
 import { useState } from 'react';
 import { formatResetTime } from '../../model/agentChatFormat.ts';
 import type { ChatBanner } from '../../model/agentChatSession.ts';
-import { ChatIcon, ChatLogo } from './agentChatParts.tsx';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
+import { ChatIcon } from './agentChatParts.tsx';
 
 export interface BannerActions {
   /** Schedule the reset reminder; absent hides "Notify me". */
@@ -95,7 +96,7 @@ export function AgentChatBanners({
           case 'signIn':
             return (
               <div key="signin" className="agent-chat-banner" data-kind="signin" role="alert">
-                <ChatLogo size={22} />
+                <PurePointLogo size={22} />
                 <span className="agent-chat-banner-text">{agent} isn’t signed in</span>
                 {actions.signIn !== undefined && (
                   <button

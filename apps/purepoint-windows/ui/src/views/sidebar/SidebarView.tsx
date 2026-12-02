@@ -2,9 +2,6 @@
 //
 // The sidebar column: the Point Guard header (which doubles as the Dashboard button), the other
 // nav items, a divider, the project outline (or "No project open"), and the footer.
-//
-// Differences from Swift: the header draws the dashboard's symbol rather than the PurePoint logo
-// image asset.
 
 import { useStore } from 'zustand';
 import {
@@ -17,6 +14,7 @@ import {
 } from '../../model/sidebarItem.ts';
 import type { SfSymbolName } from '../../theme/icons.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
 import { AddMachineSheet } from './AddMachineSheet.tsx';
@@ -31,8 +29,7 @@ import type {
 import './sidebar.css';
 
 /** The SF Symbols the nav items draw (Swift `SidebarNavItem.icon`; `NAV_ITEM_ICONS` in Lucide). */
-const NAV_SYMBOLS: Record<SidebarNavItem, SfSymbolName> = {
-  dashboard: 'bubble.left.and.bubble.right',
+const NAV_SYMBOLS: Record<Exclude<SidebarNavItem, 'dashboard'>, SfSymbolName> = {
   agents: 'cpu',
   schedule: 'calendar',
 };
@@ -64,7 +61,7 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
           onSelectionChange(dashboard);
         }}
       >
-        <Icon name={NAV_SYMBOLS.dashboard} size={16} />
+        <PurePointLogo size={16} />
         <span>Point Guard</span>
       </button>
 

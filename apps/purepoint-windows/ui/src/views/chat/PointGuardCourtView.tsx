@@ -24,8 +24,8 @@ import {
   type PointGuardPrompt,
 } from '../../model/pointGuardPlays.ts';
 import { Icon } from '../../theme/Icon.tsx';
-import logoLight from './assets/PurePointLogo.png';
-import logoDark from './assets/PurePointLogo-Dark.png';
+import logoLight from '../../theme/assets/PurePointLogo.png';
+import logoDark from '../../theme/assets/PurePointLogo-Dark.png';
 import {
   type MenuEntry,
   useContextMenu,

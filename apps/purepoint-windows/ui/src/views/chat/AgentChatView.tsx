@@ -39,6 +39,7 @@ import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import { entriesFromListing, fileIndex, remoteListingLimit } from '../../services/fileIndex.ts';
 import { type AgentConversation, useAgentConversation } from '../../state/agentConversation.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { AgentChatRequestCard } from './AgentChatApprovals.tsx';
 import { AgentChatBanners, type BannerActions } from './AgentChatBanners.tsx';
@@ -50,7 +51,7 @@ import {
 import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
-import { ChatLogo, useNow } from './agentChatParts.tsx';
+import { useNow } from './agentChatParts.tsx';
 import './agentChat.css';
 
 /** What the app around the pane provides: where the agent works and what the pane can open. */
@@ -471,7 +472,7 @@ export function AgentChatView({
         {welcome ? (
           <div className="agent-chat-welcome">
             <div className="agent-chat-welcome-ring">
-              <ChatLogo size={76} label="PurePoint" />
+              <PurePointLogo size={76} label="PurePoint" />
             </div>
             <h1 className="agent-chat-welcome-heading">What are we working on?</h1>
           </div>
