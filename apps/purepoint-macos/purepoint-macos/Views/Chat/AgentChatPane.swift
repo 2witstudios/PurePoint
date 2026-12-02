@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A chat agent's pane on macOS and iPad: the shared `AgentChatScreenContent`
+/// A chat agent's pane on macOS and iPad: the shared `AgentChatScreen`
 /// (`apps/shared/AgentChat/`) filled from this agent's `AgentConversation`. The same pane
 /// serves Claude Code, Codex and any ACP agent, because the daemon delivers them all in one
 /// shape (`ConversationSnapshot`).
@@ -22,13 +22,8 @@ struct AgentChatPane: View {
     var body: some View {
         let conversation = self.conversation
         let place = self.place
-        AgentChatScreenContent(
-            snapshot: conversation.snapshot,
-            draft: Binding(get: { conversation.draft }, set: { conversation.draft = $0 }),
-            error: conversation.error,
-            answering: conversation.answering,
-            canAct: conversation.canAct,
-            actions: actions(conversation),
+        AgentChatScreen(
+            controls: conversation,
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused
         ) {
@@ -55,24 +50,6 @@ struct AgentChatPane: View {
         return (project.projectName, worktree?.branch, workspace)
     }
 
-    /// The conversation's controls. Until `AgentConversation` conforms to
-    /// `AgentConversationControls` (its CHAT-2.5 requests), the controls those requests serve
-    /// are hidden and a message goes as text alone.
-    private func actions(_ conversation: AgentConversation) -> AgentChatActions {
-        if let controls = (conversation as AnyObject) as? any AgentConversationControls {
-            return AgentChatActions(controls: controls)
-        }
-        return AgentChatActions(
-            send: { [weak conversation] text, _, _ in
-                conversation?.draft = text
-                conversation?.send()
-            },
-            interrupt: { [weak conversation] in conversation?.interrupt() },
-            respond: { [weak conversation] in conversation?.respond(to: $0, decision: $1) },
-            listFiles: { [weak conversation] in await conversation?.listFiles() ?? [] },
-            listSavedPrompts: { [weak conversation] in await conversation?.listSavedPrompts() ?? [] })
-    }
-
     // MARK: - Transcript
 
     @ViewBuilder
@@ -94,7 +71,7 @@ struct AgentChatPane: View {
         if let banner = banner(conversation) {
             AgentChatBannerView(
                 banner: banner, agentName: agentLabel,
-                onRetry: (conversation as AnyObject as? AgentConversationControls).map { controls -> () -> Void in { controls.retry() } },
+                onRetry: conversation.retry,
                 onSignIn: signIn)
         }
     }

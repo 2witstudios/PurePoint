@@ -77,10 +77,17 @@ final class AgentConversation {
     }
 
     func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        send(text: draft, attachments: [], mentions: [])
+    }
+
+    /// Submit a message with files uploaded by `attach_file` and files named with `@`.
+    /// It waits in `snapshot.queued` while a turn runs.
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !attachments.isEmpty else { return }
         draft = ""
-        perform(.conversationSend(agentId: agentId, text: text)) { [weak self] in
+        perform(.conversationSend(agentId: agentId, text: text, attachments: attachments, mentions: mentions)) {
+            [weak self] in
             // Nothing was sent: give the text back rather than lose it.
             if self?.draft.isEmpty == true { self?.draft = text }
         }
@@ -88,6 +95,36 @@ final class AgentConversation {
 
     func interrupt() {
         perform(.conversationInterrupt(agentId: agentId))
+    }
+
+    /// Shown once the agent confirms it (`capabilities.setModel`).
+    func setModel(_ model: String) {
+        perform(.conversationSetModel(agentId: agentId, model: model))
+    }
+
+    /// Shown once the agent confirms it (`capabilities.setMode`).
+    func setMode(_ mode: String) {
+        perform(.conversationSetMode(agentId: agentId, mode: mode))
+    }
+
+    /// Hand a queued message to the agent now (`capabilities.steer`).
+    func sendNow(queuedId: String) {
+        perform(.conversationSteer(agentId: agentId, queuedId: queuedId))
+    }
+
+    /// Remove a queued message so it is never sent.
+    func unqueue(queuedId: String) {
+        perform(.conversationUnqueue(agentId: agentId, queuedId: queuedId))
+    }
+
+    /// Compact the conversation as a turn of its own (`capabilities.compact`).
+    func compact() {
+        perform(.conversationCompact(agentId: agentId))
+    }
+
+    /// Send the last failed or stopped turn's message again.
+    func retry() {
+        perform(.conversationRetry(agentId: agentId))
     }
 
     func respond(to request: ConversationRequest, decision: ConversationDecision) {
@@ -144,9 +181,7 @@ final class AgentConversationStore {
     }
 }
 
-/// Whether a new agent opens as a chat. The app only says it would like a
-/// chat; the daemon decides whether this agent can be one on that machine and
-/// opens a terminal when it cannot, so the app keeps no list of agents.
+/// The daemon chooses the default mode. A saved opt-out requests a terminal.
 nonisolated enum AgentChatPreference {
     static let defaultsKey = "PP_openAgentsAsChat"
 
@@ -154,8 +189,7 @@ nonisolated enum AgentChatPreference {
         UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
     }
 
-    /// The `prefer_chat` to send with a spawn.
-    static func prefersChat(command: String?, enabled: Bool = isEnabled) -> Bool {
-        enabled && (command?.isEmpty ?? true)
+    static func spawnMode(enabled: Bool = isEnabled) -> String? {
+        enabled ? nil : "terminal"
     }
 }

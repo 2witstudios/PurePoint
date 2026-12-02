@@ -77,6 +77,16 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.filter { $0.role == .primary }.count, 1)
     }
 
+    func testGivenOnlyAnAlwaysAllowOptionShouldShowItsScopeOnThePrimaryButton() {
+        let buttons = AgentChatApproval.buttons(for: [
+            .init(id: "always", label: "Always allow", kind: "allow_always"),
+            .init(id: "deny", label: "Deny", kind: "deny"),
+        ], kind: "command")
+
+        XCTAssertEqual(buttons.map(\.label), ["Always allow", "Deny"])
+        XCTAssertEqual(buttons.map(\.role), [.primary, .deny])
+    }
+
     func testEditApprovalCountsLinesAndOffersApplyAllWhenTheSessionOptionExists() {
         let options = """
             [{"id":"a","label":"Yes","kind":"allow_once"},{"id":"s","label":"Yes, for this session","kind":"allow_session"},
@@ -92,7 +102,7 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(path, "Services/CLIInstaller.swift")
         XCTAssertEqual(added, 2)
         XCTAssertEqual(removed, 1)
-        XCTAssertNil(lines.first?.number, "a plain diff has no line numbers")
+        XCTAssertEqual(lines.map(\.number), [31, 31, 32])
         XCTAssertEqual(card.buttons.map(\.label), ["Apply", "Apply all edits this session", "Deny"])
     }
 
@@ -231,6 +241,9 @@ final class AgentChatHeaderTests: XCTestCase {
         let noWindow = AgentChatContextUsage(usage: snapshot(session: #"{"usage":{"context_used":76000}}"#).session.usage)
         XCTAssertNil(noWindow?.percent)
         XCTAssertEqual(noWindow?.headerText, "76k")
+        let emptyWindow = AgentChatContextUsage(
+            usage: snapshot(session: #"{"usage":{"context_used":0,"context_window":200000}}"#).session.usage)
+        XCTAssertEqual(emptyWindow?.headerText, "0%")
         XCTAssertNil(AgentChatContextUsage(usage: nil))
     }
 
@@ -357,12 +370,22 @@ final class AgentChatComposerMenuTests: XCTestCase {
 
     func testChoosingARowInsertsCommandPromptOrMention() {
         let rows = AgentChatMenu.rows(AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts))
-        XCTAssertEqual(AgentChatMenu.replacement(for: rows[0]), "/review")
-        XCTAssertEqual(AgentChatMenu.replacement(for: rows.last!), "Refactor this")
+        XCTAssertEqual(AgentChatMenu.insertion(for: rows[0]), "/review ")
+        XCTAssertEqual(AgentChatMenu.insertion(for: rows.last!), prompts[0].body)
         let file = AgentChatMenuRow(id: "f", title: "a.rs", detail: "src", action: .file(path: "src/a.rs"))
-        XCTAssertEqual(AgentChatMenu.replacement(for: file), "@src/a.rs")
+        XCTAssertEqual(AgentChatMenu.insertion(for: file), "@src/a.rs ")
         let trigger = ChatComposerTrigger.find(in: "/re", cursor: 3)!
-        XCTAssertEqual(trigger.applying(AgentChatMenu.replacement(for: rows[0]), to: "/re").text, "/review ")
+        XCTAssertEqual(trigger.applying(AgentChatMenu.insertion(for: rows[0]), to: "/re").text, "/review ")
+    }
+
+    func testGivenSavedPromptShouldInsertTheBodyVerbatim() {
+        let body = "    indented code\n\n"
+        let row = AgentChatMenuRow(id: "p", title: "/prompt", detail: "", action: .savedPrompt(body: body))
+        let trigger = ChatComposerTrigger.find(in: "/pr", cursor: 3)!
+        let insertion = AgentChatMenu.insertion(for: row)
+        let result = trigger.applying(insertion, to: "/pr")
+        XCTAssertEqual(result.text, body)
+        XCTAssertEqual(result.cursor, (body as NSString).length)
     }
 
     func testKeyboardSelectionWraps() {
@@ -397,6 +420,13 @@ final class AgentChatComposerRuleTests: XCTestCase {
         XCTAssertEqual(AgentChatMentions.ranges(in: "x @a.rs @a.rs", chosen: ["a.rs"]), [NSRange(location: 2, length: 5), NSRange(location: 8, length: 5)])
     }
 
+    func testGivenOneMentionWithSpacesShouldSendOnlyItsFullPath() {
+        let text = "Read @release notes.md next."
+        let chosen = ["release", "release notes.md"]
+        XCTAssertEqual(AgentChatMentions.resolve(text: text, chosen: chosen), [.init(path: "release notes.md")])
+        XCTAssertEqual(AgentChatMentions.ranges(in: text, chosen: chosen), [NSRange(location: 5, length: 17)])
+    }
+
     func testCapabilityGating() {
         let none = AgentChatComposerGating(snapshot: snapshot())
         XCTAssertEqual([none.attachments, none.modeChip, none.modelChip, none.sendNow, none.stop], [false, false, false, false, false])
@@ -422,11 +452,11 @@ final class AgentChatComposerRuleTests: XCTestCase {
         XCTAssertEqual(idle.trailingButton(hasContent: false), .send)
     }
 
-    func testSendWaitsForUploads() {
-        XCTAssertFalse(AgentChatSendRule.canSend(text: " ", attachmentCount: 0, uploading: false))
-        XCTAssertTrue(AgentChatSendRule.canSend(text: "hi", attachmentCount: 0, uploading: false))
-        XCTAssertTrue(AgentChatSendRule.canSend(text: "", attachmentCount: 1, uploading: false))
-        XCTAssertFalse(AgentChatSendRule.canSend(text: "hi", attachmentCount: 1, uploading: true))
+    func testSendRequiresEverySelectedAttachmentToBeReady() {
+        XCTAssertFalse(AgentChatSendRule.canSend(text: " ", attachmentCount: 0, hasUnreadyAttachments: false))
+        XCTAssertTrue(AgentChatSendRule.canSend(text: "hi", attachmentCount: 0, hasUnreadyAttachments: false))
+        XCTAssertTrue(AgentChatSendRule.canSend(text: "", attachmentCount: 1, hasUnreadyAttachments: false))
+        XCTAssertFalse(AgentChatSendRule.canSend(text: "hi", attachmentCount: 1, hasUnreadyAttachments: true))
     }
 
     func testChipLabelsShowTheConfirmedValue() {

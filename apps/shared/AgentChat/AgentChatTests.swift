@@ -87,10 +87,10 @@ final class AgentChatTriggerTests: XCTestCase {
 
     func testApplyingReplacesTheTriggerAndAddsASpace() {
         let trigger = find("check @src/ma please", 13)!
-        let result = trigger.applying("@src/main.rs", to: "check @src/ma please")
+        let result = trigger.applying("@src/main.rs ", to: "check @src/ma please")
         XCTAssertEqual(result.text, "check @src/main.rs  please")
         XCTAssertEqual(result.cursor, 19)
-        let command = find("/re")!.applying("/review", to: "/re")
+        let command = find("/re")!.applying("/review ", to: "/re")
         XCTAssertEqual(command.text, "/review ")
         XCTAssertEqual(command.cursor, 8)
     }

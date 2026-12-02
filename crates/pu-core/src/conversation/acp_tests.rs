@@ -95,7 +95,7 @@ impl Harness {
             message_id: format!("user-{}", self.sends),
             turn_id: format!("turn-{}", self.sends),
         };
-        let effects = self.driver.send_with_ids(ids, &message).expect("accepted");
+        let effects = Driver::send_message(&mut self.driver, ids, &message).expect("accepted");
         self.absorb(effects);
     }
 
@@ -207,15 +207,15 @@ impl Harness {
                 Some("set_config_option") => {
                     let value = line["value"].as_str().unwrap();
                     let effects = match line["config"].as_str().unwrap() {
-                        "model" => self.driver.set_model(value),
-                        "mode" => self.driver.set_mode(value),
+                        "model" => Driver::set_model(&mut self.driver, value).unwrap(),
+                        "mode" => Driver::set_mode(&mut self.driver, value).unwrap(),
                         other => panic!("line {number}: no control for {other}"),
                     };
                     self.absorb(effects);
                 }
                 Some("set_mode") => {
                     let mode = line["mode"].as_str().unwrap();
-                    let effects = self.driver.set_mode(mode);
+                    let effects = Driver::set_mode(&mut self.driver, mode).unwrap();
                     self.absorb(effects);
                     translate = Some(json!({"configId": "mode", "value": mode}));
                 }
@@ -939,7 +939,7 @@ fn given_compact_when_the_agent_lists_it_should_send_the_compact_command() {
     assert!(h.snapshot().capabilities.compact);
 
     // when
-    let effects = h.driver.compact();
+    let effects = Driver::compact(&mut h.driver).unwrap();
     h.absorb(effects);
 
     // then
@@ -1052,7 +1052,6 @@ fn given_an_image_sent_before_the_handshake_should_send_it_once_the_agent_says_i
     let path = h.files.path().join("shot.png");
     std::fs::write(&path, b"png").unwrap();
     h.send(UserMessage {
-        text: "look".into(),
         attachments: vec![Attachment {
             path: path.to_string_lossy().into_owned(),
             mime: "image/png".into(),
@@ -1068,9 +1067,14 @@ fn given_an_image_sent_before_the_handshake_should_send_it_once_the_agent_says_i
     assert_eq!(
         h.last_write()["params"]["prompt"],
         json!([
-            {"type": "text", "text": "look"},
             {"type": "image", "mimeType": "image/png", "data": "cG5n"},
         ])
     );
+    assert_eq!(h.snapshot().turn.as_ref().unwrap().id, "turn-1");
+    assert!(h.snapshot().items.iter().any(|item| {
+        item.id == "user-1"
+            && matches!(&item.body, ItemBody::UserMessage { attachments: Some(attachments), .. }
+                if attachments.len() == 1 && attachments[0].mime == "image/png")
+    }));
     assert!(h.notices().is_empty());
 }

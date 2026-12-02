@@ -372,9 +372,13 @@ fn given_a_recorded_codex_session_without_a_login_should_fail_the_turn_as_not_si
         s.thread.native_session_id.as_deref(),
         Some("01a22f9f-abaf-74a3-be0d-4d61cdb8db73")
     );
+    let users = s
+        .items
+        .iter()
+        .filter(|i| matches!(i.body, ItemBody::UserMessage { .. }))
+        .count();
     assert_eq!(
-        s.items.len(),
-        1,
+        users, 1,
         "Codex's echo of the user message is not shown twice"
     );
 }
@@ -1094,6 +1098,8 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemStatus::Completed,
             ItemBody::UserMessage {
                 text: "Clean up the parser.".into(),
+                attachments: None,
+                mentions: None,
             },
         ),
         Event::TurnAcknowledged {

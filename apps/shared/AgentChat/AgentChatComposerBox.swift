@@ -32,8 +32,6 @@ struct AgentChatComposerBox: View {
     @Binding var draft: String
     let agentName: String
     let actions: AgentChatActions
-    /// False on a device that may only read: everything is shown disabled.
-    var canAct = true
     var isFocused = false
     var maxTextHeight: CGFloat = 200
 
@@ -63,13 +61,14 @@ struct AgentChatComposerBox: View {
         }
     }
 
-    private var readyAttachments: [ConversationAttachment] { attachments.compactMap(\.uploaded) }
-    private var isUploading: Bool { attachments.contains { $0.state == .uploading } }
+    private var readyAttachments: [ConversationAttachment] { showsAttach ? attachments.compactMap(\.uploaded) : [] }
     private var hasContent: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (showsAttach && !attachments.isEmpty)
     }
     private var canSend: Bool {
-        canAct && AgentChatSendRule.canSend(text: draft, attachmentCount: readyAttachments.count, uploading: isUploading)
+        AgentChatSendRule.canSend(
+            text: draft, attachmentCount: readyAttachments.count,
+            hasUnreadyAttachments: showsAttach && readyAttachments.count < attachments.count)
     }
 
     var body: some View {
@@ -86,6 +85,9 @@ struct AgentChatComposerBox: View {
         }
         .onChange(of: trigger?.kind) { _, kind in loadMenuSource(kind) }
         .onChange(of: trigger?.query) { _, _ in selection = 0 }
+        .onChange(of: showsAttach) { _, supported in
+            if !supported { attachments = [] }
+        }
         .onChange(of: draft) { _, text in
             if text.isEmpty { mentions = [] }
         }
@@ -95,7 +97,7 @@ struct AgentChatComposerBox: View {
 
     private func box(menuOpen: Bool, rows: [AgentChatMenuRow]) -> some View {
         VStack(alignment: .leading, spacing: AgentChatTheme.space12) {
-            if !attachments.isEmpty {
+            if showsAttach, !attachments.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(attachments) { attachmentChip($0) }
@@ -110,8 +112,7 @@ struct AgentChatComposerBox: View {
                 onCompletionKey: { handleMenuKey($0, rows: rows) },
                 onFocusChange: { focused = $0 },
                 mentionRanges: AgentChatMentions.ranges(in: draft, chosen: mentions),
-                onImages: showsAttach && canAct ? { add($0) } : nil,
-                isEditable: canAct,
+                onImages: showsAttach ? { add($0) } : nil,
                 onEscape: {
                     guard draft.isEmpty, gating.stop else { return false }
                     actions.interrupt()
@@ -146,7 +147,6 @@ struct AgentChatComposerBox: View {
                 trailingButton
             }
         }
-        .disabled(!canAct)
         .padding(.top, AgentChatTheme.space16).padding(.bottom, 10)
         .padding(.leading, 18).padding(.trailing, 14)
         .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius20))
@@ -164,7 +164,7 @@ struct AgentChatComposerBox: View {
                 .font(AgentChatTheme.bodyFont).foregroundStyle(AgentChatTheme.textTertiary)
                 .allowsHitTesting(false).accessibilityHidden(true)
         } else if let hint = AgentChatSendRule.argumentHint(text: draft, commands: snapshot?.session.commands ?? []) {
-            (Text(draft).foregroundColor(.clear) + Text(hint).foregroundColor(AgentChatTheme.textTertiary))
+            Text("\(Text(draft).foregroundColor(.clear))\(Text(hint).foregroundColor(AgentChatTheme.textTertiary))")
                 .font(AgentChatTheme.bodyFont)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -226,7 +226,6 @@ struct AgentChatComposerBox: View {
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .fixedSize()
     }
 
     // MARK: - Menus
@@ -311,13 +310,14 @@ struct AgentChatComposerBox: View {
     private func choose(_ row: AgentChatMenuRow) {
         guard let trigger else { return }
         if case .file(let path) = row.action { mentions.append(path) }
-        controller.apply(trigger, replacement: AgentChatMenu.replacement(for: row))
+        controller.apply(trigger, replacement: AgentChatMenu.insertion(for: row))
         self.trigger = nil
         controller.focus()
     }
 
     private func loadMenuSource(_ kind: ChatComposerTrigger.Kind?) {
         dismissedAt = nil
+        selection = 0
         switch kind {
         case .command where prompts == nil:
             guard let list = actions.listSavedPrompts else { prompts = []; return }
@@ -358,7 +358,6 @@ struct AgentChatComposerBox: View {
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
         .background(AgentChatTheme.surface, in: Capsule())
         .overlay(Capsule().strokeBorder(AgentChatTheme.border))
-        .disabled(!canAct)
     }
 
     // MARK: - Attachments
@@ -372,7 +371,9 @@ struct AgentChatComposerBox: View {
                     if attachment.state == .uploading {
                         ProgressView().controlSize(.small)
                     } else if attachment.state == .failed {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AgentChatTheme.error)
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(AgentChatTheme.error)
+                            .accessibilityLabel("Upload failed")
                     }
                 }
             Text(attachment.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
@@ -393,7 +394,7 @@ struct AgentChatComposerBox: View {
 
     /// Adds picked, pasted or dropped images and uploads each at once (REQ-CHATUI-039).
     private func add(_ urls: [URL]) {
-        guard let upload = actions.upload else { return }
+        guard showsAttach, let upload = actions.upload else { return }
         for url in urls {
             let pending = AgentChatPendingAttachment(name: url.lastPathComponent, localURL: url)
             attachments.append(pending)

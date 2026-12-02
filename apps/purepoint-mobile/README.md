@@ -131,7 +131,7 @@ See [the researched contract and requirements](docs/contract.md) and [validation
 
 Chat agents (agents whose `agents` entry has `mode: "chat"`) have no terminal; the phone reads and drives them through the daemon's conversation IPC, relayed by the bridge to the agent's machine (local or a registered remote, like terminals) under the same **Agents and terminals** grant.
 
-Tap a chat agent to open the shared conversation screen. Tap the header controls for the plan or usage sheet. Depending on the agent's capabilities, you can send text, attach images from Photos or Files, mention workspace files with `@`, answer approvals and questions, stop a turn, change model or mode, manage queued messages, compact and retry. With View only, the transcript stays live and the composer and approvals are disabled. No access closes the screen. The `@` menu requires a bridge with `conversation_files`. The `/` menu lists the agent's commands and skills.
+Tap a chat agent to open the shared conversation screen. Tap the header controls for the plan or usage sheet. Depending on the agent's capabilities, you can send text, attach images from Photos or Files, mention workspace files with `@`, answer approvals and questions, stop a turn, change model or mode, manage queued messages, compact and retry. With View only, the transcript stays live and the composer and approval controls are hidden. No access closes the screen. The `@` menu requires a bridge with `conversation_files`. The `/` menu lists the agent's commands and skills.
 
 | Access | Read (`conversation_get`, `conversation_poll`, `conversation_files`) | Act (send, respond, interrupt, model, mode, steer, unqueue, compact, retry, attach) |
 |---|---|---|

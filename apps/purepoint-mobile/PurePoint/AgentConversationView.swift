@@ -2,9 +2,8 @@ import SwiftUI
 
 /// A chat agent on the iPhone (CHAT-5.2): the shared `AgentChatScreen` (`apps/shared/AgentChat/`)
 /// driven by this agent's `PhoneConversation`, which reads and acts on it over the bridge.
-/// The screen uses the phone layout: the plan is a header button
-/// and usage opens as a sheet. A View only phone shows the same screen, but the composer and
-/// approval buttons are disabled.
+/// The header opens plan and usage sheets. With View only, the transcript stays live
+/// and the composer and approval controls are hidden.
 struct AgentConversationView: View {
     let conversation: PhoneConversation
     let agentName: String

@@ -68,6 +68,7 @@ export function PaneCellView({ workspaceId, leafId, isFocused, registry }: PaneC
         {activeTab !== null && (
           <PaneContent
             workspaceId={workspaceId}
+            leafId={leafId}
             surfaceId={activeTab.id}
             content={activeTab.content}
             isFocused={isFocused}
@@ -83,6 +84,7 @@ export function PaneCellView({ workspaceId, leafId, isFocused, registry }: PaneC
 
 function PaneContent({
   workspaceId,
+  leafId,
   surfaceId,
   content,
   isFocused,
@@ -90,6 +92,7 @@ function PaneContent({
   registry,
 }: {
   workspaceId: string;
+  leafId: number;
   surfaceId: number;
   content: NonNullable<ReturnType<typeof paneActiveTab>>['content'];
   isFocused: boolean;
@@ -116,6 +119,9 @@ function PaneContent({
             agentId={content.agentId}
             autoFocus={isFocused}
             onFocus={onFocus}
+            workspaceId={workspaceId}
+            leafId={leafId}
+            registry={registry}
           />
         ) : (
           <TerminalPane agentId={content.agentId} autoFocus={isFocused} onFocus={onFocus} />
