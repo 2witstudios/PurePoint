@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
@@ -71,26 +71,12 @@ pub struct HostCommand {
     pub cancel: Option<CancelToken>,
 }
 
-/// `CREATE_NO_WINDOW` from `winbase.h`.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 /// How often the waiting thread looks at the deadline, the limit and the cancel token.
 const POLL: Duration = Duration::from_millis(20);
 
 /// After a forced stop, how long to wait for the pipe readers before giving up on them
 /// (an orphaned grandchild could otherwise hold a pipe open).
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-
-/// Hides the console window of a helper process on Windows; a no-op elsewhere.
-pub fn hide_console(command: &mut Command) -> &mut Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-}
 
 /// The git executable on PATH, resolved once. Falls back to the bare name, which lets the
 /// spawn report the missing binary.
@@ -142,12 +128,11 @@ fn gh_candidates() -> Vec<PathBuf> {
 
 /// Runs `command` on this machine and waits for it.
 pub fn run_local(command: &HostCommand) -> CommandResult {
-    let mut process = Command::new(&command.executable_path);
+    let mut process = pu_core::process::command(&command.executable_path);
     process
         .args(&command.args)
         .current_dir(&command.cwd)
         .stderr(Stdio::piped());
-    hide_console(&mut process);
     process.stdin(if command.stdin.is_some() {
         Stdio::piped()
     } else {
@@ -280,13 +265,12 @@ fn taskkill_path() -> std::path::PathBuf {
 fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
-        let mut taskkill = Command::new(taskkill_path());
+        let mut taskkill = pu_core::process::command(taskkill_path());
         taskkill.args(["/T", "/F", "/PID", &child.id().to_string()]);
         taskkill
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        hide_console(&mut taskkill);
         if taskkill.status().is_ok_and(|status| status.success()) {
             return;
         }

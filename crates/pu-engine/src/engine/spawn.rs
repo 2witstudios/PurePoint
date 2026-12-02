@@ -16,7 +16,7 @@ use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
 use super::Engine;
 
-fn resolve_spawn_mode(
+pub(super) fn resolve_spawn_mode(
     requested: Option<AgentMode>,
     configured: Option<AgentMode>,
     terminal_only: bool,
@@ -369,14 +369,28 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|command| !command.is_empty());
         let asked = mode.or(agent_cfg.mode);
+        let automatic_chat =
+            asked.is_none() && !terminal_only && Self::chat_driver(&agent_cfg, &agent_type).is_ok();
+        let mut argument_reason = None;
         let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
             match Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &extra_args) {
                 Ok(_) => Some(
                     self.agent_health(&agent_type, &agent_cfg, &project_root)
                         .await,
                 ),
+                Err(Response::Error { code, message }) if mode == Some(AgentMode::Chat) => {
+                    return Response::Error {
+                        code,
+                        message: format!(
+                            "cannot spawn '{agent_type}' as a chat: {message}. Use --terminal."
+                        ),
+                    };
+                }
                 Err(error) if mode == Some(AgentMode::Chat) => return error,
-                Err(_) => {
+                Err(error) => {
+                    if let Response::Error { message, .. } = error {
+                        argument_reason = Some(message);
+                    }
                     terminal_only = true;
                     None
                 }
@@ -411,6 +425,32 @@ impl Engine {
                 ),
             };
         };
+
+        if automatic_chat {
+            let reason = argument_reason
+                .as_deref()
+                .or_else(|| health.as_ref().and_then(super::chat::chat_health_fallback));
+            if mode == AgentMode::Terminal
+                && let Some(reason) = reason
+            {
+                tracing::warn!(%project_root, %agent_type, %reason, "default agent opened in a terminal");
+            }
+            let key = (project_root.clone(), agent_type.clone());
+            let mut reasons = self
+                .chat_argument_fallbacks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Configured launch args are checked anew by doctor. Remember only
+            // one-off arguments, which do not appear in the agent config.
+            if !extra_args.is_empty()
+                && let Some(reason) = argument_reason
+                && Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &[]).is_ok()
+            {
+                reasons.insert(key, reason);
+            } else {
+                reasons.remove(&key);
+            }
+        }
 
         // Bind trigger if explicitly specified via --trigger <name>
         let (trigger_name, trigger_total) = if no_trigger {

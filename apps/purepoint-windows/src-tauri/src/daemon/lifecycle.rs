@@ -472,7 +472,7 @@ fn spawn_daemon(
     parent_pid: u32,
     env: &[(OsString, OsString)],
 ) -> std::io::Result<u32> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let log_path = env
         .iter()
         .find(|(key, _)| key == "HOME" || key == "USERPROFILE")
@@ -491,7 +491,7 @@ fn spawn_daemon(
         })
         .map_or_else(Stdio::null, Stdio::from);
     let socket = std::path::absolute(socket)?;
-    let mut command = Command::new(binary);
+    let mut command = pu_core::process::command(binary);
     command
         .arg("--managed")
         .arg("--parent-pid")
@@ -510,10 +510,9 @@ fn spawn_daemon(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{
-            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
-        };
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+        // The daemon survives the app and has no console of its own.
+        command.creation_flags(DETACHED_PROCESS | pu_core::process::HELPER_CREATION_FLAGS);
     }
     // Dropping the handle neither waits for nor kills the daemon.
     Ok(command.spawn()?.id())

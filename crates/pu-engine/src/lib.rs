@@ -1,3 +1,6 @@
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
+
 pub mod agent_monitor;
 pub mod browser;
 pub mod build_cache;

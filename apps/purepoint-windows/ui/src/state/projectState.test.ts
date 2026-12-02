@@ -438,7 +438,7 @@ describe('ProjectState', () => {
     await until(() => project.rootAgents.length === 2);
   });
 
-  it('spawns into the selected worktree and selects the new agent', async () => {
+  it('spawns Codex in the selected worktree with automatic mode when no preference is set', async () => {
     const {
       project,
       requests,
@@ -451,7 +451,7 @@ describe('ProjectState', () => {
           : { type: 'ok' },
     );
     project.createAgent({
-      agent: 'claude',
+      agent: 'codex',
       prompt: 'go',
       selection: { kind: 'worktree', id: 'wt-1' },
     });
@@ -460,7 +460,7 @@ describe('ProjectState', () => {
       type: 'spawn',
       project_root: root,
       prompt: 'go',
-      agent: 'claude',
+      agent: 'codex',
       name: null,
       root: false,
       worktree: 'wt-1',

@@ -1,5 +1,8 @@
 //! Tauri backend for the PurePoint Windows app (DEC-7).
 
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
+
 pub mod attach;
 pub mod automation;
 pub mod browser;

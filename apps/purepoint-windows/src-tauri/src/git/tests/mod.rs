@@ -10,7 +10,6 @@ mod git_review;
 mod working_tree_diff;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -79,9 +78,8 @@ impl Drop for TempDir {
 
 /// git in `at`; its trimmed combined output, or that output as the error.
 pub(crate) fn try_git(args: &[&str], at: &Path) -> Result<String, String> {
-    let mut command = Command::new(runner::git_path());
+    let mut command = pu_core::process::command(runner::git_path());
     command.args(args).current_dir(at);
-    runner::hide_console(&mut command);
     let output = command.output().map_err(|error| error.to_string())?;
     let text = format!(
         "{}{}",

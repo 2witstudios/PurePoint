@@ -54,6 +54,8 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - **Breaking: Codex YOLO for all projects is removed** (Settings → Agents, `codexYolo` in `~/.pu/agent-settings.yaml`, `codex_yolo` in `update_global_agent_settings`). If you had it on, Codex now launches with its normal sandbox and approvals. To get the same behaviour, put the flags YOLO added, `--dangerously-bypass-approvals-and-sandbox --no-daemon`, in Codex's launch args for all projects or for one project. An existing `codexYolo` key is ignored and dropped the next time the file is saved, the daemon ignores `codex_yolo` from older clients, and `global_agent_settings_report` still sends `codex_yolo: false` so older apps can read it.
 
 ### Fixed
+- On Windows, agent checks run without console flashes, and npm-installed Codex, Claude and OpenCode can open as chats by default. Installing or repairing an agent takes effect on the next check.
+- Built-in agent commands listed explicitly in project config now report their version and chat support in `pu doctor` and Settings › Agents. Both show why an automatic launch falls back to a terminal, such as a missing program, an older version or an unsupported launch flag.
 - On Windows, project refreshes coalesce and connection interruptions go to the log. Daemon refusals show a brief toast, and the app retries a lost request only when it can safely do so.
 - On Windows, the app finishes the CLI install before checking the running daemon and replaces a stale engine when its protocol or bundled executable differs.
 - On Windows, agent chat keeps the draft until the daemon accepts it. Pasting a screenshot or dropping files into an agent terminal uploads them to that agent's machine and types the returned paths without submitting.

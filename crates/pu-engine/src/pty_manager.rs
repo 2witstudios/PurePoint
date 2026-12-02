@@ -134,6 +134,7 @@ fn pump_output(mut reader: Box<dyn std::io::Read + Send>, buffer: &OutputBuffer)
 ///
 /// Separating the snapshot from the walk allows multiple callers (e.g.
 /// kill_all_sessions with N handles) to share a single `ps` invocation.
+#[cfg(unix)]
 pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
     // Linux: read /proc directly; busybox and minimal images lack BSD `ps -ax`.
     if let Ok(Some(tree)) = tokio::task::spawn_blocking(crate::os::proc_process_tree).await {
@@ -161,6 +162,15 @@ pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
         }
     }
     children
+}
+
+#[cfg(windows)]
+pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
+    tokio::task::spawn_blocking(crate::win_proc::process_tree)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Walk `tree` (parent→children map) from `root_pid` and return all
@@ -238,6 +248,16 @@ pub(crate) fn windows_launch(
     cwd: &std::path::Path,
 ) -> std::io::Result<(std::path::PathBuf, String)> {
     conpty::launch_parts(command, args, env, cwd)
+}
+
+/// Locate a configured agent without executing it.
+#[cfg(windows)]
+pub(crate) fn windows_program_available(
+    command: &str,
+    env: &[(String, String)],
+    cwd: &std::path::Path,
+) -> bool {
+    conpty::resolve_program(command, env, Some(cwd)).is_ok()
 }
 
 /// Resume a process started suspended, once it is in its job.

@@ -437,6 +437,17 @@ describe('agentHealthSummary', () => {
     ).toBe('Version 2.1.333 · signed in · opens as a chat');
   });
 
+  it('shows a launch flag that makes the default open in a terminal', () => {
+    expect(
+      agentHealthSummary({
+        agent: 'codex',
+        installed: true,
+        chat: 'supported',
+        chat_fallback_reason: "launch flag --profile isn't supported in chat",
+      }),
+    ).toBe("Installed · opens in a terminal (launch flag --profile isn't supported in chat)");
+  });
+
   it('given a program too old for chats should say it opens in a terminal', () => {
     expect(
       agentHealthSummary({

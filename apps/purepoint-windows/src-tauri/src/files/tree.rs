@@ -11,13 +11,13 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde::Serialize;
 
 use super::roots::Access;
 use super::text::{FsError, allowed, blocking};
-use crate::git::runner::{git_path, hide_console};
+use crate::git::runner::git_path;
 
 /// One entry of a directory listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -50,7 +50,7 @@ fn git_ignored(root: &Path, relative: &[String]) -> HashSet<String> {
     if relative.is_empty() {
         return HashSet::new();
     }
-    let mut command = Command::new(git_path());
+    let mut command = pu_core::process::command(git_path());
     command
         .arg("-C")
         .arg(root)
@@ -59,7 +59,6 @@ fn git_ignored(root: &Path, relative: &[String]) -> HashSet<String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    hide_console(&mut command);
     let Ok(mut child) = command.spawn() else {
         return HashSet::new();
     };
@@ -172,9 +171,8 @@ mod tests {
     }
 
     fn git(root: &Path, args: &[&str]) -> bool {
-        let mut command = Command::new(git_path());
+        let mut command = pu_core::process::command(git_path());
         command.arg("-C").arg(root).args(args);
-        hide_console(&mut command);
         command
             .stdout(Stdio::null())
             .stderr(Stdio::null())

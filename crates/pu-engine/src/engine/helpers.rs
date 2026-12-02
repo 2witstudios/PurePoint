@@ -35,18 +35,28 @@ impl Engine {
         agent_cfg: &pu_core::types::AgentConfig,
         agent_type: &str,
     ) -> Result<(String, Vec<String>), Response> {
-        let mut parts: Vec<String> = agent_cfg
-            .command
-            .split_whitespace()
-            .map(String::from)
-            .collect();
-        if parts.is_empty() {
-            return Err(Response::Error {
-                code: "CONFIG_ERROR".into(),
-                message: format!("agent type '{agent_type}' has an empty command"),
-            });
+        let invalid = || Response::Error {
+            code: "CONFIG_ERROR".into(),
+            message: format!("agent type '{agent_type}' has an empty or invalid command"),
+        };
+        let config = agent_cfg.command.trim_start();
+        #[cfg(windows)]
+        let quoted = match config.strip_prefix('"') {
+            Some(rest) => Some(rest.split_once('"').ok_or_else(invalid)?),
+            None => None,
+        };
+        #[cfg(unix)]
+        let quoted: Option<(&str, &str)> = None;
+        let (program, tail) = quoted.unwrap_or_else(|| {
+            config
+                .split_once(char::is_whitespace)
+                .unwrap_or((config, ""))
+        });
+        if program.is_empty() {
+            return Err(invalid());
         }
-        let command = parts.remove(0);
+        let command = program.to_owned();
+        let parts = tail.split_whitespace().map(String::from).collect();
         let command = if command == "shell" {
             crate::os::login_shell()
         } else {

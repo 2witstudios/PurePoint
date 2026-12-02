@@ -522,8 +522,22 @@ impl Engine {
         // Windows (WINAPP-007): the tool directories, then the registry and
         // daemon PATH already merged by `resolve_login_env`.
         #[cfg(windows)]
-        let path =
-            crate::win_env::agent_path(&mut env, paths::home_dir().ok().as_deref(), &login_path);
+        let path = {
+            let home = paths::home_from(|key| {
+                env.iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                    .map(|(_, value)| value.into())
+            });
+            let path = crate::win_env::agent_path(&mut env, home.as_deref(), &login_path);
+            // cmd shims can themselves invoke tools by name. Keep that
+            // lookup off the project directory as well.
+            env.retain(|(key, _)| !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath"));
+            env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+            std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        };
 
         // Override PATH, TERM, COLORTERM in the env
         env.retain(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM");

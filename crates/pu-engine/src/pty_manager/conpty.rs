@@ -386,6 +386,10 @@ impl Drop for AttributeList {
 
 /// Spawn `config` under a new pseudoconsole and start its reader and exit
 /// watcher threads. Output goes to `buffer`; the exit code goes to `exit_tx`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "this CreateProcessW attaches to a pseudoconsole"
+)]
 pub(super) fn spawn(
     config: &SpawnConfig,
     buffer: Arc<OutputBuffer>,
@@ -711,10 +715,10 @@ fn extension_lower(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Resolve `command` the way a shell would: a path is used as given (relative
-/// to `cwd`), a bare name is searched on the agent's `PATH`, then the daemon's,
-/// trying the name itself and then each `PATHEXT` extension.
-fn resolve_program(
+/// Resolve explicit paths relative to `cwd` and bare names using absolute
+/// entries in the agent's PATH. A project may contain its own agent shim,
+/// so never let CreateProcess or cmd search the current directory for us.
+pub(super) fn resolve_program(
     command: &str,
     env: &[(String, String)],
     cwd: Option<&Path>,
@@ -747,16 +751,20 @@ fn resolve_program(
             Some(cwd) if path.is_relative() => cwd.join(path),
             _ => path.to_path_buf(),
         };
-        return with_ext(&path).ok_or_else(not_found);
+        return with_ext(&path)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(not_found);
     }
-    let daemon_path = std::env::var_os("PATH").unwrap_or_default();
-    let agent_path = env_get(env, "PATH").map(std::ffi::OsString::from);
-    agent_path
-        .iter()
-        .flat_map(std::env::split_paths)
-        .chain(std::env::split_paths(&daemon_path))
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .find_map(|dir| with_ext(&dir.join(command)))
+    let path = env_get(env, "PATH")
+        .filter(|path| !path.is_empty())
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(command))
+        .filter(|candidate| candidate.is_absolute())
+        .find_map(|candidate| with_ext(&candidate))
         .ok_or_else(not_found)
 }
 
@@ -770,9 +778,13 @@ fn command_line(program: &Path, args: &[String], env: &[(String, String)]) -> io
         }
         let comspec = env_get(env, "COMSPEC")
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .unwrap_or_else(|| {
-                let root = env_get(env, "SystemRoot").unwrap_or(r"C:\Windows");
-                Path::new(root).join("System32").join("cmd.exe")
+                let root = env_get(env, "SystemRoot")
+                    .map(Path::new)
+                    .filter(|path| path.is_absolute())
+                    .unwrap_or_else(|| Path::new(r"C:\Windows"));
+                root.join("System32").join("cmd.exe")
             });
         let mut inner = format!("\"{}\"", program.display());
         for arg in args {
@@ -1326,6 +1338,25 @@ mod tests {
         assert!(text.contains("pu-typed-Windows_NT"), "{text}");
         host.write_input(&handle, b"exit 7\r").await.unwrap();
         assert_eq!(wait_exit(&handle).await, Some(7));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conpty_ignores_a_bare_agent_shim_in_the_project_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let bin = dir.path().join("trusted tools");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(project.join("codex.cmd"), "@echo project-shim\r\n").unwrap();
+        std::fs::write(bin.join("codex.cmd"), "@echo path-shim\r\n").unwrap();
+        let mut cfg = config("codex", &[], &project);
+        let path = std::env::join_paths([Path::new(""), Path::new("."), &bin]).unwrap();
+        cfg.env = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".CMD")]);
+        let handle = NativePtyHost::new().spawn(cfg).await.unwrap();
+        assert_eq!(wait_exit(&handle).await, Some(0));
+        let screen = screen_text(&handle);
+        assert!(screen.contains("path-shim"), "{screen}");
+        assert!(!screen.contains("project-shim"), "{screen}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

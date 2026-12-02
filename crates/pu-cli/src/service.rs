@@ -9,7 +9,6 @@
 //! detached spawn.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::error::CliError;
 
@@ -230,7 +229,7 @@ fn uid() -> u32 {
 }
 
 fn run(program: &str, args: &[&str]) -> Result<(), CliError> {
-    let output = Command::new(program)
+    let output = pu_core::process::command(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -404,13 +403,13 @@ pub fn uninstall(manager: Manager) -> Result<Option<PathBuf>, CliError> {
 /// Human-readable supervisor state, e.g. `active` or `inactive`.
 pub fn state(manager: Manager) -> String {
     let output = match manager {
-        Manager::Systemd => Command::new("systemctl")
+        Manager::Systemd => pu_core::process::command("systemctl")
             .args(["--user", "is-active", SYSTEMD_UNIT])
             .stdin(std::process::Stdio::null())
             .output(),
         Manager::Launchd => {
             let loaded = launchd_domains().iter().any(|domain| {
-                Command::new("launchctl")
+                pu_core::process::command("launchctl")
                     .args(["print", &format!("{domain}/{LAUNCHD_LABEL}")])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
@@ -446,7 +445,7 @@ pub fn state(manager: Manager) -> String {
 }
 
 fn linger_enabled() -> bool {
-    Command::new("loginctl")
+    pu_core::process::command("loginctl")
         .args([
             "show-user",
             &uid().to_string(),
