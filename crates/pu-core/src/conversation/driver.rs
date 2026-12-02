@@ -463,7 +463,9 @@ mod tests {
             |effect| matches!(effect, Effect::Write(frame) if frame["method"] == "session/prompt")
         ));
 
-        let effects = driver.handle(&json!({"id":3, "result":{}}));
+        let effects = driver.handle(&json!({"id":3, "result":{
+            "configOptions":[{"id":"mode","category":"mode","currentValue":"plan"}]
+        }}));
         assert!(
             effects
                 .iter()
