@@ -148,6 +148,76 @@ describe('useAgentConversation controls', () => {
 });
 
 describe('useAgentConversation refreshes', () => {
+  it.each([5, 8])(
+    'replaces revision 8 with an authoritative crash recovery snapshot at revision %i',
+    async (recoveredRevision) => {
+      const persisted = {
+        id: 'reply',
+        type: 'assistant_message' as const,
+        status: 'running' as const,
+        text: 'Persisted reply',
+      };
+      const recovered: Snapshot = {
+        ...snapshot,
+        revision: recoveredRevision,
+        items: [persisted],
+      };
+      const page = pendingReply();
+      const polls: number[] = [];
+      const { client } = daemon((request) => {
+        if (request.type === 'conversation_get') {
+          return request.before_item_id === undefined
+            ? {
+                type: 'conversation',
+                snapshot: {
+                  ...recovered,
+                  revision: 8,
+                  omitted_items: 1,
+                  items: [
+                    { ...persisted, text: 'Reply with unsaved changes' },
+                    { ...persisted, id: 'lost', text: 'Lost on restart' },
+                  ],
+                },
+              }
+            : page.promise;
+        }
+        if (request.type !== 'conversation_poll') return;
+        polls.push(request.after_revision);
+        return polls.length === 1
+          ? { type: 'conversation', snapshot: recovered }
+          : {
+              type: 'conversation_updates',
+              agent_id: 'ag-1',
+              revision: recoveredRevision + 1,
+              events: [{ type: 'text_delta', item_id: 'reply', text: ' resumed' }],
+            };
+      });
+      const hook = await mounted(client);
+      const beforePrepend = vi.fn();
+      let loading = Promise.resolve();
+      await act(async () => {
+        loading = hook.result.current.loadOlder(beforePrepend);
+        await hook.result.current.retry();
+      });
+      expect(hook.result.current.snapshot).toEqual(recovered);
+
+      await act(async () => {
+        page.resolve({
+          type: 'conversation',
+          snapshot: { ...snapshot, revision: 8, items: [{ ...persisted, id: 'old-history' }] },
+        });
+        await loading;
+        await hook.result.current.retry();
+      });
+      expect(beforePrepend).not.toHaveBeenCalled();
+      expect(polls).toEqual([8, recoveredRevision]);
+      expect(hook.result.current.snapshot?.revision).toBe(recoveredRevision + 1);
+      expect(hook.result.current.snapshot?.items).toEqual([
+        { ...persisted, text: 'Persisted reply resumed' },
+      ]);
+    },
+  );
+
   it('serializes overlapping refreshes and discards a late older revision without replaying its delta', async () => {
     const first = pendingReply();
     const late = pendingReply();

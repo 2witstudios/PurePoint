@@ -69,7 +69,7 @@ export function useAgentConversation(
     let held: Snapshot | null = null;
     let inFlight: Promise<void> | null = null;
     let refreshAgain = false;
-    let loadingOlder = false;
+    let historyRequest: symbol | null = null;
     const needsRefresh = () => refreshAgain && !isCancelled();
 
     const publish = (shown: Snapshot) => {
@@ -98,15 +98,19 @@ export function useAgentConversation(
         if (isCancelled()) return;
         if (response.type === 'conversation') {
           if (response.snapshot.agent_id !== agentId) return;
-          if (held !== null && response.snapshot.revision <= held.revision) return;
           const latest = response.snapshot;
+          // A full reply to this poll is authoritative. A daemon restart can restore
+          // an earlier revision, or reach the same revision with different history.
+          const recovered = held !== null && latest.revision <= held.revision;
+          if (recovered) historyRequest = null;
+          const previous = recovered ? null : held;
           const first = latest.items[0]?.id;
-          const overlap = held?.items.findIndex((item) => item.id === first) ?? -1;
-          if (held !== null && overlap > 0) {
+          const overlap = previous?.items.findIndex((item) => item.id === first) ?? -1;
+          if (previous !== null && overlap > 0) {
             // A resync returns a fresh tail. Keep the older prefix when the windows overlap.
             publish({
               ...latest,
-              items: [...held.items.slice(0, overlap), ...latest.items],
+              items: [...previous.items.slice(0, overlap), ...latest.items],
               omitted_items: Math.max(0, (latest.omitted_items ?? 0) - overlap),
             });
           } else {
@@ -161,11 +165,19 @@ export function useAgentConversation(
     };
 
     const loadOlder: AgentConversation['loadOlder'] = async (beforePrepend) => {
-      if (isCancelled() || loadingOlder || held === null || (held.omitted_items ?? 0) === 0) return;
+      if (
+        isCancelled() ||
+        historyRequest !== null ||
+        held === null ||
+        (held.omitted_items ?? 0) === 0
+      )
+        return;
       const before = held.items[0]?.id;
       if (before === undefined) return;
       const revision = held.revision;
-      loadingOlder = true;
+      const pageRequest = Symbol();
+      historyRequest = pageRequest;
+      const isCurrentPage = () => !isCancelled() && historyRequest === pageRequest;
       try {
         const response = await client.send({
           type: 'conversation_get',
@@ -173,7 +185,7 @@ export function useAgentConversation(
           limit: CONVERSATION_ITEM_LIMIT,
           before_item_id: before,
         });
-        if (isCancelled() || held.items[0]?.id !== before) return;
+        if (!isCurrentPage() || held.items[0]?.id !== before) return;
         if (response.type === 'error') {
           setError(response.message);
           return;
@@ -191,9 +203,9 @@ export function useAgentConversation(
         });
         setError(null);
       } catch (failure) {
-        if (!isCancelled()) setError(message(failure));
+        if (isCurrentPage()) setError(message(failure));
       } finally {
-        loadingOlder = false;
+        if (isCurrentPage()) historyRequest = null;
       }
     };
 
