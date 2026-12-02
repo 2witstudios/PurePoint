@@ -616,6 +616,7 @@ describe('AgentChatView: header and usage', () => {
     });
     expect(ring).toHaveTextContent('38%');
     expect(screen.getByText('$0.42')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
     fireEvent.click(ring);
     const popover = screen.getByTestId('agent-chat-usage');
     for (const text of ['76k of 200k', 'context used', '48.2k', '21.6k', '6.1k', 'Cost this chat'])
@@ -645,6 +646,21 @@ describe('AgentChatView: header and usage', () => {
     renderChat(client);
     await screen.findByText('fix the test');
     expect(screen.queryByRole('button', { name: /Context used/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Usage' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Compact now in the usage popover before the agent reports token counts', async () => {
+    const { client, sent } = daemon(() =>
+      idle({ capabilities: { ...snapshot.capabilities, compact: true } }),
+    );
+
+    renderChat(client);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Usage' }));
+    const popover = screen.getByRole('dialog', { name: 'Usage' });
+    expect(within(popover).queryByText('context used')).not.toBeInTheDocument();
+    fireEvent.click(within(popover).getByRole('button', { name: 'Compact now' }));
+    expect(sent).toContainEqual({ type: 'conversation_compact', agent_id: 'ag-1' });
   });
 
   it('given a plan and a narrow pane should offer the plan chip that opens the panel', async () => {
@@ -706,8 +722,10 @@ describe('AgentChatView: banners', () => {
 
     renderChat(client);
 
-    expect(await screen.findByText('Lost connection to Claude')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const banner = await screen.findByRole('alert');
+    expect(banner).toHaveTextContent('Lost connection to Claude');
+    expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
+    fireEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
     expect(sent).toContainEqual({ type: 'conversation_retry', agent_id: 'ag-1' });
   });
 

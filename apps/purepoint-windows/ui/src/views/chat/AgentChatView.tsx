@@ -4,7 +4,7 @@
 // them all: the header, the welcome screen or the transcript with its cards and banners, anything
 // the agent waits on, the plan panel and the composer.
 //
-// Parts: AgentChatHeader (title, status, context ring, usage popover, more options),
+// Parts: AgentChatHeader (title, status, context ring, usage popover),
 // AgentChatTranscript (sections, activity groups), AgentChatCards (code, diffs, subagents),
 // AgentChatApprovals, AgentChatBanners, AgentChatPlan, AgentChatComposer. The logic behind them is
 // pure in model/agentChat*.ts.
@@ -50,7 +50,7 @@ import {
 import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
-import { type ChatMenuItem, ChatLogo, useNow } from './agentChatParts.tsx';
+import { ChatLogo, useNow } from './agentChatParts.tsx';
 import './agentChat.css';
 
 /** What the app around the pane provides: where the agent works and what the pane can open. */
@@ -293,7 +293,7 @@ export function AgentChatView({
         }
       : undefined;
   const usageData: UsagePopoverData | null =
-    usage === null
+    usage === null && compact === undefined
       ? null
       : {
           usage,
@@ -302,14 +302,9 @@ export function AgentChatView({
           account: accountPlan(snapshot),
           onCompact: compact,
         };
-  const turnFailed = snapshot?.turn?.status === 'failed';
   const retry = () => {
     void conversation.retry();
   };
-  const moreItems: ChatMenuItem[] = [
-    ...(compact === undefined ? [] : [{ id: 'compact', label: 'Compact now', onSelect: compact }]),
-    ...(turnFailed ? [{ id: 'retry', label: 'Retry', onSelect: retry }] : []),
-  ];
 
   const banners = chatBanners(snapshot, health, now);
   const loginCommand = agentLoginCommand(agentType);
@@ -471,7 +466,6 @@ export function AgentChatView({
         status={status}
         usage={usageData}
         cost={chatCost(snapshot)}
-        moreItems={moreItems}
       />
       <div className="agent-chat-stage">
         {welcome ? (

@@ -182,6 +182,35 @@ describe('PaneGridView', () => {
     expect(screen.getByTestId('pane-split').dataset.axis).toBe('vertical');
   });
 
+  it('mounts a chat agent directly in the pane content flex row', () => {
+    const { app } = setup();
+    const agent = makeAgentModel({
+      id: 'ag-1',
+      name: 'Claude',
+      agentType: 'claude',
+      status: 'running',
+      prompt: '',
+      startedAt: '',
+      isChat: true,
+    });
+    vi.spyOn(app, 'agent').mockImplementation((id) => (id === agent.id ? agent : null));
+    act(() => {
+      app.store.setState({ projectRevision: app.store.getState().projectRevision + 1 });
+    });
+
+    const chat = screen.getByTestId('agent-chat');
+    const pane = chat.closest('[data-testid="pane-cell"]');
+    expect(chat).toHaveClass('agent-chat');
+    expect(chat.parentElement).toHaveClass('pane-cell-content');
+    expect(chat.parentElement?.parentElement).toBe(pane);
+    expect(pane).toHaveClass('pane-cell');
+    expect(pane?.parentElement).toHaveClass('pane-split-child');
+    const split = pane?.parentElement?.parentElement;
+    expect(split).toHaveClass('pane-split');
+    expect(split?.parentElement).toBe(screen.getByTestId('pane-grid'));
+    expect(split?.parentElement).toHaveClass('pane-grid');
+  });
+
   it('shows an empty tab placeholder, and focuses the pane it is clicked in', () => {
     const { registry, ws } = setup();
     act(() => {

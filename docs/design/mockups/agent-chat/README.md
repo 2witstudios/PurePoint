@@ -10,6 +10,8 @@ subagent shows its live duration. Readers activate a header to reveal output, di
 or child activity. The expanded cards on the artboards show what readers see after opening them.
 Approval and question cards show their answer controls immediately.
 
+v0.11.1 removes the header overflow menu shown in the original artboards. On every client, "Compact now" is in Usage and "Retry" is on the lost-connection banner. The header offers Usage when the user can compact a conversation before the agent reports token counts.
+
 | File | Screen |
 |---|---|
 | `Main.dc.html` | 1 · Welcome — a new chat: the logo centrepiece, "What are we working on?", the composer with attach, mode chip ("Ask first") and model chip |

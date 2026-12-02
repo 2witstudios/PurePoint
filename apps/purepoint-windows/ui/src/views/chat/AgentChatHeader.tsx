@@ -1,6 +1,6 @@
 // The agent chat header and usage popover (Conversation.dc.html, States.dc.html; CHAT-4.2): the
 // logo, title and "Claude · project · branch", the status pill ("Ready" / "Working · 0:48"), the
-// context ring that opens the usage popover, the cost and More options. Each appears only with its
+// usage button with context ring and the cost. Each appears only with its
 // data and capability (model/agentChatSession).
 import { useEffect, useRef, useState } from 'react';
 import type {
@@ -9,7 +9,7 @@ import type {
   UsageRow,
   UsageSummary,
 } from '../../model/agentChatSession.ts';
-import { type ChatMenuItem, ChatIcon, ChatLogo, ChatMenuButton } from './agentChatParts.tsx';
+import { ChatLogo } from './agentChatParts.tsx';
 
 /** The ring of a share of the context, `size` across. */
 function ContextRing({
@@ -58,7 +58,7 @@ function ContextRing({
 }
 
 export interface UsagePopoverData {
-  readonly usage: UsageSummary;
+  readonly usage: UsageSummary | null;
   readonly model: string | null;
   readonly mcp: McpSummary | null;
   readonly account: string | null;
@@ -82,7 +82,7 @@ export function UsagePopover({ data, onClose }: { data: UsagePopoverData; onClos
     <div
       className="agent-chat-popover agent-chat-usage"
       role="dialog"
-      aria-label={usage.label}
+      aria-label={usage?.label ?? 'Usage'}
       data-testid="agent-chat-usage"
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -91,16 +91,18 @@ export function UsagePopover({ data, onClose }: { data: UsagePopoverData; onClos
         }
       }}
     >
-      <div className="agent-chat-usage-head">
-        {usage.percent !== null && (
-          <ContextRing percent={usage.percent} size={40} stroke={4} accent />
-        )}
-        <div>
-          <div className="agent-chat-usage-headline">{usage.headline}</div>
-          <div className="agent-chat-usage-caption">context used</div>
+      {usage !== null && (
+        <div className="agent-chat-usage-head">
+          {usage.percent !== null && (
+            <ContextRing percent={usage.percent} size={40} stroke={4} accent />
+          )}
+          <div>
+            <div className="agent-chat-usage-headline">{usage.headline}</div>
+            <div className="agent-chat-usage-caption">context used</div>
+          </div>
         </div>
-      </div>
-      {usage.rows.length > 0 && (
+      )}
+      {usage !== null && usage.rows.length > 0 && (
         <div className="agent-chat-usage-rows">
           {usage.rows.map((row) => (
             <Row key={row.label} row={row} />
@@ -160,17 +162,17 @@ function UsageButton({ data }: { data: UsagePopoverData }) {
         ref={button}
         type="button"
         className="agent-chat-context"
-        aria-label={usage.label}
+        aria-label={usage?.label ?? 'Usage'}
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={() => {
           setOpen((value) => !value);
         }}
       >
-        {usage.percent !== null && (
+        {usage !== null && usage.percent !== null && (
           <ContextRing percent={usage.percent} size={16} stroke={5} accent={false} />
         )}
-        <span aria-hidden="true">{usage.badge}</span>
+        <span aria-hidden="true">{usage?.badge ?? 'Usage'}</span>
       </button>
       {open && (
         <UsagePopover
@@ -200,14 +202,12 @@ export function AgentChatHeader({
   status,
   usage,
   cost,
-  moreItems,
 }: {
   title: string;
   subtitle: string;
   status: ChatStatus;
   usage: UsagePopoverData | null;
   cost: string | null;
-  moreItems: readonly ChatMenuItem[];
 }) {
   return (
     <header className="agent-chat-header">
@@ -222,16 +222,6 @@ export function AgentChatHeader({
         <StatusPill status={status} />
         {usage !== null && <UsageButton data={usage} />}
         {cost !== null && <span className="agent-chat-cost">{cost}</span>}
-        {moreItems.length > 0 && (
-          <ChatMenuButton
-            label="More options"
-            className="agent-chat-icon-button agent-chat-more"
-            items={moreItems}
-            align="end"
-          >
-            <ChatIcon name="more" size={18} />
-          </ChatMenuButton>
-        )}
       </div>
     </header>
   );
