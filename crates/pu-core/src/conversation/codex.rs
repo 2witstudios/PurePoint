@@ -15,7 +15,7 @@
 //! Controls:
 //! - model and mode are held and sent on the next `turn/start` (`model` +
 //!   `effort`, `approvalPolicy` + `sandboxPolicy`); the snapshot shows them
-//!   as current once Codex has started a turn with them (CONV-029). Codex
+//!   as current once Codex has started a turn with them (REQ-CONV-025). Codex
 //!   keeps a turn's settings for the turns after it, so each is sent once.
 //! - modes are PurePoint's own three, the values `permission:` takes in the
 //!   agent config, mapped as `thread/start` maps them: `ask` →
@@ -47,7 +47,7 @@ use super::{
 
 /// What the driver asks Codex about the session once its thread is open,
 /// in the order it asks.
-pub const SESSION_READS: [&str; 5] = [
+const SESSION_READS: [&str; 5] = [
     "model/list",
     "skills/list",
     "account/read",
@@ -65,7 +65,10 @@ enum Call {
     /// carries.
     StartTurn(Settings),
     /// A held message given to the running turn; put back if Codex refuses.
-    Steer(Box<Waiting>),
+    Steer {
+        waiting: Box<Waiting>,
+        turn_id: String,
+    },
     Compact,
     Read(Read),
     Other,
@@ -148,6 +151,7 @@ impl Mode {
 struct ModelInfo {
     id: String,
     images: bool,
+    selectable: bool,
     efforts: Vec<String>,
     default_effort: Option<String>,
 }
@@ -193,6 +197,7 @@ pub struct CodexDriver {
     interrupt_sent: bool,
     /// Why the turn that is ending failed, from Codex's own error kind.
     failure: Option<FailureKind>,
+    limit_reset_at_ms: Option<i64>,
     next_id: u64,
     next_read: u64,
     calls: HashMap<String, Call>,
@@ -238,6 +243,7 @@ impl CodexDriver {
             unsent: None,
             interrupt_sent: false,
             failure: None,
+            limit_reset_at_ms: None,
             next_id: 0,
             next_read: 0,
             calls: HashMap::new(),
@@ -260,7 +266,7 @@ impl CodexDriver {
 
     /// Hold a model for the next turn. Refused for a model Codex did not list.
     pub fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
-        if !self.models.is_empty() && !self.models.iter().any(|m| m.id == model) {
+        if !self.models.iter().any(|m| m.id == model && m.selectable) {
             return Err(DriverError::InvalidDecision(format!(
                 "Codex does not offer the model {model}"
             )));
@@ -273,8 +279,25 @@ impl CodexDriver {
     pub fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
         let mode = Mode::from_id(mode)
             .ok_or_else(|| DriverError::InvalidDecision(format!("no mode {mode}")))?;
-        self.held.mode = (self.current_mode != Some(mode)).then_some(mode);
+        let next_mode = self
+            .in_flight_settings()
+            .and_then(|settings| settings.mode)
+            .or(self.current_mode);
+        self.held.mode = (next_mode != Some(mode)).then_some(mode);
         Ok(Vec::new())
+    }
+
+    fn in_flight_settings(&self) -> Option<&Settings> {
+        self.calls.values().find_map(|call| match call {
+            Call::StartTurn(settings) => Some(settings),
+            _ => None,
+        })
+    }
+
+    fn steering(&self) -> bool {
+        self.calls
+            .values()
+            .any(|call| matches!(call, Call::Steer { .. }))
     }
 
     /// Give a message this driver still holds to the running turn
@@ -296,7 +319,8 @@ impl CodexDriver {
         let steerable = matches!(self.waiting[at].work, Work::Message(_))
             && self.turns.acknowledged()
             && !self.turns.interrupting
-            && !self.compacting;
+            && !self.compacting
+            && !self.steering();
         let (Some(thread_id), Some(native), true) =
             (self.thread_id.clone(), self.native_turn.clone(), steerable)
         else {
@@ -309,11 +333,15 @@ impl CodexDriver {
             unreachable!("checked above")
         };
         let input = self.input(message);
-        out.push(Effect::Event(Event::Item {
-            item: user_item(&waiting.ids.message_id, Some(turn_id), message),
-        }));
         let params = json!({"threadId": thread_id, "expectedTurnId": native, "input": input});
-        out.push(self.call(Call::Steer(Box::new(waiting)), "turn/steer", params));
+        out.push(self.call(
+            Call::Steer {
+                waiting: Box::new(waiting),
+                turn_id,
+            },
+            "turn/steer",
+            params,
+        ));
         Ok(out)
     }
 
@@ -387,7 +415,9 @@ impl CodexDriver {
             None => (None, ""),
         };
         let work = match command {
-            Some("compact") if msg.attachments.is_empty() && rest.is_empty() => {
+            Some("compact")
+                if msg.attachments.is_empty() && msg.mentions.is_empty() && rest.is_empty() =>
+            {
                 return Ok(self.compact());
             }
             Some("review") if msg.attachments.is_empty() && msg.mentions.is_empty() => {
@@ -433,7 +463,7 @@ impl CodexDriver {
         self.current_model
             .as_deref()
             .and_then(|id| self.models.iter().find(|m| m.id == id))
-            .is_none_or(|m| m.images)
+            .is_some_and(|m| m.images)
     }
 
     fn session(&self, update: SessionInfoUpdate) -> Effect {
@@ -534,6 +564,9 @@ impl CodexDriver {
             self.begin_next(out);
             return;
         };
+        if self.steering() || self.in_flight_settings().is_some() {
+            return;
+        }
         if self.turns.current().is_none() && !self.compacting && self.compact_held {
             self.compact_held = false;
             self.compacting = true;
@@ -556,8 +589,24 @@ impl CodexDriver {
         }
         match self.unsent.take() {
             Some(Work::Message(msg)) => {
+                let models_allow_images = self.held.model.as_deref().map_or_else(
+                    || self.takes_images(),
+                    |id| {
+                        self.models
+                            .iter()
+                            .any(|model| model.id == id && model.images)
+                    },
+                );
+                if !msg.attachments.is_empty() && !models_allow_images {
+                    self.end_turn(
+                        TurnStatus::Failed,
+                        Some("The model for this turn does not take images.".into()),
+                        out,
+                    );
+                    return;
+                }
                 let mut params = json!({"threadId": thread_id, "input": self.input(&msg)});
-                let settings = self.held.clone();
+                let settings = std::mem::take(&mut self.held);
                 if let Some(model) = &settings.model {
                     params["model"] = model.clone().into();
                     if let Some(effort) = self.effort_for(model) {
@@ -637,7 +686,9 @@ impl CodexDriver {
             self.failure = None;
             out.push(Effect::Event(Event::TurnEnded {
                 failure,
-                retry_at_ms: None,
+                retry_at_ms: (failure == Some(FailureKind::UsageLimit))
+                    .then_some(self.limit_reset_at_ms)
+                    .flatten(),
                 turn_id,
                 status,
                 error,
@@ -700,10 +751,20 @@ impl CodexDriver {
                 self.opened(id, result, out);
             }
             Call::StartTurn(settings) => match error {
-                Some(error) => self.end_turn(TurnStatus::Failed, Some(error), out),
+                Some(error) => {
+                    if settings != Settings::default() {
+                        let id =
+                            scoped(&self.options.id_scope, &format!("settings-{}", frame["id"]));
+                        out.push(self.notice(id, NoticeLevel::Error, &error, None));
+                    }
+                    self.end_turn(TurnStatus::Failed, Some(error), out);
+                }
                 None => {
                     let id = str_at(&result["turn"], "id");
-                    if !id.is_empty() {
+                    if self.turns.current().is_some()
+                        && self.native_turn.is_none()
+                        && !id.is_empty()
+                    {
                         self.native_turn = Some(id.to_owned());
                     }
                     self.settings_applied(settings, out);
@@ -711,18 +772,25 @@ impl CodexDriver {
                     if self.turns.interrupting && !self.interrupt_sent {
                         out.extend(self.interrupt());
                     }
+                    self.pump(out);
                 }
             },
-            Call::Steer(waiting) => {
+            Call::Steer { waiting, turn_id } => {
                 if error.is_some() {
                     // The turn could not take it: it runs as the next turn.
                     self.waiting.push_front(*waiting);
-                    self.pump(out);
+                } else {
+                    let mut item = waiting.item();
+                    item.turn_id = Some(turn_id);
+                    out.push(Effect::Event(Event::Item { item }));
                 }
+                self.pump(out);
             }
             Call::Compact => {
-                if error.is_some() {
+                if let Some(error) = error {
                     self.compacting = false;
+                    let id = scoped(&self.options.id_scope, &format!("compact-{}", frame["id"]));
+                    out.push(self.notice(id, NoticeLevel::Error, &error, None));
                     self.pump(out);
                 }
             }
@@ -793,12 +861,6 @@ impl CodexDriver {
 
     /// Codex started a turn with held settings: they are now current.
     fn settings_applied(&mut self, settings: Settings, out: &mut Vec<Effect>) {
-        if self.held.model == settings.model {
-            self.held.model = None;
-        }
-        if self.held.mode == settings.mode {
-            self.held.mode = None;
-        }
         if let Some(model) = settings.model {
             if let Some(effort) = self.effort_for(&model) {
                 self.effort = Some(effort);
@@ -864,7 +926,8 @@ impl CodexDriver {
                         id: str_at(m, "id").to_owned(),
                         images: m["inputModalities"]
                             .as_array()
-                            .is_none_or(|kinds| kinds.iter().any(|k| k == "image")),
+                            .is_some_and(|kinds| kinds.iter().any(|k| k == "image")),
+                        selectable: m["hidden"] != true,
                         efforts: m["supportedReasoningEfforts"]
                             .as_array()
                             .map(|efforts| {
@@ -939,6 +1002,7 @@ impl CodexDriver {
             }
             Read::RateLimits => {
                 if let Some(limit) = rate_limit(&result["rateLimits"]) {
+                    self.limit_reset_at_ms = limit.resets_at_ms;
                     out.push(self.session(SessionInfoUpdate {
                         rate_limit: Some(limit),
                         ..Default::default()
@@ -1024,12 +1088,13 @@ impl CodexDriver {
         out.push(Effect::Event(Event::Item { item }));
     }
 
-    fn subagent_activity(&mut self, native: &Value, out: &mut Vec<Effect>) {
+    fn subagent_activity(&mut self, native: &Value, parent: Option<String>, out: &mut Vec<Effect>) {
         let child = str_at(native, "agentThreadId").to_owned();
         if child.is_empty() {
             return;
         }
         let at = native["startedAtMs"].as_i64();
+        let ended = native["completedAtMs"].as_i64().or(at);
         match str_at(native, "kind") {
             "started" => {
                 if self.children.contains_key(&child) {
@@ -1047,12 +1112,15 @@ impl CodexDriver {
                     },
                 );
                 item.started_at_ms = at;
+                item.parent_item_id = parent;
                 self.children.insert(child, item.clone());
                 out.push(Effect::Event(Event::Item { item }));
             }
-            "completed" => self.close_child(&child, ItemStatus::Completed, at, out),
-            "failed" | "errored" => self.close_child(&child, ItemStatus::Failed, at, out),
-            "interrupted" | "cancelled" => self.close_child(&child, ItemStatus::Cancelled, at, out),
+            "completed" => self.close_child(&child, ItemStatus::Completed, ended, out),
+            "failed" | "errored" => self.close_child(&child, ItemStatus::Failed, ended, out),
+            "interrupted" | "cancelled" => {
+                self.close_child(&child, ItemStatus::Cancelled, ended, out)
+            }
             _ => {}
         }
     }
@@ -1067,13 +1135,11 @@ impl CodexDriver {
         let Some(item) = self.children.get_mut(child) else {
             return;
         };
-        if item.status != ItemStatus::Running {
+        if item.status != ItemStatus::Running && item.status != status {
             return;
         }
         item.status = status;
-        if item.ended_at_ms.is_none() {
-            item.ended_at_ms = at;
-        }
+        item.ended_at_ms = at.or(item.ended_at_ms);
         out.push(Effect::Event(Event::Item { item: item.clone() }));
     }
 
@@ -1125,8 +1191,8 @@ impl CodexDriver {
         match method {
             "item/started" | "item/completed" => {
                 let native = &params["item"];
-                if parent.is_none() && str_at(native, "type") == "subAgentActivity" {
-                    self.subagent_activity(native, out);
+                if str_at(native, "type") == "subAgentActivity" {
+                    self.subagent_activity(native, parent, out);
                     return;
                 }
                 if let Some(mut item) = item(scope, native, method == "item/completed", self.turn())
@@ -1169,9 +1235,7 @@ impl CodexDriver {
                         let id = scoped(scope, &format!("retry-{turn}"));
                         out.push(self.notice(id, NoticeLevel::Warning, text, parent));
                     }
-                    // The turn's end carries the error.
-                    Some(_) => {}
-                    None => {
+                    _ => {
                         self.warnings += 1;
                         let id = scoped(scope, &format!("error-{}", self.warnings));
                         out.push(self.notice(id, NoticeLevel::Error, text, parent));
@@ -1186,7 +1250,11 @@ impl CodexDriver {
                         "interrupted" => ItemStatus::Cancelled,
                         _ => ItemStatus::Failed,
                     };
-                    let at = turn["completedAt"].as_i64().map(|s| s * 1000);
+                    let at = params["emittedAtMs"].as_i64().or_else(|| {
+                        turn["completedAt"]
+                            .as_i64()
+                            .and_then(|s| s.checked_mul(1000))
+                    });
                     self.close_child(str_at(params, "threadId"), status, at, out);
                 }
                 // A sub-agent's own turn start, usage and plan belong to it.
@@ -1242,6 +1310,7 @@ impl CodexDriver {
             }
             "account/rateLimits/updated" => {
                 if let Some(limit) = rate_limit(&params["rateLimits"]) {
+                    self.limit_reset_at_ms = limit.resets_at_ms;
                     out.push(self.session(SessionInfoUpdate {
                         rate_limit: Some(limit),
                         ..Default::default()
@@ -1697,6 +1766,11 @@ impl Driver for CodexDriver {
             None => "Codex exited".into(),
         };
         self.open_error = Some(error.clone());
+        for (_, call) in self.calls.drain() {
+            if let Call::Steer { waiting, .. } = call {
+                self.waiting.push_front(*waiting);
+            }
+        }
         if self.turns.current().is_some() {
             self.end_turn(TurnStatus::Failed, Some(error), &mut out);
         } else {
@@ -1711,6 +1785,8 @@ impl Driver for CodexDriver {
             || self.unsent.is_some()
             || self.compact_held
             || self.compacting
+            || self.steering()
+            || self.in_flight_settings().is_some()
     }
 
     fn broken(&self) -> bool {
@@ -1769,22 +1845,14 @@ fn usage(token_usage: &Value) -> Usage {
     }
 }
 
-/// A usage limit from Codex's windows: the fuller one, at its limit when
-/// Codex says it was reached.
+/// Codex reports the primary window for the active account limit.
 fn rate_limit(limits: &Value) -> Option<RateLimit> {
     if !limits.is_object() {
         return None;
     }
-    let windows = [&limits["primary"], &limits["secondary"]];
-    let window = windows
-        .into_iter()
-        .filter(|w| w["usedPercent"].is_number())
-        .fold(None::<&Value>, |best, w| match best {
-            Some(b) if b["usedPercent"].as_f64() >= w["usedPercent"].as_f64() => Some(b),
-            _ => Some(w),
-        });
+    let primary = &limits["primary"];
     let reached = !limits["rateLimitReachedType"].is_null();
-    let used = window.and_then(|w| w["usedPercent"].as_f64());
+    let used = primary["usedPercent"].as_f64();
     if used.is_none() && !reached {
         return None;
     }
@@ -1797,9 +1865,9 @@ fn rate_limit(limits: &Value) -> Option<RateLimit> {
     Some(RateLimit {
         status,
         utilization: used.map(|u| (u / 100.0).clamp(0.0, 1.0)),
-        resets_at_ms: window
-            .and_then(|w| w["resetsAt"].as_i64())
-            .map(|s| s * 1000),
+        resets_at_ms: primary["resetsAt"]
+            .as_i64()
+            .and_then(|s| s.checked_mul(1000)),
     })
 }
 

@@ -1,1 +1,652 @@
+use super::*;
+use crate::conversation::{Attachment, Conversation, Mention, Snapshot};
 
+const STARTUP: &str = include_str!("../../tests/fixtures/conversation/live/codex-startup.ndjson");
+const CONTROLS: &str = include_str!("../../tests/fixtures/conversation/live/codex-controls.ndjson");
+const INPUTS: &str = include_str!("../../tests/fixtures/conversation/live/codex-inputs.ndjson");
+const TOOLS: &str = include_str!("../../tests/fixtures/conversation/live/codex-tools.ndjson");
+const PATCH: &str = include_str!("../../tests/fixtures/conversation/live/codex-patch.ndjson");
+
+fn frames(recording: &str) -> impl Iterator<Item = Value> + '_ {
+    recording
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+}
+
+struct Replay {
+    driver: CodexDriver,
+    conversation: Conversation,
+    writes: VecDeque<Value>,
+    // The captures used integer IDs for metadata reads. Maintain the correlation
+    // of each recorded request and result while comparing the full frame.
+    ids: HashMap<String, Value>,
+}
+
+impl Replay {
+    fn new(permission: PermissionMode, resume: Option<String>) -> Self {
+        let mut driver = CodexDriver::new(OpenOptions {
+            cwd: "/work".into(),
+            permission,
+            resume,
+            ..Default::default()
+        });
+        let conversation =
+            Conversation::new("ag-test", driver.thread.clone(), driver.capabilities());
+        let effects = driver.start();
+        let mut replay = Self {
+            driver,
+            conversation,
+            writes: VecDeque::new(),
+            ids: HashMap::new(),
+        };
+        replay.apply(effects);
+        replay
+    }
+
+    fn apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Write(mut frame) => {
+                    if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
+                        *version = json!("0.0.0");
+                    }
+                    self.writes.push_back(frame);
+                }
+                Effect::Event(event) => {
+                    self.conversation.apply(&event, 0);
+                }
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        self.conversation.snapshot().clone()
+    }
+
+    fn send(&mut self, msg: UserMessage) {
+        let effects = self.driver.send_message(&msg).unwrap();
+        self.apply(effects);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.send(UserMessage {
+            text: text.into(),
+            ..Default::default()
+        });
+    }
+
+    fn incoming(&mut self, mut frame: Value) {
+        if frame["method"].is_null()
+            && let Some(actual) = id_key(&frame["id"]).and_then(|id| self.ids.get(&id))
+        {
+            frame["id"] = actual.clone();
+        }
+        self.feed(frame);
+    }
+
+    fn feed(&mut self, frame: Value) {
+        let effects = self.driver.handle(&frame);
+        self.apply(effects);
+    }
+
+    fn assert_write(&mut self, mut recorded: Value) {
+        let actual = self
+            .writes
+            .pop_front()
+            .unwrap_or_else(|| panic!("missing {recorded}"));
+        if actual.get("method").is_some()
+            && let Some(id) = id_key(&recorded["id"])
+        {
+            assert!(
+                id_key(&actual["id"]).is_some(),
+                "missing request ID: {actual}"
+            );
+            assert!(
+                !self.ids.values().any(|id| id == &actual["id"]),
+                "reused ID: {actual}"
+            );
+            self.ids.insert(id, actual["id"].clone());
+            recorded["id"] = actual["id"].clone();
+        }
+        assert_eq!(actual, recorded);
+    }
+
+    fn extra_reads(&mut self, recording: &str) {
+        // The scripted client only queried metadata in startup and queried
+        // models in controls. Use the captured metadata exchange for the
+        // reads the driver adds to these other sessions.
+        for line in frames(STARTUP) {
+            let mut frame = line["frame"].clone();
+            if line["dir"] != "out"
+                || !frame["method"]
+                    .as_str()
+                    .is_some_and(|m| SESSION_READS.contains(&m))
+                || (recording == CONTROLS && frame["method"] == "model/list")
+            {
+                continue;
+            }
+            let id = frame["id"].as_u64().unwrap();
+            frame["id"] = json!(format!("extra-{id}"));
+            self.assert_write(frame);
+            if recording == INPUTS && (id == 3 || id == 4) {
+                let mut response = frames(STARTUP)
+                    .find(|line| line["dir"] == "in" && line["frame"]["id"] == id)
+                    .unwrap()["frame"]
+                    .clone();
+                response["id"] = json!(format!("extra-{id}"));
+                self.incoming(response);
+            }
+        }
+    }
+
+    fn play(&mut self, recording: &str) {
+        for (index, line) in frames(recording).enumerate() {
+            let number = index + 1;
+            let mut frame = line["frame"].clone();
+            match line["call"].as_str() {
+                Some("send") => {
+                    let mut msg = UserMessage {
+                        text: line["text"].as_str().unwrap().into(),
+                        ..Default::default()
+                    };
+                    if recording == INPUTS {
+                        match number {
+                            7 => msg.text = "/shout make it loud".into(),
+                            37 => msg.mentions.push(Mention {
+                                path: "README.md".into(),
+                            }),
+                            57 => msg.attachments.push(Attachment {
+                                path: "red.png".into(),
+                                mime: "image/png".into(),
+                            }),
+                            _ => panic!("unexpected recorded input"),
+                        }
+                    }
+                    if recording == CONTROLS {
+                        match number {
+                            35 => {
+                                let current = self.snapshot().session.current_model;
+                                assert!(self.driver.set_model("gpt-5.6-luna").unwrap().is_empty());
+                                assert_eq!(self.snapshot().session.current_model, current);
+                            }
+                            49 => {
+                                let current = self.snapshot().session.current_mode;
+                                assert!(self.driver.set_mode("auto").unwrap().is_empty());
+                                assert_eq!(self.snapshot().session.current_mode, current);
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.send(msg);
+                }
+                Some("steer") => {
+                    self.text(line["text"].as_str().unwrap());
+                    assert!(self.writes.is_empty(), "the message must wait for a turn");
+                    let queued = self.driver.waiting.back().unwrap().ids.message_id.clone();
+                    let effects = self.driver.send_now(&queued).unwrap();
+                    self.apply(effects);
+                }
+                Some("compact") => {
+                    let effects = self.driver.compact();
+                    self.apply(effects);
+                }
+                Some("respond") => {
+                    let key = format!("rpc-{}", line["request"].as_str().unwrap());
+                    let request = self
+                        .snapshot()
+                        .requests
+                        .into_iter()
+                        .find(|request| request.id == key)
+                        .expect("recorded request is pending");
+                    let decision = Decision {
+                        option_id: Some(line["decision"].as_str().unwrap().into()),
+                        ..Default::default()
+                    };
+                    let effects = self.driver.respond(&request.id, &decision).unwrap();
+                    self.apply(effects);
+                }
+                None if line["dir"] == "out" => {
+                    // Use PurePoint's workspace-write policies in the two
+                    // spots where the capture chose an explicit read-only sandbox.
+                    if recording == CONTROLS && number == 50 {
+                        frame["params"]["sandboxPolicy"]["type"] = json!("workspaceWrite");
+                    }
+                    if recording == PATCH && number == 5 {
+                        frame["params"]["sandbox"] = json!("workspace-write");
+                    }
+                    self.assert_write(frame);
+                    if recording == CONTROLS && number == 7 {
+                        self.extra_reads(recording);
+                    }
+                }
+                None => {
+                    let opened = frame["id"] == 2 && frame["result"]["thread"].is_object();
+                    self.incoming(frame);
+                    if opened && recording != STARTUP && recording != CONTROLS {
+                        self.extra_reads(recording);
+                    }
+                }
+                Some(call) => panic!("unexpected call {call} at line {number}"),
+            }
+        }
+        assert!(
+            self.writes.is_empty(),
+            "unmatched writes: {:?}",
+            self.writes
+        );
+        // The tools capture ends with the child complete and its parent still running.
+        assert_eq!(self.driver.busy(), recording == TOOLS);
+    }
+}
+
+#[test]
+fn given_recorded_startup_should_read_metadata_and_fold_usage_without_cost_or_email() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let snapshot = replay.snapshot();
+    let session = &snapshot.session;
+    assert_eq!(session.current_model.as_deref(), Some("gpt-6.1-sol"));
+    assert_eq!(session.current_mode, None);
+    assert_eq!(
+        session
+            .modes
+            .iter()
+            .map(|mode| mode.id.as_str())
+            .collect::<Vec<_>>(),
+        ["ask", "accept_edits", "auto"]
+    );
+    let models = &session.models;
+    for entry in frames(STARTUP).nth(14).unwrap()["frame"]["result"]["data"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(
+            models.iter().any(|model| model.id == entry["id"]),
+            entry["hidden"] != true
+        );
+    }
+    let commands = &session.commands;
+    assert!(
+        commands
+            .iter()
+            .any(|c| c.name == "shout" && c.kind == CommandKind::Skill)
+    );
+    for name in ["review", "compact"] {
+        assert!(
+            commands
+                .iter()
+                .any(|c| c.name == name && c.kind == CommandKind::Command)
+        );
+    }
+    let account = session.account.as_ref().unwrap();
+    assert_eq!(
+        (&*account.label, account.plan.as_deref()),
+        ("ChatGPT", Some("prolite"))
+    );
+    assert!(
+        !serde_json::to_string(session)
+            .unwrap()
+            .contains("user@example.com")
+    );
+    let usage = session.usage.as_ref().unwrap();
+    assert_eq!(
+        (usage.context_used, usage.context_window),
+        (32636, Some(475000))
+    );
+    let total = usage.total.as_ref().unwrap();
+    assert_eq!(
+        (
+            total.input_tokens,
+            total.cache_read_tokens,
+            total.output_tokens
+        ),
+        (18935, 13696, 5)
+    );
+    assert_eq!(usage.last, usage.total);
+    assert!(usage.cost.is_none());
+    let limit = session.rate_limit.as_ref().unwrap();
+    assert_eq!(
+        (limit.status, limit.utilization, limit.resets_at_ms),
+        (RateLimitStatus::Ok, Some(0.04), Some(1796483935000))
+    );
+    assert!(
+        session
+            .mcp_servers
+            .iter()
+            .any(|s| s.name == "codex_apps" && s.status == McpServerStatus::Connected)
+    );
+    assert!(session.title.is_none());
+    let caps = snapshot.capabilities;
+    assert!(caps.set_model && caps.set_mode && caps.attachments && caps.steer && caps.compact);
+    assert!(!caps.cost);
+}
+
+#[test]
+fn given_recorded_controls_should_send_settings_steer_and_compact_and_keep_one_steered_item() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(CONTROLS);
+    let snapshot = replay.snapshot();
+    assert_eq!(
+        snapshot.session.current_model.as_deref(),
+        Some("gpt-5.6-luna")
+    );
+    assert_eq!(snapshot.session.current_mode.as_deref(), Some("auto"));
+    let find_user = |prefix: &'static str| {
+        snapshot.items.iter().filter(move |item|
+        matches!(&item.body, ItemBody::UserMessage { text } if text.starts_with(prefix)))
+    };
+    let steering: Vec<_> = find_user("Also, after").collect();
+    assert_eq!(steering.len(), 1);
+    assert_eq!(
+        steering[0].turn_id,
+        find_user("Write the numbers").next().unwrap().turn_id
+    );
+    let dividers: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter(|item| matches!(item.body, ItemBody::Compaction { .. }))
+        .collect();
+    assert_eq!(dividers.len(), 1);
+    assert_eq!(dividers[0].status, ItemStatus::Completed);
+    assert_eq!(dividers[0].ended_at_ms, Some(1796162132426));
+}
+
+#[test]
+fn given_recorded_inputs_should_send_canonical_skill_mention_and_image_parts() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(INPUTS);
+    let snapshot = replay.snapshot();
+    for reply in ["MAKE IT LOUD!!!", "Lighthouse demo", "Red"] {
+        assert!(
+            snapshot.items.iter().any(
+                |i| matches!(&i.body, ItemBody::AssistantMessage { text } if text.contains(reply))
+            ),
+            "missing {reply}"
+        );
+    }
+}
+
+#[test]
+fn given_recorded_subagent_and_approvals_should_nest_child_items_and_keep_native_times() {
+    let mut replay = Replay::new(PermissionMode::Ask, None);
+    replay.play(TOOLS);
+    let snapshot = replay.snapshot();
+    assert!(snapshot.requests.is_empty());
+    let child = snapshot
+        .items
+        .iter()
+        .find(|i| matches!(&i.body, ItemBody::Subagent { title, .. } if title == "count_functions"))
+        .unwrap();
+    assert_eq!(child.status, ItemStatus::Completed);
+    assert_eq!(child.started_at_ms, Some(1796162106163));
+    assert!(
+        snapshot
+            .items
+            .iter()
+            .any(|i| i.parent_item_id.as_ref() == Some(&child.id)
+                && matches!(&i.body, ItemBody::AssistantMessage { text } if !text.is_empty()))
+    );
+    for number in [45, 49] {
+        let frame = &frames(TOOLS).nth(number - 1).unwrap()["frame"]["params"]["item"];
+        let item = snapshot
+            .items
+            .iter()
+            .find(|item| item.id == frame["id"])
+            .unwrap();
+        assert_eq!(item.started_at_ms, frame["startedAtMs"].as_i64());
+        assert_eq!(item.ended_at_ms, frame["completedAtMs"].as_i64());
+    }
+}
+
+#[test]
+fn given_recorded_file_changes_should_keep_created_and_modified_hunks() {
+    let mut replay = Replay::new(PermissionMode::Ask, None);
+    replay.play(PATCH);
+    let snapshot = replay.snapshot();
+    let changes: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::FileChange { changes } => changes.first(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].hunks[0].lines, ["+hello"]);
+    let hunk = &changes[1].hunks[0];
+    assert_eq!(
+        (
+            hunk.old_start,
+            hunk.old_lines,
+            hunk.new_start,
+            hunk.new_lines
+        ),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(hunk.lines, ["-hello", "+goodbye"]);
+}
+
+#[test]
+fn given_a_resumed_thread_should_read_metadata_and_start_an_inline_review() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, Some("saved".into()));
+    replay.writes.pop_front().unwrap();
+    replay.incoming(json!({"id": 1, "result": {}}));
+    replay.assert_write(json!({"method": "initialized"}));
+    replay.assert_write(json!({"id": 2, "method": "thread/resume",
+        "params": {"cwd": "/work", "threadId": "saved", "excludeTurns": true}}));
+    replay.incoming(json!({"id": 2, "result": {"thread": {"id": "saved"}}}));
+    replay.extra_reads("");
+    replay.text("/review Check the tests");
+    replay.assert_write(json!({"id": 3, "method": "review/start", "params": {
+        "threadId": "saved", "target": {"type": "custom", "instructions": "Check the tests"},
+    }}));
+    assert_eq!(
+        replay.snapshot().thread.native_session_id.as_deref(),
+        Some("saved")
+    );
+    assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_late_and_rejected_steering_should_send_the_message_next_without_a_duplicate() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    replay.text("first");
+    let start = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": start["id"], "result": {"turn": {"id": "active"}}}));
+    replay.feed(json!({"method": "turn/started", "params": {
+        "threadId": thread, "turn": {"id": "active"}
+    }}));
+    replay.text("steer me");
+    let queued = replay.driver.waiting.back().unwrap().ids.message_id.clone();
+    replay.text("discard me");
+    let discarded = replay.driver.waiting.back().unwrap().ids.message_id.clone();
+    let effects = replay.driver.cancel_queued(&discarded).unwrap();
+    replay.apply(effects);
+    assert!(replay.driver.cancel_queued(&discarded).is_err());
+    replay.text("third");
+    let effects = replay.driver.send_now(&queued).unwrap();
+    replay.apply(effects);
+    let steer = replay.writes.pop_front().unwrap();
+    assert_eq!(steer["method"], "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "active");
+    replay.feed(json!({"method": "turn/completed", "params": {
+        "threadId": thread, "turn": {"id": "active", "status": "completed"}
+    }}));
+    assert!(replay.writes.is_empty());
+    replay.feed(json!({"id": steer["id"], "error": {"message": "stale turn id"}}));
+    let next = replay.writes.pop_front().unwrap();
+    assert_eq!(next["method"], "turn/start");
+    assert_eq!(next["params"]["input"][0]["text"], "steer me");
+    let snapshot = replay.snapshot();
+    let steered: Vec<_> = snapshot.items.iter().filter(|i| i.id == queued).collect();
+    assert_eq!(steered.len(), 1);
+    assert_eq!(
+        steered[0].turn_id.as_deref(),
+        snapshot.turn.as_ref().map(|t| t.id.as_str())
+    );
+    replay.feed(json!({"id": next["id"], "result": {"turn": {"id": "next"}}}));
+    replay.feed(json!({"method": "turn/completed", "params": {
+        "threadId": thread, "turn": {"id": "next", "status": "completed"}
+    }}));
+    assert_eq!(
+        replay.writes.pop_front().unwrap()["params"]["input"][0]["text"],
+        "third"
+    );
+    assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_codex_updates_should_report_names_notices_search_plans_and_model_capabilities() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    assert!(replay.driver.set_model("not listed").is_err());
+    assert!(replay.driver.set_mode("not supported").is_err());
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    let effects = replay.driver.read(Read::Models, "model/list", json!({}));
+    let Effect::Write(request) = effects else {
+        panic!("model list request")
+    };
+    replay.feed(json!({"id": request["id"], "result": {"data": [
+        {"id": "gpt-6.1-sol", "inputModalities": ["text", "image"]},
+        {"id": "text-only", "inputModalities": ["text"]},
+        {"id": "hidden", "hidden": true},
+    ]}}));
+    assert!(replay.driver.set_model("hidden").is_err());
+    replay.text("Find a source and plan");
+    assert_eq!(replay.writes.pop_front().unwrap()["method"], "turn/start");
+    let updates = [
+        ("thread/name/updated", json!({"threadName": "Research"})),
+        (
+            "account/updated",
+            json!({"authMode": "chatgpt", "planType": "team", "email": "omit@example.com"}),
+        ),
+        (
+            "account/rateLimits/updated",
+            json!({"rateLimits": {
+                "primary": {"usedPercent": 94, "resetsAt": 4200}, "secondary": {"usedPercent": 100, "resetsAt": 5000},
+                "rateLimitReachedType": "rateLimitReached",
+            }}),
+        ),
+        (
+            "mcpServer/startupStatus/updated",
+            json!({"name": "example", "status": "failed", "failureReason": "auth"}),
+        ),
+        ("model/rerouted", json!({"toModel": "text-only"})),
+        ("warning", json!({"message": "Using fallback model"})),
+        (
+            "error",
+            json!({"willRetry": true, "error": {"message": "Retrying in 1 second"}}),
+        ),
+        (
+            "error",
+            json!({"willRetry": false, "error": {"message": "Usage limit exceeded"}}),
+        ),
+        (
+            "item/completed",
+            json!({"item": {"id": "search", "type": "webSearch", "query": "protocol",
+            "action": {"type": "openPage", "url": "https://example.com/"}}}),
+        ),
+        (
+            "item/completed",
+            json!({"item": {"id": "plan", "type": "plan", "text": "Read the source."}}),
+        ),
+    ];
+    for (method, mut params) in updates {
+        params["threadId"] = json!(thread);
+        replay.feed(json!({"method": method, "params": params}));
+    }
+    replay.feed(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {
+        "id": "active", "status": "failed", "error": {"message": "Usage limit", "codexErrorInfo": "usageLimitExceeded"}
+    }}}));
+    let snapshot = replay.snapshot();
+    assert_eq!(snapshot.session.title.as_deref(), Some("Research"));
+    assert_eq!(
+        snapshot.session.account.unwrap().plan.as_deref(),
+        Some("team")
+    );
+    assert_eq!(snapshot.session.current_model.as_deref(), Some("text-only"));
+    assert!(!snapshot.capabilities.attachments);
+    let limit = snapshot.session.rate_limit.unwrap();
+    assert_eq!(
+        (limit.status, limit.utilization, limit.resets_at_ms),
+        (RateLimitStatus::Limited, Some(0.94), Some(4200000))
+    );
+    assert_eq!(
+        snapshot.turn.unwrap().failure,
+        Some(FailureKind::UsageLimit)
+    );
+    assert!(
+        snapshot
+            .session
+            .mcp_servers
+            .iter()
+            .any(|s| s.name == "example" && s.status == McpServerStatus::NeedsAuth)
+    );
+    assert!(snapshot.items.iter().any(|i| matches!(&i.body,
+        ItemBody::WebSearch { query, results } if query == "protocol" && results[0].url == "https://example.com/")));
+    assert!(snapshot.items.iter().any(|i| matches!(&i.body,
+        ItemBody::AssistantMessage { text } if text == "Read the source.")));
+    for (expected, severity) in [
+        ("Using fallback model", NoticeLevel::Warning),
+        ("Retrying in 1 second", NoticeLevel::Warning),
+        ("Usage limit exceeded", NoticeLevel::Error),
+    ] {
+        assert!(snapshot.items.iter().any(|i| matches!(&i.body,
+            ItemBody::Notice { text, level } if text == expected && *level == severity)));
+    }
+    let image = UserMessage {
+        attachments: vec![Attachment {
+            path: "red.png".into(),
+            mime: "image/png".into(),
+        }],
+        ..Default::default()
+    };
+    assert!(replay.driver.send_message(&image).is_err());
+    assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+
+    replay.driver.set_model("gpt-5.6-luna").unwrap();
+    replay.driver.set_mode("auto").unwrap();
+    replay.text("use the new settings");
+    let first = replay.writes.pop_front().unwrap();
+    assert_eq!(first["params"]["model"], "gpt-5.6-luna");
+    assert_eq!(first["params"]["approvalPolicy"], "never");
+
+    replay.driver.set_model("gpt-6.1-sol").unwrap();
+    replay.driver.set_mode("accept_edits").unwrap();
+    replay.text("restore the old settings");
+    replay.feed(json!({"id": first["id"], "result": {"turn": {"id": "first"}}}));
+    assert_eq!(
+        replay.snapshot().session.current_model.as_deref(),
+        Some("gpt-5.6-luna")
+    );
+    assert_eq!(
+        replay.snapshot().session.current_mode.as_deref(),
+        Some("auto")
+    );
+    assert!(replay.writes.is_empty());
+    replay.feed(json!({"method": "turn/completed", "params": {
+        "threadId": thread, "turn": {"id": "first", "status": "completed"}
+    }}));
+    let second = replay.writes.pop_front().unwrap();
+    assert_eq!(second["params"]["model"], "gpt-6.1-sol");
+    assert_eq!(second["params"]["approvalPolicy"], "on-request");
+    replay.feed(json!({"id": second["id"], "error": {"message": "model unavailable"}}));
+    let snapshot = replay.snapshot();
+    assert_eq!(
+        snapshot.session.current_model.as_deref(),
+        Some("gpt-5.6-luna")
+    );
+    assert_eq!(snapshot.session.current_mode.as_deref(), Some("auto"));
+    assert!(snapshot.items.iter().any(|i| matches!(&i.body,
+        ItemBody::Notice { level: NoticeLevel::Error, text } if text == "model unavailable")));
+    assert!(!replay.driver.busy());
+}
