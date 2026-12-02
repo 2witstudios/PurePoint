@@ -407,6 +407,9 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
             "Explore agent, map the chat UI")
         XCTAssertEqual(AgentChatSubagent.title(item("s", .subagent(title: "Fix", agent: "general-purpose"))), "General-purpose agent, fix")
         XCTAssertEqual(AgentChatSubagent.title(item("s", .subagent(title: "Fix", agent: nil))), "Fix")
+        XCTAssertEqual(
+            AgentChatSubagent.title(item("s", .subagent(title: "HTTP routing", agent: "Explore"))),
+            "Explore agent, HTTP routing")
     }
 
     func testCompactionIsADividerBetweenSections() {
@@ -527,6 +530,12 @@ final class AgentChatToolDisclosureTests: XCTestCase {
         disclosure.toggle("group:r", fallback: true)
         XCTAssertFalse(disclosure.isOpen("group:r", fallback: true))
         XCTAssertTrue(disclosure.isOpen("item:c"))
+    }
+    func testAnOpenGroupStaysOpenWhenItMergesWithAnEarlierStep() {
+        let items = [command("c"), read("r")]
+        var disclosure = AgentChatToolDisclosure()
+        disclosure.toggle("group:r")
+        XCTAssertTrue(disclosure.isOpen("group:c", fallback: disclosure.hasOpenStep(in: items)))
     }
 }
 

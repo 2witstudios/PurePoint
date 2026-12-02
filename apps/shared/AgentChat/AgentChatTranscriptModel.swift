@@ -376,9 +376,9 @@ nonisolated struct AgentChatToolDisclosure {
 
     func hasOpenStep(in items: [ConversationItem]) -> Bool {
         items.contains { item in
-            if isOpen("item:" + item.id) { return true }
+            if isOpen("item:" + item.id) || isOpen("group:" + item.id) { return true }
             guard case .fileChange(let changes) = item.body else { return false }
-            return changes.indices.contains { isOpen("file:\(item.id):\($0)") }
+            return changes.contains { isOpen(AgentChatDiff.disclosureID(itemID: item.id, path: $0.path)) }
         }
     }
 }
@@ -461,7 +461,7 @@ nonisolated enum AgentChatTranscriptBuilder {
             default:
                 // An agent speaking unprompted starts its own section (a new turn, no bubble).
                 if !section.isEmpty, let turn = item.turnId, let sectionTurn, turn != sectionTurn { flush() }
-                if section.isEmpty { sectionTurn = item.turnId }
+                if sectionTurn == nil { sectionTurn = item.turnId }
                 section.append(item)
             }
         }
@@ -530,7 +530,7 @@ nonisolated enum AgentChatTranscriptBuilder {
     /// A subagent's final reply: the last thing it said.
     static func reply(_ children: [ConversationItem]) -> String? {
         for item in children.reversed() {
-            if case .assistantMessage(let text) = item.body, !text.isEmpty { return text }
+            if case .assistantMessage(let text) = item.body, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
         }
         return nil
     }
@@ -556,12 +556,22 @@ nonisolated enum AgentChatSubagent {
     /// "Explore agent, map the chat UI", or the title alone when the agent type is unknown.
     static func title(_ item: ConversationItem) -> String {
         guard case .subagent(let title, let agent) = item.body else { return "" }
-        guard let agent, !agent.isEmpty else { return title }
+        guard let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty else { return title }
         let type = agent.prefix(1).uppercased() + agent.dropFirst()
         let label = type.lowercased().hasSuffix("agent") ? type : type + " agent"
-        return title.isEmpty ? label : "\(label), \(title.prefix(1).lowercased())\(title.dropFirst())"
+        guard !title.isEmpty else { return label }
+        let prefix = title.prefix(2)
+        let sentence = prefix.count == 2 && prefix.allSatisfy(\.isUppercase)
+            ? title : title.prefix(1).lowercased() + title.dropFirst()
+        return "\(label), \(sentence)"
     }
 
+    static func duration(_ item: ConversationItem, turn: ConversationTurn?, nowMs: Int64) -> String? {
+        guard let end = endedAtMs(item, turn: turn) ?? (item.status == .running ? nowMs : nil),
+            let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: end, nowMs: nowMs)
+        else { return nil }
+        return AgentChatDuration.short(ms: ms)
+    }
 }
 
 // MARK: - Diffs
@@ -581,6 +591,10 @@ nonisolated enum AgentChatDiff {
     static let collapsedLineLimit = 24
     /// Lines an expanded card shows at most; past this the file opens in the editor.
     static let expandedLineLimit = 400
+
+    static func disclosureID(itemID: String, path: String) -> String {
+        "file:\(itemID.utf8.count):\(itemID)\(path)"
+    }
 
     static func fileName(_ path: String) -> String {
         path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path

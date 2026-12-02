@@ -1,5 +1,4 @@
 // Fenced code in messages and diff previews shared by the transcript and approval cards.
-import { useState } from 'react';
 import { fenceLanguage } from '../../model/agentChatFormat.ts';
 import {
   type DiffRow,
@@ -105,20 +104,22 @@ export function DiffTool({
   const verb = fileChangeVerb(change);
   const counts = lineCountLabels(added, removed);
   const status = failed ? [{ text: ', ' }, { text: '1 failed', tone: 'error' as const }] : [];
-  const label = [{ text: `${verb} ${fileName(change.path)}` }, ...counts, ...status];
-  const accessibleLabel = [{ text: `${verb} ${change.path}` }, ...counts, ...status]
-    .map((part) => ('accessibleText' in part ? (part.accessibleText ?? part.text) : part.text))
-    .join('');
+  const label = [
+    { text: `${verb} ${fileName(change.path)}`, accessibleText: `${verb} ${change.path}` },
+    ...counts,
+    ...status,
+  ];
   return (
     <AgentChatInlineTool
       id={id}
       disclosures={disclosures}
       label={label}
-      accessibleLabel={accessibleLabel}
       title={change.path}
       testId="agent-chat-file-change"
     >
       <DiffToolDetail
+        id={`more:${id}`}
+        disclosures={disclosures}
         rows={rows}
         path={change.path}
         onOpen={change.kind === 'delete' ? undefined : onOpen}
@@ -128,15 +129,19 @@ export function DiffTool({
 }
 
 function DiffToolDetail({
+  id,
+  disclosures,
   rows,
   path,
   onOpen,
 }: {
+  id: string;
+  disclosures: InlineToolDisclosures;
   rows: readonly DiffRow[];
   path: string;
   onOpen: (() => void) | undefined;
 }) {
-  const [showMore, setShowMore] = useState(false);
+  const showMore = disclosures.open.get(id) === true;
   const visible = diffPreview(rows, showMore);
   const remaining = rows.length - visible.length;
   return (
@@ -148,7 +153,7 @@ function DiffToolDetail({
             type="button"
             className="agent-chat-tool-action"
             onClick={() => {
-              setShowMore(true);
+              disclosures.toggle(id, false);
             }}
           >
             {remaining} more {remaining === 1 ? 'line' : 'lines'}

@@ -356,6 +356,9 @@ describe('subagents', () => {
   it('given an agent type should title the line "{Type} agent, {title}"', () => {
     expect(subagentTitle(sub({ agent: 'explore' }))).toBe('Explore agent, map the chat UI');
     expect(subagentTitle(sub())).toBe('Map the chat UI');
+    expect(subagentTitle(sub({ agent: 'Explore', title: 'HTTP routing' }))).toBe(
+      'Explore agent, HTTP routing',
+    );
   });
 
   it('given times should measure the subagent, freezing at the turn end if it never finished', () => {

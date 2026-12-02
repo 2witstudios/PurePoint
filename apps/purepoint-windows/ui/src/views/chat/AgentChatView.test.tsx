@@ -227,6 +227,31 @@ describe('AgentChatView: transcript', () => {
     expect(screen.getByText('2 matches')).toBeInTheDocument();
   });
 
+  it('given a multiline command should keep its full text available when inspecting the line', async () => {
+    const command = 'npm test\nnpm run lint';
+    const { client } = daemon(() =>
+      idle({
+        items: [
+          {
+            id: 'c',
+            type: 'command',
+            status: 'completed',
+            command,
+            output: 'passed',
+            exit_code: 0,
+          },
+        ],
+      }),
+    );
+    renderChat(client);
+
+    const line = await screen.findByRole('button', { name: 'Ran npm test' });
+    expect(line).not.toHaveTextContent('npm run lint');
+    expect(line).toHaveAttribute('title', command);
+    fireEvent.click(line);
+    expect(screen.getByText('npm test npm run lint')).toBeInTheDocument();
+  });
+
   it('given a running command should show its duration with output closed until clicked', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: 20_000 });
     const items: Item[] = [
@@ -327,6 +352,35 @@ describe('AgentChatView: transcript', () => {
     expect(openFile).toHaveBeenCalledWith('/repo/Services/DaemonLifecycle.swift');
     fireEvent.click(toggle);
     expect(within(card).queryByText('new4')).not.toBeInTheDocument();
+  });
+
+  it('given a long diff should remember the expanded preview when reopened', async () => {
+    const change: Item = {
+      type: 'file_change',
+      id: 'f',
+      status: 'completed',
+      changes: [
+        {
+          path: 'src/new.txt',
+          kind: 'add',
+          diff: Array.from({ length: 25 }, (_, i) => `+changed-${String(i)}`).join('\n'),
+        },
+      ],
+    };
+    const { client } = daemon(() => idle({ items: [change] }));
+    renderChat(client);
+
+    const edit = await screen.findByRole('button', { name: 'Created src/new.txt 25 added' });
+    expect(edit).toHaveTextContent('Created new.txt +25');
+    expect(edit).not.toHaveTextContent('−0');
+    fireEvent.click(edit);
+    expect(screen.queryByText('changed-24')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '1 more line' }));
+    expect(screen.getByText('changed-24')).toBeInTheDocument();
+    fireEvent.click(edit);
+    expect(screen.queryByText('changed-24')).not.toBeInTheDocument();
+    fireEvent.click(edit);
+    expect(screen.getByText('changed-24')).toBeInTheDocument();
   });
 
   it('given a running subagent should show its live duration and keep nested items closed until clicked', async () => {

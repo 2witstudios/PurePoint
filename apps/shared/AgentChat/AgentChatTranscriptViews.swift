@@ -817,10 +817,11 @@ private struct AgentChatToolStep: View {
     var body: some View {
         let running = item.status == .running
         let target = AgentChatActivity.target(item, projectRoot: context.projectRoot)
+        let help = if case .command(let command, _, _) = item.body { command } else { target }
         AgentChatTicking(running: running) { nowMs in
             AgentChatInlineTool(
                 id: "item:" + item.id, parts: label(target: target, nowMs: nowMs),
-                help: target, running: running, canExpand: canExpand
+                help: help, running: running, canExpand: canExpand
             ) {
                 if case .fileChange = item.body {
                     AgentChatFileTools(item: item, context: context)
@@ -873,7 +874,8 @@ struct AgentChatRawDetail: View {
             case .tool(_, _, _, let input, let output):
                 block(input)
                 block(output)
-            case .command(_, let output, let exitCode):
+            case .command(let command, let output, let exitCode):
+                if command.contains("\n") { block(command) }
                 block(output)
                 if let exitCode {
                     Text("exit \(exitCode)")
@@ -931,9 +933,9 @@ private struct AgentChatFileTools: View {
     var body: some View {
         if case .fileChange(let changes) = item.body {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(changes.enumerated()), id: \.offset) { index, change in
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
                     AgentChatDiffTool(
-                        id: "file:\(item.id):\(index)", change: change,
+                        id: AgentChatDiff.disclosureID(itemID: item.id, path: change.path), change: change,
                         failed: AgentChatActivity.failed(item), context: context)
                 }
             }
@@ -947,7 +949,9 @@ private struct AgentChatDiffTool: View {
     let change: ConversationFileChange
     let failed: Bool
     let context: AgentChatTranscriptContext
-    @State private var showsMoreLines = false
+    @Environment(\.agentChatToolDisclosure) private var disclosure
+
+    private var moreID: String { "more:" + id }
 
     var body: some View {
         let lines = AgentChatDiff.lines(change)
@@ -962,6 +966,7 @@ private struct AgentChatDiffTool: View {
             help: change.path
         ) {
             VStack(alignment: .leading, spacing: 0) {
+                let showsMoreLines = disclosure.wrappedValue.isOpen(moreID)
                 let preview = AgentChatDiff.visible(lines, expanded: showsMoreLines)
                 let numbered = !change.hunks.isEmpty
                 let language = AgentChatDiff.language(forPath: change.path)
@@ -971,7 +976,7 @@ private struct AgentChatDiffTool: View {
                 HStack(spacing: AgentChatTheme.space12) {
                     if preview.more > 0 && !showsMoreLines {
                         action("\(preview.more) more \(preview.more == 1 ? "line" : "lines")") {
-                            showsMoreLines = true
+                            disclosure.wrappedValue.toggle(moreID)
                         }
                     }
                     if let open = context.onOpenFile, change.kind != "delete" {
@@ -1089,7 +1094,7 @@ private struct AgentChatSubagentTool: View {
         let ticking = item.status == .running && end == nil
         let nestedByID = Dictionary(nested.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         AgentChatTicking(running: ticking) { nowMs in
-            AgentChatInlineTool(id: "item:" + item.id, parts: label(end: end, nowMs: nowMs), running: ticking) {
+            AgentChatInlineTool(id: "item:" + item.id, parts: label(nowMs: nowMs), running: ticking) {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(children) { child in
                         if case .subagent(let item, let children, let reply, let nested) = nestedByID[child.id] {
@@ -1113,10 +1118,9 @@ private struct AgentChatSubagentTool: View {
         }
     }
 
-    private func label(end: Int64?, nowMs: Int64) -> [AgentChatActivityLabel] {
+    private func label(nowMs: Int64) -> [AgentChatActivityLabel] {
         let title = AgentChatSubagent.title(item)
-        let duration = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: end, nowMs: nowMs)
-            .map(AgentChatDuration.short(ms:))
+        let duration = AgentChatSubagent.duration(item, turn: context.turn, nowMs: nowMs)
         let text = [title, duration].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
         return AgentChatActivity.failed(item) ? [.plain(text + ", "), .failure("1 failed")] : [.plain(text)]
     }

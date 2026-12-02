@@ -12,7 +12,6 @@ export function AgentChatInlineTool({
   id,
   disclosures,
   label,
-  accessibleLabel,
   title,
   running = false,
   fallbackOpen = false,
@@ -22,7 +21,6 @@ export function AgentChatInlineTool({
   id: string;
   disclosures: InlineToolDisclosures;
   label: readonly ActivityLabel[];
-  accessibleLabel?: string;
   title?: string | undefined;
   running?: boolean;
   fallbackOpen?: boolean;
@@ -55,9 +53,7 @@ export function AgentChatInlineTool({
           className="agent-chat-tool-line"
           data-running={running}
           title={title}
-          aria-label={
-            accessibleLabel ?? label.map((part) => part.accessibleText ?? part.text).join('')
-          }
+          aria-label={label.map((part) => part.accessibleText ?? part.text).join('')}
           aria-expanded={open}
           onClick={() => {
             disclosures.toggle(id, fallbackOpen);

@@ -320,7 +320,9 @@ export function subagentTitle(item: Extract<Item, { type: 'subagent' }>): string
   if (agent === '') return item.title;
   const type = agent.charAt(0).toUpperCase() + agent.slice(1);
   const label = type.toLowerCase().endsWith('agent') ? type : `${type} agent`;
-  const title = item.title.charAt(0).toLowerCase() + item.title.slice(1);
+  const title = /^\p{Lu}{2}/u.test(item.title)
+    ? item.title
+    : item.title.charAt(0).toLowerCase() + item.title.slice(1);
   return title === '' ? label : `${label}, ${title}`;
 }
 
@@ -329,11 +331,11 @@ export function subagentTitle(item: Extract<Item, { type: 'subagent' }>): string
  * the turn's end when the turn ended without the subagent reporting completion.
  */
 export function subagentDuration(item: Item, turn: Turn | undefined, now: number): string | null {
-  let end = item.ended_at_ms;
-  if (end === undefined && item.status === 'running') {
-    end = turn !== undefined && turn.id === item.turn_id ? turn.ended_at_ms : undefined;
-  }
-  return item.started_at_ms === undefined ? null : shortDuration((end ?? now) - item.started_at_ms);
+  const turnEnd = turn !== undefined && turn.id === item.turn_id ? turn.ended_at_ms : undefined;
+  const end = item.ended_at_ms ?? turnEnd ?? (item.status === 'running' ? now : undefined);
+  return item.started_at_ms === undefined || end === undefined
+    ? null
+    : shortDuration(end - item.started_at_ms);
 }
 
 /** The subagent's final reply: its last assistant message. */
@@ -463,6 +465,10 @@ export type DiffRow =
       readonly number: number | null;
       readonly text: string;
     };
+
+export function fileDisclosureId(itemId: string, path: string): string {
+  return `file:${JSON.stringify([itemId, path])}`;
+}
 
 export function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;

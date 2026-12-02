@@ -11,6 +11,7 @@ import {
   activitySummaryParts,
   activityTarget,
   activityVerb,
+  fileDisclosureId,
   isFailedItem,
   isInlineActivity,
   runningClock,
@@ -57,6 +58,9 @@ function ToolDetail({ item }: { item: Item }) {
   if (item.type === 'tool') text = [item.input, item.output].filter(Boolean).join('\n\n');
   return (
     <>
+      {item.type === 'command' && item.command.includes('\n') && (
+        <pre className="agent-chat-activity-output">{item.command}</pre>
+      )}
       {text.trim() !== '' && (
         <pre className="agent-chat-activity-output">{text.slice(0, 8000)}</pre>
       )}
@@ -119,7 +123,7 @@ function ToolStep({
       id={`item:${item.id}`}
       disclosures={disclosures}
       label={label}
-      title={thought ? undefined : target}
+      title={item.type === 'command' ? item.command : thought ? undefined : target}
       running={running}
     >
       {canExpand ? (
@@ -143,10 +147,10 @@ function FileTools({
   disclosures: InlineToolDisclosures;
 }) {
   const openFile = context.openFile;
-  return item.changes.map((change, index) => (
+  return item.changes.map((change) => (
     <DiffTool
-      key={index}
-      id={`file:${item.id}:${String(index)}`}
+      key={change.path}
+      id={fileDisclosureId(item.id, change.path)}
       change={change}
       disclosures={disclosures}
       failed={isFailedItem(item)}
@@ -185,9 +189,10 @@ function ActivityGroup({
   const fallbackOpen = items.some(
     (item) =>
       disclosures.open.get(`item:${item.id}`) === true ||
+      disclosures.open.get(`group:${item.id}`) === true ||
       (item.type === 'file_change' &&
         item.changes.some(
-          (_, index) => disclosures.open.get(`file:${item.id}:${String(index)}`) === true,
+          (change) => disclosures.open.get(fileDisclosureId(item.id, change.path)) === true,
         )),
   );
   return (
