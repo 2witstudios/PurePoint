@@ -321,6 +321,7 @@ mod tests {
     const ADAPTER: &str = r#"#!/bin/sh
 if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then exit 1; fi
 touch adapter-started
+controls='"models":{"currentModelId":"small","availableModels":[{"modelId":"small"},{"modelId":"large"}]},"modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"plan"}]}'
 while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*)
@@ -331,14 +332,34 @@ while IFS= read -r line; do
       fi ;;
     *'"session/new"'*)
       echo new >> calls
-      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"backend-exact"}}' ;;
+      if [ -f settings ]; then
+        printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"backend-exact",%s}}\n' "$controls"
+      else
+        echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"backend-exact"}}'
+      fi ;;
     *'"session/load"'*)
       case "$line" in
         *'"sessionId":"backend-exact"'*)
           echo load >> calls
-          echo '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+          if [ -f hang-load ]; then
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"backend-exact","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"stale history"}}}}'
+            echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+            continue
+          fi
+          if [ -f fail-load ]; then
+            echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"load rejected"}}'
+            continue
+          fi
+          if [ -f settings ]; then
+            printf '{"jsonrpc":"2.0","id":2,"result":{%s}}\n' "$controls"
+          else
+            echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+          fi ;;
         *) exit 1 ;;
       esac ;;
+    *'"session/set_model"'*|*'"session/set_mode"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"session/prompt"'*)
       echo prompt >> calls
       echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"backend-exact","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A **rich** response."}}}}'
@@ -354,6 +375,12 @@ done
     struct Case {
         root: tempfile::TempDir,
         id: String,
+    }
+
+    async fn expire_startup_watchdog() {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(36)).await;
+        tokio::time::resume();
     }
 
     impl Case {
@@ -444,6 +471,61 @@ done
             .await
         }
 
+        async fn seed_session(&self, engine: &Engine) {
+            std::fs::write(self.root.path().join("settings"), "").unwrap();
+            self.authorize();
+            assert!(matches!(
+                self.send(engine, "Open the session").await,
+                Response::ConversationSent { .. }
+            ));
+            let pending = self
+                .wait(engine, |snapshot| !snapshot.requests.is_empty())
+                .await;
+            assert!(matches!(
+                self.respond(engine, &pending.requests[0].id, "exact/yes")
+                    .await,
+                Response::Ok
+            ));
+            self.wait(engine, |snapshot| {
+                snapshot
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.status == TurnStatus::Completed)
+            })
+            .await;
+        }
+
+        async fn set_model(&self, engine: &Engine) {
+            let response = self
+                .request(
+                    engine,
+                    Request::ConversationSetModel {
+                        agent_id: self.id.clone(),
+                        model: "large".into(),
+                    },
+                )
+                .await;
+            assert!(matches!(response, Response::Ok), "{response:?}");
+        }
+
+        async fn set_mode(&self, engine: &Engine) {
+            let response = self
+                .request(
+                    engine,
+                    Request::ConversationSetMode {
+                        agent_id: self.id.clone(),
+                        mode: "plan".into(),
+                    },
+                )
+                .await;
+            assert!(matches!(response, Response::Ok), "{response:?}");
+        }
+
+        async fn chat(&self, engine: &Engine) -> Arc<ChatSession> {
+            engine.point_guard_chats.lock().await[&format!("{}/{}", "a".repeat(64), self.id)]
+                .clone()
+        }
+
         async fn wait(&self, engine: &Engine, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
             tokio::time::timeout(Duration::from_secs(6), async {
                 loop {
@@ -461,6 +543,145 @@ done
             .await
             .expect("Point Guard snapshot did not reach the expected state")
         }
+    }
+
+    #[tokio::test]
+    async fn given_settings_only_reopens_should_keep_the_loaded_adapter_past_the_watchdog() {
+        let case = Case::new();
+        let engine = case.daemon();
+        case.seed_session(&engine).await;
+        let chat = case.chat(&engine).await;
+        chat.age_past_idle_deadline().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while chat.pid().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the idle supervisor should evict the adapter");
+        case.set_model(&engine).await;
+        case.wait(&engine, |s| {
+            s.session.current_model.as_deref() == Some("large")
+        })
+        .await;
+        let pid = chat.pid().await.unwrap();
+        expire_startup_watchdog().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            chat.pid().await,
+            Some(pid),
+            "a successful settings-only load stays live"
+        );
+        engine.stop_all_chats(Duration::from_secs(3)).await;
+        drop(engine);
+
+        let engine = case.daemon();
+        case.set_mode(&engine).await;
+        let snapshot = case
+            .wait(&engine, |s| {
+                s.session.current_mode.as_deref() == Some("plan")
+            })
+            .await;
+        assert_eq!(
+            snapshot.thread.native_session_id.as_deref(),
+            Some("backend-exact")
+        );
+        let chat = case.chat(&engine).await;
+        let pid = chat.pid().await.unwrap();
+        expire_startup_watchdog().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            chat.pid().await,
+            Some(pid),
+            "a restarted daemon keeps the loaded adapter"
+        );
+        assert_eq!(
+            std::fs::read_to_string(case.root.path().join("calls")).unwrap(),
+            "new\nprompt\nanswer\nload\nload\n"
+        );
+        engine.stop_all_chats(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_rejected_settings_load_should_report_the_failure_and_preserve_exact_resume() {
+        let case = Case::new();
+        let engine = case.daemon();
+        case.seed_session(&engine).await;
+        engine.stop_all_chats(Duration::from_secs(3)).await;
+        drop(engine);
+
+        let engine = case.daemon();
+        std::fs::write(case.root.path().join("fail-load"), "").unwrap();
+        case.set_mode(&engine).await;
+        let snapshot = case
+            .wait(&engine, |s| {
+                s.items.iter().any(|item| {
+                    matches!(&item.body,
+            ItemBody::Notice { text, .. } if text.contains("could not be reopened"))
+                })
+            })
+            .await;
+        let chat = case.chat(&engine).await;
+        assert_eq!(chat.pid().await, None);
+        assert_eq!(
+            snapshot.thread.native_session_id.as_deref(),
+            Some("backend-exact")
+        );
+        assert!(snapshot.items.iter().any(|item| matches!(&item.body,
+            ItemBody::Notice { text, .. } if text.contains("load rejected"))));
+    }
+
+    #[tokio::test]
+    async fn given_a_hung_settings_load_should_time_out_despite_stale_rpc_and_replay() {
+        let case = Case::new();
+        let engine = case.daemon();
+        case.seed_session(&engine).await;
+        engine.stop_all_chats(Duration::from_secs(3)).await;
+        drop(engine);
+
+        let engine = case.daemon();
+        std::fs::write(case.root.path().join("hang-load"), "").unwrap();
+        case.set_model(&engine).await;
+        let chat = case.chat(&engine).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !std::fs::read_to_string(case.root.path().join("calls"))
+                .unwrap()
+                .ends_with("load\n")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let waiting = chat.snapshot().await;
+        assert!(!waiting.items.iter().any(|item| matches!(&item.body,
+            ItemBody::Notice { text, .. } if text.contains("did not finish opening"))));
+        expire_startup_watchdog().await;
+        let snapshot = case
+            .wait(&engine, |s| {
+                s.items.iter().any(|item| {
+                    matches!(&item.body,
+            ItemBody::Notice { text, .. } if text.contains("did not finish opening"))
+                })
+            })
+            .await;
+        assert_eq!(
+            snapshot.thread.native_session_id.as_deref(),
+            Some("backend-exact")
+        );
+        assert!(!snapshot.items.iter().any(|item| matches!(&item.body,
+            ItemBody::AssistantMessage { text } if text.contains("stale history"))));
+        assert_ne!(snapshot.session.current_model.as_deref(), Some("large"));
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while chat.pid().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the hung adapter should exit when the watchdog fires");
     }
 
     #[tokio::test]

@@ -1015,6 +1015,13 @@ impl AcpDriver {
                     );
                     return;
                 }
+                if self.options.require_exact_resume && !result.is_object() {
+                    self.open_failed(
+                        "The Point Guard adapter returned an invalid ACP session response.".into(),
+                        out,
+                    );
+                    return;
+                }
                 let id = if loading {
                     self.options.resume.clone().unwrap_or_default()
                 } else {
@@ -1591,6 +1598,10 @@ impl Driver for AcpDriver {
 
     fn broken(&self) -> bool {
         self.open_error.is_some()
+    }
+
+    fn session_opened(&self) -> bool {
+        self.session_id.is_some() && !self.broken()
     }
 }
 

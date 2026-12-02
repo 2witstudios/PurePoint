@@ -1018,6 +1018,32 @@ fn given_a_web_search_tool_should_show_a_web_search_item() {
 }
 
 #[test]
+fn given_point_guard_load_should_only_open_on_the_matching_success_response() {
+    for result in [Some(json!({})), None] {
+        let mut h = Harness::new(OpenOptions {
+            resume: Some(SESSION.into()),
+            require_exact_resume: true,
+            ..options()
+        });
+        h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": opencode_agent()}));
+        assert_eq!(h.last_write()["method"], "session/load");
+        h.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}));
+        h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+        assert!(!h.driver.session_opened());
+
+        let success = result.is_some();
+        let mut response = json!({"jsonrpc": "2.0", "id": 2});
+        if let Some(result) = result {
+            response["result"] = result;
+        }
+        h.feed(response);
+        assert_eq!(h.driver.session_opened(), success);
+        assert_eq!(h.driver.broken(), !success);
+        assert_eq!(h.writes.len(), 2, "a load test must send no prompt");
+    }
+}
+
+#[test]
 fn given_session_facts_while_loading_should_keep_them_and_drop_the_replayed_history() {
     // given
     let mut h = Harness::new(OpenOptions {

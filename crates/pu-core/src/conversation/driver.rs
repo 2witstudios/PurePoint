@@ -162,6 +162,10 @@ pub trait Driver: Send {
     fn broken(&self) -> bool {
         false
     }
+    /// The current process confirmed a native session independently of a turn.
+    fn session_opened(&self) -> bool {
+        false
+    }
 
     // Conversation controls (protocol 17). Each defaults to "unsupported";
     // a driver overrides only what its agent was proven to take, and reports

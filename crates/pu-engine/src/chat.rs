@@ -174,7 +174,7 @@ struct Process {
     /// Prefix for every ID made up while this process runs.
     scope: String,
     plan: OpenPlan,
-    /// The agent produced conversation content, so its session is real.
+    /// The adapter confirmed its session, or an ordinary agent produced content.
     opened: bool,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
@@ -676,6 +676,11 @@ impl ChatSession {
 
     pub async fn pid(&self) -> Option<u32> {
         self.inner.lock().await.process.as_ref().map(|p| p.pid)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) async fn age_past_idle_deadline(&self) {
+        self.inner.lock().await.last_activity = Instant::now() - IDLE_STOP;
     }
 
     /// Submit a message, starting the agent's process if it is not running.
@@ -1696,20 +1701,24 @@ impl ChatSession {
             && effects.iter().any(|effect| matches!(effect, Effect::Event(event)
                 if matches!(event.as_ref(), Event::Thread { thread } if thread.native_session_id.is_some())));
         let process = inner.process.as_mut().expect("process checked above");
-        process.opened |= effects.iter().any(|effect| match effect {
-            Effect::Event(event) => match event.as_ref() {
-                Event::TextDelta { .. } => true,
-                // Notices report driver problems before the agent has opened the session.
-                Event::Item { item } => !matches!(
-                    item.body,
-                    ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
-                ),
-                _ => false,
-            },
-            Effect::Write(frame) => {
-                self.point_guard_login.is_some() && frame["method"] == "session/prompt"
-            }
-        });
+        process.opened |= if self.point_guard_login.is_some() {
+            process.driver.session_opened()
+        } else {
+            effects.iter().any(|effect| {
+                let Effect::Event(event) = effect else {
+                    return false;
+                };
+                match event.as_ref() {
+                    Event::TextDelta { .. } => true,
+                    // Notices report driver problems before the agent has opened the session.
+                    Event::Item { item } => !matches!(
+                        item.body,
+                        ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
+                    ),
+                    _ => false,
+                }
+            })
+        };
         let broken = process.driver.broken();
         if first_native_id {
             // Persist the exact backend identity before it can receive the first prompt.
@@ -1789,7 +1798,9 @@ impl ChatSession {
                 _ = &mut startup_deadline, if waiting_for_acp => {
                     waiting_for_acp = false;
                     let mut inner = self.inner.lock().await;
-                    if inner.process.as_ref().is_some_and(|process| !process.opened) {
+                    if inner.generation == generation
+                        && inner.process.as_ref().is_some_and(|process| !process.opened)
+                    {
                         self.point_guard_start_failed(&mut inner, generation,
                             "The Point Guard adapter did not finish opening an ACP session. Check its executable, arguments and sign-in on this computer.");
                         failed_open = true;
