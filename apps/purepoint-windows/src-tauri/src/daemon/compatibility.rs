@@ -17,7 +17,8 @@ pub(super) fn decide(probe: Probe, can_launch: bool, matching_image: Option<bool
         Probe::Healthy {
             protocol_version, ..
         } if can_launch
-            && (protocol_version != PROTOCOL_VERSION || matching_image == Some(false)) =>
+            && (protocol_version < PROTOCOL_VERSION
+                || (protocol_version == PROTOCOL_VERSION && matching_image == Some(false))) =>
         {
             Decision::Restart
         }
@@ -87,6 +88,15 @@ mod tests {
         };
         assert_eq!(decide(old.clone(), true, Some(true)), Decision::Restart);
         assert_eq!(decide(old, false, None), Decision::Attach);
+    }
+
+    #[test]
+    fn newer_daemon_is_left_running_even_with_a_different_image() {
+        let newer = Probe::Healthy {
+            pid: 9,
+            protocol_version: PROTOCOL_VERSION + 1,
+        };
+        assert_eq!(decide(newer, true, Some(false)), Decision::Attach);
     }
 
     #[cfg(windows)]
