@@ -4,20 +4,9 @@
 // The sidebar outline's platform-free model: what the tree holds, which rows are open and what a
 // row's selection means. The view only draws it. Menus live in `sidebarMenu.ts`.
 
-import type { AgentStatus } from '../protocol';
-import {
-  type Workspace,
-  isPointGuard,
-  paneCount,
-  tabCount,
-  primaryAgentId,
-  workspaceAgentIds,
-  workspaceSurfaces,
-  containersEqual,
-  worktreeContainer,
-} from './workspace.ts';
-import { type AgentModel, agentDisplayName, isAgentAlive } from './workspaceModel.ts';
-import { lastPathComponent } from './projectKey.ts';
+import { type Workspace, isPointGuard, containersEqual, worktreeContainer } from './workspace.ts';
+import { isAgentAlive } from './workspaceModel.ts';
+import { LEGACY_RELAY_NOTE } from './machine.ts';
 import {
   type MachineConnectionState,
   type MachineSnapshot,
@@ -27,7 +16,10 @@ import {
   isExpandable,
   machineNode,
   machineReportsCompleteProjects,
-  projectAgent,
+  attentionLabels,
+  projectName,
+  workspaceRenderState,
+  type WorkspaceRenderState,
   projectIsRemote,
   projectNode,
   sectionHeaderNode,
@@ -38,36 +30,23 @@ export type WorkspacesByProject = Readonly<Record<string, readonly Workspace[] |
 
 // MARK: - Render state
 
-/**
- * A row's agent signal, before presentation: the workspace's first agent and whether its project
- * can be reached. The row presents it through `agentSignalPresentation` (Swift
- * `AgentModel.signalPresentation(available:)`) when it draws, since freshness depends on the time.
- */
-export interface WorkspaceSignal {
-  readonly agent: AgentModel;
-  readonly available: boolean;
-}
-
-export interface WorkspaceRenderState {
-  readonly id: string;
-  readonly title: string;
-  readonly paneCount: number;
-  readonly tabCount: number;
-  /** `null` for a workspace holding only file tabs — it has no agent to report on. */
-  readonly status: AgentStatus | null;
-  readonly signal: WorkspaceSignal | null;
-}
+export { workspaceRenderState, type WorkspaceRenderState } from './sidebarItem.ts';
 
 export interface WorktreeRenderState {
   readonly id: string;
   readonly branch: string;
+  readonly agentCount: number;
+  readonly liveAgentCount: number;
+  readonly name: string;
   readonly workspaces: readonly WorkspaceRenderState[];
 }
 
 export interface ProjectRenderState {
+  readonly name: string;
   readonly channelUnread: number;
   readonly isUnavailable: boolean;
   readonly layoutError: string | null;
+  readonly liveRootAgentCount: number;
   readonly projectRoot: string;
   readonly rootWorkspaces: readonly WorkspaceRenderState[];
   readonly worktrees: readonly WorktreeRenderState[];
@@ -76,6 +55,7 @@ export interface ProjectRenderState {
 }
 
 export interface MachineRenderState {
+  readonly sshHost: string;
   readonly id: string;
   readonly name: string;
   readonly state: MachineConnectionState;
@@ -97,68 +77,32 @@ export interface SidebarRenderState {
   readonly machines: readonly MachineRenderState[];
 }
 
-/**
- * How a workspace presents itself as one row: named after its first pane's agent, with the pane
- * count when it holds more than one.
- */
-export function workspaceRenderState(
-  workspace: Workspace,
-  project: ProjectSnapshot,
-): WorkspaceRenderState {
-  const agents = workspaceAgentIds(workspace).flatMap((id) => {
-    const agent = projectAgent(project, id);
-    return agent === null ? [] : [agent];
-  });
-  let firstFile: string | null = null;
-  for (const entry of workspaceSurfaces(workspace)) {
-    const content = entry.surface.content;
-    if (content.kind === 'file') {
-      firstFile = content.path === null ? 'Files' : lastPathComponent(content.path);
-      break;
-    }
-  }
-  const first = agents[0];
-  const title =
-    (first === undefined ? null : agentDisplayName(first)) ??
-    primaryAgentId(workspace) ??
-    firstFile ??
-    workspace.id;
-  const status: AgentStatus | null =
-    first === undefined
-      ? null
-      : agents.some((agent) => !isAgentAlive(agent))
-        ? 'broken'
-        : first.status;
-  return {
-    id: workspace.id,
-    title,
-    paneCount: paneCount(workspace),
-    tabCount: tabCount(workspace),
-    status,
-    signal: first === undefined ? null : { agent: first, available: !project.isUnavailable },
-  };
-}
-
 function projectRenderState(
   project: ProjectSnapshot,
   workspaces: readonly Workspace[],
+  now: number,
 ): ProjectRenderState {
   return {
+    name: projectName(project),
     channelUnread: project.channelUnread,
     isUnavailable: project.isUnavailable,
     layoutError: projectIsRemote(project) ? project.layoutError : null,
+    liveRootAgentCount: project.rootAgents.filter(isAgentAlive).length,
     projectRoot: project.projectId,
     rootWorkspaces: workspaces
       .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
-      .map((workspace) => workspaceRenderState(workspace, project)),
+      .map((workspace) => workspaceRenderState(workspace, project, now)),
     worktrees: project.worktrees.map((worktree) => {
       const container = worktreeContainer(worktree.id);
       return {
         id: worktree.id,
         branch: worktree.branch,
+        name: worktree.name,
+        liveAgentCount: worktree.agents.filter(isAgentAlive).length,
+        agentCount: worktree.agents.length,
         workspaces: workspaces
           .filter((workspace) => containersEqual(workspace.container, container))
-          .map((workspace) => workspaceRenderState(workspace, project)),
+          .map((workspace) => workspaceRenderState(workspace, project, now)),
       };
     }),
     hasLoadedWorktrees: project.hasLoadedWorktrees,
@@ -170,15 +114,17 @@ export function makeSidebarRenderState(
   machines: readonly MachineSnapshot[],
   workspacesByProject: WorkspacesByProject,
   activeWorkspaceId: string | null,
+  now = Date.now(),
 ): SidebarRenderState {
   const render = (project: ProjectSnapshot) =>
-    projectRenderState(project, workspacesByProject[project.projectId] ?? []);
+    projectRenderState(project, workspacesByProject[project.projectId] ?? [], now);
   return {
     activeWorkspaceId,
     projects: projects.map(render),
     machines: machines.map((machine) => ({
       id: machine.id,
       name: machine.name,
+      sshHost: machine.sshHost,
       state: machine.state,
       statusText: machine.statusText,
       actionError: machine.actionError,
@@ -197,19 +143,20 @@ export function buildSidebarTree(
   projects: readonly ProjectSnapshot[],
   machines: readonly MachineSnapshot[],
   workspacesByProject: WorkspacesByProject,
+  now = Date.now(),
 ): SidebarNode[] {
   const nodes = projects.map((project) =>
-    projectNode(project, workspacesByProject[project.projectId] ?? []),
+    projectNode(project, workspacesByProject[project.projectId] ?? [], null, now),
   );
   if (machines.length > 0) {
-    nodes.push(sectionHeaderNode('MACHINES'));
+    nodes.push(sectionHeaderNode('Machines'));
     for (const machine of machines) {
       const key = machineNode(machine, []).rowKey;
       nodes.push(
         machineNode(
           machine,
           machine.projects.map((project) =>
-            projectNode(project, workspacesByProject[project.projectId] ?? [], key),
+            projectNode(project, workspacesByProject[project.projectId] ?? [], key, now),
           ),
         ),
       );
@@ -392,7 +339,7 @@ export function sidebarStatusColor(state: MachineConnectionState): MachineStatus
     case 'connecting':
       return 'yellow';
     case 'offline':
-      return 'red';
+      return state.waitingForNetwork === true ? 'yellow' : 'red';
     case 'disconnected':
       return 'tertiary';
   }
@@ -465,4 +412,243 @@ export function initializeActiveProjectIfNeeded(
   root: string,
 ): string {
   return activeProjectRoot ?? root;
+}
+
+// MARK: - Row presentation
+
+export type SidebarGlyph =
+  | 'project'
+  | 'worktree'
+  | 'machine'
+  | 'working'
+  | 'attention'
+  | 'error'
+  | 'finished'
+  | 'idle'
+  | 'suspended'
+  | 'stopped'
+  | 'running'
+  | 'unresolved'
+  | 'document';
+
+type SidebarNote = {
+  readonly text: string;
+  readonly tone: 'quiet' | 'accent' | 'error';
+};
+
+type SidebarCount = { readonly label: 'panes' | 'tabs'; readonly value: number };
+
+export type SidebarRowPresentation = {
+  readonly title: string;
+  readonly glyph: SidebarGlyph | null;
+  readonly nameTone: 'primary' | 'quiet';
+  readonly nameSize: number;
+  readonly nameIsMedium: boolean;
+  readonly notes: readonly SidebarNote[];
+  readonly counts: readonly SidebarCount[];
+  readonly unreadCount: number;
+  readonly warning?: string;
+  readonly tooltip?: string;
+  readonly accessibilityLabel: string;
+};
+
+export function projectIsProminent(hasChildren: boolean, unread: number): boolean {
+  return hasChildren || unread > 0;
+}
+
+export function displayBranch(branch: string): string {
+  return branch.startsWith('pu/') ? branch.slice(3) : branch;
+}
+
+export function hasDisclosure(node: SidebarNode): boolean {
+  return isExpandable(node) && node.children.length > 0;
+}
+
+function attentionNote(signal: WorkspaceRenderState['signal']): SidebarNote | null {
+  const text = attentionLabels.find((label) => label === signal?.label);
+  return text === undefined ? null : { text, tone: text === 'Error' ? 'error' : 'accent' };
+}
+
+function workspaceGlyph(state: WorkspaceRenderState): SidebarGlyph {
+  if (state.process === 'files') return 'document';
+  switch (state.signal?.label) {
+    case 'Permission':
+    case 'Question':
+      return 'attention';
+    case 'Error':
+      return 'error';
+  }
+  if (state.process === 'broken') return 'error';
+  switch (state.signal?.label) {
+    case 'Working':
+      return 'working';
+    case 'Finished':
+      return 'finished';
+    case 'Idle':
+      return 'idle';
+    case 'Suspended':
+      return 'suspended';
+    case 'Stopped':
+      return 'stopped';
+    default:
+      return state.process === 'unresolved' ? 'unresolved' : 'running';
+  }
+}
+
+function workspaceStatus(state: WorkspaceRenderState, glyph: SidebarGlyph): string {
+  switch (glyph) {
+    case 'document':
+      return 'Files';
+    case 'running':
+      return 'Running';
+    case 'unresolved':
+      return 'Status unavailable';
+    case 'error':
+      return attentionNote(state.signal)?.text ?? 'Broken';
+    default:
+      return state.signal?.label ?? 'Running';
+  }
+}
+
+function rowPresentation(
+  title: string,
+  glyph: SidebarGlyph | null,
+  overrides: Partial<SidebarRowPresentation> = {},
+): SidebarRowPresentation {
+  return {
+    title,
+    glyph,
+    nameTone: 'primary',
+    nameSize: 12.5,
+    nameIsMedium: false,
+    notes: [],
+    counts: [],
+    unreadCount: 0,
+    accessibilityLabel: title,
+    ...overrides,
+  };
+}
+
+export function workspacePresentation(state: WorkspaceRenderState): SidebarRowPresentation {
+  const glyph = workspaceGlyph(state);
+  const note = attentionNote(state.signal);
+  const counts: SidebarCount[] = [];
+  if (state.paneCount > 1) counts.push({ label: 'panes', value: state.paneCount });
+  if (state.tabCount > state.paneCount) counts.push({ label: 'tabs', value: state.tabCount });
+  const detail = state.signal?.detail;
+  const description = [
+    state.title,
+    workspaceStatus(state, glyph),
+    ...(detail ? [detail] : []),
+    ...counts.map(({ label, value }) => `${String(value)} ${label}`),
+  ].join(', ');
+  return rowPresentation(state.title, glyph, {
+    notes: note === null ? [] : [note],
+    counts,
+    tooltip: description,
+    accessibilityLabel: description,
+  });
+}
+
+function presentProject(project: ProjectSnapshot, hasChildren: boolean): SidebarRowPresentation {
+  const title = projectName(project);
+  const unreadCount = project.channelUnread;
+  const prominent = projectIsProminent(hasChildren, unreadCount);
+  const layoutError = projectIsRemote(project) ? project.layoutError : null;
+  const availability = project.isUnavailable
+    ? ', unavailable'
+    : layoutError === null
+      ? ''
+      : ', ' + layoutError;
+  const unread = unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : '';
+  const status = project.isUnavailable
+    ? {
+        notes: [{ text: 'Unavailable', tone: 'quiet' }] as const,
+        tooltip:
+          "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back.",
+      }
+    : layoutError === null
+      ? {}
+      : {
+          warning: 'Layout error',
+          tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
+        };
+  return rowPresentation(title, 'project', {
+    nameTone: prominent ? 'primary' : 'quiet',
+    nameSize: 13,
+    nameIsMedium: prominent,
+    unreadCount,
+    accessibilityLabel: title + availability + unread,
+    ...status,
+  });
+}
+
+function presentMachine(machine: MachineSnapshot): SidebarRowPresentation {
+  let details = `${machine.name} (${machine.sshHost}): ${machine.statusText}`;
+  if (machine.state.kind === 'offline') {
+    details += ' — ' + machine.state.reason;
+    if (machine.state.summary !== undefined) details += '\n' + machine.state.summary;
+  }
+  if (
+    machine.state.kind === 'connected' &&
+    machine.state.daemon.kind === 'running' &&
+    machine.state.daemon.legacyRelay === true
+  )
+    details += '\n' + LEGACY_RELAY_NOTE;
+  if (machine.actionError !== null) details += '\n' + machine.actionError;
+  return rowPresentation(machine.name, 'machine', {
+    nameSize: 13,
+    nameIsMedium: true,
+    notes: [{ text: machine.statusText, tone: 'quiet' }],
+    ...(machine.actionError === null ? {} : { warning: 'Error' }),
+    tooltip: details,
+    accessibilityLabel: details,
+  });
+}
+
+function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresentation {
+  switch (node.kind) {
+    case 'project':
+      return presentProject(node.project, node.children.length > 0);
+    case 'machine':
+      return presentMachine(node.machine);
+    case 'worktree': {
+      const { branch, agents } = node.worktree;
+      const count = !isExpanded ? agents.length : 0;
+      return rowPresentation(displayBranch(branch), 'worktree', {
+        nameTone: 'quiet',
+        tooltip: branch,
+        notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
+        accessibilityLabel: count > 0 ? `${branch}, ${String(count)} agents` : branch,
+      });
+    }
+    case 'workspace':
+      return workspacePresentation(node.workspaceState);
+    case 'sectionHeader':
+      return rowPresentation(node.title, null, {
+        nameTone: 'quiet',
+        nameSize: 11,
+        nameIsMedium: true,
+      });
+  }
+}
+
+function subtreeNeedsAttention(node: SidebarNode): boolean {
+  return node.kind === 'workspace'
+    ? attentionNote(node.workspaceState.signal) !== null
+    : node.children.some(subtreeNeedsAttention);
+}
+
+export function sidebarRowPresentation(
+  node: SidebarNode,
+  isExpanded: boolean,
+): SidebarRowPresentation {
+  const row = presentNode(node, isExpanded);
+  // A closed row's descendants are missing from the visible rows, so only that ancestor gets the note.
+  if (isExpanded || !node.children.some(subtreeNeedsAttention)) return row;
+  return {
+    ...row,
+    notes: [...row.notes, { text: 'Needs you', tone: 'accent' }],
+    accessibilityLabel: row.accessibilityLabel + ', Needs you',
+  };
 }

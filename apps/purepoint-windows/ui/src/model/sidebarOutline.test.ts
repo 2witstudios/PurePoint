@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { adoptingWorkspace, PROJECT_ROOT, worktreeContainer, type Workspace } from './workspace.ts';
-import { makeAgent, makeMachine, makeProject } from './sidebarFixtures.ts';
+import {
+  adoptingWorkspace,
+  agentContent,
+  fileContent,
+  newTab,
+  splitPane,
+  PROJECT_ROOT,
+  worktreeContainer,
+  type Workspace,
+} from './workspace.ts';
+import { makeAgent, makeMachine, makeProject, sidebarSignalAgent } from './sidebarFixtures.ts';
 import { makeWorktreeModel } from './workspaceModel.ts';
-import { machineKey, selection, type ProjectSnapshot } from './sidebarItem.ts';
+import { machineKey, projectNode, selection, type ProjectSnapshot } from './sidebarItem.ts';
 import {
   buildSidebarTree,
+  displayBranch,
+  projectIsProminent,
+  sidebarRowPresentation,
+  workspaceRenderState,
+  workspacePresentation,
+  type WorkspaceRenderState,
   initializeActiveProjectIfNeeded,
   isSelectable,
   isSettled,
@@ -96,6 +111,164 @@ describe('SidebarOutlineModelTests', () => {
       sidebarAncestors((node) => node.id === workspace.id, nodes).map((node) => node.id),
     ).toEqual([project.projectId, 'wt-0']);
     expect(worktreeNode('wt-0', nodes)).toBe(worktree);
+  });
+});
+
+describe('SidebarOutlineModelTests presentation', () => {
+  it.each([
+    ['Working', 'running', 'working', null, 'Working'],
+    ['Permission', 'running', 'attention', 'Permission', 'Permission'],
+    ['Question', 'running', 'attention', 'Question', 'Question'],
+    ['Error', 'running', 'error', 'Error', 'Error'],
+    ['Finished', 'running', 'finished', null, 'Finished'],
+    ['Idle', 'running', 'idle', null, 'Idle'],
+    ['Suspended', 'running', 'suspended', null, 'Suspended'],
+    ['Stopped', 'running', 'stopped', null, 'Stopped'],
+    ['Unknown', 'running', 'running', null, 'Running'],
+    ['Unknown', 'broken', 'error', null, 'Broken'],
+    ['Unknown', 'files', 'document', null, 'Files'],
+  ] as const)(
+    'chooses one glyph for %s / %s and reserves words for attention',
+    (label, process, glyph, note, spoken) => {
+      const state: WorkspaceRenderState = {
+        id: 'sample',
+        title: 'Sample',
+        paneCount: 1,
+        tabCount: 1,
+        process,
+        agentIds: process === 'files' ? [] : ['sample'],
+        signal:
+          process === 'files'
+            ? null
+            : { label, eventId: null, needsAttention: note !== null, detail: 'Details' },
+      };
+      const row = workspacePresentation(state);
+      expect(row.glyph).toBe(glyph);
+      expect(row.notes[0]?.text ?? null).toBe(note);
+      expect(row.accessibilityLabel).toBe(
+        process === 'files' ? 'Sample, Files' : `Sample, ${spoken}, Details`,
+      );
+    },
+  );
+
+  it('shows status unavailable until the manifest entry resolves', () => {
+    const project = makeProject('/tmp/sample', { worktreeCount: 1 });
+    const workspace = adoptingWorkspace('new-agent', worktreeContainer('wt-0'));
+    const pending = workspaceRenderState(workspace, project);
+    expect(pending.process).toBe('unresolved');
+    expect(workspacePresentation(pending)).toMatchObject({
+      glyph: 'unresolved',
+      accessibilityLabel: 'new-agent, Status unavailable',
+    });
+
+    const running = workspaceRenderState(workspace, {
+      ...project,
+      rootAgents: [makeAgent('new-agent')],
+    });
+    expect(workspacePresentation(running)).toMatchObject({
+      glyph: 'running',
+      accessibilityLabel: 'new-agent, Running',
+    });
+  });
+
+  it.each([
+    ['working', 'question', 'Question'],
+    ['question', 'permission', 'Permission'],
+    ['error', 'question', 'Question'],
+    ['broken', 'error', 'Error'],
+    ['working', 'broken', 'Broken'],
+    ['working', 'working', 'Working'],
+  ] as const)('uses the highest priority across panes for %s / %s', (first, second, expected) => {
+    const now = 100_000;
+    const project = makeProject('/tmp/sample', { worktreeCount: 1 });
+    const primary = adoptingWorkspace('primary', worktreeContainer('wt-0'));
+    const split = splitPane(primary, 0, 'horizontal', agentContent('secondary'));
+    if (split.leafId === null) throw new Error('missing pane');
+    const { workspace } = newTab(split.workspace, split.leafId, fileContent('/tmp/example.txt'));
+    const state = workspaceRenderState(
+      workspace,
+      {
+        ...project,
+        rootAgents: [
+          sidebarSignalAgent('primary', first, now),
+          sidebarSignalAgent('secondary', second, now),
+        ],
+      },
+      now,
+    );
+    expect(state).toMatchObject({ title: 'primary', paneCount: 2, tabCount: 3 });
+    const row = workspacePresentation(state);
+    expect(row.accessibilityLabel.startsWith(`primary, ${expected}`)).toBe(true);
+    expect(row.accessibilityLabel.endsWith(', 2 panes, 3 tabs')).toBe(true);
+    if (second === 'permission' || second === 'question') {
+      expect(row.accessibilityLabel).toContain(second + ' secondary-request');
+    }
+  });
+
+  it('keeps the full branch and makes only populated or unread projects prominent', () => {
+    expect(projectIsProminent(false, 0)).toBe(false);
+    expect(projectIsProminent(true, 0)).toBe(true);
+    expect(projectIsProminent(false, 1)).toBe(true);
+    expect(displayBranch('pu/sample')).toBe('sample');
+    expect(displayBranch('release/1.4')).toBe('release/1.4');
+    expect(displayBranch('topic/pu/sample')).toBe('topic/pu/sample');
+
+    const quiet = projectNode(makeProject('/tmp/quiet'), []);
+    const populated = projectNode(makeProject('/tmp/populated', { worktreeCount: 1 }), []);
+    expect(sidebarRowPresentation(quiet, false)).toMatchObject({
+      nameTone: 'quiet',
+      nameIsMedium: false,
+    });
+    expect(sidebarRowPresentation(populated, true)).toMatchObject({
+      nameTone: 'primary',
+      nameIsMedium: true,
+    });
+
+    const project = makeProject('/tmp/sample');
+    const worktree = makeWorktreeModel({
+      id: 'wt-1',
+      name: 'sample',
+      branch: 'pu/sample',
+      path: '/tmp/sample',
+      status: 'active',
+      agents: [],
+    });
+    const row = projectNode({ ...project, worktrees: [worktree] }, []).children[0];
+    if (row === undefined) throw new Error('missing worktree');
+    expect(sidebarRowPresentation(row, false)).toMatchObject({
+      title: 'sample',
+      tooltip: 'pu/sample',
+      accessibilityLabel: 'pu/sample',
+    });
+  });
+
+  it.each(['permission', 'working'] as const)('rolls up %s only to a closed ancestor', (signal) => {
+    const now = 100_000;
+    const workspace = adoptingWorkspace('primary', worktreeContainer('wt-0'));
+    const project = makeProject('/tmp/sample');
+    const worktree = makeWorktreeModel({
+      id: 'wt-0',
+      name: 'sample',
+      branch: 'pu/sample',
+      path: '/tmp/sample',
+      status: 'active',
+      agents: [sidebarSignalAgent('primary', signal, now)],
+    });
+    const machine = makeMachine('Sample', { projects: [{ ...project, worktrees: [worktree] }] });
+    const root = buildSidebarTree([], [machine], { [project.projectId]: [workspace] }, now)[1];
+    const parent = root?.children[0];
+    const child = parent?.children[0];
+    if (root === undefined || parent === undefined || child === undefined)
+      throw new Error('missing rows');
+    const needsYou = { text: 'Needs you', tone: 'accent' };
+    for (const node of [root, parent, child]) {
+      const closed = sidebarRowPresentation(node, false);
+      expect(closed.notes.some(({ text }) => text === needsYou.text)).toBe(signal === 'permission');
+      expect(closed.accessibilityLabel.includes(needsYou.text)).toBe(signal === 'permission');
+      expect(sidebarRowPresentation(node, true).notes).not.toContainEqual(needsYou);
+    }
+    expect(sidebarRowPresentation(child, false).notes).toContainEqual({ text: '1', tone: 'quiet' });
+    expect(sidebarRowPresentation(child, true).notes).toEqual([]);
   });
 });
 
