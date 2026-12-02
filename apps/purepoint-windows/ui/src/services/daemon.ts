@@ -74,5 +74,8 @@ export function onDaemonState(
 
 /** The banner text for a state, or null when there is nothing to report (`DaemonErrorBanner`). */
 export function daemonBannerMessage(state: DaemonConnectionState): string | null {
-  return state.state === 'incompatible' || state.state === 'failed' ? state.message : null;
+  return state.state === 'incompatible' ||
+    (state.state === 'failed' && state.kind === 'binary_not_found')
+    ? state.message
+    : null;
 }

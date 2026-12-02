@@ -1303,6 +1303,42 @@ describe('AgentChatView: composer', () => {
     },
   );
 
+  it('holds the exact draft until acknowledgement and leaves it in place on refusal', async () => {
+    const replies: ((response: Response) => void)[] = [];
+    const { client, sent } = daemon(
+      () => idle(),
+      (request) =>
+        request.type === 'conversation_send'
+          ? new Promise((resolve) => replies.push(resolve))
+          : undefined,
+    );
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await typeInto(box, '  keep this draft  ');
+    const send = screen.getByRole('button', { name: 'Send message' });
+    fireEvent.click(send);
+    expect(box).toHaveValue('  keep this draft  ');
+    expect(send).toBeDisabled();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(sent.filter(({ type }) => type === 'conversation_send')).toHaveLength(1);
+
+    await act(async () => {
+      replies[0]?.({ type: 'error', code: 'REFUSED', message: 'Try again' });
+      await Promise.resolve();
+    });
+    expect(send).toBeEnabled();
+    expect(box).toHaveValue('  keep this draft  ');
+    fireEvent.click(send);
+    await act(async () => {
+      replies[1]?.({ type: 'conversation_sent', agent_id: 'ag-1', turn_id: 't2' });
+      await Promise.resolve();
+    });
+    expect(box).toHaveValue('');
+    expect(sent.filter(({ type }) => type === 'conversation_send')).toEqual(
+      Array(2).fill(expect.objectContaining({ text: 'keep this draft' })),
+    );
+  });
+
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
     let finishUpload!: (response: Response) => void;
     const upload = new Promise<Response>((resolve) => {

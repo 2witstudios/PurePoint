@@ -159,6 +159,20 @@ test('the CLI exits 1 on a broken matrix and 0 on a good one', () => {
   assert.match(bad.stderr, /Extra\.swift/);
 });
 
+test('the CLI requires decisions for new shared Swift sources and tests', () => {
+  const root = fixture({ swift: SWIFT, tests: TESTS });
+  const shared = path.join(root, 'apps/shared', 'AgentChat');
+  fs.mkdirSync(shared, { recursive: true });
+  fs.writeFileSync(path.join(shared, 'New.swift'), 'struct New {}\n');
+  fs.writeFileSync(path.join(shared, 'NewTests.swift'), 'import Testing\n');
+  fs.mkdirSync(path.join(root, path.dirname(MATRIX)), { recursive: true });
+  fs.writeFileSync(path.join(root, MATRIX), matrix(GOOD));
+  const result = spawnSync(process.execPath, [SCRIPT, '--repo', root], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Swift file `apps\/shared\/AgentChat\/New\.swift` is missing/);
+  assert.match(result.stderr, /test file `apps\/shared\/AgentChat\/NewTests\.swift` is missing/);
+});
+
 test('the real matrix passes without --no-todo', () => {
   const r = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);

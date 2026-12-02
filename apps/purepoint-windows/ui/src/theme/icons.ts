@@ -48,6 +48,7 @@ import {
   GitPullRequest,
   Globe,
   Grid2x2,
+  Hand,
   Hash,
   Image as ImageIcon,
   Info,
@@ -64,6 +65,7 @@ import {
   Moon,
   MoonStar,
   Paintbrush,
+  Paperclip,
   PanelLeft,
   PanelRight,
   Pause,
@@ -206,6 +208,9 @@ export const SF_SYMBOLS = {
   'xmark.circle': ['circle-x', CircleX],
   'xmark.circle.fill': ['circle-x', CircleX],
   'xmark.rectangle': ['square-x', SquareX],
+  'hand.raised': ['hand', Hand],
+  paperclip: ['paperclip', Paperclip],
+  'person.fill': ['user', User],
 } as const satisfies Record<string, readonly [string, LucideIcon]>;
 
 export type SfSymbolName = keyof typeof SF_SYMBOLS;

@@ -129,7 +129,8 @@ export interface ScrollableTerminalOptions {
   onFocus: () => void;
   onBlur: () => void;
   openLink?: (url: string) => void;
-  clipboard?: Pick<Clipboard, 'readText' | 'writeText'>;
+  clipboard?: Pick<Clipboard, 'readText' | 'writeText'> & Partial<Pick<Clipboard, 'read'>>;
+  onPasteImage?: (image: Blob) => void;
 }
 
 export interface PasteOptions {
@@ -247,7 +248,7 @@ export class ScrollableTerminal {
     this.openLink(url);
   }
 
-  private get clipboard(): Pick<Clipboard, 'readText' | 'writeText'> | null {
+  private get clipboard(): NonNullable<ScrollableTerminalOptions['clipboard']> | null {
     return (
       this.options.clipboard ?? (typeof navigator === 'undefined' ? null : navigator.clipboard)
     );
@@ -306,13 +307,26 @@ export class ScrollableTerminal {
       noText();
       return;
     }
-    clipboard
+    void clipboard
       .readText()
-      .then((text) => {
+      .then(async (text) => {
         if (this.disposed) return;
         // `paste` normalizes line endings and adds the bracketed-paste markers when enabled.
-        if (text !== '') this.term.paste(text);
-        else noText();
+        if (text !== '') {
+          this.term.paste(text);
+          return;
+        }
+        const onPasteImage = this.options.onPasteImage;
+        if (fallbackToControlV && onPasteImage !== undefined && clipboard.read !== undefined) {
+          const items = await clipboard.read();
+          const png = items.find((item) => item.types.includes('image/png'));
+          if (png !== undefined) {
+            const image = await png.getType('image/png');
+            if (this.hasFocus()) onPasteImage(image);
+            return;
+          }
+        }
+        noText();
       })
       .catch((error: unknown) => {
         console.warn('PurePoint: paste failed', error);

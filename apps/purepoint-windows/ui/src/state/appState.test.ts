@@ -158,7 +158,7 @@ describe('AppState project management', () => {
       type: 'reorder_projects',
       project_roots: ['C:\\c', 'C:\\a', 'C:\\b'],
     });
-    expect(app.daemonError).toBe('Could not save the project order.');
+    expect(app.daemonError).toBeNull();
     expect(app.projects.map((p) => p.projectRoot)).toEqual(['C:\\a', 'C:\\b', 'C:\\c']);
   });
 });
@@ -335,7 +335,7 @@ describe('AppState backend events', () => {
     expect(manifest).toHaveBeenCalledTimes(1);
     expect(lost).toHaveBeenCalledTimes(1);
     expect(grid).toHaveBeenCalledWith({ action: 'split' }, 'C:\\a');
-    expect(app.daemonError).toBe('pipe broke');
+    expect(app.daemonError).toBeNull();
     expect(app.store.getState().daemonConnection.state).toBe('failed');
   });
 
@@ -357,17 +357,17 @@ describe('AppState backend events', () => {
     expect(Object.keys(registry.workspace('ws-ag-1')?.panes ?? {})).toHaveLength(2);
   });
 
-  it('clears the daemon-failure banner once the daemon connects, but not other errors', () => {
+  it('clears the missing daemon banner once it connects and preserves unrelated errors', () => {
     const { app } = setup();
     const failed = {
       state: 'failed',
-      kind: 'not_running',
-      message: 'Daemon is not running (x)',
+      kind: 'binary_not_found',
+      message: 'Daemon binary not found',
     } as const;
     app.handleDaemonState(failed);
-    expect(app.daemonError).toBe('Daemon is not running (x)');
+    expect(app.daemonError).toBe('Daemon binary not found');
     app.handleDaemonState({ state: 'starting' });
-    expect(app.daemonError).toBe('Daemon is not running (x)');
+    expect(app.daemonError).toBe('Daemon binary not found');
     app.handleDaemonState({ state: 'connected', pid: 1, launched: true });
     expect(app.daemonError).toBeNull();
 
@@ -466,17 +466,23 @@ describe('AppState machines', () => {
     expect(app.machineSnapshots()[0]?.name).toBe('Renamed');
   });
 
-  it('reports a registry that cannot be read', async () => {
+  it('logs a registry that cannot be read', async () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { directory } = fakeDirectory([]);
     const app = new AppState({
       machines: { ...directory, load: () => Promise.reject(new Error('bad json')) },
       storage: memoryStorage(),
       client: { send: () => Promise.resolve({ type: 'ok' }) },
     });
-    await app.reloadMachines();
-    expect(app.daemonError).toBe(
-      'Could not read machines from %USERPROFILE%\\.pu\\machines.json: bad json',
-    );
+    try {
+      await app.reloadMachines();
+      expect(app.daemonError).toBeNull();
+      expect(log).toHaveBeenCalledWith(
+        '[Daemon] reading machines from %USERPROFILE%\\.pu\\machines.json: bad json',
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("routes a machine's status events to its project, not a local one with the same root", async () => {

@@ -12,6 +12,7 @@
 //! [`lifecycle::ConnectionState`] on every change.
 
 pub mod client;
+mod compatibility;
 pub mod gate;
 pub mod lifecycle;
 pub mod machine;
@@ -25,7 +26,7 @@ use pu_core::protocol::{Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::git::host::{GitExec, HostError};
-use client::{DaemonClient, DaemonError};
+use client::{DaemonClient, DaemonError, RequestFailure};
 use lifecycle::{BinaryLocator, ConnectionState, DaemonLifecycle};
 
 /// Event emitted with the new [`ConnectionState`] whenever it changes.
@@ -34,11 +35,12 @@ pub const DAEMON_STATE_EVENT: &str = "daemon-state";
 /// Tauri state: the local daemon's lifecycle, or why it could not be set up.
 pub struct DaemonState {
     lifecycle: Result<Arc<DaemonLifecycle>, String>,
+    startup: tokio::sync::watch::Receiver<()>,
 }
 
 impl DaemonState {
     /// The lifecycle for `%USERPROFILE%\.pu\daemon.sock`, emitting `daemon-state`.
-    pub fn for_app(app: &AppHandle) -> Self {
+    pub fn for_app(app: &AppHandle, startup: tokio::sync::watch::Receiver<()>) -> Self {
         let lifecycle = pu_core::paths::daemon_socket_path()
             .and_then(|socket| {
                 let locator = BinaryLocator::for_app(
@@ -57,7 +59,7 @@ impl DaemonState {
                 let _ = app.emit(DAEMON_STATE_EVENT, state);
             });
         }
-        Self { lifecycle }
+        Self { lifecycle, startup }
     }
 
     /// The lifecycle, for other backends that restart the daemon (the installer).
@@ -65,24 +67,24 @@ impl DaemonState {
         self.lifecycle.clone().map_err(DaemonError::Io)
     }
 
-    /// Start (or reuse) the daemon in the background, as the Mac does at launch.
-    pub fn start(&self) {
-        if let Ok(lifecycle) = self.lifecycle.clone() {
-            tauri::async_runtime::spawn(async move {
-                let _ = lifecycle.ensure_daemon().await;
-            });
-        }
+    /// Wait for the launch install and compatibility check before using the local pipe.
+    pub(crate) async fn ready_lifecycle(&self) -> Result<Arc<DaemonLifecycle>, DaemonError> {
+        let _ = self.startup.clone().changed().await;
+        self.lifecycle()
     }
 }
 
 /// Send one request to the local daemon. A daemon found gone is started again and the
 /// request retried once.
-pub async fn send(lifecycle: &DaemonLifecycle, request: &Request) -> Result<Response, DaemonError> {
-    match lifecycle.client().request(request).await {
-        Err(error @ DaemonError::NotRunning(_)) => {
-            lifecycle.note_failure(&error);
+async fn send(lifecycle: &DaemonLifecycle, request: &Request) -> Result<Response, RequestFailure> {
+    match lifecycle.client().request_tracked(request).await {
+        Err(failure)
+            if matches!(failure.source, DaemonError::NotRunning(_))
+                && !failure.may_have_reached_daemon =>
+        {
+            lifecycle.note_failure(&failure.source);
             lifecycle.ensure_daemon().await?;
-            lifecycle.client().request(request).await
+            lifecycle.client().request_tracked(request).await
         }
         other => other,
     }
@@ -98,11 +100,14 @@ fn to_json(response: Response) -> Result<serde_json::Value, DaemonError> {
 pub async fn daemon_request(
     state: State<'_, DaemonState>,
     json: serde_json::Value,
-) -> Result<serde_json::Value, DaemonError> {
+) -> Result<serde_json::Value, RequestFailure> {
     let request: Request =
         serde_json::from_value(json).map_err(|e| DaemonError::InvalidRequest(e.to_string()))?;
-    let lifecycle = state.lifecycle()?;
-    to_json(send(&lifecycle, &request).await?)
+    let lifecycle = state.ready_lifecycle().await?;
+    to_json(send(&lifecycle, &request).await?).map_err(|source| RequestFailure {
+        source,
+        may_have_reached_daemon: true,
+    })
 }
 
 /// The daemon's `health_report`, starting the daemon if none is running.
@@ -110,7 +115,7 @@ pub async fn daemon_request(
 pub async fn daemon_health(
     state: State<'_, DaemonState>,
 ) -> Result<serde_json::Value, DaemonError> {
-    let lifecycle = state.lifecycle()?;
+    let lifecycle = state.ready_lifecycle().await?;
     lifecycle.ensure_daemon().await?;
     to_json(lifecycle.health().await?)
 }

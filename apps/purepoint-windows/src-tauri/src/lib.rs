@@ -220,13 +220,11 @@ pub fn run() {
                     use tauri::Emitter;
                     let _ = handle.emit(daemon::machine::MACHINE_SUSPECT_EVENT, machine_id);
                 });
-                let daemon = daemon::DaemonState::for_app(app.handle());
-                daemon.start();
-                app.manage(daemon);
+                let (startup_done, startup) = tokio::sync::watch::channel(());
+                app.manage(daemon::DaemonState::for_app(app.handle(), startup));
                 app.manage(subscriptions::Subscriptions::for_app(app.handle().clone()));
                 app.manage(watchers::commands::WatcherState::new(app.handle().clone()));
-                // After the daemon state: a replaced pu-engine.exe restarts it.
-                installer::start(app.handle());
+                installer::start(app.handle(), startup_done);
                 let pointguard = pointguard::PointGuardState::for_app(app.handle());
                 pointguard.start_at_launch();
                 app.manage(pointguard);
