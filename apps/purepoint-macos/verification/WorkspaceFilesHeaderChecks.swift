@@ -82,19 +82,38 @@ struct EditorLanguage {
     static func detect(from filename: String) -> Self { Self() }
 }
 
+final class FixturePreview: NSTextView {
+    static let marker = NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1)
+    var drawsFixtureMarker = true {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard drawsFixtureMarker else { return }
+        // Paint the probe ourselves, just as the production native preview paints
+        // its gutter. TextKit can limit its background to the text container.
+        let gutter = NSRect(
+            x: bounds.minX + bounds.width * 0.65, y: bounds.minY,
+            width: bounds.width * 0.35, height: bounds.height)
+        Self.marker.setFill()
+        dirtyRect.intersection(gutter).fill()
+    }
+}
+
 struct InlineCodeView: NSViewRepresentable {
     let hunks: [Hunk]
     let language: EditorLanguage
-    func makeNSView(context: Context) -> NSTextView {
-        let view = NSTextView()
+    func makeNSView(context: Context) -> FixturePreview {
+        let view = FixturePreview()
         view.isEditable = false
-        view.backgroundColor = NSColor(srgbRed: 1, green: 0, blue: 0.5, alpha: 1)
+        view.backgroundColor = .clear
         return view
     }
-    func updateNSView(_ view: NSTextView, context: Context) {
+    func updateNSView(_ view: FixturePreview, context: Context) {
         view.string = hunks.flatMap(\.lines).map(\.content).joined(separator: "\n")
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FixturePreview, context: Context) -> CGSize? {
         proposal.width.map { CGSize(width: $0, height: CGFloat(hunks.flatMap(\.lines).count) * 16) }
     }
 }
@@ -226,9 +245,9 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         settle()
     }
 
-    func visiblePreview(in scroll: NSScrollView) -> NSTextView? {
+    func visiblePreview(in scroll: NSScrollView) -> FixturePreview? {
         let sidebar = inspector.convert(inspector.bounds, to: nil)
-        for case let preview as NSTextView in descendants(of: scroll) {
+        for case let preview as FixturePreview in descendants(of: scroll) {
             let frame = preview.convert(preview.bounds, to: nil)
             if frame.minY < sidebar.maxY - PaneTabBar.height, frame.maxY > sidebar.minY,
                 preview.bounds.height > sidebar.height
@@ -239,7 +258,7 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         return nil
     }
 
-    func waitForPreview(in scroll: NSScrollView) -> NSTextView {
+    func waitForPreview(in scroll: NSScrollView) -> FixturePreview {
         let deadline = ProcessInfo.processInfo.systemUptime + 3
         repeat {
             if let preview = visiblePreview(in: scroll) { return preview }
@@ -248,20 +267,36 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         preconditionFailure("Expanded \(state.mode.rawValue) preview did not lay out in the viewport")
     }
 
-    func scrollPreview(_ preview: NSTextView, fraction: CGFloat, toDepth depth: CGFloat, in view: NSScrollView) {
-        let sidebarTop = inspector.convert(inspector.bounds, to: nil).maxY
-        let frame = preview.convert(preview.bounds, to: nil)
-        let delta = (sidebarTop - depth) - (frame.maxY - fraction * frame.height)
-        scroll(view, to: view.contentView.bounds.minY + delta)
+    func scrollPreview(fraction: CGFloat, toDepth depth: CGFloat, in view: NSScrollView) {
+        let clip = view.contentView
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        repeat {
+            guard let preview = visiblePreview(in: view) else {
+                if fraction == 1 { return }  // The lazy stack released the preview as it scrolled out.
+                settle()
+                continue
+            }
+            let sidebar = inspector.convert(inspector.bounds, to: nil)
+            let target = clip.convert(NSPoint(x: sidebar.midX, y: sidebar.maxY - depth), from: nil)
+            let bounds = preview.bounds
+            let y =
+                preview.isFlipped
+                ? bounds.minY + fraction * bounds.height : bounds.maxY - fraction * bounds.height
+            let anchor = clip.convert(NSPoint(x: bounds.midX, y: y), from: preview)
+            if abs(anchor.y - target.y) <= 1 { return }
+            scroll(view, to: clip.bounds.minY + anchor.y - target.y)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        preconditionFailure("Preview anchor did not settle at fraction \(fraction); clip bounds \(clip.bounds)")
     }
 
+    let evidence = ProcessInfo.processInfo.environment["PP_WORKSPACE_FILES_EVIDENCE"]
     func snapshot(_ name: String) -> NSBitmapImageRep {
         let sidebar = inspector.convert(inspector.bounds, to: nil)
         let strip = NSRect(x: sidebar.minX, y: sidebar.maxY - 90, width: sidebar.width, height: 90)
         let rect = host.convert(strip, from: nil)
         let bitmap = host.bitmapImageRepForCachingDisplay(in: rect)!
         host.cacheDisplay(in: rect, to: bitmap)
-        if let prefix = ProcessInfo.processInfo.environment["PP_WORKSPACE_FILES_EVIDENCE"] {
+        if let prefix = evidence {
             try! bitmap.representation(using: .png, properties: [:])!
                 .write(to: URL(fileURLWithPath: "\(prefix)-\(name).png"))
         }
@@ -273,11 +308,27 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         return Data(bytes: image.bitmapData!, count: rows * image.bytesPerRow)
     }
 
-    func isPreviewVisible(_ image: NSBitmapImageRep, depth: CGFloat) -> Bool {
+    func previewPixel(_ image: NSBitmapImageRep, depth: CGFloat) -> NSColor {
         let y = Int(depth * CGFloat(image.pixelsHigh) / 90)
         // Sample the fixture's solid gutter, away from the text and scroller.
-        let pixel = image.colorAt(x: image.pixelsWide * 3 / 4, y: y)!.usingColorSpace(.sRGB)!
+        return image.colorAt(x: image.pixelsWide * 3 / 4, y: y)!.usingColorSpace(.sRGB)!
+    }
+
+    func isPreviewVisible(_ image: NSBitmapImageRep, depth: CGFloat) -> Bool {
+        let pixel = previewPixel(image, depth: depth)
         return pixel.redComponent > 0.8 && pixel.greenComponent < 0.5
+    }
+
+    func reportPreview(_ name: String, in scroll: NSScrollView, image: NSBitmapImageRep, at depth: CGFloat) {
+        guard evidence != nil else { return }
+        let sidebar = inspector.convert(inspector.bounds, to: nil)
+        let point = NSPoint(x: sidebar.minX + 0.75 * sidebar.width, y: sidebar.maxY - depth)
+        let frame = visiblePreview(in: scroll).map { $0.convert($0.bounds, to: nil) }
+        let pixel = previewPixel(image, depth: depth)
+        let line =
+            "\(name): clip \(scroll.contentView.bounds), preview \(String(describing: frame)), "
+            + "sample \(point) sRGB \(pixel.redComponent),\(pixel.greenComponent),\(pixel.blueComponent)\n"
+        FileHandle.standardError.write(Data(line.utf8))
     }
 
     func hasTreeRowInk(_ image: NSBitmapImageRep) -> Bool {
@@ -349,22 +400,45 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     let firstPreview = waitForPreview(in: files)
     let headerHeight = PaneTabBar.height + 1  // Include the divider.
     let filesHeader = topPixels(snapshot("files-top"), height: headerHeight)
+    if evidence != nil {
+        // Replay the superseded measurement once so CI retains the geometry and
+        // paint behind the old conjunctive failure as well as the new result.
+        firstPreview.drawsFixtureMarker = false
+        firstPreview.backgroundColor = FixturePreview.marker
+        let originalOffset = files.contentView.bounds.minY
+        let frame = firstPreview.convert(firstPreview.bounds, to: nil)
+        let sidebar = inspector.convert(inspector.bounds, to: nil)
+        scroll(files, to: originalOffset + sidebar.maxY - 45 - (frame.maxY - 0.25 * frame.height))
+        let legacy = snapshot("files-legacy-probe")
+        let moved = firstPreview.convert(firstPreview.bounds, to: nil).maxY > frame.maxY
+        reportPreview(
+            "legacy probe moved=\(moved) painted=\(isPreviewVisible(legacy, depth: 45))",
+            in: files, image: legacy, at: 45)
+        firstPreview.backgroundColor = .clear
+        firstPreview.drawsFixtureMarker = true
+        scroll(files, to: originalOffset)
+        _ = waitForPreview(in: files)
+    }
     // Align to measured content. The lazy stack can revise its estimated document height
     // as rows enter the viewport, so a fixed offset need not land on the same content.
     for (index, fraction) in [CGFloat(0.25), 0.5].enumerated() {
-        let previewTop = firstPreview.convert(firstPreview.bounds, to: nil).maxY
-        scrollPreview(firstPreview, fraction: fraction, toDepth: 45, in: files)
+        let preview = waitForPreview(in: files)
+        let previewTop = preview.convert(preview.bounds, to: nil).maxY
+        scrollPreview(fraction: fraction, toDepth: 45, in: files)
         let image = snapshot("files-preview-\(index + 1)")
+        reportPreview("preview fraction \(fraction)", in: files, image: image, at: 45)
         precondition(
             topPixels(image, height: headerHeight) == filesHeader,
             "Expanded preview drew above the selector divider at fraction \(fraction)")
         precondition(
-            firstPreview.convert(firstPreview.bounds, to: nil).maxY > previewTop
-                && isPreviewVisible(image, depth: 45),
+            visiblePreview(in: files).map { $0.convert($0.bounds, to: nil).maxY > previewTop } == true,
+            "Expected the live preview to move after scrolling to fraction \(fraction)")
+        precondition(
+            isPreviewVisible(image, depth: 45),
             "Expected preview paint inside the viewport after scrolling to fraction \(fraction)")
         checkHeaderTargets()
     }
-    scrollPreview(firstPreview, fraction: 1, toDepth: headerHeight - 8, in: files)
+    scrollPreview(fraction: 1, toDepth: headerHeight - 8, in: files)
     let treeRows = snapshot("files-tree-rows")
     precondition(
         topPixels(treeRows, height: headerHeight) == filesHeader,

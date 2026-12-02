@@ -259,7 +259,11 @@ jobs:
       - name: Check managed Point Guard service model
         run: python3 apps/purepoint-macos/verification/check-point-guard-service.py
       - name: Check pane-local Point Guard conversation sidebar
-        run: python3 apps/purepoint-macos/verification/check-point-guard-sidebar.py
+        env:
+          PP_WORKSPACE_FILES_EVIDENCE: ${{ runner.temp }}/macos-diagnostics/sidebar/fixture
+        run: |
+          mkdir -p "$(dirname "$PP_WORKSPACE_FILES_EVIDENCE")"
+          python3 apps/purepoint-macos/verification/check-point-guard-sidebar.py
       - name: Check app bundle seal before bridge launch
         run: python3 apps/purepoint-macos/verification/check-bundle-seal.py
 
