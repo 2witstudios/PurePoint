@@ -214,7 +214,11 @@ impl ClaudeDriver {
             ids.message_id.clone(),
             Some(ids.turn_id.clone()),
             ItemStatus::Completed,
-            ItemBody::UserMessage { text: text.clone() },
+            ItemBody::UserMessage {
+                text: text.clone(),
+                attachments: (!message.attachments.is_empty()).then(|| message.attachments.clone()),
+                mentions: (!message.mentions.is_empty()).then(|| message.mentions.clone()),
+            },
         );
         let mut out = vec![Effect::Event(Event::Item { item })];
         let queued = self.busy();
@@ -1405,6 +1409,7 @@ impl Driver for ClaudeDriver {
             PermissionMode::Ask => Some("default"),
             PermissionMode::AcceptEdits => Some("acceptEdits"),
             PermissionMode::Auto => Some("bypassPermissions"),
+            PermissionMode::Plan => Some("plan"),
         };
         if let Some(mode) = mode {
             args.extend(["--permission-mode".into(), mode.into()]);
@@ -1416,7 +1421,7 @@ impl Driver for ClaudeDriver {
     }
 
     fn start(&mut self) -> Vec<Effect> {
-        vec![
+        let mut effects = vec![
             Effect::Event(Event::Thread {
                 thread: self.thread.clone(),
             }),
@@ -1425,7 +1430,11 @@ impl Driver for ClaudeDriver {
                 "request_id": "pu-init",
                 "request": {"subtype": "initialize"},
             })),
-        ]
+        ];
+        if self.options.permission == PermissionMode::Plan {
+            effects.push(self.control("set_permission_mode", json!({"mode": "plan"})));
+        }
+        effects
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {
@@ -1666,6 +1675,8 @@ fn withdrawn(message: &Outgoing) -> Effect {
             ItemStatus::Cancelled,
             ItemBody::UserMessage {
                 text: message.text.clone(),
+                attachments: None,
+                mentions: None,
             },
         ),
     })

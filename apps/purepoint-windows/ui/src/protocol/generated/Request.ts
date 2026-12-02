@@ -105,13 +105,12 @@ export type Request =
       placement?: SpawnPlacement | null;
       /**
        * Host the agent as a chat the daemon drives, or as a terminal.
-       * Unset uses the agent's configured mode.
+       * Unset uses the agent's configured mode or the daemon's capability-based default.
        */
       mode?: AgentMode | null;
       /**
-       * When neither `mode` nor the agent's config says: open as a chat if
-       * this agent can be driven as one here, else as a terminal. A client
-       * that renders chats sets this instead of knowing which agents can.
+       * Legacy hint from clients that render chat. The daemon now applies
+       * the same capability-based default even if the hint is absent.
        */
       prefer_chat?: boolean;
     }

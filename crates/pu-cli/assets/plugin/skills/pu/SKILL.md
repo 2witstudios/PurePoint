@@ -54,8 +54,8 @@ Use `/pu` for the full CLI reference. Key commands:
 - `pu status` — see agents and worktrees in the current project
 - `pu read <agent_id>` — read the exact agent conversation; `--json` returns records and cursor
 - `pu logs <agent_id>` — deprecated raw terminal diagnostics
-- `pu send <agent_id> "message"` — send input to an agent (confirmed delivery for Claude; non-zero exit on failure; no nudge needed)
-- `pu spawn "prompt" --name <name>` — spawn a new agent
+- `pu send <agent_id> "message"` — queue a chat message or submit terminal text
+- `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
 - `pu machine list` / `pu --machine <name> <command>` — work with a daemon on another computer over SSH (project commands need `--project <remote root>`; never auto-starts it)
 - `pu browser open <url> [--show]` — open the project's browser (runs on this machine, shared with the person's browser pane; `--show` puts it on their screen)

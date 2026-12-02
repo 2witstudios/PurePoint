@@ -493,11 +493,13 @@ struct ConversationModelTests {
         #expect(plain["prefer_chat"] == nil)
     }
 
-    @Test func givenATerminalCommandOrThePreferenceOffShouldNotPreferAChat() {
-        #expect(AgentChatPreference.prefersChat(command: nil, enabled: true))
-        #expect(AgentChatPreference.prefersChat(command: "", enabled: true))
-        #expect(!AgentChatPreference.prefersChat(command: "npm test", enabled: true))
-        #expect(!AgentChatPreference.prefersChat(command: nil, enabled: false))
+    @Test func givenAStoredOptOutShouldEncodeAnExplicitTerminalMode() throws {
+        let enabled = AgentChatPreference.spawnMode(enabled: true)
+        let disabled = AgentChatPreference.spawnMode(enabled: false)
+        #expect(enabled == nil)
+        #expect(disabled == "terminal")
+        let request = try encoded(.spawn(projectRoot: "/project", prompt: "", mode: disabled))
+        #expect(request["mode"] as? String == "terminal")
     }
 
     @Test func givenASubscriptionWithALimitShouldAskForOnlyTheNewestItems() throws {

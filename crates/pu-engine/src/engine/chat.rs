@@ -183,7 +183,7 @@ impl Engine {
             cwd: cwd.to_owned(),
             env,
             env_remove: vec!["CLAUDECODE".into()],
-            permission,
+            permission: if entry.plan_mode { PermissionMode::Plan } else { permission },
             model,
             session_id: entry.session_id.clone(),
         })
@@ -211,6 +211,7 @@ impl Engine {
         agent_id: &str,
         launch: Launch,
         stored: Option<StoredConversation>,
+        has_trigger: bool,
     ) -> Arc<ChatSession> {
         // Checked and inserted under one lock: two requests that both find no
         // session must end up sharing one.
@@ -230,6 +231,9 @@ impl Engine {
                 Some(Self::chat_store(Path::new(project_root), agent_id)),
                 self.status_notifier(project_root),
             );
+            if has_trigger {
+                self.watch_chat_triggers(&session);
+            }
             chats.insert(agent_id.to_owned(), session.clone());
             if held {
                 // Messages saved while queued go on as the session reopens (CONV-008).
@@ -274,7 +278,7 @@ impl Engine {
         });
     }
 
-    fn live_chat(&self, agent_id: &str) -> Option<Arc<ChatSession>> {
+    pub(super) fn live_chat(&self, agent_id: &str) -> Option<Arc<ChatSession>> {
         self.chats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -343,7 +347,13 @@ impl Engine {
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
         }
-        Ok(self.open_chat(&project_root, agent_id, launch, stored))
+        Ok(self.open_chat(
+            &project_root,
+            agent_id,
+            launch,
+            stored,
+            entry.trigger_name.is_some(),
+        ))
     }
 
     /// Stop chat agents' processes, keeping their conversations.
@@ -389,6 +399,7 @@ impl Engine {
     ///
     /// [`FLUSH_RESERVE`]: crate::chat::FLUSH_RESERVE
     pub async fn stop_all_chats(&self, budget: std::time::Duration) {
+        self.chat_shutdown.store(true, Ordering::Release);
         let deadline = tokio::time::Instant::now() + budget;
         let stop_by = deadline - budget.min(crate::chat::FLUSH_RESERVE);
         let sessions: Vec<Arc<ChatSession>> = self
@@ -710,8 +721,7 @@ struct ConfiguredSession {
 /// Read the model and permission mode from launch args, in each agent's own
 /// flags: Claude `--model`, `--permission-mode`, `--dangerously-skip-permissions`;
 /// Codex `-m`/`--model`, `-a`/`--ask-for-approval`, `--dangerously-bypass-approvals-and-sandbox`
-/// (`--yolo`); ACP agents `-m`/`--model`. A flag whose value has no
-/// [`PermissionMode`] (Claude's `plan`) is left in place.
+/// (`--yolo`); ACP agents `-m`/`--model`. Unrecognized modes stay in the args.
 fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession {
     let mut model = None;
     let mut permission = PermissionMode::AgentDefault;
@@ -751,6 +761,7 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
                 (DriverKind::Claude, "acceptEdits") | (DriverKind::Codex, "on-request") => {
                     Some(PermissionMode::AcceptEdits)
                 }
+                (DriverKind::Claude, "plan") => Some(PermissionMode::Plan),
                 (DriverKind::Claude, "bypassPermissions") | (DriverKind::Codex, "never") => {
                     Some(PermissionMode::Auto)
                 }
@@ -845,6 +856,11 @@ impl Engine {
         cwd: &str,
     ) -> pu_core::protocol::AgentHealth {
         use pu_core::protocol::{AgentHealth, ChatSupport};
+        // A configured driver declares the protocol of the configured command.
+        // Custom servers need not implement the built-in agents' help flags.
+        if agent_cfg.driver.is_some() {
+            return self.located_health(agent_type, agent_cfg, cwd).await;
+        }
         let driver = agent_cfg
             .driver
             .or_else(|| DriverKind::for_agent(agent_type));
@@ -1021,7 +1037,9 @@ impl Engine {
             installed,
             version: None,
             signed_in: None,
-            chat: if driver.is_some() {
+            chat: if installed && agent_cfg.driver.is_some() {
+                ChatSupport::Supported
+            } else if driver.is_some() {
                 ChatSupport::Unknown
             } else {
                 ChatSupport::None
@@ -1212,8 +1230,8 @@ mod tests {
         assert_eq!(session.rest, ["--verbose"]);
         assert_eq!(skip.permission, PermissionMode::Auto);
         assert!(skip.rest.is_empty());
-        assert_eq!(plan.permission, PermissionMode::AgentDefault);
-        assert_eq!(plan.rest, ["--permission-mode", "plan"]);
+        assert_eq!(plan.permission, PermissionMode::Plan);
+        assert!(plan.rest.is_empty());
     }
 
     #[test]
@@ -1773,7 +1791,7 @@ done
     }
 
     #[tokio::test]
-    async fn given_an_agent_with_no_chat_driver_should_refuse_to_spawn_as_chat() {
+    async fn given_terminal_agent_should_force_terminal_even_when_chat_is_requested() {
         // given
         let (engine, pr, _tmp) = project().await;
 
@@ -1800,9 +1818,12 @@ done
             .await;
 
         // then
-        assert!(
-            matches!(&response, Response::Error { code, .. } if code == "INVALID_ARGUMENT"),
-            "{response:?}"
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("expected SpawnResult, got {response:?}");
+        };
+        assert_eq!(
+            status(&engine, &pr, &agent_id).await.mode,
+            AgentMode::Terminal
         );
     }
     /// A project whose `claude` is a program too old to have the mode chats use.
@@ -2098,26 +2119,21 @@ done
     }
 
     #[tokio::test]
-    async fn given_an_explicit_chat_for_an_agent_too_old_for_one_should_refuse_and_say_why() {
-        // given
+    async fn given_an_explicit_chat_for_an_unsupported_agent_should_fall_back_to_terminal() {
         let (engine, pr, _tmp) = project_with_old_claude().await;
-
-        // when
         let response = spawn_claude(&engine, &pr, Some(AgentMode::Chat), false).await;
 
-        // then
-        assert!(
-            matches!(
-                &response,
-                Response::Error { code, message }
-                    if code == "SPAWN_FAILED" && message.contains("0.2.9") && message.contains("--terminal")
-            ),
-            "{response:?}"
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("expected SpawnResult, got {response:?}");
+        };
+        assert_eq!(
+            status(&engine, &pr, &agent_id).await.mode,
+            AgentMode::Terminal
         );
     }
 
     #[tokio::test]
-    async fn given_a_client_that_prefers_chats_should_open_one_for_an_agent_that_can() {
+    async fn given_a_spawn_without_preferences_should_open_chat_for_a_supported_agent() {
         // given: `fake` has no mode of its own once the project stops setting one
         let (engine, pr, tmp) = project().await;
         let config = std::fs::read_to_string(Path::new(&pr).join(".pu/config.yaml"))
@@ -2129,7 +2145,7 @@ done
         // when
         let response = engine
             .handle_request(Request::Spawn {
-                prefer_chat: true,
+                prefer_chat: false,
                 mode: None,
                 project_root: pr.clone(),
                 prompt: "list the files".into(),
@@ -2154,5 +2170,184 @@ done
         };
         let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
         assert_eq!(waiting.requests.len(), 1);
+    }
+    #[tokio::test]
+    async fn given_an_idle_trigger_should_run_gates_and_inject_only_after_turn_end() {
+        use pu_core::types::TriggerState;
+
+        let (engine, pr, tmp) = project().await;
+        std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_TURNS).unwrap();
+        let engine = std::sync::Arc::new(engine);
+        engine.start_scheduler();
+        let trigger_dir = pu_core::paths::triggers_dir(Path::new(&pr));
+        std::fs::create_dir_all(&trigger_dir).unwrap();
+        std::fs::write(
+            trigger_dir.join("follow-up.yaml"),
+            r#"
+name: follow-up
+on: agent_idle
+sequence:
+  - gate:
+      run: touch checked
+  - gate:
+      run: test -f checked
+    inject: follow-up
+  - inject: final check
+"#,
+        )
+        .unwrap();
+        let mut request = serde_json::from_value::<Request>(serde_json::json!({
+            "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+            "prompt": "slow", "trigger": "follow-up",
+        }))
+        .unwrap();
+
+        let Response::SpawnResult { agent_id, .. } = engine.handle_request(request.clone()).await
+        else {
+            panic!("chat spawn failed");
+        };
+        until(&engine, &agent_id, Snapshot::is_running).await;
+        assert!(!Path::new(&pr).join("checked").exists());
+        assert_eq!(
+            status(&engine, &pr, &agent_id).await.trigger_state,
+            Some(TriggerState::Active)
+        );
+
+        let done = until(&engine, &agent_id, |s| {
+            finished(s)
+                && s.items.iter().any(|item| {
+                    matches!(&item.body,
+                ItemBody::UserMessage { text, .. } if text == "final check")
+                })
+        })
+        .await;
+        let messages: Vec<_> = done
+            .items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, ["slow", "follow-up", "final check"]);
+        assert!(Path::new(&pr).join("checked").exists());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status(&engine, &pr, &agent_id).await.trigger_state
+                != Some(TriggerState::Completed)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("trigger completes");
+
+        // Explicitly disabled triggers still leave the agent in chat mode.
+        if let Request::Spawn { no_trigger, .. } = &mut request {
+            *no_trigger = true;
+        }
+        let Response::SpawnResult { agent_id, .. } = engine.handle_request(request).await else {
+            panic!("chat spawn with triggers disabled failed");
+        };
+        let report = status(&engine, &pr, &agent_id).await;
+        assert_eq!(report.mode, AgentMode::Chat);
+        assert_eq!(report.trigger_state, None);
+    }
+
+    #[tokio::test]
+    async fn given_a_swarm_and_schedule_should_spawn_supported_agents_as_chats() {
+        use serde_json::json;
+
+        let (engine, pr, tmp) = project().await;
+        let config = Path::new(&pr).join(".pu/config.yaml");
+        std::fs::write(
+            &config,
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .replace("    mode: chat\n", ""),
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_TURNS).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "init",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&pr)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+
+        for request in [
+            json!({"type":"save_agent_def", "project_root":pr, "name":"chat-builder",
+                "agent_type":"fake", "inline_prompt":"swarm task", "scope":"local"}),
+            json!({"type":"save_swarm_def", "project_root":pr, "name":"chat-build",
+                "roster":[{"role":"builder", "agent_def":"chat-builder", "quantity":1}], "scope":"local"}),
+        ] {
+            let reply = engine
+                .handle_request(serde_json::from_value(request).unwrap())
+                .await;
+            assert!(code(&reply).is_empty(), "{reply:?}");
+        }
+
+        let result = engine
+            .handle_request(Request::RunSwarm {
+                project_root: pr.clone(),
+                swarm_name: "chat-build".into(),
+                vars: Default::default(),
+            })
+            .await;
+        let Response::RunSwarmResult { spawned_agents } = result else {
+            panic!("expected swarm result, got {result:?}");
+        };
+        assert_eq!(spawned_agents.len(), 1);
+        assert_eq!(
+            status(&engine, &pr, &spawned_agents[0]).await.mode,
+            AgentMode::Chat
+        );
+        until(&engine, &spawned_agents[0], finished).await;
+
+        use pu_core::schedule_def::{Recurrence, ScheduleDef, ScheduleTrigger, save_schedule_def};
+        let due = chrono::Utc::now() - chrono::Duration::seconds(1);
+        save_schedule_def(
+            &pu_core::paths::schedules_dir(Path::new(&pr)),
+            &ScheduleDef {
+                name: "chat-schedule".into(),
+                enabled: true,
+                recurrence: Recurrence::None,
+                start_at: due,
+                next_run: Some(due),
+                trigger: ScheduleTrigger::InlinePrompt {
+                    prompt: "scheduled task".into(),
+                    agent: "fake".into(),
+                },
+                project_root: pr.clone(),
+                target: String::new(),
+                root: true,
+                agent_name: None,
+                scope: "local".into(),
+                created_at: due,
+            },
+        )
+        .unwrap();
+        engine.scheduler_tick().await;
+        let manifest = pu_core::manifest::read_manifest(Path::new(&pr)).unwrap();
+        let entry = manifest
+            .agents
+            .values()
+            .find(|a| a.prompt.as_deref() == Some("scheduled task"))
+            .expect("schedule spawned its agent");
+        assert_eq!(entry.mode, AgentMode::Chat);
+        until(&engine, &entry.id, finished).await;
     }
 }

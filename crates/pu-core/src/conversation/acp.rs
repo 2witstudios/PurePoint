@@ -18,9 +18,9 @@ const DECLINE: &str = "pu:decline";
 use super::{
     Capabilities, CommandKind, Cost, Decision, Driver, DriverError, DriverKind, Effect, Event,
     FailureKind, FileChange, FileChangeKind, Item, ItemBody, ItemStatus, ModeOption, ModelOption,
-    NoticeLevel, OpenOptions, OptionKind, PlanEntry, PlanStatus, RequestKind, RequestOption,
-    RequestStatus, RuntimeRequest, SendIds, SessionCommand, SessionInfoUpdate, Thread, TokenCounts,
-    ToolCategory, TurnStatus, Usage, UserMessage,
+    NoticeLevel, OpenOptions, OptionKind, PermissionMode, PlanEntry, PlanStatus, RequestKind,
+    RequestOption, RequestStatus, RuntimeRequest, SendIds, SessionCommand, SessionInfoUpdate,
+    Thread, TokenCounts, ToolCategory, TurnStatus, Usage, UserMessage,
 };
 
 /// The agent's own name for its compaction metadata (OpenCode).
@@ -35,6 +35,7 @@ enum Call {
     Setting {
         setting: Setting,
         legacy_value: Option<String>,
+        startup_plan: bool,
     },
 }
 
@@ -733,7 +734,7 @@ impl AcpDriver {
     /// offers no way to change it. A value the agent did not list is the
     /// host's to refuse (REQ-CONV-026); the agent refuses it too, and the
     /// lists OpenCode sends can be long, so it is passed through.
-    fn setting(&mut self, setting: Setting, value: &str) -> Vec<Effect> {
+    fn setting(&mut self, setting: Setting, value: &str, startup_plan: bool) -> Vec<Effect> {
         let control = match setting {
             Setting::Model => self.model_control.clone(),
             Setting::Mode => self.mode_control.clone(),
@@ -770,6 +771,7 @@ impl AcpDriver {
         let call = Call::Setting {
             setting,
             legacy_value,
+            startup_plan,
         };
         vec![self.call(call, method, params)]
     }
@@ -778,13 +780,13 @@ impl AcpDriver {
     /// (`session/set_config_option`). The snapshot shows the new model
     /// only when the agent confirms it.
     pub fn set_model(&mut self, model: &str) -> Vec<Effect> {
-        self.setting(Setting::Model, model)
+        self.setting(Setting::Model, model, false)
     }
 
     /// Change the mode (such as OpenCode's build / plan) through the
     /// agent's own control. Shown once the agent confirms it.
     pub fn set_mode(&mut self, mode: &str) -> Vec<Effect> {
-        self.setting(Setting::Mode, mode)
+        self.setting(Setting::Mode, mode, false)
     }
 
     /// Run the agent's own `compact` command, when it lists one. It is
@@ -989,8 +991,17 @@ impl AcpDriver {
                 {
                     settings.insert(0, (Setting::Model, model));
                 }
+                if self.options.permission == PermissionMode::Plan {
+                    let plan = self.setting(Setting::Mode, "plan", true);
+                    if plan.is_empty() {
+                        self.open_failed("The agent does not offer plan mode.".into(), out);
+                        return;
+                    }
+                    settings.retain(|(setting, _)| *setting != Setting::Mode);
+                    out.extend(plan);
+                }
                 for (setting, value) in settings {
-                    out.extend(self.setting(setting, &value));
+                    out.extend(self.setting(setting, &value, false));
                 }
                 self.pump(out);
             }
@@ -1053,15 +1064,35 @@ impl AcpDriver {
             Call::Setting {
                 setting,
                 legacy_value,
+                startup_plan,
             } => {
                 if let Some(error) = error {
+                    if startup_plan {
+                        self.open_failed(
+                            format!("The agent could not enter plan mode: {error}"),
+                            out,
+                        );
+                        return;
+                    }
                     let text = format!("The {} was not changed: {error}", setting.noun());
                     out.push(self.warn(text));
                 } else if let Some(value) = legacy_value {
                     // The legacy RPC confirms the requested value with an empty result.
                     self.confirm(setting, &value, out);
                 } else {
-                    self.config_options(&result["configOptions"], out);
+                    let options = &result["configOptions"];
+                    self.config_options(options, out);
+                    if startup_plan
+                        && !options.as_array().is_some_and(|options| {
+                            options.iter().any(|option| {
+                                str_at(option, "category") == "mode"
+                                    && str_at(option, "currentValue") == "plan"
+                            })
+                        })
+                    {
+                        self.open_failed("The agent did not confirm plan mode.".into(), out);
+                        return;
+                    }
                 }
                 self.pump(out);
             }

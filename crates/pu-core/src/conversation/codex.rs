@@ -95,6 +95,7 @@ enum Mode {
     Ask,
     AcceptEdits,
     Auto,
+    Plan,
 }
 
 impl Mode {
@@ -105,6 +106,7 @@ impl Mode {
             Mode::Ask => "ask",
             Mode::AcceptEdits => "accept_edits",
             Mode::Auto => "auto",
+            Mode::Plan => "plan",
         }
     }
 
@@ -113,6 +115,7 @@ impl Mode {
             Mode::Ask => "Ask",
             Mode::AcceptEdits => "Accept edits",
             Mode::Auto => "Auto",
+            Mode::Plan => "Plan",
         }
     }
 
@@ -120,12 +123,15 @@ impl Mode {
         match self {
             Mode::Ask => "untrusted",
             Mode::AcceptEdits => "on-request",
-            Mode::Auto => "never",
+            Mode::Auto | Mode::Plan => "never",
         }
     }
 
     fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|m| m.id() == id)
+        Self::ALL
+            .into_iter()
+            .chain([Self::Plan])
+            .find(|m| m.id() == id)
     }
 
     fn from_permission(permission: PermissionMode) -> Option<Self> {
@@ -134,6 +140,7 @@ impl Mode {
             PermissionMode::Ask => Some(Mode::Ask),
             PermissionMode::AcceptEdits => Some(Mode::AcceptEdits),
             PermissionMode::Auto => Some(Mode::Auto),
+            PermissionMode::Plan => Some(Mode::Plan),
         }
     }
 
@@ -619,7 +626,29 @@ impl CodexDriver {
                 }
                 if let Some(mode) = settings.mode {
                     params["approvalPolicy"] = mode.approval_policy().into();
-                    params["sandboxPolicy"] = json!({"type": "workspaceWrite"});
+                    let sandbox = if mode == Mode::Plan {
+                        "readOnly"
+                    } else {
+                        "workspaceWrite"
+                    };
+                    params["sandboxPolicy"] = json!({"type": sandbox});
+                }
+                let mode = settings.mode.or(self.current_mode);
+                if mode == Some(Mode::Plan) || self.current_mode == Some(Mode::Plan) {
+                    if let Some(model) = settings.model.as_ref().or(self.current_model.as_ref()) {
+                        let collaboration = if mode == Some(Mode::Plan) {
+                            "plan"
+                        } else {
+                            "default"
+                        };
+                        params["collaborationMode"] = json!({
+                            "mode": collaboration,
+                            "settings": {
+                                "model": model,
+                                "reasoning_effort": self.effort_for(model),
+                            },
+                        });
+                    }
                 }
                 out.push(self.call(Call::StartTurn(settings), "turn/start", params));
             }
@@ -645,7 +674,7 @@ impl CodexDriver {
         };
         let item = waiting.item();
         let text = match &item.body {
-            ItemBody::UserMessage { text } => text.clone(),
+            ItemBody::UserMessage { text, .. } => text.clone(),
             _ => unreachable!("a user message"),
         };
         // Shown here, so the submission itself is not shown again.
@@ -727,7 +756,12 @@ impl CodexDriver {
                 let mut params = json!({"cwd": self.options.cwd});
                 if let Some(mode) = Mode::from_permission(self.options.permission) {
                     params["approvalPolicy"] = mode.approval_policy().into();
-                    params["sandbox"] = "workspace-write".into();
+                    params["sandbox"] = if mode == Mode::Plan {
+                        "read-only"
+                    } else {
+                        "workspace-write"
+                    }
+                    .into();
                 }
                 if let Some(model) = &self.options.model {
                     params["model"] = model.clone().into();
@@ -831,10 +865,12 @@ impl CodexDriver {
         }
         let approval = result["approvalPolicy"].as_str().unwrap_or("");
         let sandbox = str_at(&result["sandbox"], "type");
-        if let Some(mode) = Mode::from_policy(approval, sandbox) {
-            self.current_mode = Some(mode);
-        } else if !approval.is_empty() {
-            self.current_mode = None;
+        if self.options.permission != PermissionMode::Plan {
+            if let Some(mode) = Mode::from_policy(approval, sandbox) {
+                self.current_mode = Some(mode);
+            } else if !approval.is_empty() {
+                self.current_mode = None;
+            }
         }
         out.push(
             self.session(SessionInfoUpdate {
@@ -842,6 +878,9 @@ impl CodexDriver {
                 modes: Some(
                     Mode::ALL
                         .into_iter()
+                        .chain(
+                            (self.options.permission == PermissionMode::Plan).then_some(Mode::Plan),
+                        )
                         .map(|m| ModeOption {
                             id: m.id().to_owned(),
                             label: m.label().to_owned(),
@@ -1581,6 +1620,8 @@ impl Waiting {
                         Some(text) => format!("/review {text}"),
                         None => "/review".to_owned(),
                     },
+                    attachments: None,
+                    mentions: None,
                 },
             ),
         }
@@ -1602,7 +1643,11 @@ fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
         id,
         turn_id,
         ItemStatus::Completed,
-        ItemBody::UserMessage { text },
+        ItemBody::UserMessage {
+            text,
+            attachments: (!msg.attachments.is_empty()).then(|| msg.attachments.clone()),
+            mentions: (!msg.mentions.is_empty()).then(|| msg.mentions.clone()),
+        },
     )
 }
 
@@ -1643,13 +1688,16 @@ impl Driver for CodexDriver {
     }
 
     fn start(&mut self) -> Vec<Effect> {
-        let params = json!({
+        let mut params = json!({
             "clientInfo": {
                 "name": "purepoint",
                 "title": "PurePoint",
                 "version": env!("CARGO_PKG_VERSION"),
             },
         });
+        if self.options.permission == PermissionMode::Plan {
+            params["capabilities"] = json!({"experimentalApi": true});
+        }
         vec![
             Effect::Event(Event::Thread {
                 thread: self.thread.clone(),

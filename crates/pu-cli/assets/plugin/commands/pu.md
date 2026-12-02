@@ -59,6 +59,8 @@ Agents have two observable states:
 ## Commands
 
 ### Spawn agents
+
+Chat is the default for supported agents, including swarm and scheduled agents. Use `--terminal` for a terminal or `--chat` to override an agent’s terminal setting. `--command` runs in a terminal.
 ```bash
 pu spawn "fix the auth bug" --name fix-auth              # worktree + agent
 pu spawn "refactor tests" --name refactor --agent codex   # use codex
@@ -67,7 +69,7 @@ pu spawn --root --agent terminal                          # plain terminal
 pu spawn --template code-review --var BRANCH=main         # from saved prompt
 pu spawn --file path/to/prompt.md --name task1            # from file
 pu spawn "prompt" --name fix-auth --json                  # machine output
-pu spawn "prompt" --name task --plan-mode                 # agent starts in plan mode
+pu spawn "prompt" --name task --plan                      # agent starts in plan mode
 ```
 
 ### Check status
@@ -92,10 +94,12 @@ Check `pu read --help` on older installations. This command requires CLI and dae
 
 ### Send input to agents
 ```bash
-pu send <agent_id> "fix the auth bug too"   # sends text + Enter; fails loudly if not delivered (never nudge with an empty send)
-pu send <agent_id> "text" --no-enter        # sends text without Enter
-pu send <agent_id> --keys "C-c"             # send Ctrl+C
+pu send <agent_id> "fix the auth bug too"   # queues a chat message or submits terminal text
+pu send <agent_id> "text" --no-enter        # type without Enter in terminals
+pu send <agent_id> --keys "C-c"             # interrupt a chat turn or send Ctrl+C
 ```
+
+Chat accepts only `--keys C-c`. Use `pu read` to see the conversation, `pu wait` to wait for the turn, and `pu status --agent <id>` to see its activity.
 
 ### Kill agents
 ```bash
@@ -182,7 +186,7 @@ pu diff --json                     # machine-readable
 
 Triggers fire actions when events occur. Each trigger has an ordered sequence of inject/gate actions.
 
-**Events**: `agent_idle` (agent goes waiting), `pre_commit` (git hook), `pre_push` (git hook).
+`agent_idle` runs on a chat’s turn completion or after terminal output goes idle. Chat injections are conversation messages. Git hooks run the `pre_commit` and `pre_push` events.
 
 ```bash
 # Inject commands when agent finishes work

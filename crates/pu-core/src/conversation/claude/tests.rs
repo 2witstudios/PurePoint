@@ -590,7 +590,7 @@ fn given_the_controls_capture_should_send_its_model_mode_and_compact_requests_ex
         "a message removed while held is never sent"
     );
     let cancelled = s.items.iter().find(
-        |i| matches!(&i.body, ItemBody::UserMessage { text } if text == "Say the word CANCELLED."),
+        |i| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "Say the word CANCELLED."),
     );
     assert_eq!(cancelled.unwrap().status, ItemStatus::Cancelled);
     assert!(
