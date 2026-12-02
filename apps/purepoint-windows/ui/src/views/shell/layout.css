@@ -515,3 +515,21 @@
 .about-update-line {
   color: var(--secondary-text);
 }
+
+.shell-toast {
+  position: fixed;
+  inset-inline: 16px;
+  bottom: 16px;
+  display: flex;
+  justify-content: center;
+}
+
+.shell-toast button {
+  pointer-events: auto;
+  max-width: min(36rem, 100%);
+  padding: 0.4rem 0.75rem;
+  border: 1px solid var(--menu-border);
+  border-radius: 8px;
+  background: var(--banner-background);
+  color: var(--primary-text);
+}

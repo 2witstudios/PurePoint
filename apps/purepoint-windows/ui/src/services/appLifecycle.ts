@@ -16,13 +16,13 @@ import { pickFolder } from './dialog.ts';
 
 /** What Open Project needs of the app (`AppState.openProject`). */
 export interface ProjectOpener {
-  openProject(root: string): void;
+  openProject(root: string, resumingSuspendedAgents?: boolean, source?: 'picker'): void;
 }
 
 /**
  * The Mac's `openProjectWithPicker`: choose one folder and open it as a project. The daemon
- * registers it (`init`); its refusal — a drive root or the home folder — shows in the daemon
- * banner, as on the Mac. Resolves the folder opened, or null when the user cancelled.
+ * registers it (`init`). A refusal goes to the picker action's toast. Resolves the folder
+ * opened, or null when the user cancelled.
  */
 export async function openProjectWithPicker(
   app: ProjectOpener,
@@ -30,7 +30,7 @@ export async function openProjectWithPicker(
 ): Promise<string | null> {
   const path = await pick({ title: 'Choose a project directory' });
   if (path === null || path === '') return null;
-  app.openProject(path);
+  app.openProject(path, true, 'picker');
   return path;
 }
 

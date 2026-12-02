@@ -88,8 +88,10 @@ describe('ScrollableTerminal clipboard', () => {
   let clipboard: {
     readText: Mock<() => Promise<string>>;
     writeText: Mock<(text: string) => Promise<void>>;
+    read: Mock<() => Promise<ClipboardItem[]>>;
   };
   let sent: string[];
+  const pasteImage = vi.fn<(image: Blob) => void>();
   let terminal: ScrollableTerminal;
 
   /** Settles the clipboard read and the `then` that hands its text to the terminal. */
@@ -134,8 +136,10 @@ describe('ScrollableTerminal clipboard', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     clipboardText = 'hello';
+    pasteImage.mockClear();
     clipboard = {
       readText: vi.fn(() => Promise.resolve(clipboardText)),
+      read: vi.fn(() => Promise.resolve([])),
       writeText: vi.fn<(text: string) => Promise<void>>(() => Promise.resolve()),
     };
     sent = [];
@@ -145,6 +149,7 @@ describe('ScrollableTerminal clipboard', () => {
       onBinary: () => {},
       onFocus: () => {},
       onBlur: () => {},
+      onPasteImage: pasteImage,
       clipboard,
     });
     document.body.append(terminal.element);
@@ -170,6 +175,28 @@ describe('ScrollableTerminal clipboard', () => {
     await flush();
     expect(sent).toEqual(['\x1b[200~hello\x1b[201~']);
   });
+
+  it.each(['Ctrl+Shift+V', 'right click'])(
+    'pastes an image using %s without sending ^V',
+    async (gesture) => {
+      const image = new Blob(['image'], { type: 'image/png' });
+      clipboardText = '';
+      clipboard.read.mockResolvedValue([
+        {
+          types: ['image/png'],
+          presentationStyle: 'unspecified',
+          getType: () => Promise.resolve(image),
+        },
+      ]);
+      terminal.term.focus();
+      if (gesture === 'Ctrl+Shift+V') keydown('KeyV', { shiftKey: true });
+      else rightClick();
+      await flush();
+      expect(pasteImage).toHaveBeenCalledOnce();
+      expect(pasteImage).toHaveBeenCalledWith(image);
+      expect(sent).toEqual([]);
+    },
+  );
 
   it('sends ^V on Ctrl+V when the clipboard has no text, for TUIs that read images', async () => {
     clipboardText = '';

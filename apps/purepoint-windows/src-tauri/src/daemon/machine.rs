@@ -38,7 +38,7 @@ use serde::Serialize;
 use tauri::State;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-use super::client::{DaemonClient, DaemonError, parse, timeout_for};
+use super::client::{DaemonClient, DaemonError, RequestFailure, parse};
 use super::gate;
 use super::mux::{HandshakeFailure, Session};
 use super::relay::{self, RemoteShell, SSH_CONNECT_FAILED, SshRelayConnector};
@@ -514,15 +514,17 @@ pub async fn machine_request(
     clients: State<'_, MachineClients>,
     machine_id: String,
     json: serde_json::Value,
-) -> Result<serde_json::Value, DaemonError> {
+) -> Result<serde_json::Value, RequestFailure> {
     let request: Request =
         serde_json::from_value(json).map_err(|e| DaemonError::InvalidRequest(e.to_string()))?;
-    let client = clients.client(&machine_id);
-    let response = client
-        .request_with_timeout(&request, timeout_for(&request))
+    let response = clients
+        .client(&machine_id)
+        .request_tracked(&request)
         .await?;
-    serde_json::to_value(response)
-        .map_err(|e| DaemonError::Io(format!("Could not encode the reply: {e}")))
+    serde_json::to_value(response).map_err(|e| RequestFailure {
+        source: DaemonError::Io(format!("Could not encode the reply: {e}")),
+        may_have_reached_daemon: true,
+    })
 }
 
 /// Probe a machine's daemon with `health` (never starts it).

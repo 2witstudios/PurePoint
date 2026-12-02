@@ -399,8 +399,7 @@ mod win_spawn {
         CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
     };
     use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
         DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
         InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
         PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
@@ -452,6 +451,10 @@ mod win_spawn {
     /// caller inherited (an SSH session's stdout, say) never keeps the
     /// caller's session waiting on the daemon, and closing the terminal that
     /// ran `pu` does not reach it.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the detached daemon gets an explicit handle list and shared creation flags"
+    )]
     pub(super) fn spawn_detached(
         binary: &Path,
         socket: &Path,
@@ -533,8 +536,7 @@ mod win_spawn {
                 startup.StartupInfo.hStdError = handles[2];
                 startup.lpAttributeList = attrs;
                 let base = DETACHED_PROCESS
-                    | CREATE_NEW_PROCESS_GROUP
-                    | CREATE_NO_WINDOW
+                    | pu_core::process::HELPER_CREATION_FLAGS
                     | CREATE_UNICODE_ENVIRONMENT
                     | EXTENDED_STARTUPINFO_PRESENT;
                 // Leave the caller's job (an SSH session's, say) when it

@@ -131,14 +131,11 @@ pub fn parse_tailscale_ip(output: &str) -> Tailnet {
 
 /// Run a read-only query with a deadline; `None` on failure or timeout.
 fn run_bounded(binary: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = Command::new(binary)
+    let mut child = pu_core::process::command(binary)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .ok()?;
     let deadline = Instant::now() + timeout;
@@ -201,6 +198,10 @@ pub trait Launcher {
 pub struct Os;
 
 impl Os {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "foreground pu phone run inherits the caller's console"
+    )]
     fn command(launch: &Launch) -> Command {
         let mut command = Command::new(&launch.program);
         command
@@ -285,8 +286,6 @@ impl Launcher for Os {
     fn spawn_detached(&self, launch: &Launch) -> io::Result<Process> {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let log = || -> io::Result<Stdio> {
             match &launch.log {
                 Some(path) => {
@@ -304,7 +303,7 @@ impl Launcher for Os {
             .stdin(Stdio::null())
             .stdout(log()?)
             .stderr(log()?)
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+            .creation_flags(DETACHED_PROCESS | pu_core::process::HELPER_CREATION_FLAGS);
         let child = command.spawn()?;
         let pid = child.id();
         // Dropping the Child neither waits for nor kills it.

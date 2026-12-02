@@ -80,6 +80,34 @@ describe('ShellBanners', () => {
     invoke.mockReset();
   });
 
+  it('shows one refusal toast, renews it on repetition, and dismisses it on click', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = makeTestApp();
+      renderBanners(app);
+      act(() => {
+        app.showError('Worktree already exists');
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Worktree already exists');
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      act(() => {
+        app.showError('Worktree already exists');
+      });
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.getAllByRole('status')).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(4000));
+      expect(screen.queryByRole('status')).toBeNull();
+      act(() => {
+        app.showError('Agent is suspended');
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Agent is suspended' }));
+      expect(screen.queryByRole('status')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows nothing while all is well', () => {
     const app = makeTestApp();
     renderBanners(app);
