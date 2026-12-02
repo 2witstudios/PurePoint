@@ -205,7 +205,12 @@ struct Inner {
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
-type NotifyTurnEnded = Arc<dyn Fn(&str) + Send + Sync>;
+type NotifyTrigger = Arc<dyn Fn(ChatTriggerEvent) + Send + Sync>;
+
+pub(crate) enum ChatTriggerEvent {
+    TurnEnded { turn_id: String, undelivered: bool },
+    Unqueued(String),
+}
 
 /// The few facts status reports need, readable without awaiting.
 #[derive(Debug, Clone, Default)]
@@ -306,7 +311,7 @@ pub struct ChatSession {
     updates: broadcast::Sender<Update>,
     /// Called when the turn state or pending requests change.
     on_change: Notify,
-    on_turn_end: std::sync::OnceLock<NotifyTurnEnded>,
+    on_trigger_event: std::sync::OnceLock<NotifyTrigger>,
 }
 
 impl ChatSession {
@@ -463,7 +468,7 @@ impl ChatSession {
             }),
             updates,
             on_change,
-            on_turn_end: std::sync::OnceLock::new(),
+            on_trigger_event: std::sync::OnceLock::new(),
         })
     }
 
@@ -570,8 +575,26 @@ impl ChatSession {
         }
     }
 
-    pub(crate) fn on_turn_end(&self, notify: NotifyTurnEnded) -> bool {
-        self.on_turn_end.set(notify).is_ok()
+    pub(crate) fn on_trigger_event(&self, notify: NotifyTrigger) -> bool {
+        self.on_trigger_event.set(notify).is_ok()
+    }
+
+    /// Unqueued also removes the chip on a successful handoff. Read the
+    /// message under the session lock, after the whole effects batch applied.
+    pub(crate) async fn has_message_in_turn(&self, ids: &SendIds) -> bool {
+        let inner = self.inner.lock().await;
+        inner
+            .conversation
+            .snapshot()
+            .items
+            .iter()
+            .rev()
+            .any(|item| {
+                item.id == ids.message_id
+                    && item.turn_id.as_deref() == Some(ids.turn_id.as_str())
+                    && item.status == ItemStatus::Completed
+                    && matches!(item.body, ItemBody::UserMessage { .. })
+            })
     }
 
     /// The current state and every change after it, with no gap between.
@@ -600,10 +623,14 @@ impl ChatSession {
     /// Submit a message with its attachments and mentions. It goes to the
     /// agent now if the agent is free, and otherwise waits in `queued` until
     /// the running turn ends (CONV-007).
-    pub async fn send_message(
+    pub async fn send_message(self: &Arc<Self>, message: UserMessage) -> Result<String, ChatError> {
+        Ok(self.submit_message(message).await?.turn_id)
+    }
+
+    pub(crate) async fn submit_message(
         self: &Arc<Self>,
         mut message: UserMessage,
-    ) -> Result<String, ChatError> {
+    ) -> Result<SendIds, ChatError> {
         if message.text.trim().is_empty()
             && message.attachments.is_empty()
             && message.mentions.is_empty()
@@ -619,9 +646,9 @@ impl ChatSession {
         let prepared = self.prepare_attachments(&mut message)?;
         let mut entry = QueuedEntry::new(Work::Message(message));
         entry.prepared = Some(prepared);
-        let turn_id = entry.ids.turn_id.clone();
+        let ids = entry.ids.clone();
         self.enqueue(&mut inner, entry).await?;
-        Ok(turn_id)
+        Ok(ids)
     }
 
     /// Change the model through the agent's own control (CONV-029). The
@@ -1471,10 +1498,27 @@ impl ChatSession {
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
-                    if let Event::TurnEnded { turn_id, .. } = &event {
-                        ended = true;
-                        if let Some(on_turn_end) = self.on_turn_end.get() {
-                            on_turn_end(turn_id);
+                    ended |= matches!(event, Event::TurnEnded { .. });
+                    if let Some(notify) = self.on_trigger_event.get() {
+                        match &event {
+                            Event::TurnEnded {
+                                turn_id, status, ..
+                            } => {
+                                let acknowledged = inner
+                                    .conversation
+                                    .snapshot()
+                                    .turn
+                                    .as_ref()
+                                    .is_some_and(|turn| turn.acknowledged);
+                                notify(ChatTriggerEvent::TurnEnded {
+                                    turn_id: turn_id.clone(),
+                                    undelivered: *status != TurnStatus::Completed && !acknowledged,
+                                });
+                            }
+                            Event::Unqueued { id } => {
+                                notify(ChatTriggerEvent::Unqueued(id.clone()))
+                            }
+                            _ => {}
                         }
                     }
                     match &event {
