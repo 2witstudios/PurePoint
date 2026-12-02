@@ -98,6 +98,7 @@ export function PaneTabBar({ workspaceId, leafId, isFocused, registry }: PaneTab
 
   if (workspace === null || pane === undefined) return null;
   const splittable = canSplit(workspace.root);
+  const isPointGuard = paneActiveTab(pane)?.content.kind === 'pointGuard';
 
   const split = (axis: 'vertical' | 'horizontal') => {
     registry.setFocus(workspaceId, leafId);
@@ -113,6 +114,7 @@ export function PaneTabBar({ workspaceId, leafId, isFocused, registry }: PaneTab
       data-testid="pane-tab-bar"
       data-leaf-id={leafId}
       data-drop-targeted={strip.targeted}
+      data-point-guard={isPointGuard}
       style={{ height: PANE_TAB_BAR_HEIGHT }}
     >
       <div className="pane-tab-strip" role="tablist" aria-label="Tabs" {...strip.handlers}>
@@ -137,9 +139,7 @@ export function PaneTabBar({ workspaceId, leafId, isFocused, registry }: PaneTab
       <div className="pane-tab-bar-spacer" />
       <div className="pane-tab-bar-divider" />
       <div className="pane-tab-bar-actions">
-        {paneActiveTab(pane)?.content.kind === 'pointGuard' && (
-          <PointGuardPaneControls session={pointGuardSessionFor(app)} />
-        )}
+        {isPointGuard && <PointGuardPaneControls session={pointGuardSessionFor(app)} />}
         {splittable && (
           <TabBarButton
             icon="rectangle.split.2x1"

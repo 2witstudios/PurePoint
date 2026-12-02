@@ -447,6 +447,16 @@ final class ProjectState: Identifiable {
         agent: String, prompt: String, name: String? = nil, isWorktree: Bool = false, selection: SidebarSelection?,
         command: String? = nil
     ) {
+        if !isWorktree, case .workspace(let workspaceId) = selection, let registry,
+            registry.projectRoot(forWorkspace: workspaceId) == projectId,
+            let workspace = registry.workspace(id: workspaceId), !workspace.isPointGuard,
+            let surfaceId = registry.newTab(workspaceId: workspaceId, leafId: workspace.focusedLeafId)
+        {
+            spawnAgentForSurface(
+                agent: agent, prompt: prompt, workspaceId: workspaceId, surfaceId: surfaceId, name: name,
+                command: command)
+            return
+        }
         let root = projectRoot
         let target = SpawnTargetResolver.resolve(
             isWorktree: isWorktree,

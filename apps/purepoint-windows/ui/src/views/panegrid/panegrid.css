@@ -96,6 +96,7 @@
 /* MARK: Tab strip */
 
 .pane-tab-bar {
+  container: pane-tab-bar / inline-size;
   flex: none;
   display: flex;
   align-items: stretch;
@@ -114,7 +115,6 @@
 
 .pane-tab-strip {
   display: flex;
-  /* A narrow pane still shows the start of its active tab. */
   min-width: 40px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -274,6 +274,31 @@
 
 .pane-tab-bar-actions .detail-icon-button {
   color: var(--pane-tab-secondary);
+}
+
+/* Keep the whole action row within a split dragged to its 120px minimum. */
+@container pane-tab-bar (width < 184px) {
+  .pane-tab-bar[data-point-guard='false'] .pane-tab-strip {
+    min-width: 0;
+  }
+
+  .pane-tab-bar[data-point-guard='false'] > .pane-tab-bar-button,
+  .pane-tab-bar[data-point-guard='false'] .pane-tab-bar-actions .pane-tab-bar-button {
+    width: 18px;
+  }
+
+  .pane-tab-bar[data-point-guard='false'] > .pane-tab-bar-button {
+    margin-inline: 2px;
+  }
+
+  .pane-tab-bar[data-point-guard='false'] .pane-tab-bar-actions {
+    gap: 0;
+    padding-inline: 2px;
+  }
+
+  .pane-tab-bar[data-point-guard='false'] .pane-tab-bar-actions .detail-icon-button {
+    padding-inline: 2px;
+  }
 }
 
 /* MARK: Empty tab */

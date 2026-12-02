@@ -254,6 +254,27 @@ describe('Pane grid', () => {
     expect(root.axis).toBe('vertical');
   });
 
+  it('keeps the standard pane controls visible at the minimum split width', async () => {
+    const hidden = await browser.execute((selector) => {
+      const bar = document.querySelector<HTMLElement>(selector);
+      if (bar === null) throw new Error('Expected a pane tab bar');
+      const previous = bar.style.width;
+      try {
+        bar.style.width = '120px';
+        const bounds = bar.getBoundingClientRect();
+        return Array.from(bar.querySelectorAll<HTMLButtonElement>('.pane-tab-bar-button'))
+          .filter((button) => {
+            const frame = button.getBoundingClientRect();
+            return frame.width === 0 || frame.left < bounds.left || frame.right > bounds.right;
+          })
+          .map((button) => button.getAttribute('aria-label'));
+      } finally {
+        bar.style.width = previous;
+      }
+    }, barSelector(0));
+    expect(hidden).toEqual([]);
+  });
+
   it('moves tabs by drag and drop: reorder, to another pane, and onto an edge', async () => {
     // `pu grid assign` puts the second agent in the focused (new) pane.
     await fixture.pu(['grid', 'assign', second]);

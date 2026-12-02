@@ -38,7 +38,7 @@ import {
   type AgentModel,
   type WorktreeModel,
 } from '../model/workspaceModel';
-import { containerWorktreeId, surfaceById } from '../model/workspace';
+import { containerWorktreeId, isPointGuard, surfaceById } from '../model/workspace';
 import { daemonLayoutHostIO } from '../services/fs';
 import {
   DaemonClientError,
@@ -594,6 +594,22 @@ export class ProjectState {
     selection: SidebarSelection | null;
     command?: string | null;
   }): void {
+    const registry = this.registry;
+    if (
+      !options.isWorktree &&
+      options.selection?.kind === 'workspace' &&
+      registry !== null &&
+      registry.projectRoot(options.selection.id) === this.projectId
+    ) {
+      const workspace = registry.workspace(options.selection.id);
+      if (workspace !== null && !isPointGuard(workspace)) {
+        const surfaceId = registry.newTab(workspace.id, workspace.focusedLeafId);
+        if (surfaceId !== null) {
+          this.spawnAgentForSurface({ ...options, workspaceId: workspace.id, surfaceId });
+          return;
+        }
+      }
+    }
     const target = resolveSpawnTarget({
       isWorktree: options.isWorktree ?? false,
       selection: options.selection,
