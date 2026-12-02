@@ -174,13 +174,14 @@ final class PhoneConversationTests: XCTestCase {
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        bridge.answer("conversation_send", try Self.json(#"{"type":"conversation_sent","agent_id":"ag-chat","turn_id":"t1"}"#))
         let conversation = conversation(bridge)
         await conversation.pollOnce()
         conversation.start()
         await settle()
         let request = try XCTUnwrap(
             try PhoneConversationRules.reply(Self.json(Self.updatesFixture)).requestForTest)
-        let actions: [(String, () -> Void)] = [
+        let actions: [(String, () async -> Void)] = [
             ("conversation_interrupt", { conversation.interrupt() }),
             ("conversation_respond", { conversation.respond(to: request, decision: ConversationDecision(optionId: "allow")) }),
             ("conversation_set_model", { conversation.setModel("sonnet") }),
@@ -189,11 +190,14 @@ final class PhoneConversationTests: XCTestCase {
             ("conversation_unqueue", { conversation.unqueue(queuedId: "q1") }),
             ("conversation_compact", { conversation.compact() }),
             ("conversation_retry", { conversation.retry() }),
-            ("conversation_send", { conversation.send(text: " Ship it ", attachments: [], mentions: []) }),
+            ("conversation_send", {
+                let accepted = await conversation.send(text: " Ship it ", attachments: [], mentions: [])
+                XCTAssertTrue(accepted)
+            }),
         ]
         for (op, act) in actions {
             bridge.calls.removeAll()
-            act()
+            await act()
             await settle()
             XCTAssertEqual(bridge.ops().first, op)
             XCTAssertEqual(bridge.ops().dropFirst().first, "conversation_poll", "\(op) polls at once")
@@ -215,15 +219,14 @@ final class PhoneConversationTests: XCTestCase {
         conversation.stop()
     }
 
-    func testGivenAFailedSendShouldGiveTheTextBackAndKeepTheErrorAcrossPolls() async throws {
+    func testGivenAFailedSendShouldKeepTheTextAndErrorAcrossPolls() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
         let conversation = conversation(bridge, draft: "Ship it")
         await conversation.pollOnce()
         bridge.fail("conversation_send", "Agent is not running")
-        conversation.send(text: conversation.draft, attachments: [], mentions: [])
-        XCTAssertEqual(conversation.draft, "")
-        await settle()
+        let accepted = await conversation.send(text: conversation.draft, attachments: [], mentions: [])
+        XCTAssertFalse(accepted)
         XCTAssertEqual(conversation.draft, "Ship it")
         XCTAssertEqual(conversation.error, "Agent is not running")
         await conversation.pollOnce()
@@ -240,7 +243,8 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertFalse(conversation.canAct)
         await conversation.pollOnce()
         XCTAssertEqual(conversation.snapshot?.revision, 3)
-        conversation.send(text: "Hello", attachments: [], mentions: [])
+        let accepted = await conversation.send(text: "Hello", attachments: [], mentions: [])
+        XCTAssertFalse(accepted)
         conversation.interrupt()
         conversation.setModel("x")
         conversation.compact()
@@ -274,11 +278,12 @@ final class PhoneConversationTests: XCTestCase {
     func testGivenADowngradeBeforeDispatchShouldKeepTheDraftAndSkipTheAction() async {
         let bridge = Bridge()
         let conversation = conversation(bridge, draft: "Ship it")
-        conversation.send(text: "Ship it", attachments: [], mentions: [])
+        let submission = Task { await conversation.send(text: "Ship it", attachments: [], mentions: []) }
         conversation.setAccess(.read)
 
-        await settle()
+        let accepted = await submission.value
 
+        XCTAssertFalse(accepted)
         XCTAssertTrue(bridge.ops().isEmpty)
         XCTAssertEqual(conversation.draft, "Ship it")
     }

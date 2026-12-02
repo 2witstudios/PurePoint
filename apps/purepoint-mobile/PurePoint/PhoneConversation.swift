@@ -249,21 +249,20 @@ final class PhoneConversation: AgentConversationControls {
 
     // MARK: - Actions (AgentConversationControls)
 
-    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) {
+    func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canAct, !text.isEmpty || !attachments.isEmpty else { return }
+        guard canAct, !text.isEmpty || !attachments.isEmpty else { return false }
         let fields: [String: Any]
         do { fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions) } catch {
             actionFailure = error.localizedDescription
-            return
+            return false
         }
-        if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-        perform("conversation_send", fields) { [weak self] in
-            // Nothing confirmed: give the text back rather than lose it. It may still have
-            // reached the agent (a lost receipt), so the next poll shows whether it did.
-            guard let self, self.draft.isEmpty else { return }
-            self.draft = text
+        guard let response = await requestAction("conversation_send", fields) else { return false }
+        guard response["type"].text == "conversation_sent", response["agent_id"].text == scope.agent else {
+            actionFailure = "The computer sent an unexpected conversation reply."
+            return false
         }
+        return true
     }
 
     func interrupt() { perform("conversation_interrupt", [:]) }
@@ -340,23 +339,25 @@ final class PhoneConversation: AgentConversationControls {
             onFailure?()
             return
         }
+        Task { [weak self] in
+            guard let self else { return }
+            if await self.requestAction(op, payload) == nil { onFailure?() }
+        }
+    }
+
+    private func requestAction(_ op: String, _ payload: [String: Any]) async -> JSONValue? {
+        guard canAct else { return nil }
         var fields = payload
         fields["machine"] = scope.machine
         fields["agent_id"] = scope.agent
-        Task { [weak self] in
-            guard let self else { return }
-            guard self.canAct else {
-                onFailure?()
-                return
-            }
-            do {
-                _ = try await self.request(op, fields)
-                self.actionFailure = nil
-            } catch {
-                self.actionFailure = error.localizedDescription
-                onFailure?()
-            }
-            self.refresh()
+        defer { refresh() }
+        do {
+            let response = try await request(op, fields)
+            actionFailure = nil
+            return response
+        } catch {
+            actionFailure = error.localizedDescription
+            return nil
         }
     }
 }

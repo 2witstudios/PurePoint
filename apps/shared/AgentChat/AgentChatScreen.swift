@@ -8,7 +8,7 @@ import SwiftUI
 /// hidden like an unsupported capability (CONV-005).
 @MainActor
 struct AgentChatActions {
-    var send: (String, [ConversationAttachment], [ConversationMention]) -> Void
+    var send: (String, [ConversationAttachment], [ConversationMention]) async -> Bool
     var interrupt: () -> Void
     var respond: (ConversationRequest, ConversationDecision) -> Void
     var setModel: ((String) -> Void)?
@@ -22,7 +22,7 @@ struct AgentChatActions {
     var listSavedPrompts: (() async -> [ConversationSavedPrompt])?
 
     init(
-        send: @escaping (String, [ConversationAttachment], [ConversationMention]) -> Void,
+        send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
         interrupt: @escaping () -> Void,
         respond: @escaping (ConversationRequest, ConversationDecision) -> Void,
         setModel: ((String) -> Void)? = nil, setMode: ((String) -> Void)? = nil, sendNow: ((String) -> Void)? = nil,
@@ -48,7 +48,7 @@ struct AgentChatActions {
     /// Every action, from the conversation.
     init(controls: some AgentConversationControls) {
         self.init(
-            send: { [weak controls] in controls?.send(text: $0, attachments: $1, mentions: $2) },
+            send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
             interrupt: { [weak controls] in controls?.interrupt() },
             respond: { [weak controls] in controls?.respond(to: $0, decision: $1) },
             setModel: { [weak controls] in controls?.setModel($0) },
@@ -117,6 +117,8 @@ struct AgentChatScreenContent<Transcript: View>: View {
     @ViewBuilder var transcript: () -> Transcript
 
     @State private var size: CGSize = .zero
+    // The welcome and transcript layouts each create a composer view.
+    @State private var composerDraft = AgentChatComposerDraft()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var isCompact: Bool { sizeClass == .compact }
@@ -184,6 +186,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
             if canAct {
                 AgentChatComposerBox(
                     snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions,
+                    composerDraft: composerDraft,
                     isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
             }
         }
