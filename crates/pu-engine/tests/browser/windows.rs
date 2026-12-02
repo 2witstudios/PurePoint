@@ -1,14 +1,65 @@
 //! Windows process assertions for the real browser integration suite.
 
 use super::{BrowserOp, Client, Request, Response, TempDir, browser, have_browser, serve};
+use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::System::Threading::{
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
+};
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ProcessSnapshot {
+    process_id: u32,
+    parent_process_id: u32,
+    created: u64,
+}
+
+/// The WMI walk emits parents before their children. Windows reuses process IDs,
+/// so a reported parent that was created later cannot have launched the child.
+fn browser_descendants(snapshot: &[ProcessSnapshot]) -> Vec<&ProcessSnapshot> {
+    let (root, descendants) = snapshot.split_first().expect("browser root");
+    let mut accepted = HashMap::from([(root.process_id, root.created)]);
+    let mut tree = vec![root];
+    for process in descendants {
+        if let Some(&parent_created) = accepted.get(&process.parent_process_id)
+            && process.created >= parent_created
+        {
+            accepted.insert(process.process_id, process.created);
+            tree.push(process);
+        }
+    }
+    tree
+}
+
+fn creation_time(handle: &OwnedHandle) -> u64 {
+    let mut created = FILETIME::default();
+    let mut exited = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    assert_ne!(
+        unsafe {
+            GetProcessTimes(
+                handle.as_raw_handle(),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+}
 
 /// Find the browser by its unique user-data-dir, then retain handles to its whole
 /// tree. A process handle still refers to the same process after the PID is reused.
@@ -28,17 +79,27 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
                 $_.CommandLine.IndexOf($env:PU_TEST_BROWSER_PROFILE, [StringComparison]::OrdinalIgnoreCase) -ge 0
             })
             if ($roots.Count -ne 1) { throw "Expected one browser, found $($roots.Count)" }
+            $byId = @{}
+            foreach ($process in $processes) { $byId[[uint32]$process.ProcessId] = $process }
             $queue = [System.Collections.Generic.Queue[uint32]]::new()
             $queue.Enqueue($roots[0].ProcessId)
             $seen = [System.Collections.Generic.HashSet[uint32]]::new()
-            while ($queue.Count -gt 0) {
-                $id = $queue.Dequeue()
-                if (!$seen.Add($id)) { continue }
-                $id
-                foreach ($child in $processes | Where-Object { $_.ParentProcessId -eq $id }) {
-                    $queue.Enqueue($child.ProcessId)
+            $tree = @(
+                while ($queue.Count -gt 0) {
+                    $id = $queue.Dequeue()
+                    if (!$seen.Add($id)) { continue }
+                    $process = $byId[$id]
+                    @{
+                        ProcessId = $id
+                        ParentProcessId = $process.ParentProcessId
+                        Created = $process.CreationDate.ToFileTimeUtc()
+                    }
+                    foreach ($child in $processes | Where-Object { $_.ParentProcessId -eq $id }) {
+                        $queue.Enqueue($child.ProcessId)
+                    }
                 }
-            }
+            )
+            ConvertTo-Json -InputObject $tree -Compress
             "#,
         ])
         .env("PU_TEST_BROWSER_PROFILE", pu_core::canon::normalize(profile))
@@ -52,23 +113,68 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
         profile.display(),
         String::from_utf8_lossy(&output.stderr)
     );
+    let snapshot: Vec<ProcessSnapshot> = serde_json::from_slice(&output.stdout).unwrap();
     let mut processes = Vec::new();
-    for (index, line) in String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .enumerate()
-    {
-        let pid: u32 = line.trim().parse().expect("browser process id");
-        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        if process.is_null() {
+    for (index, entry) in browser_descendants(&snapshot).into_iter().enumerate() {
+        let pid = entry.process_id;
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            let error = std::io::Error::last_os_error();
             // Transient renderer processes can exit between the snapshot and OpenProcess.
-            assert_ne!(index, 0, "the browser root disappeared");
-        } else {
-            processes.push((pid, unsafe { OwnedHandle::from_raw_handle(process) }));
+            assert_ne!(
+                index, 0,
+                "could not retain the browser root {entry:?}: {error}"
+            );
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_INVALID_PARAMETER as i32),
+                "could not retain browser process {entry:?}: {error}",
+            );
+            continue;
         }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // CIM timestamps have microsecond precision. A different creation time
+        // means the PID was reused between the snapshot and OpenProcess.
+        let handle_created = creation_time(&handle);
+        if handle_created.abs_diff(entry.created) >= 10 {
+            assert_ne!(
+                index, 0,
+                "the browser root PID was reused: {entry:?}, handle creation time {handle_created}"
+            );
+            continue;
+        }
+        processes.push((pid, handle));
     }
     assert!(!processes.is_empty(), "no browser process handles");
     processes
+}
+
+#[test]
+fn given_a_reused_parent_pid_should_keep_only_the_new_browser_descendants() {
+    let snapshot = [
+        (20, 10, 100),
+        (21, 20, 90),  // The PID's previous owner was this process's parent.
+        (22, 20, 100), // A genuine child can share the parent's timestamp.
+        (23, 21, 110), // A descendant of the unrelated process is also excluded.
+        (24, 22, 120),
+    ]
+    .map(|(process_id, parent_process_id, created)| ProcessSnapshot {
+        process_id,
+        parent_process_id,
+        created,
+    });
+
+    let pids: Vec<_> = browser_descendants(&snapshot)
+        .into_iter()
+        .map(|process| process.process_id)
+        .collect();
+    assert_eq!(pids, [20, 22, 24]);
 }
 
 pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)]) {
