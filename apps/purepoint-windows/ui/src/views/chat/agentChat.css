@@ -691,10 +691,16 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  width: 100%;
   padding: 10px 12px 10px 14px;
-  border-bottom: 1px solid var(--ac-border);
+  border: 0;
   background: var(--ac-card-header);
   color: var(--ac-text-2);
+  text-align: left;
+}
+
+.agent-chat-card-header[aria-expanded='true'] {
+  border-bottom: 1px solid var(--ac-border);
 }
 
 .agent-chat-card-verb {
@@ -784,6 +790,13 @@ button.agent-chat-activity-row:hover {
   gap: 10px;
   color: var(--ac-text-2);
   font-size: 13px;
+}
+
+button.agent-chat-running {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
 }
 
 .agent-chat-running .agent-chat-meta {
@@ -903,19 +916,10 @@ button.agent-chat-activity-row:hover {
   overflow-wrap: anywhere;
 }
 
-.agent-chat-more-lines {
-  display: block;
-  width: 100%;
-  padding: 6px 14px 8px 64px;
-  border: 0;
-  background: transparent;
-  color: var(--ac-muted);
-  font-size: 12px;
-  text-align: left;
-}
-
-.agent-chat-more-lines:hover {
-  color: var(--ac-text);
+.agent-chat-diff-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
 }
 
 /* Subagents */

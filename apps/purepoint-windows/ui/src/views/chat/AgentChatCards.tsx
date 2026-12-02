@@ -95,16 +95,13 @@ function ChangeIcon({ change }: { change: FileChange }) {
 export function DiffCounts({ added, removed }: { added: number; removed: number }) {
   return (
     <>
-      <span className="agent-chat-added">+{added}</span>
+      <span className="agent-chat-added">+{added}</span>{' '}
       <span className="agent-chat-removed">−{removed}</span>
     </>
   );
 }
 
-/**
- * A file change: "Edited" and the path with its counts and "Open"; three changed lines, then
- * "N more lines" to expand the rest.
- */
+/** A file change with its path and counts. The header opens the diff and editor action. */
 export function DiffCard({
   change,
   displayPath,
@@ -120,30 +117,29 @@ export function DiffCard({
   const visible = visibleDiffRows(rows, expanded);
   return (
     <div className="agent-chat-card agent-chat-diff-card" data-testid="agent-chat-file-change">
-      <div className="agent-chat-card-header">
+      <button
+        type="button"
+        className="agent-chat-card-header"
+        aria-expanded={expanded}
+        onClick={() => {
+          setExpanded((value) => !value);
+        }}
+      >
         <ChangeIcon change={change} />
-        <span className="agent-chat-card-verb">{fileChangeVerb(change)}</span>
+        <span className="agent-chat-card-verb">{fileChangeVerb(change)}</span>{' '}
         <span className="agent-chat-mono agent-chat-ellipsis" title={displayPath}>
           {displayPath}
-        </span>
+        </span>{' '}
         <DiffCounts added={counts.added} removed={counts.removed} />
-        {onOpen !== undefined && change.kind !== 'delete' && (
+        <ChatIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
+      </button>
+      {visible.length > 0 && <DiffLines rows={visible} path={change.path} />}
+      {expanded && onOpen !== undefined && change.kind !== 'delete' && (
+        <div className="agent-chat-diff-actions">
           <button type="button" className="agent-chat-outline-button" onClick={onOpen}>
             Open
           </button>
-        )}
-      </div>
-      {visible.rows.length > 0 && <DiffLines rows={visible.rows} path={change.path} />}
-      {!expanded && visible.hidden > 0 && (
-        <button
-          type="button"
-          className="agent-chat-more-lines"
-          onClick={() => {
-            setExpanded(true);
-          }}
-        >
-          {visible.hidden} more {visible.hidden === 1 ? 'line' : 'lines'}
-        </button>
+        </div>
       )}
     </div>
   );
@@ -162,10 +158,7 @@ function SubagentRow({ row }: { row: ActivityRow }) {
   );
 }
 
-/**
- * A subagent: "{Type} agent · {title}" and its duration; its activity and final reply below,
- * open while it runs and folded to the header when it ends, unless the reader toggled it.
- */
+/** A subagent with its title and duration. Its activity and reply open on demand. */
 export function SubagentCard({
   item,
   childrenByParent,
@@ -179,9 +172,7 @@ export function SubagentCard({
   now: number;
   root: string | null;
 }) {
-  const [toggled, setToggled] = useState<boolean | null>(null);
-  const running = item.status === 'running' && (turn === undefined || turn.status === 'running');
-  const open = toggled ?? running;
+  const [open, setOpen] = useState(false);
   const children = childrenByParent.get(item.id) ?? [];
   const rows = open
     ? children.flatMap((child) => {
@@ -210,11 +201,13 @@ export function SubagentCard({
         className="agent-chat-subagent-header"
         aria-expanded={open}
         onClick={() => {
-          setToggled(!open);
+          setOpen((value) => !value);
         }}
       >
         <ChatLogo size={20} />
-        <span className="agent-chat-subagent-title">{subagentTitle(item)}</span>
+        <span className="agent-chat-subagent-title agent-chat-ellipsis">
+          {subagentTitle(item)}
+        </span>{' '}
         {duration !== null && <span className="agent-chat-meta">{duration}</span>}
         <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
       </button>
