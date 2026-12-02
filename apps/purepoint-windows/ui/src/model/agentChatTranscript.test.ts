@@ -368,18 +368,15 @@ describe('diffs', () => {
     ]);
   });
 
-  it('given a collapsed card should show three changed lines and count the rest', () => {
-    const { rows, hidden } = visibleDiffRows(diffRows(hunked), false);
-    expect(rows.map((r) => r.kind)).toEqual(['hunk', 'remove', 'add', 'add']);
-    expect(hidden).toBe(4);
+  it('given a collapsed card should hide every diff line and hunk header', () => {
+    expect(visibleDiffRows(diffRows(hunked), false)).toEqual([]);
   });
 
   it('given an expanded card should show every line of a large diff', () => {
-    expect(visibleDiffRows(diffRows(hunked), true)).toEqual({ rows: diffRows(hunked), hidden: 0 });
+    expect(visibleDiffRows(diffRows(hunked), true)).toEqual(diffRows(hunked));
     const lines = Array.from({ length: 450 }, (_, i) => `+${String(i)}`).join('\n');
     const big = visibleDiffRows(diffRows({ path: 'a', kind: 'add', diff: lines }), true);
-    expect(big.rows).toHaveLength(450);
-    expect(big.hidden).toBe(0);
+    expect(big).toHaveLength(450);
   });
 
   it('given rows should count additions and removals', () => {

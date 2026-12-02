@@ -436,44 +436,9 @@ export function diffRowCounts(rows: readonly DiffRow[]): { added: number; remove
   return { added, removed };
 }
 
-/** Changed lines a collapsed diff card shows. */
-export const DIFF_PREVIEW_CHANGED_LINES = 3;
-
-/**
- * The rows a diff card shows. Collapsed: up to the third changed line (context before the first
- * change left out, hunk headers kept). Expanded: every line. `hidden` counts the lines not shown,
- * for "N more lines".
- */
-export function visibleDiffRows(
-  rows: readonly DiffRow[],
-  expanded: boolean,
-): { rows: readonly DiffRow[]; hidden: number } {
-  if (expanded) return { rows, hidden: 0 };
-  const lineCount = rows.filter((row) => row.kind !== 'hunk').length;
-  const shown: DiffRow[] = [];
-  let lines = 0;
-  let changed = 0;
-  let seenChange = false;
-  for (const row of rows) {
-    if (changed >= DIFF_PREVIEW_CHANGED_LINES) break;
-    if (row.kind === 'hunk') {
-      shown.push(row);
-      continue;
-    }
-    if (row.kind === 'context' && !seenChange) continue;
-    if (row.kind !== 'context') {
-      seenChange = true;
-      changed += 1;
-    }
-    shown.push(row);
-    lines += 1;
-  }
-  // Drop a trailing header with no lines under it.
-  while (shown.length > 0 && shown[shown.length - 1]?.kind === 'hunk' && lines < lineCount) {
-    shown.pop();
-  }
-  // Leading context that was skipped is still "more lines".
-  return { rows: shown, hidden: lineCount - lines };
+/** Show all diff lines and hunk headers only when the reader opens the card. */
+export function visibleDiffRows(rows: readonly DiffRow[], expanded: boolean): readonly DiffRow[] {
+  return expanded ? rows : [];
 }
 
 // MARK: - Plan

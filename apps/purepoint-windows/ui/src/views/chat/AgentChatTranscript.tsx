@@ -90,13 +90,13 @@ function ActivityRowView({ item, row }: { item: Item; row: ActivityRow }) {
   const expandable = detail.text.trim() !== '' || detail.links.length > 0;
   const content = (
     <>
-      <span className="agent-chat-row-verb">{row.verb}</span>
+      <span className="agent-chat-row-verb">{row.verb}</span>{' '}
       <span
         className="agent-chat-mono agent-chat-ellipsis agent-chat-row-target"
         title={row.target}
       >
         {truncateMiddle(row.target, 72)}
-      </span>
+      </span>{' '}
       {row.meta !== null && (
         <span className="agent-chat-meta" data-failed={row.failed}>
           {row.meta}
@@ -167,12 +167,40 @@ function ActivityGroup({ items, root }: { items: readonly Item[]; root: string |
 
 /** "Running `cargo test -p pu-core` · 0:14", ticking from the daemon's start time. */
 function RunningLine({ item, now }: { item: Item; now: number }) {
+  const [open, setOpen] = useState(false);
   const clock = runningClock(item, now);
-  return (
-    <div className="agent-chat-running" role="status">
+  const { text } = rowDetail(item);
+  const header = (
+    <>
       <ChatIcon name="spinner" size={16} strokeWidth={2.4} className="agent-chat-spin" />
-      Running <code className="agent-chat-mono">{truncateMiddle(runningTarget(item), 80)}</code>
+      Running{' '}
+      <code className="agent-chat-mono agent-chat-ellipsis">
+        {truncateMiddle(runningTarget(item), 80)}
+      </code>{' '}
       {clock !== null && <span className="agent-chat-meta">· {clock}</span>}
+    </>
+  );
+  if (text.trim() === '') {
+    return (
+      <div className="agent-chat-running" role="status">
+        {header}
+      </div>
+    );
+  }
+  return (
+    <div>
+      <button
+        type="button"
+        className="agent-chat-running"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen((value) => !value);
+        }}
+      >
+        {header}
+        <ChatIcon name={open ? 'chevronDown' : 'chevronRight'} size={12} strokeWidth={2.4} />
+      </button>
+      {open && <pre className="agent-chat-activity-output">{text.slice(0, 8000)}</pre>}
     </div>
   );
 }

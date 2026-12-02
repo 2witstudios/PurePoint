@@ -153,14 +153,19 @@ describe('AgentChatView: transcript', () => {
     renderChat(client);
 
     expect(await screen.findByText('fix the test')).toBeInTheDocument();
-    expect(screen.getByText('Ran 1')).toBeInTheDocument();
+    const group = screen.getByRole('button', { name: 'Ran 1' });
+    expect(group).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('cargo test')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Ran 1/ }));
-    expect(screen.getByText('cargo test')).toBeInTheDocument();
+    fireEvent.click(group);
+    const command = screen.getByRole('button', { name: /Ran cargo test/ });
+    expect(command).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('ok')).not.toBeInTheDocument();
+    fireEvent.click(command);
+    expect(screen.getByText('ok')).toBeInTheDocument();
     const card = screen.getByTestId('agent-chat-file-change');
     expect(within(card).getByText('Edited')).toBeInTheDocument();
     expect(within(card).getByText('src/lib.rs')).toBeInTheDocument();
-    expect(within(card).getByText('new')).toBeInTheDocument();
+    expect(within(card).queryByText('new')).not.toBeInTheDocument();
     expect(within(card).getByText('+1')).toBeInTheDocument();
     expect(within(card).getByText('−1')).toBeInTheDocument();
   });
@@ -237,7 +242,7 @@ describe('AgentChatView: transcript', () => {
     expect(screen.getByText('2 matches')).toBeInTheDocument();
   });
 
-  it('given a command still running at the end should show it on its own line with its duration', async () => {
+  it('given a running command should show its duration with output closed until clicked', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, now: 20_000 });
     const items: Item[] = [
       { id: 'u', status: 'completed', type: 'user_message', text: 'test it' },
@@ -246,7 +251,7 @@ describe('AgentChatView: transcript', () => {
         status: 'running',
         type: 'command',
         command: 'cargo test -p pu-core',
-        output: '',
+        output: 'running 42 tests',
         started_at_ms: 6_000,
       },
     ];
@@ -254,10 +259,12 @@ describe('AgentChatView: transcript', () => {
 
     renderChat(client);
 
-    const line = await screen.findByText(
-      (_, element) => element?.classList.contains('agent-chat-running') === true,
-    );
-    expect(line).toHaveTextContent('Running cargo test -p pu-core· 0:14');
+    const line = await screen.findByRole('button', { name: /Running cargo test -p pu-core/ });
+    expect(line).toHaveTextContent('0:14');
+    expect(line).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('running 42 tests')).not.toBeInTheDocument();
+    fireEvent.click(line);
+    expect(screen.getByText('running 42 tests')).toBeInTheDocument();
   });
 
   it('given a fenced code block should highlight it and copy its exact text', async () => {
@@ -289,7 +296,7 @@ describe('AgentChatView: transcript', () => {
     );
   });
 
-  it('given a diff with hunks should number its lines and expand the rest', async () => {
+  it('given a diff with hunks should show its header first, then all numbered lines on click', async () => {
     const lines = ['-old', '+new1', '+new2', '+new3', '+new4', ' tail'];
     const items: Item[] = [
       { id: 'u', status: 'completed', type: 'user_message', text: 'edit' },
@@ -313,17 +320,27 @@ describe('AgentChatView: transcript', () => {
     renderChat(client, { root: '/repo', openFile });
 
     const card = await screen.findByTestId('agent-chat-file-change');
-    expect(within(card).getByText('Services/DaemonLifecycle.swift')).toBeInTheDocument();
+    const toggle = within(card).getByRole('button', {
+      name: /Edited Services\/DaemonLifecycle.swift/,
+    });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('+4');
+    expect(toggle).toHaveTextContent('−1');
+    expect(within(card).queryByText('@@ -108,2 +108,5 @@')).not.toBeInTheDocument();
+    expect(within(card).queryByText('old')).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
+    fireEvent.click(toggle);
     expect(within(card).getByText('@@ -108,2 +108,5 @@')).toBeInTheDocument();
     expect(within(card).getAllByText('108')).toHaveLength(2);
-    expect(within(card).queryByText('new3')).not.toBeInTheDocument();
-    fireEvent.click(within(card).getByRole('button', { name: '3 more lines' }));
     expect(within(card).getByText('new4')).toBeInTheDocument();
     fireEvent.click(within(card).getByRole('button', { name: 'Open' }));
     expect(openFile).toHaveBeenCalledWith('/repo/Services/DaemonLifecycle.swift');
+    fireEvent.click(toggle);
+    expect(within(card).queryByText('new4')).not.toBeInTheDocument();
   });
 
-  it('given a subagent should nest its items in its card, open while it runs', async () => {
+  it('given a running subagent should show its live duration and keep nested items closed until clicked', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: 20_000 });
     const items: Item[] = [
       { id: 'u', status: 'completed', type: 'user_message', text: 'map it' },
       {
@@ -371,17 +388,28 @@ describe('AgentChatView: transcript', () => {
 
     renderChat(client);
 
-    await screen.findByRole('button', { name: /Explore agent/ });
-    const [card] = screen.getAllByTestId('agent-chat-subagent');
-    if (card === undefined) throw new Error('Missing parent subagent card');
+    const toggle = await screen.findByRole('button', { name: /Explore agent/ });
+    const card = screen.getByTestId('agent-chat-subagent');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('20s');
+    expect(within(card).queryByText('Chat agents render everywhere.')).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(toggle).toHaveTextContent('21s');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
     const nested = within(card).getByTestId('agent-chat-subagent');
-    expect(within(nested).getByText('Inspect scroll handling')).toBeInTheDocument();
+    const nestedToggle = within(nested).getByRole('button', { name: 'Inspect scroll handling' });
+    expect(nestedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(nested).queryByText('Scrolling follows new output.')).not.toBeInTheDocument();
+    fireEvent.click(nestedToggle);
     expect(within(nested).getByText('Scrolling follows new output.')).toBeInTheDocument();
     expect(within(card).getByText('Explore agent · Map the chat UI')).toBeInTheDocument();
     expect(within(card).getByText('views/chat/AgentChatView.tsx')).toBeInTheDocument();
     expect(within(card).getByText('Chat agents render everywhere.')).toBeInTheDocument();
     expect(screen.queryByTestId('agent-chat-activity')).not.toBeInTheDocument();
-    fireEvent.click(within(card).getByRole('button', { name: /Explore agent/ }));
+    fireEvent.click(toggle);
     expect(within(card).queryByText('Chat agents render everywhere.')).not.toBeInTheDocument();
   });
 
