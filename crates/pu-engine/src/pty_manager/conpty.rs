@@ -1214,6 +1214,41 @@ mod tests {
     }
 
     #[test]
+    fn executable_and_shim_precedence_follows_path_and_pathext() {
+        let root = tempfile::tempdir().unwrap();
+        let native = root.path().join("native");
+        let npm = root.path().join("npm tools");
+        std::fs::create_dir(&native).unwrap();
+        std::fs::create_dir(&npm).unwrap();
+        for name in ["codex", "opencode"] {
+            std::fs::write(native.join(format!("{name}.exe")), b"MZ").unwrap();
+            std::fs::write(
+                native.join(format!("{name}.cmd")),
+                "@echo same-directory-shim",
+            )
+            .unwrap();
+            std::fs::write(npm.join(format!("{name}.cmd")), "@echo npm-shim").unwrap();
+            let path = std::env::join_paths([&native, &npm]).unwrap();
+            let native_first = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".EXE;.CMD")]);
+            let cmd_first = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".CMD;.EXE")]);
+            assert_same(
+                resolve_program(name, &native_first, None).unwrap(),
+                native.join(format!("{name}.exe")),
+            );
+            assert_same(
+                resolve_program(name, &cmd_first, None).unwrap(),
+                native.join(format!("{name}.cmd")),
+            );
+            let path = std::env::join_paths([&npm, &native]).unwrap();
+            let npm_first = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".EXE;.CMD")]);
+            assert_same(
+                resolve_program(name, &npm_first, None).unwrap(),
+                npm.join(format!("{name}.cmd")),
+            );
+        }
+    }
+
+    #[test]
     fn given_empty_agent_path_should_fall_back_to_the_daemon_path() {
         let e = env(&[("PATH", "")]);
         let cmd = resolve_program("cmd", &e, None).unwrap();

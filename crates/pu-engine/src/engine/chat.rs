@@ -1048,18 +1048,24 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a probe's answer is reused.
 const PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Run one quick command and return (succeeded, stdout + stderr). `None`
-/// when it could not start or did not finish in time.
+#[derive(Debug, PartialEq, Eq)]
+enum ProbeError {
+    TimedOut,
+    CouldNotRun,
+}
+
+/// Run one quick command and return its exit status and combined output.
 async fn probe(
     command: &str,
     args: &[&str],
     cwd: &str,
     env: &[(String, String)],
-) -> Option<(bool, String)> {
+) -> Result<(std::process::ExitStatus, String), ProbeError> {
     use std::process::Stdio;
 
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-    let mut cmd = crate::chat::agent_command(command, &args, env, Path::new(cwd)).ok()?;
+    let mut cmd = crate::chat::agent_command(command, &args, env, Path::new(cwd))
+        .map_err(|_| ProbeError::CouldNotRun)?;
     cmd.current_dir(cwd)
         .env_clear()
         .envs(env.iter().cloned())
@@ -1069,18 +1075,21 @@ async fn probe(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
-    let (child, job) = crate::chat::spawn_contained(&mut cmd).ok()?;
+    let (child, job) =
+        crate::chat::spawn_contained(&mut cmd).map_err(|_| ProbeError::CouldNotRun)?;
     #[cfg(unix)]
-    let child = cmd.spawn().ok()?;
+    let child = cmd.spawn().map_err(|_| ProbeError::CouldNotRun)?;
     let result = tokio::time::timeout(PROBE_TIMEOUT, child.wait_with_output()).await;
     // On Windows the job owns the shim and every child, including a child
     // holding an output pipe open after the wrapper has already exited.
     #[cfg(windows)]
     drop(job);
-    let output = result.ok()?.ok()?;
+    let output = result
+        .map_err(|_| ProbeError::TimedOut)?
+        .map_err(|_| ProbeError::CouldNotRun)?;
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
-    Some((output.status.success(), text))
+    Ok((output.status, text))
 }
 
 async fn probe_signed_in(
@@ -1091,11 +1100,11 @@ async fn probe_signed_in(
 ) -> Option<bool> {
     match agent_type {
         "claude" => {
-            let (_, text) = probe(command, &["auth", "status"], cwd, env).await?;
+            let (_, text) = probe(command, &["auth", "status"], cwd, env).await.ok()?;
             serde_json::from_str::<serde_json::Value>(text.trim()).ok()?["loggedIn"].as_bool()
         }
         "codex" => {
-            let (_, text) = probe(command, &["login", "status"], cwd, env).await?;
+            let (_, text) = probe(command, &["login", "status"], cwd, env).await.ok()?;
             if text.contains("Not logged in") {
                 Some(false)
             } else if text.contains("Logged in") {
@@ -1105,18 +1114,6 @@ async fn probe_signed_in(
             }
         }
         _ => None,
-    }
-}
-
-pub(super) fn chat_health_fallback(
-    health: &pu_core::protocol::AgentHealth,
-) -> Option<&'static str> {
-    use pu_core::protocol::ChatSupport;
-    match health.chat {
-        ChatSupport::None | ChatSupport::Supported => None,
-        _ if !health.installed => Some("agent program not found"),
-        ChatSupport::Unsupported => Some("agent version is too old for chat"),
-        ChatSupport::Unknown => Some("chat support could not be confirmed"),
     }
 }
 
@@ -1151,7 +1148,7 @@ impl Engine {
                 ChatSupport::None
             },
             tested_version: None,
-            chat_fallback_reason: None,
+            chat_fallback_reason: driver.map(|_| "agent program not found".into()),
         };
         if agent_cfg.command.trim() == "shell" {
             return unknown;
@@ -1173,33 +1170,62 @@ impl Engine {
         {
             return health.clone();
         }
-        let mode = async {
-            let supported: Option<bool> = match (driver, agent_cfg.driver, agent_type) {
-                (None, ..) => return ChatSupport::None,
-                (Some(DriverKind::Claude), None, _) => probe(&command, &["--help"], cwd, &env)
-                    .await
-                    .map(|(_, text)| text.contains("stream-json")),
-                (Some(DriverKind::Codex), None, _) => {
-                    probe(&command, &["app-server", "--help"], cwd, &env)
-                        .await
-                        .map(|(ok, _)| ok)
+        let capability = async {
+            let (args, label) = match (driver, agent_type) {
+                (Some(DriverKind::Claude), _) => (&["--help"][..], "Claude --help"),
+                (Some(DriverKind::Codex), _) => {
+                    (&["app-server", "--help"][..], "Codex app-server --help")
                 }
-                (Some(DriverKind::Acp), None, "opencode") => {
-                    probe(&command, &["acp", "--help"], cwd, &env)
-                        .await
-                        .map(|(ok, _)| ok)
+                (Some(DriverKind::Acp), "opencode") => {
+                    (&["acp", "--help"][..], "OpenCode acp --help")
                 }
-                _ => None,
+                _ => return (ChatSupport::None, None),
             };
-            match supported {
-                Some(true) => ChatSupport::Supported,
-                Some(false) => ChatSupport::Unsupported,
-                None => ChatSupport::Unknown,
+            match probe(&command, args, cwd, &env).await {
+                Ok((_, text))
+                    if driver == Some(DriverKind::Claude) && text.contains("stream-json") =>
+                {
+                    (ChatSupport::Supported, None)
+                }
+                Ok((status, text)) if !status.success() && driver != Some(DriverKind::Claude) => {
+                    let reason = status.code().map_or_else(
+                        || format!("{label} did not exit normally"),
+                        |code| {
+                            if driver == Some(DriverKind::Codex)
+                                && text.lines().any(|line| {
+                                    line.contains("unrecognized subcommand")
+                                        && line.contains("app-server")
+                                })
+                            {
+                                format!("Codex app-server is unsupported (exit {code})")
+                            } else {
+                                format!("{label} failed (exit {code})")
+                            }
+                        },
+                    );
+                    (ChatSupport::Unsupported, Some(reason))
+                }
+                Ok(_) if driver == Some(DriverKind::Claude) => (
+                    ChatSupport::Unsupported,
+                    Some("agent version is too old for chat".into()),
+                ),
+                Ok(_) => (ChatSupport::Supported, None),
+                Err(ProbeError::TimedOut) => (
+                    ChatSupport::Unknown,
+                    Some(format!(
+                        "{label} timed out after {}s",
+                        PROBE_TIMEOUT.as_secs()
+                    )),
+                ),
+                Err(ProbeError::CouldNotRun) => {
+                    (ChatSupport::Unknown, Some(format!("could not run {label}")))
+                }
             }
         };
-        let (version, mode) = tokio::join!(probe(&command, &["--version"], cwd, &env), mode);
-        let version_finished = version.is_some();
-        let version = version.and_then(|(_, text)| {
+        let (version, (mode, reason)) =
+            tokio::join!(probe(&command, &["--version"], cwd, &env), capability);
+        let version_finished = version.is_ok();
+        let version = version.ok().and_then(|(_, text)| {
             pu_core::conversation::version_parts(&text).map(|parts| {
                 parts
                     .iter()
@@ -1223,7 +1249,7 @@ impl Engine {
             signed_in: None,
             chat: mode,
             tested_version: older.then(|| tested.unwrap_or_default().to_owned()),
-            chat_fallback_reason: None,
+            chat_fallback_reason: reason,
         };
         // Retry missing, timed-out, and unsupported agents after an install or repair.
         if version_finished && health.chat == ChatSupport::Supported {
@@ -1273,13 +1299,7 @@ impl Engine {
             health.chat_fallback_reason =
                 match Self::prepare_chat_command(agent_cfg, agent_type, false, &[]) {
                     Err(Response::Error { message, .. }) => Some(message),
-                    _ if project_command
-                        && health.chat == pu_core::protocol::ChatSupport::Unknown
-                        && health.installed =>
-                    {
-                        None
-                    }
-                    _ => chat_health_fallback(&health).map(str::to_owned),
+                    _ => health.chat_fallback_reason.take(),
                 };
             if health.chat_fallback_reason.is_none() {
                 health.chat_fallback_reason = self
@@ -1293,6 +1313,8 @@ impl Engine {
                     ))
                     .cloned();
             }
+        } else {
+            health.chat_fallback_reason = None;
         }
         // Capability probes can be cached. Login may have completed just before this request.
         if !project_command
@@ -1348,7 +1370,8 @@ impl Engine {
                 ChatSupport::None
             },
             tested_version: None,
-            chat_fallback_reason: None,
+            chat_fallback_reason: (!installed && driver.is_some())
+                .then(|| "agent program not found".into()),
         }
     }
 }
@@ -3617,12 +3640,19 @@ mod windows_probe_tests {
         let env = probe_env(&bin);
         let root = temp.path().to_str().unwrap();
         let answer = probe("claude", &["--version"], root, &env).await;
-        assert!(answer.is_some_and(|(ok, text)| ok && text.contains("probe console hidden")));
+        assert!(
+            answer.is_ok_and(
+                |(status, text)| status.success() && text.contains("probe console hidden")
+            )
+        );
 
         let file = temp.path().join("descendant.pid");
         let mut env = env;
         env.push((PID_FILE.into(), file.display().to_string()));
-        assert!(probe("claude", &["--version"], root, &env).await.is_none());
+        assert_eq!(
+            probe("claude", &["--version"], root, &env).await,
+            Err(ProbeError::TimedOut)
+        );
         let pid = std::fs::read_to_string(file).unwrap().parse().unwrap();
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
         use windows_sys::Win32::System::Threading::{
@@ -3679,6 +3709,10 @@ mod windows_probe_tests {
         let path = std::env::join_paths([Path::new(""), Path::new("."), &bin]).unwrap();
         env.iter_mut().find(|(key, _)| key == "PATH").unwrap().1 =
             path.to_string_lossy().into_owned();
+        env.push((
+            PID_FILE.into(),
+            temp.path().join("codex-probe.pid").display().to_string(),
+        ));
         engine.login_env.set(env.clone()).unwrap();
 
         let initialized = engine
@@ -3721,7 +3755,7 @@ mod windows_probe_tests {
             concat!(
                 "@echo off\r\n",
                 "if \"%~1\"==\"--version\" (echo 0.1.2& exit /b 0)\r\n",
-                "if \"%~1\"==\"app-server\" exit /b 1\r\n",
+                "if \"%~1\"==\"app-server\" (echo error: unrecognized subcommand 'app-server'& exit /b 1)\r\n",
             ),
         )
         .unwrap();
@@ -3729,8 +3763,44 @@ mod windows_probe_tests {
         assert_eq!(old.version.as_deref(), Some("0.1.2"));
         assert_eq!(
             old.chat_fallback_reason.as_deref(),
-            Some("agent version is too old for chat")
+            Some("Codex app-server is unsupported (exit 1)")
         );
+        let result = spawn_default().await;
+        let Response::SpawnResult { agent_id, .. } = result else {
+            panic!("{result:?}")
+        };
+        let manifest = pu_core::manifest::read_manifest(&project).unwrap();
+        assert!(
+            manifest
+                .all_agents()
+                .iter()
+                .any(|agent| agent.id == agent_id && agent.mode == AgentMode::Terminal)
+        );
+
+        std::fs::write(
+            &shim,
+            concat!(
+                "@echo off\r\n",
+                "if \"%~1\"==\"--version\" (echo 9.8.7& exit /b 0)\r\n",
+                "if \"%~1\"==\"app-server\" \"%PU_TEST_CHAT_PROBE_EXE%\" --exact engine::chat::windows_probe_tests::observe_console --nocapture\r\n",
+            ),
+        ).unwrap();
+        let report = engine
+            .handle_request(Request::AgentHealth {
+                project_root: root.clone(),
+            })
+            .await;
+        let Response::AgentHealthReport { agents } = report else {
+            panic!("{report:?}")
+        };
+        let slow = agents.iter().find(|agent| agent.agent == "codex").unwrap();
+        assert_eq!(slow.chat, ChatSupport::Unknown);
+        assert_eq!(slow.version.as_deref(), Some("9.8.7"));
+        assert_eq!(
+            slow.chat_fallback_reason.as_deref(),
+            Some("Codex app-server --help timed out after 5s"),
+        );
+        assert!(temp.path().join("codex-probe.pid").exists());
         let result = spawn_default().await;
         let Response::SpawnResult { agent_id, .. } = result else {
             panic!("{result:?}")

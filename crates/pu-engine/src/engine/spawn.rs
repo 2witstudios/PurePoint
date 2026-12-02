@@ -411,7 +411,9 @@ impl Engine {
                     "the installed program ({}) does not support the chat protocol",
                     health.version.as_deref().unwrap_or("unknown version")
                 ),
-                Some(_) => "the installed program's chat support could not be confirmed".into(),
+                Some(health) => health.chat_fallback_reason.unwrap_or_else(|| {
+                    "the installed program's chat support could not be confirmed".into()
+                }),
             };
             return Response::Error {
                 code: if terminal_only {
@@ -427,7 +429,9 @@ impl Engine {
         };
 
         if automatic_chat {
-            let health_reason = health.as_ref().and_then(super::chat::chat_health_fallback);
+            let health_reason = health
+                .as_ref()
+                .and_then(|health| health.chat_fallback_reason.as_deref());
             let reason = argument_reason.as_deref().or(health_reason);
             if let Some(reason) = reason {
                 tracing::warn!(%project_root, %agent_type, %reason, "default agent mode fell back to terminal");
