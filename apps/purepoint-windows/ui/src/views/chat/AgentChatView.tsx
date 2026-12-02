@@ -428,6 +428,7 @@ export function AgentChatView({
     [agentId, client],
   );
   const context: TranscriptContext = {
+    agentName: agent,
     turn: snapshot?.turn,
     now,
     root,

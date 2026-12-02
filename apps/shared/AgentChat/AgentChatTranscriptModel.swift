@@ -32,12 +32,15 @@ nonisolated enum AgentChatDuration {
         return h > 0 ? "\(h):\(two(m)):\(two(s))" : "\(m):\(two(s))"
     }
 
-    /// "Thought · 12s" once a thought ends, "Thinking · 4s" while it runs; the word alone without
+    /// "Thought 12s" once a thought ends, "Thinking 4s" while it runs; the word alone without
     /// times (REQ-CHATUI-005).
     static func thoughtTitle(_ item: ConversationItem, nowMs: Int64) -> String {
         let word = item.status == .running ? "Thinking" : "Thought"
-        guard let ms = elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, nowMs: nowMs) else { return word }
-        return "\(word) · \(short(ms: ms))"
+        guard let ms = elapsedMs(
+            startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs,
+            nowMs: item.status == .running ? nowMs : item.startedAtMs ?? nowMs
+        ), item.status == .running || item.endedAtMs != nil else { return word }
+        return "\(word) \(short(ms: ms))"
     }
 
     /// How long something ran: to its end, or to `nowMs` while it runs. Nil without a start.
@@ -50,8 +53,8 @@ nonisolated enum AgentChatDuration {
 // MARK: - Activity
 
 /// What one activity item counts as in a group's summary.
-nonisolated enum AgentChatActivityKind: Equatable, Sendable {
-    case read, search, command, web, tool
+nonisolated enum AgentChatActivityKind: Hashable, Sendable {
+    case read, search, command, web, tool, edit
 
     /// The verb column of an expanded group ("Read", "Searched", "Ran", "Searched web", "Used").
     var verb: String {
@@ -61,6 +64,7 @@ nonisolated enum AgentChatActivityKind: Equatable, Sendable {
         case .command: return "Ran"
         case .web: return "Searched web"
         case .tool: return "Used"
+        case .edit: return "Edited"
         }
     }
 
@@ -72,6 +76,7 @@ nonisolated enum AgentChatActivityKind: Equatable, Sendable {
         case .command: return "Running"
         case .web: return "Searching web"
         case .tool: return "Using"
+        case .edit: return "Editing"
         }
     }
 
@@ -84,6 +89,7 @@ nonisolated enum AgentChatActivityKind: Equatable, Sendable {
         case .command: return "ran \(count)"
         case .web: return "searched the web \(count)"
         case .tool: return "used \(count) \(count == 1 ? "tool" : "tools")"
+        case .edit: return "edited \(count) \(count == 1 ? "file" : "files")"
         }
     }
 }
@@ -99,6 +105,7 @@ nonisolated enum AgentChatActivity {
             case "read": return .read
             case "search": return .search
             case "execute": return .command
+            case "edit": return .edit
             case "fetch": return name.lowercased().contains("search") ? .web : .tool
             default: return .tool
             }
@@ -113,23 +120,98 @@ nonisolated enum AgentChatActivity {
         return false
     }
 
-    /// "Read 3 files, searched 2, ran 1": counts in order of first appearance, the first word
-    /// capitalised, with ", 1 failed" when any failed (REQ-CHATUI-007). Items that are not
-    /// activity (a thought between two reads) are not counted.
-    static func summary(_ items: [ConversationItem]) -> String {
-        var order: [AgentChatActivityKind] = []
-        var counts: [AgentChatActivityKind: Int] = [:]
+    private enum SummaryKind: Hashable {
+        case activity(AgentChatActivityKind), thought, created, deleted
+
+        func phrase(_ count: Int) -> String {
+            switch self {
+            case .activity(let kind): return kind.phrase(count)
+            case .thought: return count == 1 ? "thought" : "thought \(count) times"
+            case .created: return "created \(count) \(count == 1 ? "file" : "files")"
+            case .deleted: return "deleted \(count) \(count == 1 ? "file" : "files")"
+            }
+        }
+
+        init(change: ConversationFileChange) {
+            switch change.kind {
+            case "add": self = .created
+            case "delete": self = .deleted
+            default: self = .activity(.edit)
+            }
+        }
+    }
+
+    /// A group heading, in order of the first occurrence of each kind of work.
+    static func summaryParts(_ items: [ConversationItem]) -> [AgentChatActivityLabel] {
+        var order: [SummaryKind] = []
+        var counts: [SummaryKind: Int] = [:]
+        var edits: [SummaryKind: (paths: Set<String>, added: Int, removed: Int)] = [:]
+        var thoughtDuration: Int64?
         var failures = 0
-        for item in items {
-            guard let kind = kind(of: item) else { continue }
+
+        func record(_ kind: SummaryKind) {
             if counts[kind] == nil { order.append(kind) }
             counts[kind, default: 0] += 1
-            if failed(item) { failures += 1 }
         }
-        var parts = order.map { $0.phrase(counts[$0] ?? 0) }
-        if failures > 0 { parts.append("\(failures) failed") }
-        let text = parts.joined(separator: ", ")
-        return text.prefix(1).uppercased() + text.dropFirst()
+
+        func recordEdit(_ kind: SummaryKind, path: String, added: Int = 0, removed: Int = 0) {
+            record(kind)
+            var total = edits[kind, default: ([], 0, 0)]
+            total.paths.insert(path)
+            total.added += added
+            total.removed += removed
+            edits[kind] = total
+        }
+
+        for item in items {
+            if failed(item) { failures += 1 }
+            switch item.body {
+            case .reasoning:
+                record(.thought)
+                if let start = item.startedAtMs, let end = item.endedAtMs {
+                    thoughtDuration = (thoughtDuration ?? 0) + max(0, end - start)
+                }
+            case .fileChange(let changes):
+                for change in changes {
+                    let counts = AgentChatDiff.counts(AgentChatDiff.lines(change))
+                    recordEdit(SummaryKind(change: change), path: change.path, added: counts.added, removed: counts.removed)
+                }
+            default:
+                if let kind = kind(of: item) {
+                    if kind == .edit { recordEdit(.activity(kind), path: target(item)) }
+                    else { record(.activity(kind)) }
+                }
+            }
+        }
+
+        var result: [AgentChatActivityLabel] = []
+        for kind in order {
+            let edit = edits[kind]
+            let phrase = kind.phrase(edit?.paths.count ?? counts[kind, default: 0])
+            result.append(.plain(result.isEmpty ? phrase.prefix(1).uppercased() + phrase.dropFirst() : ", " + phrase))
+            if kind == .thought, let thoughtDuration {
+                result.append(.plain(" " + AgentChatDuration.short(ms: thoughtDuration)))
+            }
+            if let edit {
+                result.append(contentsOf: lineCounts(added: edit.added, removed: edit.removed))
+            }
+        }
+        if failures > 0 {
+            if !result.isEmpty { result.append(.plain(", ")) }
+            result.append(.failure("\(failures) failed"))
+        }
+        return result
+    }
+
+    static func summary(_ items: [ConversationItem]) -> String {
+        summaryParts(items).map(\.text).joined()
+    }
+
+    static func lineCounts(added: Int, removed: Int) -> [AgentChatActivityLabel] {
+        var parts: [AgentChatActivityLabel] = []
+        if added > 0 { parts += [.plain(" "), .added(added)] }
+        if removed > 0 { parts += [.plain(" "), .removed(removed)] }
+        return parts
     }
 
     /// One row of an expanded group: verb · target · meta.
@@ -221,6 +303,26 @@ nonisolated enum AgentChatActivity {
     }
 }
 
+nonisolated enum AgentChatActivityLabel: Equatable, Sendable {
+    case plain(String), monospace(String), added(Int), removed(Int), failure(String)
+
+    var text: String {
+        switch self {
+        case .plain(let text), .monospace(let text), .failure(let text): return text
+        case .added(let count): return "+\(count)"
+        case .removed(let count): return "−\(count)"
+        }
+    }
+
+    var accessibilityText: String {
+        switch self {
+        case .added(let count): return "\(count) added"
+        case .removed(let count): return "\(count) removed"
+        default: return text
+        }
+    }
+}
+
 nonisolated struct AgentChatActivityRow: Equatable, Identifiable, Sendable {
     let id: String
     let kind: AgentChatActivityKind
@@ -262,12 +364,22 @@ nonisolated struct AgentChatHistoryPaging {
     }
 }
 
-/// A tool card reveals its details only after the reader activates its header.
+/// The reader's choices are keyed by item, so a live item keeps its detail choice when grouped.
 nonisolated struct AgentChatToolDisclosure {
-    private(set) var isOpen = false
+    private var opened: [String: Bool] = [:]
 
-    mutating func toggle() {
-        isOpen.toggle()
+    func isOpen(_ id: String, fallback: Bool = false) -> Bool { opened[id] ?? fallback }
+
+    mutating func toggle(_ id: String, fallback: Bool = false) {
+        opened[id] = !isOpen(id, fallback: fallback)
+    }
+
+    func hasOpenStep(in items: [ConversationItem]) -> Bool {
+        items.contains { item in
+            if isOpen("item:" + item.id) || isOpen("group:" + item.id) { return true }
+            guard case .fileChange(let changes) = item.body else { return false }
+            return changes.contains { isOpen(AgentChatDiff.disclosureID(itemID: item.id, path: $0.path)) }
+        }
     }
 }
 
@@ -275,25 +387,18 @@ nonisolated struct AgentChatToolDisclosure {
 nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     /// Assistant text, drawn as markdown.
     case text(ConversationItem)
-    /// "Thought · 12s", or "Thinking" while it runs.
-    case thought(ConversationItem)
     /// Consecutive activity folded into one summary line. May hold the thoughts between them.
     case activity(id: String, items: [ConversationItem])
     /// A running tool at the end of the activity: its own header, ticking.
     case live(ConversationItem)
-    /// A command on its own (nothing else around it): command, duration, last output, exit.
-    case command(ConversationItem)
-    case fileChange(ConversationItem)
     /// A subagent with the items done under it and its final reply.
     case subagent(ConversationItem, children: [ConversationItem], reply: String?, nested: [AgentChatBlock])
-    case plan(ConversationItem)
     case notice(ConversationItem)
 
     var id: String {
         switch self {
         case .activity(let id, _): return "group-" + id
-        case .text(let item), .thought(let item), .live(let item), .command(let item), .fileChange(let item),
-            .plan(let item), .notice(let item), .subagent(let item, _, _, _):
+        case .text(let item), .live(let item), .notice(let item), .subagent(let item, _, _, _):
             return item.id
         }
     }
@@ -302,7 +407,7 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
 /// One entry of the transcript column.
 nonisolated enum AgentChatEntry: Equatable, Identifiable, Sendable {
     case user(ConversationItem)
-    /// Everything the agent did between two user messages (or in one turn), beside the logo.
+    /// Everything the agent did between two user messages (or in one turn), across the transcript column.
     case agent(id: String, blocks: [AgentChatBlock])
     /// "Earlier messages summarized".
     case compaction(ConversationItem)
@@ -351,12 +456,12 @@ nonisolated enum AgentChatTranscriptBuilder {
             case .compaction:
                 flush()
                 entries.append(.compaction(item))
-            case .unknown:
+            case .unknown, .plan:
                 continue
             default:
                 // An agent speaking unprompted starts its own section (a new turn, no bubble).
                 if !section.isEmpty, let turn = item.turnId, let sectionTurn, turn != sectionTurn { flush() }
-                if section.isEmpty { sectionTurn = item.turnId }
+                if sectionTurn == nil { sectionTurn = item.turnId }
                 section.append(item)
             }
         }
@@ -368,49 +473,49 @@ nonisolated enum AgentChatTranscriptBuilder {
     static func blocks(_ items: [ConversationItem], children: [String: [ConversationItem]] = [:]) -> [AgentChatBlock] {
         var blocks: [AgentChatBlock] = []
         var run: [ConversationItem] = []
-        var heldThoughts: [ConversationItem] = []
 
         func closeRun() {
-            blocks.append(contentsOf: activityBlocks(run))
+            if let first = run.first { blocks.append(.activity(id: first.id, items: run)) }
             run = []
-            blocks.append(contentsOf: heldThoughts.map(AgentChatBlock.thought))
-            heldThoughts = []
         }
 
         for item in items {
-            if AgentChatActivity.kind(of: item) != nil {
-                if let last = run.last, last.turnId != item.turnId { closeRun() }
-                // Thoughts between two activity items stay inside the group.
-                run.append(contentsOf: heldThoughts)
-                heldThoughts = []
-                run.append(item)
+            if isInlineActivity(item) {
+                if item.status == .running {
+                    closeRun()
+                    blocks.append(.live(item))
+                } else {
+                    run.append(item)
+                }
                 continue
             }
-            if case .reasoning = item.body, !run.isEmpty {
-                heldThoughts.append(item)
-                continue
-            }
-            closeRun()
             switch item.body {
-            case .assistantMessage(let text):
-                if !text.isEmpty { blocks.append(.text(item)) }
-            case .reasoning(let text):
-                // An ended thought with neither text nor times says nothing.
-                if !text.isEmpty || item.status == .running || item.startedAtMs != nil { blocks.append(.thought(item)) }
-            case .fileChange(let changes):
-                if !changes.isEmpty { blocks.append(.fileChange(item)) }
+            case .assistantMessage(let text) where !text.isEmpty:
+                closeRun()
+                blocks.append(.text(item))
             case .subagent:
+                closeRun()
                 blocks.append(subagentBlock(item, children: children))
-            case .plan(let entries):
-                if !entries.isEmpty { blocks.append(.plan(item)) }
-            case .notice(_, let text):
-                if !text.isEmpty { blocks.append(.notice(item)) }
+            case .notice(_, let text) where !text.isEmpty:
+                closeRun()
+                blocks.append(.notice(item))
             default:
                 break
             }
         }
         closeRun()
         return blocks
+    }
+
+    static func isInlineActivity(_ item: ConversationItem) -> Bool {
+        switch item.body {
+        case .reasoning(let text):
+            return !text.isEmpty || item.status == .running || item.startedAtMs != nil
+        case .fileChange(let changes):
+            return !changes.isEmpty
+        default:
+            return AgentChatActivity.kind(of: item) != nil
+        }
     }
 
     private static func subagentBlock(_ item: ConversationItem, children: [String: [ConversationItem]]) -> AgentChatBlock {
@@ -422,43 +527,10 @@ nonisolated enum AgentChatTranscriptBuilder {
         return .subagent(item, children: directChildren, reply: reply(directChildren), nested: nested)
     }
 
-    /// A run of activity: running items at its end on their own lines (REQ-CHATUI-009), the rest
-    /// as one group, or a command card when the run is one command.
-    static func activityBlocks(_ run: [ConversationItem]) -> [AgentChatBlock] {
-        var rest = run
-        var live: [ConversationItem] = []
-        while let last = rest.last {
-            if case .reasoning = last.body {
-                rest.removeLast()
-                continue
-            }
-            guard last.status == .running else { break }
-            live.insert(rest.removeLast(), at: 0)
-        }
-        // Thoughts left at the end of the group go back where they were: after it.
-        let trailing = run[rest.count...].filter { if case .reasoning = $0.body { return true } else { return false } }
-        var blocks: [AgentChatBlock] = []
-        let counted = rest.filter { AgentChatActivity.kind(of: $0) != nil }
-        if counted.count == 1, rest.count == 1, case .command = counted[0].body {
-            blocks.append(.command(counted[0]))
-        } else if let first = counted.first {
-            blocks.append(.activity(id: first.id, items: rest))
-        }
-        for item in live {
-            if case .command = item.body {
-                blocks.append(.command(item))
-            } else {
-                blocks.append(.live(item))
-            }
-        }
-        blocks.append(contentsOf: trailing.map(AgentChatBlock.thought))
-        return blocks
-    }
-
     /// A subagent's final reply: the last thing it said.
     static func reply(_ children: [ConversationItem]) -> String? {
         for item in children.reversed() {
-            if case .assistantMessage(let text) = item.body, !text.isEmpty { return text }
+            if case .assistantMessage(let text) = item.body, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
         }
         return nil
     }
@@ -481,25 +553,24 @@ nonisolated enum AgentChatSubagent {
         return turn.endedAtMs
     }
 
-    /// "Explore agent · Map the chat UI", or the title alone when the agent type is unknown.
+    /// "Explore agent, map the chat UI", or the title alone when the agent type is unknown.
     static func title(_ item: ConversationItem) -> String {
         guard case .subagent(let title, let agent) = item.body else { return "" }
-        guard let agent, !agent.isEmpty else { return title }
+        guard let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty else { return title }
         let type = agent.prefix(1).uppercased() + agent.dropFirst()
         let label = type.lowercased().hasSuffix("agent") ? type : type + " agent"
-        return title.isEmpty ? label : "\(label) · \(title)"
+        guard !title.isEmpty else { return label }
+        let prefix = title.prefix(2)
+        let sentence = prefix.count == 2 && prefix.allSatisfy(\.isUppercase)
+            ? title : title.prefix(1).lowercased() + title.dropFirst()
+        return "\(label), \(sentence)"
     }
 
-    /// A subagent's activity or file change as a compact verb-and-target row.
-    static func row(_ item: ConversationItem, projectRoot: String? = nil, nowMs: Int64) -> AgentChatActivityRow? {
-        if let row = AgentChatActivity.row(item, projectRoot: projectRoot, nowMs: nowMs) { return row }
-        if case .fileChange(let changes) = item.body, let first = changes.first {
-            return AgentChatActivityRow(
-                id: item.id, kind: .tool, verb: AgentChatDiff.verb(kind: first.kind),
-                target: AgentChatActivity.target(item, projectRoot: projectRoot), meta: nil,
-                failed: item.status == .failed)
-        }
-        return nil
+    static func duration(_ item: ConversationItem, turn: ConversationTurn?, nowMs: Int64) -> String? {
+        guard let end = endedAtMs(item, turn: turn) ?? (item.status == .running ? nowMs : nil),
+            let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: end, nowMs: nowMs)
+        else { return nil }
+        return AgentChatDuration.short(ms: ms)
     }
 }
 
@@ -520,6 +591,14 @@ nonisolated enum AgentChatDiff {
     static let collapsedLineLimit = 24
     /// Lines an expanded card shows at most; past this the file opens in the editor.
     static let expandedLineLimit = 400
+
+    static func disclosureID(itemID: String, path: String) -> String {
+        "file:\(itemID.utf8.count):\(itemID)\(path)"
+    }
+
+    static func fileName(_ path: String) -> String {
+        path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path
+    }
 
     /// "Edited", "Created", "Deleted".
     static func verb(kind: String) -> String {

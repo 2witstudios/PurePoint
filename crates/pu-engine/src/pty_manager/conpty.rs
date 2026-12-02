@@ -27,23 +27,21 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, IsProcessInJob, TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessTimes, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenThread,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
+    GetExitCodeProcess, GetProcessTimes, INFINITE, OpenProcess, OpenThread,
     PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, THREAD_SUSPEND_RESUME, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    WaitForSingleObject,
 };
 
 use super::{PtyHandle, SpawnConfig, pump_output};
 use crate::output_buffer::OutputBuffer;
+use crate::win_proc::{AttributeList, create_kill_on_close_job};
 
 /// `PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE`: without it the
 /// MSIX (Store) pwsh creates its children outside the job (WIN-1.1 section 5).
@@ -336,54 +334,6 @@ fn create_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     }
 }
 
-/// A proc-thread attribute list, deleted on drop.
-struct AttributeList {
-    buf: Vec<usize>,
-}
-
-impl AttributeList {
-    fn new(count: u32) -> io::Result<Self> {
-        let mut size = 0usize;
-        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
-        let mut buf = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
-        if unsafe { InitializeProcThreadAttributeList(buf.as_mut_ptr() as _, count, 0, &mut size) }
-            == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self { buf })
-    }
-
-    fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        self.buf.as_mut_ptr() as _
-    }
-
-    /// `value` must stay valid until the list is used by `CreateProcessW`.
-    fn update(&mut self, attribute: u32, value: *const c_void, size: usize) -> io::Result<()> {
-        if unsafe {
-            UpdateProcThreadAttribute(
-                self.as_ptr(),
-                0,
-                attribute as usize,
-                value,
-                size,
-                null_mut(),
-                null(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for AttributeList {
-    fn drop(&mut self) {
-        unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
-    }
-}
-
 /// Spawn `config` under a new pseudoconsole and start its reader and exit
 /// watcher threads. Output goes to `buffer`; the exit code goes to `exit_tx`.
 pub(super) fn spawn(
@@ -601,29 +551,6 @@ pub(super) fn resume_suspended(pid: u32) -> io::Result<()> {
         )));
     }
     Ok(())
-}
-
-fn create_kill_on_close_job() -> io::Result<OwnedHandle> {
-    let raw = unsafe { CreateJobObjectW(null(), null()) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: CreateJobObjectW returned a fresh handle.
-    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            &info as *const _ as *const c_void,
-            std::mem::size_of_val(&info) as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(job)
 }
 
 /// Block until `process` exits; its code as `i32` (`0xC000013A` is

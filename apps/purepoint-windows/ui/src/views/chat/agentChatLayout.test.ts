@@ -17,6 +17,7 @@ describe('agent chat layout', () => {
     expect(declaration('.agent-chat', 'min-width')).toBe('0px');
     expect(declaration('.agent-chat-columns', 'justify-content')).toBe('center');
     expect(declaration('.agent-chat-column', 'max-width')).toBe('720px');
+    expect(declaration('.agent-chat-section', 'flex-direction')).toBe('column');
     expect(declaration('.agent-chat-footer', 'justify-content')).toBe('center');
     expect(declaration('.agent-chat-footer-column', 'max-width')).toBe(
       'var(--pp-agent-chat-content-width)',

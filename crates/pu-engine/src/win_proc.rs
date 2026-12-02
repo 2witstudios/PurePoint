@@ -1,9 +1,13 @@
-//! Windows process introspection (WINAPP-051): Toolhelp32 for the process
+//! Shared Windows process creation and introspection (WINAPP-051): Toolhelp32 for the process
 //! tree, `GetProcessTimes` for start times and `NtQueryInformationProcess`
 //! for command lines — never `ps` or `lsof`.
 
 use std::collections::HashMap;
+use std::ffi::c_void;
+use std::io;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::ptr::{null, null_mut};
 use std::time::{Duration, SystemTime};
 
 use windows_sys::Wdk::System::Threading::{
@@ -15,9 +19,91 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows_sys::Win32::System::Threading::{
+    DeleteProcThreadAttributeList, GetProcessTimes, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    UpdateProcThreadAttribute,
+};
+
+/// A proc-thread attribute list, deleted on drop.
+pub(crate) struct AttributeList {
+    buf: Vec<usize>,
+}
+
+impl AttributeList {
+    pub(crate) fn new(count: u32) -> io::Result<Self> {
+        let mut size = 0usize;
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
+        let mut buf = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+        if unsafe { InitializeProcThreadAttributeList(buf.as_mut_ptr() as _, count, 0, &mut size) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { buf })
+    }
+
+    pub(crate) fn as_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.buf.as_mut_ptr() as _
+    }
+
+    /// `value` must stay valid until the list is used by `CreateProcessW`.
+    pub(crate) fn update(
+        &mut self,
+        attribute: u32,
+        value: *const c_void,
+        size: usize,
+    ) -> io::Result<()> {
+        if unsafe {
+            UpdateProcThreadAttribute(
+                self.as_ptr(),
+                0,
+                attribute as usize,
+                value,
+                size,
+                null_mut(),
+                null(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AttributeList {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
+    }
+}
+
+pub(crate) fn create_kill_on_close_job() -> io::Result<OwnedHandle> {
+    let raw = unsafe { CreateJobObjectW(null(), null()) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateJobObjectW returned a fresh handle.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const c_void,
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(job)
+}
 
 /// An owned process or snapshot handle.
 struct Handle(HANDLE);

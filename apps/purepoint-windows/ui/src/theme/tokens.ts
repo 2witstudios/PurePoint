@@ -321,7 +321,6 @@ export const TOKEN_NAMES = [
   'agent-chat-radius6',
   'agent-chat-radius18',
   'agent-chat-transcript-width',
-  'agent-chat-avatar-size',
   'agent-chat-assistant-line-height',
   'agent-chat-mono-font-family',
   'agent-chat-mono-font-size',
