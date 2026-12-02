@@ -272,7 +272,7 @@ impl Engine {
         let shell = crate::os::login_shell();
         let agent_id = pu_core::id::agent_id();
 
-        let env = self.agent_env().await;
+        let env = self.terminal_env().await;
         let spawn_config = SpawnConfig {
             args: crate::os::interactive_shell_args(&shell),
             command: shell,
@@ -713,7 +713,12 @@ impl Engine {
         }
 
         // Spawn PTY process
-        let mut env = self.agent_env().await;
+        let launch_type = if terminal_command.is_some() {
+            "terminal"
+        } else {
+            agent_type.as_str()
+        };
+        let mut env = self.pty_env(launch_type).await;
         env.push(("PU_AGENT_ID".into(), agent_id.clone()));
         env.push(("PU_PROJECT_ROOT".into(), project_root.to_string()));
         crate::build_cache::apply_cargo_target_env(
@@ -721,7 +726,7 @@ impl Engine {
             worktree_id.as_ref().map(|_| Path::new(&cwd)),
         );
         let initial_binding = session_id.as_deref().and_then(|id| {
-            let runtime = match agent_type.as_str() {
+            let runtime = match launch_type {
                 "claude" => pu_core::read::Runtime::Claude,
                 "opencode" => pu_core::read::Runtime::Opencode,
                 _ => return None,
@@ -734,7 +739,7 @@ impl Engine {
                 &cwd,
                 &agent_id,
                 worktree_id.clone(),
-                &agent_type,
+                launch_type,
                 session_id.as_deref(),
                 false,
                 &command,
@@ -747,7 +752,7 @@ impl Engine {
             None
         };
         let read_cwd = cwd.clone();
-        let read_type = agent_type.clone();
+        let read_type = launch_type.to_owned();
         let spawn_config = SpawnConfig {
             command,
             args,
@@ -788,7 +793,7 @@ impl Engine {
         // screen confirmation before spawn returns (see below). Other stdin
         // agents (terminal) keep the background quiet-period injection.
         let confirmed_prompt = inject_prompt_via_stdin && agent_type == "claude";
-        handle.screen_aware = agent_type == "claude";
+        handle.screen_aware = launch_type == "claude";
 
         if confirmed_prompt {
             self.pending_initial_inputs
@@ -1167,6 +1172,124 @@ mod launch_tests {
         };
         engine.kill_agents(&[id]).await;
         assert!(found.contains("pu-piped-ok"), "{found}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn user_terminals_can_run_sibling_cmd_and_relative_path_tools_on_spawn_and_resume() {
+        use pu_core::protocol::{Request, Response, SuspendTarget};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let tools = root.join("relative-tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(
+            root.join("pu-test-sibling.cmd"),
+            "@echo ok > sibling-ran.txt\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tools.join("pu-test-on-path.cmd"),
+            "@echo ok > path-tool-ran.txt\r\n",
+        )
+        .unwrap();
+        let project_root = root.to_string_lossy().into_owned();
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(Path::new("relative-tools").to_path_buf())
+                .chain(std::env::split_paths(&inherited_path)),
+        )
+        .unwrap();
+        let mut env: Vec<_> = std::env::vars()
+            .filter(|(key, _)| {
+                !key.eq_ignore_ascii_case("PATH")
+                    && !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath")
+            })
+            .collect();
+        env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+        engine.login_env.set(env).unwrap();
+        let initialized = engine
+            .handle_request(Request::Init {
+                project_root: project_root.clone(),
+            })
+            .await;
+        assert!(
+            matches!(initialized, Response::InitResult { .. }),
+            "{initialized:?}"
+        );
+        std::fs::write(
+            pu_core::paths::config_path(&root),
+            "agents:\n  terminal:\n    name: Terminal\n    command: cmd.exe /d /q\n  custom:\n    name: Custom\n    command: cmd.exe /d /q\n",
+        ).unwrap();
+
+        for (kind, command, allows_project_tools) in [
+            ("terminal", None, true),
+            ("claude", Some("cmd.exe /d /q"), true),
+            ("custom", None, false),
+        ] {
+            let spawned = engine
+                .handle_request(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "spawn", "project_root": project_root, "agent": kind,
+                        "root": true, "prompt": "", "command": command, "mode": "terminal",
+                    }))
+                    .unwrap(),
+                )
+                .await;
+            let Response::SpawnResult { agent_id, .. } = spawned else {
+                panic!("{spawned:?}")
+            };
+
+            for resume in [false, true] {
+                for marker in ["sibling-ran.txt", "path-tool-ran.txt", "check-done.txt"] {
+                    let _ = std::fs::remove_file(root.join(marker));
+                }
+                if resume {
+                    let result = engine
+                        .handle_request(Request::Suspend {
+                            project_root: project_root.clone(),
+                            target: SuspendTarget::Agent(agent_id.clone()),
+                        })
+                        .await;
+                    assert!(
+                        matches!(result, Response::SuspendResult { suspended } if suspended == [agent_id.clone()])
+                    );
+                    let result = engine
+                        .handle_request(Request::Resume {
+                            project_root: project_root.clone(),
+                            agent_id: agent_id.clone(),
+                        })
+                        .await;
+                    assert!(
+                        matches!(result, Response::ResumeResult { .. }),
+                        "{kind}: {result:?}"
+                    );
+                }
+                let result = engine.handle_request(Request::Input {
+                    agent_id: agent_id.clone(),
+                    data: b"pu-test-sibling.cmd & pu-test-on-path.cmd & echo done>check-done.txt\r".to_vec(),
+                    submit: false,
+                    cancel_on_disconnect: false,
+                }).await;
+                assert!(matches!(result, Response::Ok), "{result:?}");
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    while !root.join("check-done.txt").exists() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{kind} resumed={resume} never ran its command"));
+                for marker in ["sibling-ran.txt", "path-tool-ran.txt"] {
+                    assert_eq!(
+                        root.join(marker).exists(),
+                        allows_project_tools,
+                        "{kind} resumed={resume}: {marker}"
+                    );
+                }
+            }
+            engine.kill_agents(&[agent_id]).await;
+        }
     }
 
     #[test]
