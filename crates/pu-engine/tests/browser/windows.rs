@@ -6,7 +6,9 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use windows_sys::Win32::Foundation::{FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     WaitForSingleObject,
@@ -125,8 +127,17 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
             )
         };
         if raw.is_null() {
+            let error = std::io::Error::last_os_error();
             // Transient renderer processes can exit between the snapshot and OpenProcess.
-            assert_ne!(index, 0, "the browser root disappeared: {entry:?}");
+            assert_ne!(
+                index, 0,
+                "could not retain the browser root {entry:?}: {error}"
+            );
+            assert_eq!(
+                error.raw_os_error(),
+                Some(ERROR_INVALID_PARAMETER as i32),
+                "could not retain browser process {entry:?}: {error}",
+            );
             continue;
         }
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
@@ -165,12 +176,12 @@ fn given_a_reused_parent_pid_should_keep_only_the_new_browser_descendants() {
     assert_eq!(pids, [20, 22, 24]);
 }
 
-pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)], context: &str) {
+pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)]) {
     for (pid, process) in processes {
         assert_eq!(
             unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
             WAIT_OBJECT_0,
-            "{context}: browser process {pid} is still running"
+            "browser process {pid} is still running"
         );
     }
 }
@@ -249,7 +260,7 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
         matches!(&reopened, Response::BrowserTab { tab } if tab.title == "Fixture"),
         "{reopened:?}"
     );
-    assert_exited(&processes, "profile reopened after daemon kill");
+    assert_exited(&processes);
     assert!(matches!(
         client.call(&Request::Shutdown).await,
         Response::ShuttingDown
