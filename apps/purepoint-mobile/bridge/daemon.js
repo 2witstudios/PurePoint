@@ -48,7 +48,8 @@ export function connectDaemon(
   socket.on("error", finish);
   socket.on("close", () => finish(new Error("Daemon disconnected")));
   socket.on("data", (data) => {
-    pending += decoder.write(data);
+    const chunk = decoder.write(data);
+    pending += chunk;
     // Legacy replay is chunked too; no single frame should approach this bound.
     if (pending.length > maxFrameBytes)
       return finish(
@@ -56,6 +57,9 @@ export function connectDaemon(
           frameTooLarge: true,
         }),
       );
+    // Earlier chunks contained no pending newline. Scanning the whole buffer
+    // on each chunk makes large conversation frames quadratic to read.
+    if (!chunk.includes("\n")) return;
     let end;
     while (!closed && (end = pending.indexOf("\n")) !== -1) {
       const line = pending.slice(0, end);
