@@ -12,13 +12,15 @@ struct AgentConversationView: View {
     var branch: String?
     var projectRoot: String?
     var onOpenSignInTerminal: ((String) async -> Void)? = nil
+    var allowRetry = true
     let onClose: () -> Void
 
     var body: some View {
         let banner = self.banner
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
-            codeHighlighter: .treeSitter, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner,
+            codeHighlighter: .treeSitter, phoneLayout: true, fallbackTitle: agentName,
+            allowRetry: allowRetry, welcomeBanner: banner,
             onSignIn: signInAction
         ) {
             AgentChatTranscript(
@@ -50,7 +52,7 @@ struct AgentConversationView: View {
     }
 
     private func transcriptBanner(_ banner: AgentChatBanner) -> some View {
-        let retry: (() -> Void)? = conversation.canAct ? { conversation.retry() } : nil
+        let retry: (() -> Void)? = conversation.canAct && allowRetry ? { conversation.retry() } : nil
         return AgentChatBannerView(
             banner: banner, agentName: agentLabel, onRetry: retry, onSignIn: signInAction,
             canNotify: conversation.canAct)

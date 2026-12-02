@@ -15,6 +15,7 @@ import { PointGuardServiceState } from '../../state/pointGuardService.ts';
 import { type PairingImport, importPairing } from '../../services/pairingSecret.ts';
 import { SettingsCaption, SettingsGroup, SettingsToggle } from './SettingsGroup.tsx';
 import type { PiChatModel } from '../../state/piChat.ts';
+import { PointGuardBackendSettings } from './PointGuardBackendSettings.tsx';
 import { PointGuardSetupView } from '../chat/PointGuardSetupView.tsx';
 import '../chat/pointGuard.css';
 
@@ -232,6 +233,8 @@ export function SettingsPointGuardView({
         {pg.error !== null && <p className="settings-error">{pg.error}</p>}
       </SettingsGroup>
 
+      {pg.ready && <PointGuardBackendSettings service={service} />}
+
       {chat !== undefined && (
         <SettingsGroup label="Setup">
           <PointGuardSetupView service={service} chat={chat} embedded />
@@ -271,8 +274,9 @@ export function SettingsPointGuardView({
             onChange={(skip) => void saveLaunch(command, withSkipPermissions(args, skip))}
           />
           <SettingsCaption>
-            Claude Code for all projects: launches with {SKIP_PERMISSIONS_FLAG} when on. Worktrees
-            isolate git state, not your files or network. Edit every agent in Settings › Agents.
+            Claude Code agents in projects use {SKIP_PERMISSIONS_FLAG} when this is on. Set the
+            Point Guard ACP executable in Chat backend. Worktrees isolate Git state. Claude Code can
+            still access your files and network. Edit agent launch settings in Settings › Agents.
           </SettingsCaption>
           {agents.globalError !== null && <p className="settings-error">{agents.globalError}</p>}
         </fieldset>

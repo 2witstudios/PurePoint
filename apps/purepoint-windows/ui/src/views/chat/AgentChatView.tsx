@@ -70,6 +70,7 @@ export interface AgentChatHost {
   /** Open a file in the app's editor. */
   readonly openFile?: (path: string) => void;
   readonly reminders?: ChatReminders;
+  readonly allowRetry?: boolean;
   /** Prepare an attached image (tests replace the canvas pipeline). */
   readonly prepareImage?: (file: File) => Promise<PiComposerAttachment>;
 }
@@ -337,7 +338,7 @@ export function AgentChatView({
       reminders.scheduleUsageReset(agentId, agent, atMs);
     },
     notified: (atMs) => reminders.has(agentId, atMs),
-    retry,
+    retry: host.allowRetry === false ? undefined : retry,
     signIn:
       signIn === undefined || loginCommand === null
         ? undefined

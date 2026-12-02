@@ -53,6 +53,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     @Published private(set) var repairRequired = false
     /// The bridge's Off/View/Control agents-and-terminals grant for this iPad.
     @Published private(set) var terminalsGrant: String?
+    @Published private(set) var pointGuardChatGrant: String?
     var trustStore = PiTrustStore.keychain { didSet { trustWriter = trustStore.writer() } }
     var bridge = PiBridgeClient.live
     private lazy var trustWriter = trustStore.writer()
@@ -373,7 +374,11 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         #if os(iOS)
         // A paired device hears its terminals grant. The iPad reaches agents over SSH, never
         // through the bridge, so terminal records are not requested and are ignored.
-        if record.type == "permissions" { terminalsGrant = record.terminals; return }
+        if record.type == "permissions" {
+            terminalsGrant = record.terminals
+            pointGuardChatGrant = record.chat
+            return
+        }
         if record.type.hasPrefix("terminal.") { return }
         #endif
         switch record.type {
@@ -450,6 +455,29 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         try apply(state, rows: rows)
     }
+    var canReadPointGuardAcp: Bool {
+        #if os(iOS)
+        return pointGuardChatGrant == "read" || pointGuardChatGrant == "send"
+        #else
+        return true
+        #endif
+    }
+
+    var canActOnPointGuardAcp: Bool {
+        #if os(iOS)
+        return pointGuardChatGrant == "send"
+        #else
+        return true
+        #endif
+    }
+
+    func pointGuardRequest(_ op: String, fields: [String: Any] = [:]) async throws -> PiJSONValue {
+        let current = generation
+        let value = try await call(op, fields: fields)
+        guard current == generation else { throw PiChatError("The Point Guard connection changed.") }
+        return value
+    }
+
     private func call(_ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString) async throws
         -> PiJSONValue
     {

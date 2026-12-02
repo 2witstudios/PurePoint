@@ -812,6 +812,14 @@ export class PiChatModel {
     this.apply(state);
   }
 
+  refreshPointGuardNative(): Promise<void> {
+    return this.syncState();
+  }
+
+  pointGuardRequest(op: string, fields: Record<string, JsonValue> = {}): Promise<JsonValue> {
+    return this.call(op, fields);
+  }
+
   private call(
     op: string,
     fields: Record<string, JsonValue> = {},

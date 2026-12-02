@@ -309,6 +309,7 @@ pub struct ChatSession {
     pub project_root: String,
     summary: StdMutex<Summary>,
     launch: Launch,
+    point_guard: bool,
     store: Option<Store>,
     control: StdMutex<Option<Control>>,
     inner: Mutex<Inner>,
@@ -347,6 +348,49 @@ impl ChatSession {
         on_change: Notify,
         revision_window: Option<RevisionWindow>,
     ) -> Arc<Self> {
+        Self::restore(
+            agent_id,
+            project_root,
+            launch,
+            stored,
+            store,
+            on_change,
+            revision_window,
+            false,
+        )
+    }
+
+    pub(crate) fn point_guard(
+        id: &str,
+        launch: Launch,
+        stored: Option<StoredConversation>,
+        store: PathBuf,
+        revision_window: Option<RevisionWindow>,
+    ) -> Arc<Self> {
+        let cwd = launch.cwd.clone();
+        Self::restore(
+            id,
+            &cwd,
+            launch,
+            stored,
+            Some(store),
+            Arc::new(|| {}),
+            revision_window,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn restore(
+        agent_id: &str,
+        project_root: &str,
+        launch: Launch,
+        stored: Option<StoredConversation>,
+        store: Option<PathBuf>,
+        on_change: Notify,
+        revision_window: Option<RevisionWindow>,
+        point_guard: bool,
+    ) -> Arc<Self> {
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
         let mut saved_revision = 0;
         let mut restore_changed = false;
@@ -365,7 +409,7 @@ impl ChatSession {
                 }
                 // Messages the daemon held wait again; any the agent's own
                 // queue held went with its process.
-                conversation.retain_queued(|q| q.state == QueueState::Held);
+                conversation.retain_queued(|q| !point_guard && q.state == QueueState::Held);
                 for held in &conversation.snapshot().queued {
                     let mut entry = pending_input
                         .iter()
@@ -474,6 +518,7 @@ impl ChatSession {
             project_root: project_root.to_owned(),
             summary: StdMutex::new(Summary::of(conversation.snapshot())),
             launch,
+            point_guard,
             store,
             control: StdMutex::new(None),
             inner: Mutex::new(Inner {
@@ -989,6 +1034,11 @@ impl ChatSession {
         inner: &mut Inner,
         entry: QueuedEntry,
     ) -> Result<(), ChatError> {
+        if self.point_guard && Self::busy(inner) {
+            return Err(ChatError::InvalidState(
+                "Point Guard is already working. Try again when the current turn ends.".into(),
+            ));
+        }
         let id = entry.ids.message_id.clone();
         inner.queue.push_back(entry);
         let pumped = match self.pump_to(inner, Some(&id)).await {
@@ -1355,13 +1405,14 @@ impl ChatSession {
             )
         });
         // Kept until a process starts: a start that fails must not lose it.
-        let plan = inner
-            .next_open
-            .unwrap_or(if agent_spoke && native.is_some() {
-                OpenPlan::Resume
-            } else {
-                OpenPlan::Fresh { new_id: false }
-            });
+        let plan =
+            inner
+                .next_open
+                .unwrap_or(if (agent_spoke || self.point_guard) && native.is_some() {
+                    OpenPlan::Resume
+                } else {
+                    OpenPlan::Fresh { new_id: false }
+                });
         let (resume, session_id) = match plan {
             OpenPlan::Resume => (native, None),
             OpenPlan::Fresh { new_id: false } => (None, self.launch.session_id.clone()),
@@ -1380,6 +1431,7 @@ impl ChatSession {
                 cwd: self.launch.cwd.clone(),
                 session_id,
                 resume,
+                require_exact_resume: self.point_guard,
                 permission: self.launch.permission,
                 codex_sandbox: self.launch.codex_sandbox,
                 model: snapshot
@@ -1630,6 +1682,11 @@ impl ChatSession {
             return false;
         };
         let effects = process.driver.handle(&frame);
+        let first_native_id = self.point_guard
+            && inner.conversation.snapshot().thread.native_session_id.is_none()
+            && effects.iter().any(|effect| matches!(effect, Effect::Event(event)
+                if matches!(event.as_ref(), Event::Thread { thread } if thread.native_session_id.is_some())));
+        let process = inner.process.as_mut().expect("process checked above");
         process.opened |= effects.iter().any(|effect| match effect {
             Effect::Event(event) => match event.as_ref() {
                 Event::TextDelta { .. } => true,
@@ -1640,16 +1697,60 @@ impl ChatSession {
                 ),
                 _ => false,
             },
-            Effect::Write(_) => false,
+            Effect::Write(frame) => self.point_guard && frame["method"] == "session/prompt",
         });
         let broken = process.driver.broken();
-        self.run(&mut inner, effects);
+        if first_native_id {
+            // Persist the exact backend identity before it can receive the first prompt.
+            let (writes, events): (Vec<_>, Vec<_>) = effects
+                .into_iter()
+                .partition(|effect| matches!(effect, Effect::Write(_)));
+            self.run(&mut inner, events);
+            let revision = inner.conversation.snapshot().revision;
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), self.saved(revision)).await,
+                Ok(Ok(()))
+            ) {
+                self.point_guard_start_failed(&mut inner, generation,
+                    "Point Guard could not save the new session identity. Check the local daemon's state directory before sending again.");
+                *failed_open = true;
+                return false;
+            }
+            self.run(&mut inner, writes);
+        } else {
+            self.run(&mut inner, effects);
+        }
         if broken {
             // The agent refused to open the session.
             *failed_open = true;
             return false;
         }
         true
+    }
+
+    fn point_guard_start_failed(&self, inner: &mut Inner, generation: u64, message: &str) {
+        self.run(
+            inner,
+            vec![Effect::event(Event::Item {
+                item: pu_core::conversation::Item {
+                    id: format!("point-guard-start:{generation}"),
+                    turn_id: inner
+                        .conversation
+                        .snapshot()
+                        .turn
+                        .as_ref()
+                        .map(|turn| turn.id.clone()),
+                    status: ItemStatus::Completed,
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Error,
+                        text: message.into(),
+                    },
+                    parent_item_id: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
+                },
+            })],
+        );
     }
 
     async fn supervise(
@@ -1669,8 +1770,21 @@ impl ChatSession {
         let mut failed_open = false;
         let mut exit: Option<Option<i32>> = None;
         let mut line = Vec::new();
+        let startup_deadline = tokio::time::sleep(Duration::from_secs(35));
+        tokio::pin!(startup_deadline);
+        let mut waiting_for_acp = self.point_guard;
         loop {
             tokio::select! {
+                _ = &mut startup_deadline, if waiting_for_acp => {
+                    waiting_for_acp = false;
+                    let mut inner = self.inner.lock().await;
+                    if inner.process.as_ref().is_some_and(|process| !process.opened) {
+                        self.point_guard_start_failed(&mut inner, generation,
+                            "The Point Guard adapter did not finish opening an ACP session. Check its executable, arguments and sign-in on this computer.");
+                        failed_open = true;
+                        break;
+                    }
+                }
                 read = read_line(&mut stdout, &mut line) => {
                     if !read {
                         break;
@@ -1769,6 +1883,12 @@ impl ChatSession {
                 // fail a resume too.
                 let id_taken = tail.iter().any(|l| l.contains("already in use"));
                 inner.next_open = match process.plan {
+                    OpenPlan::Resume if self.point_guard => {
+                        retry_notice = Some(
+                            "The selected Point Guard conversation could not be reopened. Its history is still available. Check the adapter or start a new conversation.",
+                        );
+                        Some(OpenPlan::Resume)
+                    }
                     OpenPlan::Resume => {
                         retry_notice = Some(
                             "The earlier session could not be reopened. Your next message starts a new one.",

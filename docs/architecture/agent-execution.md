@@ -18,6 +18,8 @@ PurePoint manages AI coding agents that run in isolated environments. Each agent
 
 ! [AGENT-007] A second execution path hosts chat agents without a PTY — the daemon starts the agent's own program in its structured mode with piped stdin/stdout, one JSON frame per line, and a pure driver per protocol turns the frames into the canonical conversation (see [Chat Agents, CONV-001..003](../product/conversation.md#decisions)). The process is disposable: it is stopped when idle and reopened from the agent's own session ID, so an exit is not Broken for a chat agent. The agent's process group is stopped with SIGTERM then SIGKILL, as for PTY agents. Implemented in `pu-engine/src/chat.rs` (host), `pu-engine/src/engine/chat.rs` (requests and lifecycle) and `pu-core/src/conversation/` (model and drivers).
 
+A separate Point Guard lookup uses the same `ChatSession` host for ACP. Its store is private and adjacent to the local daemon state. Ordinary inventory, lifecycle and conversation requests cannot resolve those sessions. Before the first prompt reaches a fresh ACP session, the daemon saves its native identity. Startup never drains a held Point Guard queue. The native Pi RPC child remains under the app-owned bridge.
+
 ## Open Questions
 
 ? [AGENT-003] Should there be a remote execution model?

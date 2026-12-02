@@ -9,6 +9,7 @@ mod definitions;
 mod fs_ops;
 mod helpers;
 mod inventory;
+mod point_guard;
 mod pty_operations;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
@@ -115,6 +116,7 @@ pub struct Engine {
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
+    point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
@@ -281,6 +283,7 @@ impl Engine {
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
             chat_epochs: None,
+            point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
@@ -708,6 +711,17 @@ impl Engine {
                 agent_id,
             } => self.handle_resume(&project_root, &agent_id).await,
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
+            Request::PointGuardConversation {
+                backend_scope,
+                session,
+                cwd,
+                command,
+                args,
+                request,
+            } => {
+                self.handle_point_guard(backend_scope, session, cwd, command, args, *request)
+                    .await
+            }
             Request::ConversationGet {
                 agent_id,
                 limit,

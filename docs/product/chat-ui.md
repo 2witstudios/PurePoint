@@ -131,6 +131,10 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-058 (iPhone): Given a chat agent, should open it in the shared views instead of a terminal, reached through the Point Guard bridge (CONV-033): the header shows the title and status pill, and the ring and cost move into the usage sheet opened from the header; the plan panel is a chip and sheet; diff cards have no "Open"; attachments come from Photos and Files; with the View only grant the composer, approval buttons, chips and queue controls are not drawn and the transcript is read-only.
 - REQ-CHATUI-059 (all): Given light appearance, should use the app's light theme colours on the same scale; the design's colours are the dark appearance.
 
+### Point Guard (CONV-014)
+
+With an ACP backend selected, desktop full and compact Point Guard surfaces use the agent chat renderer inside the existing conversation rail, pane tabs and workspace. The phone uses the same phone layout as ordinary chat agents. All three use normalized items for streaming text, Markdown, tools, errors, attachments, exact approvals, supported questions and history. Point Guard's composer and approval controls follow the stricter Point Guard grant. Unsupported adapter controls remain hidden. The bundled Pi backend retains its native session browser, onboarding and workflows.
+
 ## Interfaces
 
 ### Token scale

@@ -1,3 +1,4 @@
+import { validPointGuardBackend, validPointGuardCollections } from "./point-guard-acp.js";
 import {
   mkdir,
   lstat,
@@ -62,7 +63,10 @@ export async function writePrivateJSON(file, value, assertHeld = () => {}) {
     await rm(temporary, { force: true });
   }
 }
+const runtimeStateLimit = 2 * 1024 * 1024;
 function validate(value) {
+  if (Buffer.byteLength(JSON.stringify(value)) > runtimeStateLimit)
+    throw new Error("Point Guard selection storage is full. Keep a backup of the runtime state.");
   if (
     value?.schemaVersion !== 1 ||
     typeof value.desktopClientId !== "string" ||
@@ -71,6 +75,9 @@ function validate(value) {
     throw new Error(
       "Unsupported or corrupt Point Guard state. Restore a known backup.",
     );
+  if ((value.pointGuardBackend !== undefined && !validPointGuardBackend(value.pointGuardBackend)) ||
+      (value.pointGuardCollections !== undefined && !validPointGuardCollections(value.pointGuardCollections)))
+    throw new Error("Corrupt Point Guard ACP selection. Restore a known backup.");
   for (const key of ["selectedSessionPath", "provider", "model", "cwd"])
     if (
       value[key] !== undefined &&
@@ -107,7 +114,7 @@ export async function openRuntimeState(
     let value;
     try {
       const s = await privatePath(file);
-      if (s.size > 65536) throw new Error("Oversized Point Guard state.");
+      if (s.size > runtimeStateLimit) throw new Error("Oversized Point Guard state.");
       value = JSON.parse(await readFile(file, "utf8"));
     } catch (e) {
       if (e.code !== "ENOENT") throw e;

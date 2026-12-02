@@ -1,6 +1,6 @@
 # Chat Agents and the Conversation Model
 
-**Maturity: SPECIFIED for the chat redesign scope (session info, controls, attachments, queue and steering, nesting: CONV-015, CONV-016, CONV-024 to CONV-034); CONV-012 and CONV-013 are decided; CONV-014 stays open** | ID Prefix: CONV | Dependencies: `architecture/agent-execution.md`, `architecture/ipc-api.md`, `product/agent-lifecycle.md`, `product/agent-read.md`, `product/chat-ui.md`
+**Maturity: SPECIFIED for the chat redesign scope (session info, controls, attachments, queue and steering, nesting: CONV-015, CONV-016, CONV-024 to CONV-034); CONV-012, CONV-013 and CONV-014 are decided** | ID Prefix: CONV | Dependencies: `architecture/agent-execution.md`, `architecture/ipc-api.md`, `product/agent-lifecycle.md`, `product/agent-read.md`, `product/chat-ui.md`
 
 ## Purpose
 
@@ -33,7 +33,7 @@ A turn is **starting** from the moment its message is submitted until the agent 
 
 - *Default to chat (CONV-012).* The daemon uses program capability to choose the host. Claude Code, Codex, and OpenCode have signed-in captures from CHAT-1.1. Configured drivers declare the protocol of custom commands.
 - *Triggers and swarms (CONV-013).* Chat drivers emit `TurnEnded` as the turn ends. Terminal agents still use the existing 30-second output-idle threshold for idle triggers.
-- *Point Guard (CONV-014).* The Pi bridge is this adapter in miniature: an app-owned Node bridge to Pi's RPC with `send`, `stop`, `new`, `resume`, `answer` and `history` (PGSET). Under daemon ownership it would survive the app quitting and be reachable from the phone and CLI like any chat agent; the phone's device trust and grants (PGSET) are written against the app-owned bridge and would have to be shown to hold first.
+- *Point Guard (CONV-014).* The bridge retains owner and paired-device enforcement. A dedicated daemon session supplies the shared conversation contract when the host selects ACP. This separates the chat process lifetime from the phone connection while keeping paired devices subject to PGSET.
 - *Attachments (CONV-015).* Claude's `stream-json` input and ACP's prompt content both accept image parts (OpenCode advertises `promptCapabilities.image`); Codex takes `localImage` input items. All three were run live with an image (CHAT-1.1); OpenCode delivers the image to any model but only a vision model reads it. Files are already uploaded to the daemon by `attach_file`, which answers with a path.
 - *Windows stream (CONV-016).* The macOS app subscribes (`conversation_subscribe`); the Windows shell's Tauri backend has no subscription transport for conversations, so it polls `conversation_poll`, which returns only the events since the revision it holds.
 - *What each agent sends (chat redesign, CHAT-1.1, 2026-12-01).* Signed-in Claude Code 2.1.333, Codex 0.171.0 and OpenCode 2.1.3 were driven with the drivers' own launch through every element of the approved design; the sessions are fixtures in `crates/pu-core/tests/fixtures/conversation/live/`, and `docs/research/chat-parity-findings.md` records, for each element, the frame that proves it or its absence. In short: Claude reports commands, skills, models, account and MCP status at `initialize`/`system/init`, usage per call with the context window and cost per turn, subagents (`task_*`, `parent_tool_use_id`), compaction (`compact_boundary`), Edit hunks (`structuredPatch`), and takes `set_model`, `set_permission_mode`, image blocks, `@path` mentions and, for a message sent mid-turn, `priority: "now"` (interrupt, then run it); Codex reports models, skills, account, rate limits, MCP status, token usage with `modelContextWindow`, sub-agents, compaction items and unified diffs, takes per-turn model and policy, skill, mention and image inputs, and steers a running turn with `turn/steer`, and reports no cost; OpenCode reports commands, usage with cost, model, effort and mode config options and compaction metadata, takes `set_config_option`, `set_mode`, image and `resource_link` parts, and refuses a second prompt while one runs. No agent sent a session title.
@@ -70,6 +70,7 @@ A turn is **starting** from the moment its message is submitted until the agent 
 - ! [CONV-030] Usage is the agent's own numbers: context used is the last model call's input (including cache reads and writes) plus output, against the agent's reported window; cost is the agent's cumulative figure and is absent for an agent that reports none — PurePoint never estimates tokens or prices.
 - ! [CONV-031] `conversation_compact` runs the agent's own compaction (Claude `/compact`, Codex `thread/compact/start`, ACP the `compact` command) and its result is a `compaction` item — a divider in every client, from the agent's own boundary.
 - ! [CONV-032] `conversation_retry` sends the last failed or interrupted turn's message, attachments and mentions again as a new turn — the failed turn stays in the transcript as it was.
+- ! [CONV-014] Point Guard uses the app-owned bridge for pairing, live grants, and bundled Pi RPC. When the owner selects an ACP adapter, the local daemon hosts its normalized conversation. A separate local request and store keep Point Guard outside ordinary agents and the agent inventory. The bridge supplies the selected backend, working folder and session from owner state. The phone cannot supply routing or launch configuration. The same project and pane layout hosts the ACP renderer.
 - ! [CONV-033] The iPhone reaches conversations only through the Point Guard bridge, under the device's grant: View only may read (`conversation_get`, `conversation_poll`, and `conversation_attachment_read`); Terminals only and Full may read and act (send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry, and attachment upload) — the same split the bridge already applies to terminals (PGSET).
 - ! [CONV-034] Saved prompts from `list_templates` join the agent's commands in the composer's `/` menu, sent as message text — they are PurePoint's own and work with every agent.
 - ! [CONV-023] One event stream (`crates/pu-core/tests/fixtures/conversation/shared-stream.json`, built from the recordings by the daemon's tests) is replayed by the Rust reducer, the Swift model and the TypeScript model, and each must reach the same final snapshot — three folds of one model cannot be allowed to drift.
@@ -78,7 +79,6 @@ A turn is **starting** from the moment its message is submitted until the agent 
 
 The decisions above are firm. These questions are narrowed to the options below and wait on the owner (the epic's checkpoints); they do not affect the chat redesign scope, which is SPECIFIED.
 
-- ? [CONV-014] Should Point Guard's Pi bridge move behind this model, or stay app-owned (PGSET-002)? (a) Move it, once the phone trust and device-grant rules are shown to hold under daemon ownership. (b) Keep it app-owned and record that. (a) gives Point Guard one model with every other agent, survival across app restarts and CLI access, at the cost of re-proving the phone's trust rules against a daemon-owned session; (b) keeps those rules as proven and leaves two chat paths to maintain.
 
 ## Interfaces
 
@@ -199,6 +199,13 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `pu deny <agent> [--reason text]` | Refuse a pending approval |
 | `pu answer <agent> <answer>…` | Answer a pending question, one answer per question |
 | `pu doctor` | Each configured agent: installed, version, signed in, usable as a chat |
+
+### ACP Point Guard
+
+- The selected backend and working folder identify a catalog of PurePoint conversation IDs. Each conversation retains its exact native session ID and normalized history. Native Pi's existing conversation selection and files stay usable through the Pi backend setting.
+- An idle ACP process can be reopened by exact native ID. If the adapter cannot load it or refuses, the saved transcript remains readable and the user can explicitly start a new conversation. A failed load never creates a replacement session or replays its prompt. Point Guard does not queue additional turns on the daemon while an active turn is running.
+- ACP approvals use the current session and process's exact request and option IDs. Session-scoped ACP forms can ask text, choice or boolean questions through the shared renderer. URL forms and fields outside the supported form subset are rejected. Model, mode, compaction and attachment controls reflect the adapter's reported capabilities.
+- The existing phone grant rules in CONV-033 and REQ-CONV-042 apply to ordinary chat agents. Point Guard uses the stricter PGSET rules, including for approvals, questions, attachments, interrupt and history selection. Read access includes browsing older conversations in the host's selected backend and folder without changing the host selection.
 
 ## Requirements
 

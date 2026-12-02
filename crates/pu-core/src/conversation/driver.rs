@@ -74,6 +74,8 @@ pub struct OpenOptions {
     pub cwd: String,
     /// The agent's own session ID to reopen.
     pub resume: Option<String>,
+    /// Keep the exact session on a failed reopen until the owner explicitly selects another.
+    pub require_exact_resume: bool,
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,

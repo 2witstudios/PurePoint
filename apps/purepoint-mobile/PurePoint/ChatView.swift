@@ -30,7 +30,7 @@ struct ChatView: View {
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
                 case .pointGuard:
-                    PointGuardScreen(model: model, showPhotos: $showPhotos, showFiles: $showFiles,
+                    PointGuardRouteView(model: model, showPhotos: $showPhotos, showFiles: $showFiles,
                                      openHistory: openHistory, openConnection: { showConnection = true })
                 case .history:
                     ConversationView(model: model, selection: model.selectionToken, closeOverlay: { if path.last == .history { path.removeLast() } })
@@ -702,4 +702,145 @@ private struct TranscriptViewportKey: PreferenceKey {
 private struct TranscriptHeightKey: PreferenceKey {
     static var defaultValue: CGFloat { 0 }
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// Keep the host selection and the grant bound to the same authenticated connection.
+private struct PointGuardRouteView: View {
+    @ObservedObject var model: ChatModel
+    @Binding var showPhotos: Bool
+    @Binding var showFiles: Bool
+    let openHistory: () -> Void
+    let openConnection: () -> Void
+
+    @State private var selection: PointGuardConversationSelection?
+    @State private var conversation: PhoneConversation?
+    @State private var selectionHost: Int?
+    @State private var history: String?
+    @State private var showHistory = false
+    @State private var actionError: String?
+
+    private struct Scope: Equatable {
+        let host: Int
+        let connected: Bool
+        let grant: ChatGrant
+    }
+
+    var body: some View {
+        let scope = Scope(host: model.selectionToken, connected: model.connected, grant: model.chatGrant)
+        Group {
+            if selectionHost == scope.host, let selection, let session = selection.session, let conversation, scope.grant.canRead {
+                VStack(spacing: 0) {
+                    if let actionError { Text(actionError).font(.footnote).padding(8) }
+                    if history != nil {
+                        Button("Back to current conversation") { show(nil, using: selection, scope: scope) }
+                            .padding(8)
+                    }
+                    if history == nil && !scope.grant.canSend {
+                        Text("Read only on this phone").font(.footnote).foregroundStyle(.secondary).padding(8)
+                    }
+                    if let history, scope.connected, scope.grant.canSend {
+                        Button("Resume conversation") { changeSession(session, to: history) }.padding(8)
+                    }
+                    AgentConversationView(
+                        conversation: conversation, agentName: "Point Guard", agentType: selection.label ?? "",
+                        allowRetry: false, onClose: { conversation.stop() }
+                    )
+                    .id(conversation.scope)
+                    .onAppear { conversation.start() }
+                }
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("History", systemImage: "clock.arrow.circlepath") { showHistory = true }
+                        if scope.connected && scope.grant.canSend && history == nil {
+                            Button("New chat", systemImage: "square.and.pencil") { changeSession(session, to: nil) }
+                                .disabled(conversation.isRunning || !conversation.requests.isEmpty)
+                        }
+                    }
+                }
+                .sheet(isPresented: $showHistory) {
+                    NavigationStack {
+                        List(Array((selection.sessions ?? []).enumerated()), id: \.element) { index, id in
+                            Button(id == session ? "Current conversation" : "Conversation \((selection.sessions?.count ?? 0) - index)") {
+                                showHistory = false
+                                show(id == session ? nil : id, using: selection, scope: scope)
+                            }
+                        }
+                        .navigationTitle("Point Guard history")
+                    }
+                }
+            } else {
+                PointGuardScreen(model: model, showPhotos: $showPhotos, showFiles: $showFiles,
+                                 openHistory: openHistory, openConnection: openConnection)
+            }
+        }
+        .task(id: scope) {
+            if selectionHost != scope.host || !scope.grant.canRead {
+                conversation?.setAccess(.off)
+                conversation = nil; selection = nil; history = nil; showHistory = false
+            }
+            guard scope.grant.canRead else { return }
+            guard scope.connected else {
+                conversation?.setAccess(.read)
+                conversation?.stop()
+                return
+            }
+            conversation?.setAccess(scope.grant.canSend && history == nil ? .act : .read)
+            conversation?.start()
+            while !Task.isCancelled {
+                do {
+                    let data = try await model.pointGuardRequest("point_guard_state")
+                    let updated = try data.decode(PointGuardConversationSelection.self)
+                    guard !Task.isCancelled, model.isSelected(scope.host) else { return }
+                    if updated.session != selection?.session {
+                        if updated.session == nil { _ = try? await model.pointGuardRequest("sync") }
+                        guard !Task.isCancelled, model.isSelected(scope.host) else { return }
+                        show(nil, using: updated, scope: scope)
+                    }
+                    selection = updated
+                    selectionHost = scope.host
+                } catch {
+                    // The original Pi bridge predates backend discovery.
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+        .onDisappear { conversation?.stop() }
+    }
+
+    private func show(_ previous: String?, using selection: PointGuardConversationSelection, scope: Scope) {
+        conversation?.stop()
+        history = previous
+        guard let current = selection.session else { conversation = nil; return }
+        let target = previous ?? current
+        let connection = AgentScope(host: String(scope.host), machine: "point-guard", agent: target)
+        let controls = PhoneConversation(
+            scope: connection, access: scope.grant.canSend && previous == nil ? .act : .read,
+            request: { op, original in
+            guard model.isSelected(scope.host), op.hasPrefix("conversation_") else {
+                throw MobileError("Point Guard connection changed.")
+            }
+            var fields = original
+            fields.removeValue(forKey: "machine")
+            fields.removeValue(forKey: "agent_id")
+            fields.removeValue(forKey: "agentId")
+            fields.removeValue(forKey: "include_health")
+            fields["session"] = current
+            if let previous { fields["history"] = previous }
+            return try await model.pointGuardRequest("point_guard_" + op.dropFirst("conversation_".count), fields: fields)
+        })
+        conversation = controls
+    }
+
+    private func changeSession(_ current: String, to next: String?) {
+        Task {
+            do {
+                actionError = nil
+                var fields = ["session": current]
+                if let next { fields["selected"] = next }
+                _ = try await model.pointGuardRequest(next == nil ? "point_guard_new" : "point_guard_select", fields: fields)
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
 }

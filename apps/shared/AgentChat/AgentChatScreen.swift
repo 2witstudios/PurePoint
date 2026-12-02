@@ -46,7 +46,7 @@ struct AgentChatActions {
     }
 
     /// Every action, from the conversation.
-    init(controls: some AgentConversationControls) {
+    init(controls: some AgentConversationControls, allowRetry: Bool = true) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
             interrupt: { [weak controls] in controls?.interrupt() },
@@ -56,7 +56,7 @@ struct AgentChatActions {
             sendNow: { [weak controls] in controls?.sendNow(queuedId: $0) },
             unqueue: { [weak controls] in controls?.unqueue(queuedId: $0) },
             compact: { [weak controls] in controls?.compact() },
-            retry: { [weak controls] in controls?.retry() },
+            retry: allowRetry ? { [weak controls] in controls?.retry() } : nil,
             upload: { [weak controls] name, mime, data in
                 guard let controls else { throw CancellationError() }
                 return try await controls.upload(name: name, mime: mime, data: data)
@@ -76,6 +76,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var isFocused = false
     var phoneLayout = false
     var fallbackTitle: String?
+    var allowRetry = true
     var welcomeBanner: AgentChatBanner? = nil
     var onSignIn: (() -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
@@ -87,7 +88,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             error: controls.error,
             answering: controls.answering,
             canAct: controls.canAct,
-            actions: AgentChatActions(controls: controls),
+            actions: AgentChatActions(controls: controls, allowRetry: allowRetry),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, transcript: transcript)
