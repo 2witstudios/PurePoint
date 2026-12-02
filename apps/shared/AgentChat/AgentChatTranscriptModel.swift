@@ -232,6 +232,15 @@ nonisolated struct AgentChatActivityRow: Equatable, Identifiable, Sendable {
 
 // MARK: - Transcript
 
+/// A tool card reveals its details only after the reader activates its header.
+nonisolated struct AgentChatToolDisclosure {
+    private(set) var isOpen = false
+
+    mutating func toggle() {
+        isOpen.toggle()
+    }
+}
+
 /// One thing in an agent's section, in order.
 nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     /// Assistant text, drawn as markdown.
@@ -240,7 +249,7 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case thought(ConversationItem)
     /// Consecutive activity folded into one summary line. May hold the thoughts between them.
     case activity(id: String, items: [ConversationItem])
-    /// A running command or tool at the end of the activity: its own line, ticking.
+    /// A running tool at the end of the activity: its own header, ticking.
     case live(ConversationItem)
     /// A command on its own (nothing else around it): command, duration, last output, exit.
     case command(ConversationItem)
@@ -405,7 +414,13 @@ nonisolated enum AgentChatTranscriptBuilder {
         } else if let first = counted.first {
             blocks.append(.activity(id: first.id, items: rest))
         }
-        blocks.append(contentsOf: live.map(AgentChatBlock.live))
+        for item in live {
+            if case .command = item.body {
+                blocks.append(.command(item))
+            } else {
+                blocks.append(.live(item))
+            }
+        }
         blocks.append(contentsOf: trailing.map(AgentChatBlock.thought))
         return blocks
     }

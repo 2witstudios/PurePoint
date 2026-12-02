@@ -40,6 +40,7 @@ Snapshot (conversation.md)          Client
 - ! [CHATUI-007] One token scale (spacing, radii, type, colours) from the design, defined once per platform: Swift theme constants for Apple, `theme/tokens.css` for Windows, kept equal by `tokens.test.ts` — the clients must look like one product.
 - ! [CHATUI-008] The plan panel is a sticky side panel when the window is wide enough for the transcript and the panel, and a "Plan · 3 of 5" chip above the composer that opens it otherwise — the transcript column never shrinks below its reading width.
 - ! [CHATUI-009] The transcript follows new output while the reader is at the bottom and stops following the moment they scroll up; it never jumps while they read.
+- ! [CHATUI-010] On every client, tool cards start closed. Activity groups, commands and other live tools, file diffs, and subagents show only their one-line headers until the reader activates them. Approval and question cards open with their answer controls visible.
 
 ## Requirements
 
@@ -54,17 +55,18 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-004: Given assistant text, should render it as markdown (paragraphs, lists, emphasis, links in the accent-light colour, inline code on a #222227 chip) at 15 points with 1.65 line height, beside the logo.
 - REQ-CHATUI-005: Given a reasoning item, should show "Thought · {duration}" when it has ended and "Thinking" while it runs; it expands to the reasoning text, and does not expand when the agent sent no text.
 - REQ-CHATUI-006: Given consecutive read, search, command, web search and other tool items in one turn with no assistant text, file change, subagent, request or plan between them, should show them as one activity group.
-- REQ-CHATUI-007: Given an activity group, should summarise it as counts in order of first appearance, joined by commas, first word capitalised: "Read N file(s)", "searched N", "ran N", "searched the web N", "used N tool(s)"; with any failed item, append ", N failed".
+- REQ-CHATUI-007: Given an activity group, should start closed with a one-line summary. Show counts in order of first appearance, joined by commas, with the first word capitalised ("Read N file(s)", "searched N", "ran N", "searched the web N", "used N tool(s)"). Append ", N failed" when any item failed.
 - REQ-CHATUI-008: Given an expanded activity group, should show one row per item: a verb column (Read, Searched, Ran, Searched web, Used), the target in monospace (path relative to the project, pattern, command, query, tool name) truncated in the middle, and meta when known: a read's line count ("264 lines"), a search's match count ("6 matches"), a command's non-zero exit ("exit 1"), "failed" for a failed item.
-- REQ-CHATUI-009: Given a running command or tool at the end of a turn, should show it on its own line below the group ("Running `cargo test -p pu-core` · 0:14", the duration ticking), and fold it into the group when it ends.
+- REQ-CHATUI-009: Given a running command or tool at the end of a turn, should show its closed header below the group ("Running `cargo test -p pu-core` · 0:14", with the duration ticking). Activating the header reveals details. When the item finishes, fold it into the group when there is one.
 - REQ-CHATUI-010: Given a fenced code block, should show it in a card (#101012, radius 12) with the language label and "Copy" in its header and syntax highlighting for known languages (tree-sitter on Apple, lezer on Windows), plain monospace otherwise.
 - REQ-CHATUI-011: Given "Copy" on a code block, should copy the block's text exactly, and swap the copy icon for a check mark for two seconds.
-- REQ-CHATUI-012: Given a file change, should show a diff card: "Edited", "Created" or "Deleted", the path, "+N" in green and "−N" in red, and "Open" where the client has an editor; with hunks, the hunk header and line numbers (new number for added and context lines, old number for removed), three changed lines and "N more lines" that expands the rest; without hunks, the removed and added lines with no numbers.
-- REQ-CHATUI-013: Given a subagent item, should show a card with the logo, "{Agent type} agent · {title}" and its duration, its own activity rows (verb and target) and its final reply in muted text; expanded while it runs, collapsed to the header when it ends, toggled by a click.
+- REQ-CHATUI-012: Given a file change, should start with a closed diff card whose header shows "Edited", "Created" or "Deleted", the path, "+N" in green and "−N" in red. Activating the header reveals the diff preview and "Open" where the client has an editor. Show hunk headers and line numbers when available (new numbers for added and context lines, old numbers for removed lines). Show unnumbered lines when hunks are unavailable. Offer "N more lines" when the preview has further rows.
+- REQ-CHATUI-013: Given a subagent item, should start with a closed card whose header shows the logo, "{Agent type} agent · {title}", and its duration, ticking while it runs. Activating the header shows its activity rows (verb and target) and its final reply in muted text. The reader's choice persists when the subagent finishes.
 - REQ-CHATUI-014: Given items with a `parent_item_id`, should show them only inside that subagent's card, never in the main column.
 - REQ-CHATUI-015: Given a compaction item, should show a divider across the column: a line, "Earlier messages summarized", a line.
 - REQ-CHATUI-016: Given new output while the reader is at the bottom, should keep the newest line in view; given the reader has scrolled up, should not move.
 - REQ-CHATUI-017: Given a notice item (session restarted, version note), should show it as one muted line in the column.
+- REQ-CHATUI-060: Given a standalone command, should start with a closed card whose header shows the command, elapsed time when known, and the exit status when reported. Activating the header reveals command output.
 
 ### Banners (States.dc.html)
 
@@ -194,8 +196,8 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Plan panel | a todo/plan item with steps |
 | Approval option buttons | the request's own options |
 | Thought line expansion | reasoning text present |
-| Line numbers in diffs | `hunks` present |
-| "Open" in diff cards | the client has an editor (not iPhone) |
+| Line numbers in diffs | the card is open and `hunks` are present |
+| "Open" in diff cards | the card is open and the client has an editor |
 | Composer and every action (iPhone) | the device grant allows acting (Terminals only, Full) |
 
 Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everything but cost. OpenCode — attachments (vision models read them), mode and model chips, Commands, compact, cost, usage ring; no Send now, subagents, usage-limit banner, MCP or account rows.
@@ -209,7 +211,7 @@ Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everythi
 | No `/` or `@` match | The menu closes; the text stays as typed. |
 | A queued message is started by the daemon while its chip is visible | The chip disappears and the message appears as the next turn's bubble; a late remove or Send now is ignored (`NOT_FOUND`). |
 | A model change confirmed after the person picked another | The chip shows the last confirmed value. |
-| A diff with thousands of lines | Three lines shown; "N more lines" expands up to 400 lines, then "Open" (or nothing on iPhone). |
+| A diff with thousands of lines | The card starts closed. After the reader opens it, "N more lines" expands the preview up to 400 lines. |
 | A very long command or path in an activity row | Truncated in the middle with the full text on hover (macOS, iPad pointer, Windows) or long-press (iPhone). |
 | A code block in an unknown language | Plain monospace, label shows the given language or nothing. |
 | A turn with only tool items and no text | The group and its live line; no empty text block. |

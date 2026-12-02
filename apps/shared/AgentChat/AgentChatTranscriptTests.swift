@@ -190,13 +190,18 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(grouped.map(\.id), ["1", "r", "2"])
     }
 
-    func testARunningItemAtTheEndGetsItsOwnLine() {
+    func testARunningCommandGetsItsOwnCommandDisclosureUntilItJoinsTheGroup() {
         let blocks = AgentChatTranscriptBuilder.blocks([read("1"), search("2"), command("3", exit: nil, status: .running)])
         XCTAssertEqual(blocks.map(\.id), ["group-1", "3"])
-        guard case .live = blocks[1] else { return XCTFail("expected a live line") }
+        guard case .command = blocks.last else { return XCTFail("expected the command card") }
         // When it ends it folds into the group.
         let done = AgentChatTranscriptBuilder.blocks([read("1"), search("2"), command("3")])
         XCTAssertEqual(done.map(\.id), ["group-1"])
+    }
+
+    func testARunningToolGetsItsOwnLiveDisclosure() {
+        let blocks = AgentChatTranscriptBuilder.blocks([read("1", status: .running)])
+        guard case .live = blocks.first else { return XCTFail("expected the live tool row") }
     }
 
     func testACommandOnItsOwnIsACommandCard() {
@@ -315,7 +320,7 @@ final class AgentChatDiffTests: XCTestCase {
         XCTAssertTrue(lines.allSatisfy { $0.number == nil })
     }
 
-    func testCollapsedCardShowsTheFirst24RowsThenTheRest() {
+    func testOpenedDiffStartsWithTheFirst24RowsThenOffersTheRest() {
         let diff = (["@@ x @@", " context"] + (1...30).map { "+line \($0)" }).joined(separator: "\n")
         let lines = AgentChatDiff.lines(ConversationFileChange(path: "a", kind: "add", diff: diff))
         let collapsed = AgentChatDiff.visible(lines, expanded: false)
@@ -352,6 +357,20 @@ final class AgentChatDiffTests: XCTestCase {
         XCTAssertEqual(AgentChatDiff.language(forPath: "docker/Dockerfile"), "dockerfile")
         XCTAssertEqual(AgentChatDiff.language(forPath: ".gitignore"), "")
         XCTAssertEqual(AgentChatDiff.language(forPath: "LICENSE"), "")
+    }
+}
+
+final class AgentChatToolDisclosureTests: XCTestCase {
+    func testToolCardStartsClosedAndOnlyOpensOnToggle() {
+        var disclosure = AgentChatToolDisclosure()
+        XCTAssertFalse(disclosure.isOpen)
+
+        disclosure.toggle()
+        XCTAssertTrue(disclosure.isOpen)
+        XCTAssertFalse(AgentChatToolDisclosure().isOpen)
+
+        disclosure.toggle()
+        XCTAssertFalse(disclosure.isOpen)
     }
 }
 
