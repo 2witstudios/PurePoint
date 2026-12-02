@@ -368,7 +368,7 @@ final class AgentChatComposerMenuTests: XCTestCase {
     func testChoosingARowInsertsCommandPromptOrMention() {
         let rows = AgentChatMenu.rows(AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts))
         XCTAssertEqual(AgentChatMenu.insertion(for: rows[0]), "/review ")
-        XCTAssertEqual(AgentChatMenu.insertion(for: rows.last!), "Refactor this")
+        XCTAssertEqual(AgentChatMenu.insertion(for: rows.last!), prompts[0].body)
         let file = AgentChatMenuRow(id: "f", title: "a.rs", detail: "src", action: .file(path: "src/a.rs"))
         XCTAssertEqual(AgentChatMenu.insertion(for: file), "@src/a.rs ")
         let trigger = ChatComposerTrigger.find(in: "/re", cursor: 3)!
