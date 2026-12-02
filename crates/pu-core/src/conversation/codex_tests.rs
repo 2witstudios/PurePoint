@@ -479,6 +479,10 @@ fn given_late_and_rejected_steering_should_send_the_message_next_without_a_dupli
     let next = replay.writes.pop_front().unwrap();
     assert_eq!(next["method"], "turn/start");
     assert_eq!(next["params"]["input"][0]["text"], "steer me");
+    assert_eq!(
+        replay.driver.cancel_queued(&queued),
+        Err(DriverError::QueuedInFlight(queued.clone()))
+    );
     let snapshot = replay.snapshot();
     let steered: Vec<_> = snapshot.items.iter().filter(|i| i.id == queued).collect();
     assert_eq!(steered.len(), 1);
@@ -495,6 +499,34 @@ fn given_late_and_rejected_steering_should_send_the_message_next_without_a_dupli
         "third"
     );
     assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_an_in_flight_steer_should_refuse_removal_until_codex_answers() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    replay.text("first");
+    let start = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": start["id"], "result": {"turn": {"id": "active"}}}));
+    replay.feed(json!({"method": "turn/started", "params": {
+        "threadId": thread, "turn": {"id": "active"}
+    }}));
+    replay.text("steer me");
+    let id = replay.driver.waiting.back().unwrap().ids.message_id.clone();
+    let effects = replay.driver.send_now(&id).unwrap();
+    replay.apply(effects);
+    let steer = replay.writes.pop_front().unwrap();
+
+    let removal = replay.driver.cancel_queued(&id);
+    replay.feed(json!({"id": steer["id"], "result": {"turnId": "active"}}));
+
+    assert!(replay.snapshot().items.iter().any(|item| item.id == id));
+    assert_eq!(removal, Err(DriverError::QueuedInFlight(id.clone())));
+    assert!(matches!(
+        replay.driver.cancel_queued(&id),
+        Err(DriverError::UnknownQueued(_))
+    ));
 }
 
 #[test]
@@ -521,6 +553,10 @@ fn given_a_rejected_steer_should_leave_the_message_cancellable_before_the_fallba
     let effects = replay.driver.send_now(&id).unwrap();
     replay.apply(effects);
     let steer = replay.writes.pop_front().unwrap();
+    assert_eq!(
+        replay.driver.cancel_queued(&id),
+        Err(DriverError::QueuedInFlight(id.clone()))
+    );
     replay.feed(json!({"id": steer["id"], "error": {"message": "stale turn id"}}));
     assert_eq!(replay.snapshot().queued[0].id, id);
     let effects = replay.driver.cancel_queued(&id).unwrap();

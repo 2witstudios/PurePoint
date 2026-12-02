@@ -76,6 +76,8 @@ pub enum DriverError {
     /// No message with this ID is waiting in the driver.
     #[error("no queued message with id {0}")]
     UnknownQueued(String),
+    #[error("delivery of queued message {0} is in flight")]
+    QueuedInFlight(String),
 }
 
 /// Host-owned attachment content, in the same order as the message metadata.

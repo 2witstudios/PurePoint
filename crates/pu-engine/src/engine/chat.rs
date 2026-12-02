@@ -31,9 +31,10 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
-        ChatError::NotRunning | ChatError::NotDelivered | ChatError::InvalidState(_) => {
-            "INVALID_STATE"
-        }
+        ChatError::NotRunning
+        | ChatError::NotDelivered
+        | ChatError::InvalidState(_)
+        | ChatError::Driver(DriverError::QueuedInFlight(_)) => "INVALID_STATE",
         ChatError::Unsupported(_) | ChatError::Driver(DriverError::Unsupported(_)) => {
             "NOT_SUPPORTED"
         }

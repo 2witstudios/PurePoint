@@ -69,7 +69,6 @@ enum Call {
     Steer {
         waiting: Box<Waiting>,
         turn_id: String,
-        cancel_fallback: bool,
     },
     Compact,
     Read(Read),
@@ -359,7 +358,6 @@ impl CodexDriver {
             Call::Steer {
                 waiting: Box::new(waiting),
                 turn_id,
-                cancel_fallback: false,
             },
             "turn/steer",
             params,
@@ -377,23 +375,12 @@ impl CodexDriver {
             let waiting = self.waiting.remove(at).expect("found above");
             return Ok(waiting.unqueued().into_iter().collect());
         }
-        for call in self.calls.values_mut() {
-            if let Call::Steer {
-                waiting,
-                cancel_fallback,
-                ..
-            } = call
-                && waiting.ids.message_id == queued_id
-            {
-                // The RPC may already have reached Codex. If it refuses, never retry it.
-                *cancel_fallback = true;
-                return Ok(Vec::new());
-            }
-        }
-        if self.starting_queued.as_deref() == Some(queued_id) {
-            let mut effects = self.interrupt();
-            self.pump(&mut effects);
-            return Ok(effects);
+        if self.starting_queued.as_deref() == Some(queued_id)
+            || self.calls.values().any(|call| {
+                matches!(call, Call::Steer { waiting, .. } if waiting.ids.message_id == queued_id)
+            })
+        {
+            return Err(DriverError::QueuedInFlight(queued_id.to_owned()));
         }
         Err(DriverError::UnknownQueued(queued_id.to_owned()))
     }
@@ -894,21 +881,15 @@ impl CodexDriver {
                     self.pump(out);
                 }
             },
-            Call::Steer {
-                waiting,
-                turn_id,
-                cancel_fallback,
-            } => {
-                if error.is_some() && !cancel_fallback {
+            Call::Steer { waiting, turn_id } => {
+                if error.is_some() {
                     // The turn could not take it. Keep the message visible for the next turn.
                     self.waiting.push_front(*waiting);
                 } else {
                     out.extend(waiting.unqueued());
-                    if error.is_none() {
-                        let mut item = waiting.item();
-                        item.turn_id = Some(turn_id);
-                        out.push(Effect::Event(Event::Item { item }));
-                    }
+                    let mut item = waiting.item();
+                    item.turn_id = Some(turn_id);
+                    out.push(Effect::Event(Event::Item { item }));
                 }
                 self.pump(out);
             }
@@ -1964,17 +1945,8 @@ impl Driver for CodexDriver {
         };
         self.open_error = Some(error.clone());
         for (_, call) in self.calls.drain() {
-            if let Call::Steer {
-                waiting,
-                cancel_fallback,
-                ..
-            } = call
-            {
-                if cancel_fallback {
-                    out.extend(waiting.unqueued());
-                } else {
-                    self.waiting.push_front(*waiting);
-                }
+            if let Call::Steer { waiting, .. } = call {
+                self.waiting.push_front(*waiting);
             }
         }
         if self.turns.current().is_some() {
