@@ -100,8 +100,12 @@ struct ChatMarkdownView: View, Equatable {
     private func tableRow(_ cells: [String], alignments: [ChatTableAlignment], header: Bool) -> some View {
         GridRow {
             ForEach(Array(cells.enumerated()), id: \.offset) { index, cell in
-                Text(inline(cell)).font(bodyFont).fontWeight(header ? .semibold : .regular)
-                    .textSelection(.enabled).frame(minWidth: 100, maxWidth: 280, alignment: alignment(alignments[index]))
+                ChatMarkdownTableCellLayout {
+                    Text(inline(cell)).font(bodyFont).fontWeight(header ? .semibold : .regular)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: alignment(alignments[index]))
+                }
+                    .frame(maxHeight: .infinity, alignment: .top)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color.primary.opacity(header ? 0.055 : 0), in: Rectangle())
                     .overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5) }
@@ -143,6 +147,22 @@ struct ChatMarkdownView: View, Equatable {
             if let url = run[AttributeScopes.FoundationAttributes.LinkAttribute.self], !["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { result[run.range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil }
         }
         return result
+    }
+}
+
+private struct ChatMarkdownTableCellLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let cell = subviews[0]
+        let width = min(280, max(100, proposal.width ?? cell.sizeThatFits(.unspecified).width))
+        // Grid can ask for the ideal size with no width. Measure height at the capped
+        // width so wrapping during placement doesn't spill outside the measured row.
+        let size = cell.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
 }
 
