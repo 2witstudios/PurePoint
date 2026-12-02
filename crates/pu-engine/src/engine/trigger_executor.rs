@@ -1,16 +1,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use pu_core::conversation::{SendIds, UserMessage};
 use pu_core::manifest;
-use pu_core::protocol::Response;
 use pu_core::types::{AgentEntry, AgentLocation, AgentMode, AgentStatus, Manifest, TriggerState};
 
 use super::Engine;
+use crate::chat::ChatTriggerEvent;
 
 #[derive(Debug)]
 enum TriggerDelivery {
     Terminal,
-    Chat(String),
+    Chat(SendIds),
 }
 
 enum TriggerProgress {
@@ -20,7 +21,7 @@ enum TriggerProgress {
 }
 
 struct PendingTriggerTurn {
-    id: String,
+    ids: SendIds,
     /// A gate retry stays at the current step.
     advance: Option<(TriggerState, u32)>,
 }
@@ -48,8 +49,8 @@ impl Engine {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        if !chat.on_turn_end(Arc::new(move |turn_id| {
-            let _ = tx.send(turn_id.to_owned());
+        if !chat.on_trigger_event(Arc::new(move |event| {
+            let _ = tx.send(event);
         })) {
             return;
         }
@@ -57,13 +58,46 @@ impl Engine {
         let agent_id = chat.agent_id.clone();
         tokio::spawn(async move {
             let mut pending: Option<PendingTriggerTurn> = None;
-            while let Some(turn_id) = rx.recv().await {
-                if pending.as_ref().is_some_and(|turn| turn.id != turn_id) {
-                    continue;
-                }
+            while let Some(event) = rx.recv().await {
                 let Some(engine) = engine.upgrade() else {
                     break;
                 };
+                let failed_delivery = match event {
+                    ChatTriggerEvent::Unqueued(id) => {
+                        let Some(turn) = pending.as_ref().filter(|turn| turn.ids.message_id == id)
+                        else {
+                            continue;
+                        };
+                        let Some(chat) = engine.live_chat(&agent_id) else {
+                            break;
+                        };
+                        if chat.has_message_in_turn(&turn.ids).await {
+                            continue;
+                        }
+                        true
+                    }
+                    ChatTriggerEvent::TurnEnded {
+                        turn_id,
+                        undelivered,
+                    } => match &pending {
+                        Some(turn) if turn.ids.turn_id != turn_id => continue,
+                        Some(_) => undelivered,
+                        None => false,
+                    },
+                };
+                if failed_delivery {
+                    pending = None;
+                    engine
+                        .update_trigger_state(
+                            &project_root,
+                            &agent_id,
+                            TriggerState::Failed,
+                            None,
+                            None,
+                        )
+                        .await;
+                    continue;
+                }
                 if let Some((state, index)) = pending.take().and_then(|turn| turn.advance) {
                     let updated = engine
                         .update_trigger_state(&project_root, &agent_id, state, Some(index), Some(0))
@@ -253,9 +287,9 @@ impl Engine {
                                     Some(attempts + 1),
                                 )
                                 .await;
-                            if updated && let Ok(Some(TriggerDelivery::Chat(id))) = delivery {
+                            if updated && let Ok(Some(TriggerDelivery::Chat(ids))) = delivery {
                                 return TriggerProgress::WaitForTurn(PendingTriggerTurn {
-                                    id,
+                                    ids,
                                     advance: None,
                                 });
                             }
@@ -297,7 +331,7 @@ impl Engine {
             let resolved =
                 pu_core::trigger_def::substitute_variables(inject_text, &trigger.variables);
             match self.inject_trigger_text(agent_id, &resolved, mode).await {
-                Ok(Some(TriggerDelivery::Chat(id))) => {
+                Ok(Some(TriggerDelivery::Chat(ids))) => {
                     if action.gate.is_some()
                         && !self
                             .update_trigger_state(
@@ -312,7 +346,7 @@ impl Engine {
                         return TriggerProgress::Stop;
                     }
                     return TriggerProgress::WaitForTurn(PendingTriggerTurn {
-                        id,
+                        ids,
                         advance: Some((new_state, new_index)),
                     });
                 }
@@ -356,17 +390,20 @@ impl Engine {
         if self
             .chat_shutdown
             .load(std::sync::atomic::Ordering::Acquire)
-            || self.live_chat(agent_id).is_none()
         {
             return Ok(None);
         }
-        match self.handle_conversation_send(agent_id, text).await {
-            Response::ConversationSent { turn_id, .. } => Ok(Some(TriggerDelivery::Chat(turn_id))),
-            Response::Error { message, .. } => Err(std::io::Error::other(message)),
-            response => Err(std::io::Error::other(format!(
-                "unexpected chat reply: {response:?}"
-            ))),
-        }
+        let Some(chat) = self.live_chat(agent_id) else {
+            return Ok(None);
+        };
+        let message = UserMessage {
+            text: text.to_owned(),
+            ..Default::default()
+        };
+        self.send_chat_message(&chat, message)
+            .await
+            .map(|ids| Some(TriggerDelivery::Chat(ids)))
+            .map_err(std::io::Error::other)
     }
 
     /// Inject text into an agent's PTY using chunked typing + Enter submission.

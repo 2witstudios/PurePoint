@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus, UserMessage,
+    Decision, DriverError, DriverKind, PermissionMode, SendIds, Snapshot, TurnStatus, UserMessage,
 };
 use pu_core::protocol::Response;
 use pu_core::signals::{
@@ -599,8 +599,17 @@ impl Engine {
             Ok(session) => session,
             Err(e) => return e,
         };
-        self.wake_chat(&session).await;
-        sent_or_error(agent_id, session.send_message(message).await)
+        let result = self.send_chat_message(&session, message).await;
+        sent_or_error(agent_id, result.map(|ids| ids.turn_id))
+    }
+
+    pub(super) async fn send_chat_message(
+        &self,
+        session: &Arc<ChatSession>,
+        message: UserMessage,
+    ) -> Result<SendIds, ChatError> {
+        self.wake_chat(session).await;
+        session.submit_message(message).await
     }
 
     pub(super) async fn handle_conversation_attachment_read(
@@ -2537,6 +2546,160 @@ sequence:
         .await
         .expect("the injected turn released the second gate");
         assert!(root.join("injection-done").exists());
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum InjectionOutcome {
+        Remove,
+        Exit,
+        Reject,
+        Deliver,
+    }
+
+    async fn check_queued_trigger_injection(outcome: InjectionOutcome) {
+        use pu_core::types::TriggerState;
+
+        let (engine, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        let fixture = crate::chat::FAKE_ACP_TURNS.replace(
+            r#"case "$line" in *slow*) sleep 1 ;; esac"#,
+            r#"case "$line" in *during-gate*) touch user-running; while [ ! -f release-user ]; do sleep 0.02; done; if [ -f exit-user ]; then exit 3; fi ;; esac"#,
+        );
+        assert_ne!(fixture, crate::chat::FAKE_ACP_TURNS);
+        std::fs::write(tmp.path().join("agent.sh"), fixture).unwrap();
+        let injection = if outcome == InjectionOutcome::Reject {
+            "queued-injection-fail"
+        } else {
+            "queued-injection"
+        };
+        let trigger_dir = pu_core::paths::triggers_dir(root);
+        std::fs::create_dir_all(&trigger_dir).unwrap();
+        std::fs::write(
+            trigger_dir.join("ordered.yaml"),
+            r#"
+name: ordered
+on: agent_idle
+sequence:
+  - gate:
+      run: touch first-gate; while [ ! -f release-gate ]; do sleep 0.02; done
+    inject: INJECTION
+  - gate:
+      run: touch second-gate
+"#
+            .replace("INJECTION", injection),
+        )
+        .unwrap();
+        let engine = std::sync::Arc::new(engine);
+        engine.start_scheduler();
+        let response = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+                    "prompt": "start", "trigger": "ordered",
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        async fn wait_for_file(path: &Path) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("fixture reached the barrier");
+        }
+        wait_for_file(&root.join("first-gate")).await;
+        let response = engine
+            .handle_conversation_send(&agent_id, "during-gate")
+            .await;
+        assert!(
+            matches!(response, Response::ConversationSent { .. }),
+            "{response:?}"
+        );
+        wait_for_file(&root.join("user-running")).await;
+        std::fs::write(root.join("release-gate"), "").unwrap();
+        let queued = until(&engine, &agent_id, |s| {
+            s.queued.iter().any(|m| m.text == injection)
+        })
+        .await;
+        let id = queued
+            .queued
+            .iter()
+            .find(|m| m.text == injection)
+            .unwrap()
+            .id
+            .clone();
+
+        match outcome {
+            InjectionOutcome::Remove => {
+                let response = engine.handle_conversation_unqueue(&agent_id, &id).await;
+                assert!(matches!(response, Response::Ok), "{response:?}");
+            }
+            InjectionOutcome::Exit => std::fs::write(root.join("exit-user"), "").unwrap(),
+            InjectionOutcome::Deliver | InjectionOutcome::Reject => {}
+        }
+        std::fs::write(root.join("release-user"), "").unwrap();
+
+        let expected = if outcome == InjectionOutcome::Deliver {
+            TriggerState::Completed
+        } else {
+            TriggerState::Failed
+        };
+        let report = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let report = status(&engine, &pr, &agent_id).await;
+                if report.trigger_state == Some(expected) {
+                    break report;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the trigger stopped waiting for the queued injection");
+        assert_eq!(
+            root.join("second-gate").exists(),
+            outcome == InjectionOutcome::Deliver
+        );
+        let snapshot = conversation(&engine, &agent_id).await;
+        assert!(!snapshot.queued.iter().any(|message| message.id == id));
+        if outcome != InjectionOutcome::Deliver {
+            assert_eq!(report.trigger_seq_index, Some(0));
+        }
+        if matches!(outcome, InjectionOutcome::Remove | InjectionOutcome::Exit) {
+            assert!(!snapshot.items.iter().any(|item| item.id == id));
+        }
+        if outcome == InjectionOutcome::Reject {
+            assert_eq!(snapshot.turn.as_ref().unwrap().status, TurnStatus::Failed);
+        }
+        if outcome == InjectionOutcome::Exit {
+            assert!(snapshot.items.iter().any(|item| matches!(&item.body,
+                ItemBody::Notice { text, .. } if text.contains("queued-injection") && text.contains("exited")
+            )));
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_removed_trigger_injection_should_fail_the_step() {
+        check_queued_trigger_injection(InjectionOutcome::Remove).await;
+    }
+
+    #[tokio::test]
+    async fn given_an_undeliverable_trigger_injection_should_fail_the_step() {
+        check_queued_trigger_injection(InjectionOutcome::Exit).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_delivered_trigger_injection_should_keep_waiting_until_it_ends() {
+        check_queued_trigger_injection(InjectionOutcome::Deliver).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_rejected_trigger_injection_should_fail_the_step() {
+        check_queued_trigger_injection(InjectionOutcome::Reject).await;
     }
 
     #[tokio::test]
