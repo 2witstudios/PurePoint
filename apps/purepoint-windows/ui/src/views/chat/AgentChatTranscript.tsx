@@ -23,7 +23,8 @@ import {
   type TranscriptBlock,
   type TranscriptSection,
 } from '../../model/agentChatTranscript.ts';
-import type { Attachment, Item, Turn } from '../../protocol';
+import { deliveryLabel, senderLabel } from '../../model/conversation.ts';
+import type { Attachment, Delivery, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffTool } from './AgentChatCards.tsx';
 import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
 import { CopyButton } from './agentChatParts.tsx';
@@ -36,6 +37,7 @@ const renderCode = (language: string, code: string) => (
 export interface TranscriptContext {
   readonly agentName: string;
   readonly turn: Turn | undefined;
+  readonly deliveriesByMessage?: Record<string, Delivery>;
   readonly now: number;
   /** The directory the agent works in, for relative paths. */
   readonly root: string | null;
@@ -407,6 +409,9 @@ const Section = memo(function Section({
   switch (section.kind) {
     case 'user': {
       const { item } = section;
+      const sender = senderLabel(item.sender);
+      const delivery = context.deliveriesByMessage?.[item.id];
+      const deliveryStatus = deliveryLabel(delivery);
       const images =
         item.attachments?.flatMap((attachment, index) =>
           ATTACHMENT_IMAGE_TYPES.has(attachment.mime) ? [{ attachment, index }] : [],
@@ -417,8 +422,14 @@ const Section = memo(function Section({
             className="agent-chat-user"
             data-testid="agent-chat-user"
             role="group"
-            aria-label="You"
+            aria-label={sender ?? 'You'}
           >
+            {sender && <small className="agent-chat-delivery-label">{sender}</small>}
+            {deliveryStatus && (
+              <small className="agent-chat-delivery-label" title={delivery?.error}>
+                {deliveryStatus}
+              </small>
+            )}
             {images.length > 0 && (
               <div className="agent-chat-user-images">
                 {images.map(({ attachment, index }) => (

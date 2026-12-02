@@ -27,6 +27,12 @@ Beside the items, a conversation holds **session info**: what the agent says abo
 
 A turn is **starting** from the moment its message is submitted until the agent shows it has taken it (`acknowledged`), then **working** until it ends as completed, failed or interrupted. A failed turn carries a `failure` kind: `usage_limit` (with `retry_at_ms` when the agent says when it resets), `auth` (not signed in) or `other`. A turn can also start with no message from the person, when the agent speaks on its own (a background task reporting back); it is shown as a turn of its own.
 
+A tracked chat submission binds a client request ID, scoped to the receiving chat, to a message ID and a reserved turn ID. The daemon durably admits the message to its queue before dispatch. It saves the transition to starting before handing the prompt to the native driver. A duplicate request with the same payload reads the existing receipt. A conflicting payload is an error. A native steer may attach the message to an existing turn, which the receipt reports separately. The terminal receipt remains queryable when newer turns run.
+
+The daemon restores inputs it still held, in queue order. An in-flight submission with no recorded result becomes uncertain when the daemon restarts. An agent process exit before acknowledgement can also leave uncertain delivery. The daemon never replays these submissions. Exact wait reports related approval or question requests, withdrawal, interruption, native failure or completion. ACP stop reasons are kept verbatim. Token and request limits end the turn without claiming completion.
+
+Sender attribution comes from the receiving project's channel author lookup for managed CLI agents. The message retains its original text independently of the sender record. Identified senders, CLI and desktop source labels, trigger provenance and unresolved identity are informational context. The native driver preserves command syntax and adds a separate context part where appropriate.
+
 ## Research Notes
 
 **Researched: 2026-11-29, updated 2026-12-01.** Background, the audit of the outside-in observers and the comparison with T3 Code are in `docs/research/unified-conversation-adapter.md`. Findings for each open question:

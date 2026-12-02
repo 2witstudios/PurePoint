@@ -312,6 +312,12 @@ struct AgentChatComposerBox: View {
     private func queueChip(_ message: ConversationQueuedMessage) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "clock").font(.system(size: 12))
+            if let sender = message.sender?.label {
+                Text(sender).lineLimit(1).foregroundStyle(AgentChatTheme.textSecondary)
+            }
+            if message.state == "handed_over" {
+                Text("Awaiting agent").foregroundStyle(AgentChatTheme.textSecondary)
+            }
             Text("“\(message.text.replacingOccurrences(of: "\n", with: " "))”").lineLimit(1).truncationMode(.tail)
             if gating.sendNow, let sendNow = actions.sendNow {
                 Button("Send now") { sendNow(message.id) }

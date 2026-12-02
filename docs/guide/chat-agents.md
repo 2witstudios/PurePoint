@@ -39,13 +39,22 @@ Use `pu spawn --chat` to override a terminal setting for a supported agent. When
 ## Work with one from the command line
 
 ```bash
-pu chat <agent>              # the conversation, and anything it is waiting on
-pu read <agent> --follow     # keep printing as it works
-pu send <agent> "also update the docs"
-pu wait <agent>              # block until the turn ends or it needs you
+pu read <agent> --json       # structured history, with next_cursor
+pu read <agent> --follow     # current conversation and live updates
+pu send <agent> "also update the docs" --request-id <new-id> --json
+pu wait <agent> --request-id <same-id> --json
+pu chat <agent>              # whole conversation and pending requests
 pu stop <agent>              # stop the turn; the agent stays
 pu doctor                    # which agents are installed, signed in and can chat
 ```
+
+A chat submission receipt contains `request_id`, `message_id`, `turn_id` and the current delivery state. The daemon assigns the message and planned turn IDs before it sends anything to the agent. The CLI generates a request ID when you omit one and reports it if the connection drops. For automation, generate and keep a unique ID before calling `pu send`. If the reply is lost, look it up with `pu wait --request-id` or repeat the same send with that ID and the identical payload. Both refer to the original submission. A different payload with the same ID receives `REQUEST_CONFLICT`.
+
+`pu wait --turn <turn_id>` also follows the exact submission. Omit both selectors to wait for the agent's current activity. An approval from an earlier turn does not end a wait for a message still queued behind it. If Codex accepts a message into a running turn with **Send now**, its receipt keeps the planned turn ID and also reports `accepted_turn_id`.
+
+A daemon-held message stays queued over restart. Once dispatch has started, a restart without a recorded outcome leaves the receipt **uncertain**. An agent exit before acknowledgement can also leave **uncertain** delivery. Check the conversation before intentionally sending a fresh message. Repeating the original request ID remains safe even if the agent previously accepted it.
+
+Managed CLI sends look up `PU_AGENT_ID` in the receiving project's author records. Chat history includes the agent's ID, name and worktree when resolved, and labels CLI, desktop and trigger messages when the source is known. This context is informational. Native prompts receive it as a separate part where the protocol allows. Raw slash commands keep their literal arguments, and commands handled locally may make no model call.
 
 Right after you send a message the turn shows as **starting** until the agent has taken it, then as working. `pu status` also shows when a chat is waiting for a response or idle. `pu send --keys C-c` stops a turn like `pu stop`. Chat sends accept only that control key and submit text even with `--no-enter`.
 
@@ -66,9 +75,10 @@ pu answer <agent> "Blue"       # answer a question it asked
 |---|---|
 | 0 | The turn finished |
 | 1 | The turn failed |
-| 2 | The turn was stopped |
-| 3 | The agent is waiting on you |
-| 124 | Timed out; it is still working |
+| 2 | The turn was stopped or the queued message was withdrawn |
+| 3 | The selected turn is waiting on you |
+| 4 | Delivery or the outcome is uncertain |
+| 124 | The wait timed out, with the last known receipt in JSON |
 
 `pu attach` and `pu logs` do not apply to a chat agent, because it has no terminal.
 
@@ -104,7 +114,7 @@ What a chat can do depends on the agent, and PurePoint shows only what the agent
 - Conversations are saved in `.pu/conversations/` and survive a daemon restart. Killing the agent deletes its conversation.
 - Messages you send while the agent is working are queued and run one at a time. A bound idle trigger runs when a turn ends. Its gates run in the agent’s working directory, and its injections join the same queue. The sequence waits for each injected turn to end before advancing.
 - If the agent says something without being asked (a background task finishing, for example), it appears as a turn of its own.
-- Every approval can be declined, including for agents that only offer ways to allow.
+- Every approval can be declined, including for agents that only offer ways to allow. ACP stop reasons are reported in JSON. `max_tokens` and `max_turn_requests` end the turn with a failure and an explanation.
 - A long conversation opens with its newest 400 items in the apps. `pu chat <agent>` prints all of it.
 - Next to each saved conversation is `<agent>.frames.ndjson`, a record of what PurePoint and the agent sent each other (without the streamed text). It is there for diagnosing a turn that went wrong, is capped at 8 MB, and is deleted with the agent.
 - Claude Code keeps the launch args you configured for it (model, permission flags). Codex and ACP agents take their settings from their own config files.

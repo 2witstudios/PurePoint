@@ -193,6 +193,7 @@ impl AcpDriver {
                 status: ItemStatus::Completed,
                 body: ItemBody::Notice { level, text },
                 parent_item_id: None,
+                sender: None,
                 started_at_ms: None,
                 ended_at_ms: None,
             },
@@ -205,6 +206,7 @@ impl AcpDriver {
             self.extras.clear();
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::event(Event::TurnEnded {
+                    stop_reason: None,
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -221,6 +223,7 @@ impl AcpDriver {
                 }));
                 self.turns.finish();
                 out.push(Effect::event(Event::TurnEnded {
+                    stop_reason: None,
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -251,6 +254,7 @@ impl AcpDriver {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::event(Event::TurnEnded {
+                    stop_reason: None,
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -311,6 +315,7 @@ impl AcpDriver {
                 status,
                 body,
                 parent_item_id: None,
+                sender: None,
                 started_at_ms: None,
                 ended_at_ms: None,
             },
@@ -487,6 +492,7 @@ impl AcpDriver {
                         status: ItemStatus::Completed,
                         body: ItemBody::Plan { entries },
                         parent_item_id: None,
+                        sender: None,
                         started_at_ms: None,
                         ended_at_ms: None,
                     },
@@ -851,7 +857,7 @@ impl AcpDriver {
         }
         let turn_id = ids.turn_id.clone();
         let mut out = vec![self.turns.submit_message(ids, msg)?];
-        if !msg.attachments.is_empty() || !msg.mentions.is_empty() {
+        if !msg.attachments.is_empty() || !msg.mentions.is_empty() || msg.sender.is_some() {
             self.extras
                 .insert(turn_id, (msg.clone(), attachments.to_vec()));
         }
@@ -911,6 +917,11 @@ impl AcpDriver {
         }
         for mention in &msg.mentions {
             parts.push(resource_link(&self.absolute(&mention.path)));
+        }
+        if !msg.text.trim_start().starts_with('/')
+            && let Some(context) = msg.sender_context()
+        {
+            parts.push(json!({"type": "text", "text": context}));
         }
         parts
     }
@@ -1066,7 +1077,13 @@ impl AcpDriver {
                         FailureKind::Other
                     }
                 });
-                let (status, error) = match (error, str_at(result, "stopReason")) {
+                let stop_reason = result["stopReason"].as_str().map(str::to_owned);
+                if stop_reason.is_some()
+                    && let Some((acknowledged, _)) = self.turns.acknowledge()
+                {
+                    out.push(acknowledged);
+                }
+                let (status, error) = match (error, stop_reason.as_deref().unwrap_or_default()) {
                     (Some(_), _) if interrupted => (TurnStatus::Interrupted, None),
                     (Some(error), _) => (TurnStatus::Failed, Some(error)),
                     (None, "cancelled") => (TurnStatus::Interrupted, None),
@@ -1074,7 +1091,19 @@ impl AcpDriver {
                         TurnStatus::Failed,
                         Some("The agent declined to continue.".to_owned()),
                     ),
-                    (None, _) => (TurnStatus::Completed, None),
+                    (None, "max_tokens") => (
+                        TurnStatus::Failed,
+                        Some("The agent reached its token limit before finishing.".into()),
+                    ),
+                    (None, "max_turn_requests") => (
+                        TurnStatus::Failed,
+                        Some("The agent reached its request limit before finishing.".into()),
+                    ),
+                    (None, "end_turn") => (TurnStatus::Completed, None),
+                    (None, _) => (
+                        TurnStatus::Failed,
+                        Some("The agent returned an unrecognized stop reason.".into()),
+                    ),
                 };
                 self.tools.clear();
                 self.pending.clear();
@@ -1094,6 +1123,7 @@ impl AcpDriver {
                 });
                 if let Some(turn_id) = self.turns.finish() {
                     out.push(Effect::event(Event::TurnEnded {
+                        stop_reason,
                         ended_at_ms: None,
                         failure: if status == TurnStatus::Failed {
                             failure.or(Some(FailureKind::Other))
@@ -1150,6 +1180,16 @@ impl AcpDriver {
     fn permission(&mut self, frame: &Value, out: &mut Vec<Effect>) {
         let rpc_id = frame["id"].clone();
         let params = &frame["params"];
+        let mut stop_held = false;
+        // Some agents ask for permission before emitting any session update.
+        // The request itself proves the active prompt reached this session.
+        if params["sessionId"].as_str() == self.session_id.as_deref()
+            && self.calls.values().any(|call| matches!(call, Call::Prompt))
+            && let Some((event, stop)) = self.turns.acknowledge()
+        {
+            out.push(event);
+            stop_held = stop;
+        }
         let call = &params["toolCall"];
         let tool_id = str_at(call, "toolCallId");
         if !tool_id.is_empty() {
@@ -1216,6 +1256,9 @@ impl AcpDriver {
         }));
         self.pending
             .insert(request.id.clone(), Pending { rpc_id, request });
+        if stop_held {
+            out.extend(self.interrupt());
+        }
     }
 }
 
@@ -1410,6 +1453,7 @@ impl Driver for AcpDriver {
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1655,6 +1699,7 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
         status,
         body,
         parent_item_id: None,
+        sender: None,
         started_at_ms: None,
         ended_at_ms: None,
     }

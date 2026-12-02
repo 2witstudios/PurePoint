@@ -1485,3 +1485,8 @@ button.agent-chat-tool-line:focus-visible {
   color: var(--ac-muted);
   font-size: 12.5px;
 }
+
+.agent-chat-delivery-label {
+  display: block;
+  color: var(--pp-text-secondary, color-mix(in srgb, currentColor 65%, transparent));
+}

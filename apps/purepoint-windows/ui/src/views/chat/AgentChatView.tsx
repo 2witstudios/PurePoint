@@ -429,6 +429,9 @@ export function AgentChatView({
   const context: TranscriptContext = {
     agentName: agent,
     turn: snapshot?.turn,
+    deliveriesByMessage: Object.fromEntries(
+      Object.values(snapshot?.deliveries ?? {}).map((delivery) => [delivery.message_id, delivery]),
+    ),
     now,
     root,
     openFile: host.openFile,

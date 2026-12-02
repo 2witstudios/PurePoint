@@ -197,10 +197,16 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Wait for a chat agent's turn to end. Exit code: 0 finished, 1 failed,
-    /// 2 stopped, 3 waiting on you, 124 timed out
+    /// Wait for a chat turn or receipt. Exit code: 0 finished, 1 failed,
+    /// 2 stopped or withdrawn, 3 waiting on you, 4 uncertain, 124 timed out
     Wait {
         agent_id: String,
+        /// Follow the submission with this client request ID
+        #[arg(long, conflicts_with = "turn")]
+        request_id: Option<String>,
+        /// Follow the submission with this turn ID from its receipt
+        #[arg(long, visible_alias = "turn-id")]
+        turn: Option<String>,
         /// Give up after this many seconds
         #[arg(long)]
         timeout: Option<u64>,
@@ -255,7 +261,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Deprecated: raw terminal bytes; use read for conversations
+    /// Read raw PTY bytes for diagnostics (deprecated for monitoring; use read)
     Logs {
         /// Agent ID
         agent_id: String,
@@ -297,7 +303,7 @@ enum Commands {
         #[command(subcommand)]
         action: SwarmAction,
     },
-    /// Send text or keys to an agent's terminal
+    /// Submit chat text with a receipt, or send text or keys to a terminal
     Send {
         /// Agent ID
         agent_id: String,
@@ -309,6 +315,9 @@ enum Commands {
         /// Send a control key sequence (e.g., C-c, C-d)
         #[arg(long, conflicts_with = "text")]
         keys: Option<String>,
+        /// Chat idempotency key. Reuse it only with the same payload.
+        #[arg(long, requires = "text", conflicts_with = "keys")]
+        request_id: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1072,11 +1081,24 @@ async fn async_main() {
         }
         Commands::Wait {
             agent_id,
+            request_id,
+            turn,
             timeout,
             json,
-        } => commands::conversation::wait(&socket, &agent_id, timeout, json)
-            .await
-            .map(|code| exit_code = code),
+        } => {
+            let outcome = match (request_id, turn) {
+                (None, None) => {
+                    commands::conversation::wait(&socket, &agent_id, timeout, json).await
+                }
+                (request_id, turn_id) => {
+                    commands::conversation::wait_delivery(
+                        &socket, &agent_id, request_id, turn_id, timeout, json,
+                    )
+                    .await
+                }
+            };
+            outcome.map(|code| exit_code = code)
+        }
         Commands::Stop { agent_id, json } => {
             commands::conversation::stop(&socket, &agent_id, json).await
         }
@@ -1222,8 +1244,9 @@ async fn async_main() {
             text,
             no_enter,
             keys,
+            request_id,
             json,
-        } => commands::send::run(&socket, &agent_id, text, no_enter, keys, json).await,
+        } => commands::send::run(&socket, &agent_id, text, no_enter, keys, request_id, json).await,
         Commands::Grid { workspace, action } => {
             commands::grid::run(&socket, workspace, action).await
         }

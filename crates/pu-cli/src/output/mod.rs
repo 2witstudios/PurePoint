@@ -78,6 +78,14 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 );
             }
         }
+        Response::ConversationReceipt {
+            agent_id, delivery, ..
+        } => {
+            println!(
+                "Submitted to {agent_id} (turn {}, request {})",
+                delivery.turn_id, delivery.request_id
+            );
+        }
         Response::ConversationSent { agent_id, turn_id } => {
             println!("Sent to {agent_id} (turn {turn_id})");
         }

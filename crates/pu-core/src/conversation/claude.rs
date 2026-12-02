@@ -230,7 +230,12 @@ impl ClaudeDriver {
             };
             content.push(image_block(&attachment.path, &attachment.mime, bytes)?);
         }
-        let item = Item::new(
+        if !message.text.trim_start().starts_with('/')
+            && let Some(context) = message.sender_context()
+        {
+            content.push(json!({"type": "text", "text": context}));
+        }
+        let mut item = Item::new(
             ids.message_id.clone(),
             Some(ids.turn_id.clone()),
             ItemStatus::Completed,
@@ -240,6 +245,7 @@ impl ClaudeDriver {
                 mentions: (!message.mentions.is_empty()).then(|| message.mentions.clone()),
             },
         );
+        item.sender.clone_from(&message.sender);
         let mut out = vec![Effect::event(Event::Item { item })];
         let queued = self.busy();
         if queued {
@@ -248,6 +254,7 @@ impl ClaudeDriver {
                     id: ids.message_id.clone(),
                     text: text.clone(),
                     state: QueueState::Held,
+                    sender: message.sender.clone(),
                 },
             }));
         }
@@ -294,6 +301,7 @@ impl ClaudeDriver {
                     id: queued_id.to_owned(),
                     text: message.text.clone(),
                     state: QueueState::HandedOver,
+                    sender: None,
                 },
             }));
             self.handed.push(message);
@@ -1406,6 +1414,7 @@ impl ClaudeDriver {
             ..self.usage()
         });
         out.push(Effect::event(Event::TurnEnded {
+            stop_reason: None,
             ended_at_ms: None,
             failure,
             retry_at_ms,
@@ -1693,6 +1702,7 @@ impl Driver for ClaudeDriver {
         let mut out = Vec::new();
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1728,6 +1738,7 @@ impl Driver for ClaudeDriver {
                 turn_id: turn_id.clone(),
             }));
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),

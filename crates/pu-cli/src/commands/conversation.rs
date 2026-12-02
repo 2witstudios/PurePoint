@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use pu_core::conversation::{
-    Conversation, Decision, Event, ItemStatus, OptionKind, RequestKind, RequestOption,
-    RuntimeRequest, Snapshot, TurnStatus,
+    Conversation, Decision, Delivery, DeliveryState, Event, ItemStatus, OptionKind, RequestKind,
+    RequestOption, RuntimeRequest, Snapshot, TurnStatus,
 };
 use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,6 +18,7 @@ use crate::{client, daemon_ctrl, output};
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_INTERRUPTED: i32 = 2;
 pub const EXIT_NEEDS_INPUT: i32 = 3;
+pub const EXIT_UNCERTAIN: i32 = 4;
 pub const EXIT_TIMEOUT: i32 = 124;
 
 struct Stream {
@@ -202,6 +203,95 @@ pub async fn wait(
         }
         if snapshot.requests.is_empty() {
             println!("{}", turn_line(snapshot));
+        }
+    }
+    Ok(code)
+}
+
+/// Follow a specific submission. Use IPC lookups so the same command works
+/// through relays and can reconnect without relying on a stream's lifetime.
+pub async fn wait_delivery(
+    socket: &Path,
+    agent_id: &str,
+    request_id: Option<String>,
+    turn_id: Option<String>,
+    timeout: Option<u64>,
+    json: bool,
+) -> Result<i32, CliError> {
+    daemon_ctrl::ensure_daemon(socket).await?;
+    let request = Request::ConversationDelivery {
+        agent_id: agent_id.to_owned(),
+        request_id: request_id.clone(),
+        turn_id: turn_id.clone(),
+    };
+    let mut last: Option<Delivery> = None;
+    let settled = async {
+        let mut disconnected = None;
+        loop {
+            match client::send_request(socket, &request).await {
+                Ok(Response::ConversationReceipt {
+                    delivery, requests, ..
+                }) => {
+                    disconnected = None;
+                    let state = delivery.state;
+                    last = Some(*delivery);
+                    if !state.pending() || !requests.is_empty() {
+                        return Ok(requests);
+                    }
+                }
+                Ok(response) => {
+                    output::check_response(response, json)?;
+                    return Err(CliError::Other("unexpected chat delivery reply".into()));
+                }
+                Err(error) => {
+                    if disconnected
+                        .get_or_insert_with(tokio::time::Instant::now)
+                        .elapsed()
+                        >= Duration::from_secs(10)
+                    {
+                        return Err(error);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+    let (timed_out, requests) = match timeout {
+        Some(seconds) => match tokio::time::timeout(Duration::from_secs(seconds), settled).await {
+            Ok(result) => (false, result?),
+            Err(_) => (true, Vec::new()),
+        },
+        None => (false, settled.await?),
+    };
+    let (state, code) = if timed_out {
+        ("timeout", EXIT_TIMEOUT)
+    } else if !requests.is_empty() {
+        ("needs_input", EXIT_NEEDS_INPUT)
+    } else {
+        match last.as_ref().map(|delivery| delivery.state) {
+            Some(DeliveryState::Completed) => ("completed", 0),
+            Some(DeliveryState::Failed) => ("failed", EXIT_FAILED),
+            Some(DeliveryState::Interrupted) => ("interrupted", EXIT_INTERRUPTED),
+            Some(DeliveryState::Withdrawn) => ("withdrawn", EXIT_INTERRUPTED),
+            Some(DeliveryState::Uncertain) => ("uncertain", EXIT_UNCERTAIN),
+            _ => ("timeout", EXIT_TIMEOUT),
+        }
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "agent_id": agent_id, "state": state, "delivery": last, "requests": requests,
+                "request_id": request_id, "turn_id": turn_id,
+            })
+        );
+    } else {
+        println!("{state}");
+        if let Some(error) = last.as_ref().and_then(|delivery| delivery.error.as_deref()) {
+            println!("{}", pu_core::read::clean_text(error));
+        }
+        for request in &requests {
+            println!("{}", format_request(agent_id, request));
         }
     }
     Ok(code)

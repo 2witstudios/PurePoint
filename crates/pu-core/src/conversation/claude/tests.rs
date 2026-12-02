@@ -172,6 +172,7 @@ impl Live {
                 })
                 .unzip();
         let message = UserMessage {
+            sender: None,
             text: text.to_owned(),
             attachments: images,
             mentions: Vec::new(),
@@ -1019,6 +1020,7 @@ fn given_mentions_should_add_each_as_an_at_path_unless_the_text_already_names_it
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let message = UserMessage {
+        sender: None,
         text: "What is the title line of @README.md?".into(),
         attachments: Vec::new(),
         mentions: vec![
@@ -1052,6 +1054,7 @@ fn given_an_image_should_send_its_bytes_with_the_type_they_show() {
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let message = UserMessage {
+        sender: None,
         text: String::new(),
         attachments: vec![Attachment {
             path: file.path().to_str().unwrap().to_owned(),
@@ -1079,6 +1082,7 @@ fn given_an_attachment_that_is_not_an_image_or_cannot_be_read_should_refuse_it_a
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let with = |path: &str| UserMessage {
+        sender: None,
         text: "look".into(),
         attachments: vec![Attachment {
             path: path.into(),

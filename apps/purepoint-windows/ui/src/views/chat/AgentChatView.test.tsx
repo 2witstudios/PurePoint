@@ -94,8 +94,19 @@ function daemon(
           events: [],
         });
       }
-      if (request.type === 'conversation_send') {
-        return Promise.resolve({ type: 'conversation_sent', agent_id: 'ag-1', turn_id: 't2' });
+      if (request.type === 'conversation_submit') {
+        return Promise.resolve({
+          type: 'conversation_receipt',
+          agent_id: request.agent_id,
+          delivery: {
+            request_id: request.request_id,
+            message_id: 'm2',
+            turn_id: 't2',
+            state: 'starting',
+            acknowledged: false,
+          },
+          requests: [],
+        });
       }
       return Promise.resolve({ type: 'ok' });
     }),
@@ -1138,7 +1149,9 @@ describe('AgentChatView: composer', () => {
     });
 
     expect(sent).toContainEqual({
-      type: 'conversation_send',
+      type: 'conversation_submit',
+      ui: true,
+      request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'also update the docs',
     });
@@ -1154,7 +1167,7 @@ describe('AgentChatView: composer', () => {
     fireEvent.keyDown(box, { key: 'Enter', shiftKey: true });
     fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
 
-    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
+    expect(sent.some((request) => request.type === 'conversation_submit')).toBe(false);
   });
 
   it('given a running turn and an empty box should offer Stop, which interrupts the turn', async () => {
@@ -1301,11 +1314,47 @@ describe('AgentChatView: composer', () => {
       await Promise.resolve();
     });
     expect(sent).toContainEqual({
-      type: 'conversation_send',
+      type: 'conversation_submit',
+      ui: true,
+      request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'Look at @apps/ui/AgentChatView.tsx',
       mentions: [{ path: 'apps/ui/AgentChatView.tsx' }],
     });
+  });
+
+  it('given a managed sender and uncertain delivery should identify both on the original message', async () => {
+    const { client } = daemon(() => ({
+      ...idle(),
+      items: [
+        {
+          id: 'm-sender',
+          type: 'user_message',
+          status: 'completed',
+          text: 'original prompt',
+          sender: {
+            source: 'managed_agent',
+            id: 'ag-sender',
+            name: 'Builder',
+            worktree_id: 'wt-1',
+          },
+        },
+      ],
+      deliveries: {
+        'r-uncertain': {
+          request_id: 'r-uncertain',
+          message_id: 'm-sender',
+          turn_id: 't2',
+          state: 'uncertain',
+          acknowledged: false,
+        },
+      },
+    }));
+    renderChat(client);
+
+    const bubble = await screen.findByRole('group', { name: 'Builder' });
+    expect(bubble).toHaveTextContent('original prompt');
+    expect(bubble).toHaveTextContent('Delivery or outcome uncertain');
   });
 
   it('given queued messages should show each with Send now and remove', async () => {
@@ -1467,7 +1516,7 @@ describe('AgentChatView: composer', () => {
     expect(sendButton).toBeDisabled();
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(box).toHaveValue('What is this?');
-    expect(sent.some((request) => request.type === 'conversation_send')).toBe(false);
+    expect(sent.some((request) => request.type === 'conversation_submit')).toBe(false);
 
     finishUpload({
       type: 'attach_file_result',
@@ -1484,7 +1533,9 @@ describe('AgentChatView: composer', () => {
 
     await waitFor(() => {
       expect(sent).toContainEqual({
-        type: 'conversation_send',
+        type: 'conversation_submit',
+        ui: true,
+        request_id: expect.any(String) as unknown,
         agent_id: 'ag-1',
         text: 'What is this?',
         attachments: [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],

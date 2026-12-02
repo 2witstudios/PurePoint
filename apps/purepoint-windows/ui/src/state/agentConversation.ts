@@ -233,13 +233,45 @@ export function useAgentConversation(
       }
       const refresh = refreshRef.current;
       try {
-        const response = await client.send(request);
+        let response = await client.send(request);
         if (refresh !== refreshRef.current) return false;
+        const legacySubmit =
+          request.type === 'conversation_submit' &&
+          response.type === 'error' &&
+          response.code === 'PARSE_ERROR' &&
+          response.message.includes('unknown variant `conversation_submit`');
+        if (legacySubmit) {
+          const { agent_id, text, attachments, mentions } = request;
+          response = await client.send({
+            type: 'conversation_send',
+            agent_id,
+            text,
+            ...(attachments === undefined ? {} : { attachments }),
+            ...(mentions === undefined ? {} : { mentions }),
+          });
+          if (refresh !== refreshRef.current) return false;
+        }
         if (response.type === 'error') {
           setError(response.message);
           return false;
         }
-        setError(null);
+        if (
+          request.type === 'conversation_submit' &&
+          !(
+            legacySubmit &&
+            response.type === 'conversation_sent' &&
+            response.agent_id === request.agent_id
+          ) &&
+          (response.type !== 'conversation_receipt' ||
+            response.agent_id !== request.agent_id ||
+            response.delivery.request_id !== request.request_id)
+        ) {
+          setError('PurePoint sent an unexpected chat receipt.');
+          return false;
+        }
+        setError(
+          response.type === 'conversation_receipt' ? (response.delivery.error ?? null) : null,
+        );
         await refresh();
         return true;
       } catch (failure) {
@@ -250,16 +282,24 @@ export function useAgentConversation(
     [client],
   );
 
+  const pendingSubmissions = useRef(new Map<string, string>());
   const send = useCallback(
-    (text: string, attachments: Attachment[] = [], mentions: Mention[] = []) =>
-      perform({
-        type: 'conversation_send',
+    async (text: string, attachments: Attachment[] = [], mentions: Mention[] = []) => {
+      const payload = JSON.stringify([agentId, text, attachments, mentions]);
+      const requestId = pendingSubmissions.current.get(payload) ?? crypto.randomUUID();
+      pendingSubmissions.current.set(payload, requestId);
+      const sent = await perform({
+        type: 'conversation_submit',
         agent_id: agentId,
+        request_id: requestId,
         text,
-        // Left out when empty, so a text-only message reads as it always has.
+        ui: true,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(mentions.length > 0 ? { mentions } : {}),
-      }),
+      });
+      if (sent) pendingSubmissions.current.delete(payload);
+      return sent;
+    },
     [agentId, perform],
   );
   const setModel = useCallback(

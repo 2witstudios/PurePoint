@@ -1,0 +1,171 @@
+#![cfg(unix)]
+
+use std::path::Path;
+use std::time::Duration;
+
+use pu_engine::{engine::Engine, ipc_server::IpcServer};
+use serde_json::{Value, json};
+
+const ACP_AGENT: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}" ;;
+    *'"session/new"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"test-session\"}}" ;;
+    *'"session/prompt"'*'approval'*)
+      pending=$id
+      echo '{"jsonrpc":"2.0","id":"approve-test","method":"session/request_permission","params":{"sessionId":"test-session","toolCall":{"toolCallId":"t1","kind":"execute","title":"pwd"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}' ;;
+    *'"approve-test"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$pending,\"result\":{\"stopReason\":\"max_tokens\"}}" ;;
+    *'"session/prompt"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}" ;;
+  esac
+done
+"#;
+
+async fn cli(socket: &Path, root: &Path, args: &[&str]) -> (i32, Value) {
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+            .arg("--socket")
+            .arg(socket)
+            .arg("--project")
+            .arg(root)
+            .args(args)
+            .arg("--json")
+            .env("PU_AGENT_ID", "ag-sender")
+            .output(),
+    )
+    .await
+    .expect("CLI completed")
+    .unwrap();
+    let status = output.status.code().unwrap();
+    let response = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{args:?}: {error}; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (status, response)
+}
+
+#[tokio::test]
+async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_sender_and_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let socket = root.join("test.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let server =
+        IpcServer::bind(&socket, Engine::with_project_registry(registry).unwrap()).unwrap();
+    let server = tokio::spawn(async move { server.run().await.unwrap() });
+    assert_eq!(cli(&socket, &root, &["init"]).await.0, 0);
+    let script = root.join("agent.sh");
+    std::fs::write(&script, ACP_AGENT).unwrap();
+    std::fs::write(
+        root.join(".pu/config.yaml"),
+        format!(
+            "agents:\n  test-agent:\n    name: test-agent\n    command: /bin/sh {}\n    driver: acp\n    mode: chat\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let (status, spawned) = cli(
+        &socket,
+        &root,
+        &["spawn", "--root", "--agent", "test-agent"],
+    )
+    .await;
+    assert_eq!(status, 0, "{spawned:?}");
+    let target = spawned["agent_id"].as_str().unwrap();
+    pu_core::manifest::update_manifest(&root, |mut manifest| {
+        let entry = serde_json::from_value(json!({
+            "id": "wt-sender", "name": "sender-worktree", "path": root,
+            "branch": "pu/sender", "status": "active", "createdAt": "2026-10-10T00:00:00Z",
+            "agents": {"ag-sender": {
+                "id": "ag-sender", "name": "Managed sender", "agentType": "codex",
+                "status": "running", "startedAt": "2026-10-10T00:00:00Z",
+            }}
+        }))
+        .unwrap();
+        manifest.worktrees.insert("wt-sender".into(), entry);
+        manifest
+    })
+    .unwrap();
+    let (status, first) = cli(
+        &socket,
+        &root,
+        &["send", target, "needs approval", "--request-id", "first"],
+    )
+    .await;
+    assert_eq!(status, 0, "{first:?}");
+    let (status, second) = cli(
+        &socket,
+        &root,
+        &["send", target, "ordinary prompt", "--request-id", "second"],
+    )
+    .await;
+    assert_eq!(status, 0, "{second:?}");
+    assert_eq!(second["state"], "queued");
+    assert_ne!(first["message_id"], second["message_id"]);
+
+    let (status, wait) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--request-id", "first", "--timeout", "5"],
+    )
+    .await;
+    assert_eq!(status, 3, "{wait:?}");
+    assert_eq!(wait["delivery"]["state"], "accepted");
+    assert_eq!(wait["requests"][0]["turn_id"], first["turn_id"]);
+    let (status, wait) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--request-id", "second", "--timeout", "1"],
+    )
+    .await;
+    assert_eq!(status, 124, "{wait:?}");
+    assert_eq!(wait["delivery"]["state"], "queued");
+
+    assert_eq!(cli(&socket, &root, &["approve", target]).await.0, 0);
+    let turn_id = second["turn_id"].as_str().unwrap();
+    let (status, wait) = cli(
+        &socket,
+        &root,
+        &["wait", target, "--turn", turn_id, "--timeout", "5"],
+    )
+    .await;
+    assert_eq!(status, 0, "{wait:?}");
+    let (status, wait) = cli(&socket, &root, &["wait", target, "--request-id", "first"]).await;
+    assert_eq!(status, 1, "{wait:?}");
+    assert_eq!(wait["delivery"]["stop_reason"], "max_tokens");
+
+    let (status, receipt) = cli(
+        &socket,
+        &root,
+        &["send", target, "needs approval", "--request-id", "first"],
+    )
+    .await;
+    assert_eq!(status, 0, "{receipt:?}");
+    assert_eq!(receipt["message_id"], first["message_id"]);
+    let (status, history) = cli(&socket, &root, &["read", target]).await;
+    assert_eq!(status, 0, "{history:?}");
+    let user_records: Vec<_> = history["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|record| record["kind"] == "user")
+        .collect();
+    assert_eq!(user_records.len(), 2);
+    assert_eq!(user_records[0]["text"], "needs approval");
+    assert_eq!(
+        user_records[0]["sender"],
+        json!({
+            "source": "managed_agent", "id": "ag-sender", "name": "Managed sender", "worktree_id": "wt-sender"
+        })
+    );
+    let (status, _) = cli(&socket, &root, &["kill", "--agent", target]).await;
+    assert_eq!(status, 0);
+    server.abort();
+}

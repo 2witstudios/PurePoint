@@ -17,6 +17,12 @@ final class AgentConversation {
     @ObservationIgnored private var subscription: DaemonConversationSubscription?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var client: DaemonClient?
+    private struct Submission: Equatable {
+        let text: String
+        let attachments: [ConversationAttachment]
+        let mentions: [ConversationMention]
+    }
+    @ObservationIgnored private var pendingSubmissions: [String: Submission] = [:]
     /// Where the agent works, for the composer's files, saved prompts and uploads.
     @ObservationIgnored var workspace: AgentChatWorkspace?
 
@@ -111,13 +117,34 @@ final class AgentConversation {
             error = "Not connected to PurePoint."
             return false
         }
-        let request = DaemonRequest.conversationSend(agentId: agentId, text: text, attachments: attachments, mentions: mentions)
-        guard let response = await transmit(request, via: client) else { return false }
-        guard case .conversationSent(let id, _) = response, id == agentId else {
-            error = "PurePoint sent an unexpected reply."
-            return false
+        let submission = Submission(text: text, attachments: attachments, mentions: mentions)
+        let requestId = pendingSubmissions.first(where: { $0.value == submission })?.key ?? UUID().uuidString
+        pendingSubmissions[requestId] = submission
+        let request = DaemonRequest.conversationSubmit(
+            agentId: agentId, requestId: requestId, text: text, attachments: attachments, mentions: mentions)
+        do {
+            switch try await client.send(request) {
+            case .conversationReceipt(let id, let receipt) where id == agentId && receipt.requestId == requestId:
+                pendingSubmissions.removeValue(forKey: requestId)
+                error = receipt.error
+                return true
+            case .error("PARSE_ERROR", let message) where message.contains("unknown variant `conversation_submit`"):
+                let legacy = DaemonRequest.conversationSend(
+                    agentId: agentId, text: text, attachments: attachments, mentions: mentions)
+                guard case .conversationSent(let id, _)? = await transmit(legacy, via: client), id == agentId else {
+                    return false
+                }
+                pendingSubmissions.removeValue(forKey: requestId)
+                return true
+            case .error(_, let message):
+                error = message
+            default:
+                error = "PurePoint sent an unexpected chat receipt."
+            }
+        } catch {
+            self.error = error.localizedDescription
         }
-        return true
+        return false
     }
 
     func interrupt() {

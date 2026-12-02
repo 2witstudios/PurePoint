@@ -548,6 +548,7 @@ fn given_a_rejected_steer_should_leave_the_message_cancellable_before_the_fallba
     let id = replay.driver.waiting.back().unwrap().ids.message_id.clone();
     replay.apply(vec![Effect::event(Event::Queued {
         message: crate::conversation::QueuedMessage {
+            sender: None,
             id: id.clone(),
             text: "discard me".into(),
             state: crate::conversation::QueueState::HandedOver,
@@ -852,4 +853,76 @@ fn given_an_initial_plan_should_restore_codexs_native_sandbox_when_leaving_plan(
         assert_eq!(turn["params"]["sandboxPolicy"], native_policy);
         assert_eq!(turn["params"]["approvalPolicy"], "on-request");
     }
+}
+
+#[test]
+fn given_a_listed_slash_skill_should_keep_literal_history_and_send_native_skill_with_context() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    replay
+        .driver
+        .skills
+        .push(("example".into(), "/skills/example/SKILL.md".into()));
+    replay.send(UserMessage {
+        text: "/example hello".into(),
+        sender: Some(crate::conversation::Sender {
+            source: crate::conversation::SenderSource::ManagedAgent,
+            id: Some("ag-sender".into()),
+            name: Some("Builder".into()),
+            worktree_id: None,
+        }),
+        ..Default::default()
+    });
+    let rpc = replay.writes.back().unwrap();
+    assert_eq!(rpc["method"], "turn/start");
+    let input = rpc["params"]["input"].as_array().unwrap();
+    assert_eq!(input[0]["text"], "$example hello");
+    assert_eq!(
+        input[1],
+        json!({"type":"skill","name":"example","path":"/skills/example/SKILL.md"})
+    );
+    assert!(input[2]["text"].as_str().unwrap().contains("ag-sender"));
+    assert!(replay.snapshot().items.iter().any(|item| {
+        matches!(&item.body, ItemBody::UserMessage { text, .. } if text == "/example hello")
+            && item
+                .sender
+                .as_ref()
+                .and_then(|sender| sender.name.as_deref())
+                == Some("Builder")
+    }));
+}
+
+#[test]
+fn given_a_compact_slash_submission_should_keep_its_assigned_turn_for_the_native_result() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let ids = SendIds {
+        message_id: "compact-message".into(),
+        turn_id: "compact-turn".into(),
+    };
+    let effects = replay
+        .driver
+        .send_with_ids(
+            ids,
+            &UserMessage {
+                text: "/compact".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    replay.apply(effects);
+    let rpc = replay.writes.back().unwrap();
+    assert_eq!(rpc["method"], "thread/compact/start");
+    let id = rpc["id"].clone();
+    replay.feed(json!({"id":id,"error":{"message":"compaction failed"}}));
+    let snapshot = replay.snapshot();
+    let turn = snapshot.turn.unwrap();
+    assert_eq!(turn.id, "compact-turn");
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert!(
+        snapshot
+            .items
+            .iter()
+            .any(|item| item.id == "compact-message")
+    );
 }
