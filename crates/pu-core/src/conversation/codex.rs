@@ -674,7 +674,7 @@ impl CodexDriver {
         };
         let item = waiting.item();
         let text = match &item.body {
-            ItemBody::UserMessage { text } => text.clone(),
+            ItemBody::UserMessage { text, .. } => text.clone(),
             _ => unreachable!("a user message"),
         };
         // Shown here, so the submission itself is not shown again.
@@ -1620,6 +1620,8 @@ impl Waiting {
                         Some(text) => format!("/review {text}"),
                         None => "/review".to_owned(),
                     },
+                    attachments: None,
+                    mentions: None,
                 },
             ),
         }
@@ -1641,7 +1643,11 @@ fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
         id,
         turn_id,
         ItemStatus::Completed,
-        ItemBody::UserMessage { text },
+        ItemBody::UserMessage {
+            text,
+            attachments: (!msg.attachments.is_empty()).then(|| msg.attachments.clone()),
+            mentions: (!msg.mentions.is_empty()).then(|| msg.mentions.clone()),
+        },
     )
 }
 

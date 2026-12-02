@@ -2217,7 +2217,7 @@ sequence:
             finished(s)
                 && s.items.iter().any(|item| {
                     matches!(&item.body,
-                ItemBody::UserMessage { text } if text == "final check")
+                ItemBody::UserMessage { text, .. } if text == "final check")
                 })
         })
         .await;
@@ -2225,7 +2225,7 @@ sequence:
             .items
             .iter()
             .filter_map(|item| match &item.body {
-                ItemBody::UserMessage { text } => Some(text.as_str()),
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect();

@@ -333,7 +333,7 @@ fn given_recorded_controls_should_send_settings_steer_and_compact_and_keep_one_s
     assert_eq!(snapshot.session.current_mode.as_deref(), Some("auto"));
     let find_user = |prefix: &'static str| {
         snapshot.items.iter().filter(move |item|
-        matches!(&item.body, ItemBody::UserMessage { text } if text.starts_with(prefix)))
+        matches!(&item.body, ItemBody::UserMessage { text, .. } if text.starts_with(prefix)))
     };
     let steering: Vec<_> = find_user("Also, after").collect();
     assert_eq!(steering.len(), 1);
