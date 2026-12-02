@@ -22,11 +22,11 @@
   --pp-system-clear: transparent; /* NSColor.clear */
 
   /* PurePointTheme.swift: metrics (pt -> px) */
-  --pp-nav-row-height: 26px; /* PurePointTheme.navRowHeight */
-  --pp-sidebar-row-height: 24px; /* PurePointTheme.sidebarRowHeight */
+  --pp-nav-row-height: 28px; /* PurePointTheme.navRowHeight */
+  --pp-sidebar-row-height: 26px; /* PurePointTheme.sidebarRowHeight */
   --pp-status-dot-size: 6px; /* PurePointTheme.statusDotSize */
   --pp-padding: 8px; /* PurePointTheme.padding */
-  --pp-footer-height: 36px; /* PurePointTheme.footerHeight */
+  --pp-footer-height: 42px; /* PurePointTheme.footerHeight */
   --pp-tree-indent: 16px; /* PurePointTheme.treeIndent */
   --pp-sidebar-min-width: 200px; /* PurePointTheme.sidebarMinWidth */
   --pp-sidebar-ideal-width: 240px; /* PurePointTheme.sidebarIdealWidth */
@@ -84,7 +84,17 @@
   --pp-composer-shadow: var(--pp-system-clear); /* Theme.composerShadow */
   --pp-user-bubble-background: rgba(0, 0, 0, 0.055); /* Theme.userBubbleBackground */
   --pp-point-guard-accent: #bd4f00; /* Theme.pointGuardAccent */
-  --pp-sidebar-background: var(--pp-system-window-background); /* Theme.sidebarBackground */
+  --pp-sidebar-background: #ececec; /* Theme.sidebarBackground */
+  --pp-sidebar-text: #1a1a1f; /* Theme.sidebarText */
+  --pp-sidebar-secondary-text: #5a5a62; /* Theme.sidebarSecondaryText */
+  --pp-sidebar-icon: #74747c; /* Theme.sidebarIcon */
+  --pp-sidebar-hover: rgba(0, 0, 0, 0.04); /* Theme.sidebarHover */
+  --pp-sidebar-selection: rgba(0, 0, 0, 0.085); /* Theme.sidebarSelection */
+  --pp-sidebar-chip: rgba(0, 0, 0, 0.07); /* Theme.sidebarChip */
+  --pp-sidebar-success: #2f7d4e; /* Theme.sidebarSuccess */
+  --pp-sidebar-error: #b93229; /* Theme.sidebarError */
+  --pp-sidebar-accent-text: #9e4000; /* Theme.sidebarAccentText */
+  --pp-sidebar-error-text: #aa3028; /* Theme.sidebarErrorText */
   --pp-card-background: #ffffff; /* Theme.cardBackground */
   --pp-card-header-background: #edeceb; /* Theme.cardHeaderBackground */
   --pp-addition-background: #d1edd6; /* Theme.additionBackground */
@@ -292,6 +302,16 @@
   --pp-user-bubble-background: #26262a;
   --pp-point-guard-accent: #ff7a1a;
   --pp-sidebar-background: #1f1f21;
+  --pp-sidebar-text: #dedee3;
+  --pp-sidebar-secondary-text: #a6a6ae;
+  --pp-sidebar-icon: #8e8e97;
+  --pp-sidebar-hover: rgba(255, 255, 255, 0.045);
+  --pp-sidebar-selection: rgba(255, 255, 255, 0.095);
+  --pp-sidebar-chip: rgba(255, 255, 255, 0.085);
+  --pp-sidebar-success: #74bd8f;
+  --pp-sidebar-error: #f0837b;
+  --pp-sidebar-accent-text: #ff7a1a;
+  --pp-sidebar-error-text: #f0837b;
   --pp-card-background: #242426;
   --pp-card-header-background: #29292b;
   --pp-addition-background: #213826;
@@ -386,6 +406,16 @@
     --pp-user-bubble-background: #26262a;
     --pp-point-guard-accent: #ff7a1a;
     --pp-sidebar-background: #1f1f21;
+    --pp-sidebar-text: #dedee3;
+    --pp-sidebar-secondary-text: #a6a6ae;
+    --pp-sidebar-icon: #8e8e97;
+    --pp-sidebar-hover: rgba(255, 255, 255, 0.045);
+    --pp-sidebar-selection: rgba(255, 255, 255, 0.095);
+    --pp-sidebar-chip: rgba(255, 255, 255, 0.085);
+    --pp-sidebar-success: #74bd8f;
+    --pp-sidebar-error: #f0837b;
+    --pp-sidebar-accent-text: #ff7a1a;
+    --pp-sidebar-error-text: #f0837b;
     --pp-card-background: #242426;
     --pp-card-header-background: #29292b;
     --pp-addition-background: #213826;

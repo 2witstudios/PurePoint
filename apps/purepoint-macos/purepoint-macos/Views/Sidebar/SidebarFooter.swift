@@ -7,68 +7,39 @@ struct SidebarFooter: View {
     @State private var showAddMachine = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-
-            HStack(spacing: 12) {
-                Button {
-                    appState.showSettings = true
-                } label: {
-                    Image(systemName: "gear")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    showAddMachine = true
-                } label: {
-                    Image(systemName: "desktopcomputer")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Add Machine\u{2026}")
-                .accessibilityLabel("Add Machine")
-
-                Spacer(minLength: 0)
-
-                Button {
-                    showCommandPalette()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "plus")
-                        Text("New")
-                            .font(PurePointTheme.smallFont)
-                            .lineLimit(1)
-                        Text("⌘N")
-                            .font(PurePointTheme.smallFont)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                    .fixedSize()
-                    .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    openProjectWithPicker()
-                } label: {
-                    HStack(spacing: 3) {
-                        Text("Open")
-                            .font(PurePointTheme.smallFont)
-                            .lineLimit(1)
-                        Text("⌘O")
-                            .font(PurePointTheme.smallFont)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                    .fixedSize()
-                    .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
+        HStack(spacing: 4) {
+            Button {
+                appState.showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
             }
-            .padding(.horizontal, PurePointTheme.padding + 4)
-            .frame(height: PurePointTheme.footerHeight)
+            .buttonStyle(SidebarButtonStyle(navigation: false))
+            .help("Settings")
+            .accessibilityLabel("Settings")
+
+            Button {
+                showAddMachine = true
+            } label: {
+                Image(systemName: "desktopcomputer")
+            }
+            .buttonStyle(SidebarButtonStyle(navigation: false))
+            .help("Add Machine…")
+            .accessibilityLabel("Add Machine")
+
+            Spacer(minLength: 0)
+
+            Button(action: openProjectWithPicker) {
+                shortcutLabel("Open", shortcut: "⌘O")
+            }
+            .buttonStyle(SidebarButtonStyle(navigation: false))
+
+            Button(action: showCommandPalette) {
+                shortcutLabel("New", shortcut: "⌘N")
+            }
+            .buttonStyle(SidebarButtonStyle(filled: true, navigation: false))
         }
+        .padding(.horizontal, PurePointTheme.padding)
+        .frame(height: PurePointTheme.footerHeight)
         .sheet(isPresented: $showAddMachine) {
             #if os(iOS) && DEBUG
             AddMachineSheet(flow: debugAddMachine.flow)
@@ -89,6 +60,16 @@ struct SidebarFooter: View {
             }
         }
         #endif
+    }
+
+    private func shortcutLabel(_ title: String, shortcut: String) -> some View {
+        HStack(spacing: 5) {
+            Text(title)
+            Text(shortcut).font(.system(size: 11))
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityLabel(title)
     }
 
     #if os(iOS) && DEBUG

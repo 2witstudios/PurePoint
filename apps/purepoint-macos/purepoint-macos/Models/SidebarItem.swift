@@ -40,23 +40,30 @@ class SidebarNode {
         case project(ProjectState)
         case worktree(WorktreeModel)
         case workspace(Workspace)
-        /// The "MACHINES" section title below the local projects.
+        /// The "Machines" section title below the local projects.
         case sectionHeader(String)
         case machine(MachineState)
     }
 
     let kind: Kind
-    var children: [SidebarNode] = []
+    let children: [SidebarNode]
+    let workspaceState: SidebarRenderState.WorkspaceRenderState?
+    let subtreeNeedsAttention: Bool
 
     /// Row identity: every ancestor's scope, then this row's own kind and id. `id` alone is
     /// not enough — a worktree id under two projects, or the same project root under two
     /// machines, would otherwise be one row as far as expansion is concerned.
     let rowKey: String
 
-    init(kind: Kind, rowKey: String, children: [SidebarNode] = []) {
+    init(
+        kind: Kind, rowKey: String, children: [SidebarNode] = [],
+        workspaceState: SidebarRenderState.WorkspaceRenderState? = nil
+    ) {
         self.kind = kind
         self.rowKey = rowKey
         self.children = children
+        self.workspaceState = workspaceState
+        subtreeNeedsAttention = workspaceState?.attentionNote != nil || children.contains { $0.subtreeNeedsAttention }
     }
 
     /// What a selection addresses: the project key, worktree id or workspace id the rest of
@@ -66,7 +73,7 @@ class SidebarNode {
         case .project(let p): return p.projectId
         case .worktree(let w): return w.id
         case .workspace(let w): return w.id
-        case .sectionHeader(let title): return "section:" + title
+        case .sectionHeader(let title): return "section:" + title.uppercased()
         case .machine(let m): return "machine-node:" + m.machine.id.uuidString.lowercased()
         }
     }
@@ -84,13 +91,20 @@ class SidebarNode {
 extension SidebarNode {
     /// A project row with its subtree: the project root's workspaces first, then one row
     /// per worktree holding that worktree's workspaces.
-    static func projectNode(_ project: ProjectState, workspaces: [Workspace], parentKey: String? = nil) -> SidebarNode {
+    static func projectNode(
+        _ project: ProjectState, workspaces: [Workspace], parentKey: String? = nil, now: Date = Date()
+    ) -> SidebarNode {
         let projectKey = rowKey("project", project.projectId, under: parentKey)
+        func workspaceNode(_ workspace: Workspace, under key: String) -> SidebarNode {
+            SidebarNode(
+                kind: .workspace(workspace), rowKey: rowKey("workspace", workspace.id, under: key),
+                workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now))
+        }
         let rootWorkspaces =
             workspaces
             .filter { $0.container == .projectRoot && !$0.isPointGuard }
             .map { workspace in
-                SidebarNode(kind: .workspace(workspace), rowKey: rowKey("workspace", workspace.id, under: projectKey))
+                workspaceNode(workspace, under: projectKey)
             }
         var children = rootWorkspaces
         for worktree in project.worktrees {
@@ -99,8 +113,7 @@ extension SidebarNode {
                 workspaces
                 .filter { $0.container == .worktree(worktree.id) }
                 .map { workspace in
-                    SidebarNode(
-                        kind: .workspace(workspace), rowKey: rowKey("workspace", workspace.id, under: worktreeKey))
+                    workspaceNode(workspace, under: worktreeKey)
                 }
             children.append(SidebarNode(kind: .worktree(worktree), rowKey: worktreeKey, children: worktreeWorkspaces))
         }
@@ -113,9 +126,9 @@ extension SidebarNode {
         rowKey("machine", machineId.uuidString.lowercased())
     }
 
-    /// The MACHINES section title.
+    /// The Machines section title.
     static func sectionHeaderNode(_ title: String) -> SidebarNode {
-        SidebarNode(kind: .sectionHeader(title), rowKey: rowKey("section", title))
+        SidebarNode(kind: .sectionHeader(title), rowKey: rowKey("section", title.uppercased()))
     }
 
     static func rowKey(_ kind: String, _ id: String, under parent: String? = nil) -> String {

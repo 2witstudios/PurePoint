@@ -338,6 +338,12 @@ final class MachineState: Identifiable {
 
     // MARK: - Projects
 
+    /// Installs the sidebar fixture without starting a remote connection or a subscription.
+    func replaceProjectsForTesting(_ projects: [ProjectState]) {
+        self.projects = projects
+        hasLoadedProjects = true
+    }
+
     private func startRefreshing() {
         stopRefreshing()
         let subscription = DaemonProjectsSubscription(client: endpoint.makeClient())
