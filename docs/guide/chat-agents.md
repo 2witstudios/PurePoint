@@ -96,11 +96,12 @@ agents:
 
 Agents added this way have not been tested by PurePoint. Check the agent's own documentation for the command that starts its ACP server.
 
-What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. For example, an agent that cannot reopen an earlier session is kept running rather than stopped when idle; if its program does exit, your next message starts a new session.
+What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. Available models, modes and image upload appear as soon as the agent reports them. The model picker says **Model** until a current model is available.
 
 ## Good to know
 
-- A chat agent's program only runs while there is something to do. It starts with your first message and, for agents that can reopen a session, is stopped after 15 idle minutes. Your next message reopens the same session.
+- Opening a chat starts its agent in the background without sending a message. After 15 idle minutes, a chat that can reopen its session or has never run a turn stops its process and keeps its controls. The next message or model or mode change starts the agent again.
+- On daemon restart, chats whose processes were running or have held messages recover in staggered starts. The daemon resumes queued messages in order. You can retry a turn interrupted by the restart. If the project changed an agent's launch, its queued messages wait for explicit action.
 - Conversations are saved in `.pu/conversations/` and survive a daemon restart. Killing the agent deletes its conversation.
 - Messages you send while the agent is working are queued and run one at a time. A bound idle trigger runs when a turn ends. Its gates run in the agent’s working directory, and its injections join the same queue. The sequence waits for each injected turn to end before advancing.
 - If the agent says something without being asked (a background task finishing, for example), it appears as a turn of its own.

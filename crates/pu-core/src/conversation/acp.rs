@@ -100,6 +100,8 @@ pub struct AcpDriver {
     session_id: Option<String>,
     open_error: Option<String>,
     can_load: bool,
+    can_delete: bool,
+    initialized: bool,
     auth_hint: String,
     /// True while the agent replays an earlier session's history on load.
     replaying: bool,
@@ -148,6 +150,8 @@ impl AcpDriver {
             session_id: None,
             open_error: None,
             can_load: false,
+            can_delete: false,
+            initialized: false,
             auth_hint: String::new(),
             replaying: false,
             unsent: None,
@@ -926,6 +930,29 @@ impl AcpDriver {
         }
     }
 
+    fn open_session(&mut self, out: &mut Vec<Effect>) {
+        let mut params = json!({"cwd": self.options.cwd, "mcpServers": []});
+        if let Some(session_id) = self.options.resume.clone() {
+            if self.can_load {
+                params["sessionId"] = session_id.into();
+                self.replaying = true;
+                out.push(self.call(Call::OpenSession { loading: true }, "session/load", params));
+                return;
+            }
+            if self.options.restore_only {
+                return;
+            }
+            out.push(self.notice(
+                &scoped(&self.options.id_scope, "no-resume"),
+                NoticeLevel::Warning,
+                "This agent cannot reopen an earlier session, so a new one was started.".into(),
+            ));
+        }
+        if !self.options.restore_only {
+            out.push(self.call(Call::OpenSession { loading: false }, "session/new", params));
+        }
+    }
+
     fn response(&mut self, frame: &Value, out: &mut Vec<Effect>) {
         let Some(call) = frame["id"].as_u64().and_then(|id| self.calls.remove(&id)) else {
             return;
@@ -946,7 +973,9 @@ impl AcpDriver {
                     return;
                 }
                 let agent = &result["agentCapabilities"];
+                self.initialized = true;
                 self.can_load = agent["loadSession"].as_bool().unwrap_or(false);
+                self.can_delete = agent["sessionCapabilities"]["delete"].is_object();
                 self.prompt_image = agent["promptCapabilities"]["image"]
                     .as_bool()
                     .unwrap_or(false);
@@ -960,25 +989,7 @@ impl AcpDriver {
                     .and_then(|methods| methods.first())
                     .map(|m| str_at(m, "description").to_owned())
                     .unwrap_or_default();
-                let mut params = json!({"cwd": self.options.cwd, "mcpServers": []});
-                let effect = match self.options.resume.clone() {
-                    Some(session_id) if self.can_load => {
-                        params["sessionId"] = session_id.into();
-                        self.replaying = true;
-                        self.call(Call::OpenSession { loading: true }, "session/load", params)
-                    }
-                    resume => {
-                        if resume.is_some() {
-                            out.push(self.notice(
-                                &scoped(&self.options.id_scope, "no-resume"),
-                                NoticeLevel::Warning,
-                                "This agent cannot reopen an earlier session, so a new one was started.".into(),
-                            ));
-                        }
-                        self.call(Call::OpenSession { loading: false }, "session/new", params)
-                    }
-                };
-                out.push(effect);
+                self.open_session(out);
             }
             Call::OpenSession { loading } => {
                 self.replaying = false;
@@ -1038,7 +1049,11 @@ impl AcpDriver {
                 {
                     settings.insert(0, (Setting::Model, model));
                 }
-                if self.options.permission == PermissionMode::Plan {
+                if self.options.permission == PermissionMode::Plan
+                    && !settings
+                        .iter()
+                        .any(|(setting, value)| *setting == Setting::Mode && value != "plan")
+                {
                     let plan = self.setting(Setting::Mode, "plan", true);
                     if plan.is_empty() {
                         self.open_failed("The agent does not offer plan mode.".into(), out);
@@ -1264,6 +1279,38 @@ impl Driver for AcpDriver {
             }),
             self.call(Call::Initialize, "initialize", params),
         ]
+    }
+
+    fn activate(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if std::mem::take(&mut self.options.restore_only)
+            && self.initialized
+            && self.session_id.is_none()
+            && !self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::OpenSession { .. }))
+        {
+            self.open_session(&mut out);
+        }
+        out
+    }
+
+    fn discard_unused_session(&mut self) -> Option<Value> {
+        let session_id = self.session_id.as_ref().filter(|_| self.can_delete)?;
+        self.next_id += 1;
+        Some(json!({
+            "jsonrpc": "2.0", "id": self.next_id, "method": "session/delete",
+            "params": {"sessionId": session_id},
+        }))
+    }
+
+    fn starting(&self) -> bool {
+        !self.initialized
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::OpenSession { .. }))
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {

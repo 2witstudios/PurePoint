@@ -1418,6 +1418,34 @@ describe('AgentChatView: composer', () => {
     });
   });
 
+  it('given listed models without a confirmed model should open Model with no selection', async () => {
+    const { client, sent } = daemon(() =>
+      idle({
+        thread: { ...snapshot.thread, model: 'opus' },
+        capabilities: { ...snapshot.capabilities, set_model: true },
+        session: {
+          models: [
+            { id: 'opus', label: 'Opus 5.5' },
+            { id: 'sonnet', label: 'Sonnet 5.5' },
+          ],
+        },
+      }),
+    );
+
+    renderChat(client);
+    fireEvent.click(await screen.findByRole('button', { name: 'Model' }));
+    const opus = screen.getByRole('menuitemradio', { name: 'Opus 5.5' });
+    const sonnet = screen.getByRole('menuitemradio', { name: 'Sonnet 5.5' });
+    expect(opus).toHaveAttribute('aria-checked', 'false');
+    expect(sonnet).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(sonnet);
+    expect(sent).toContainEqual({
+      type: 'conversation_set_model',
+      agent_id: 'ag-1',
+      model: 'sonnet',
+    });
+  });
+
   it('given no mode or model capability should show neither chip, nor attach without attachments', async () => {
     const { client } = daemon(() =>
       idle({

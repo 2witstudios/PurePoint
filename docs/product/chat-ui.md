@@ -101,8 +101,8 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-037: Given the composer, should show the placeholder "Message {Agent}", grow with its text up to a third of the window, send on Enter (Return on iPhone's send button) and insert a newline on Shift+Enter.
 - REQ-CHATUI-038: Given the `attachments` capability, should show the attach button ("+", label "Attach files or images") and accept images by picker, paste and drop, each shown as a chip with a thumbnail, the file name and a remove button ("Remove {name}"); without the capability, none of these.
 - REQ-CHATUI-039: Given an attached image, should upload it with `attach_file` as soon as it is added and send the message with the returned path; while an upload runs, the send button waits for it.
-- REQ-CHATUI-040: Given the `set_mode` capability and `modes`, should show the mode chip (shield icon, the current mode's label, chevron) that lists the agent's modes and sends `conversation_set_mode`; the chip shows the confirmed mode.
-- REQ-CHATUI-041: Given the `set_model` capability and `models`, should show the model chip (current model's label, chevron) that lists the agent's models and sends `conversation_set_model`; the chip shows the confirmed model.
+- REQ-CHATUI-040: Given the `set_mode` capability and `modes`, should show the mode chip (shield icon, the current mode's label, chevron) that lists the agent's modes and sends `conversation_set_mode`; the chip shows the confirmed mode or the staged Codex selection.
+- REQ-CHATUI-041: Given the `set_model` capability and `models`, should show the model chip (model label, chevron) that lists the agent's models and sends `conversation_set_model`. Show the confirmed model or the staged Codex selection. With options available and no current model, label the chip “Model” and leave every option unselected.
 - REQ-CHATUI-042: Given "/" typed at the start of the message, should open the `/` menu above the composer with groups "Commands" (kind `command`), "Skills" (kind `skill`) and "Saved prompts" (`list_templates`), each row the name and its description (a saved prompt's detail is "PurePoint · {file}"), filtered as the person types, the first row highlighted; ↑/↓ move, Enter or Tab choose, Esc closes. Empty groups are not shown.
 - REQ-CHATUI-043: Given a command or skill chosen from the `/` menu, should insert "/{name} " into the message; given a saved prompt, should insert its text.
 - REQ-CHATUI-044: Given "@" typed after a space or at the start, should open the file menu listing project files from the file index that match the text after "@" (name, then its folder dimmed); choosing one inserts the path as an accent-coloured mention and sends it in `mentions`.
@@ -210,7 +210,7 @@ Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everythi
 | A command and a skill with the same name | Both listed, each in its group. |
 | No `/` or `@` match | The menu closes; the text stays as typed. |
 | A queued message is started by the daemon while its chip is visible | The chip disappears and the message appears as the next turn's bubble; a late remove or Send now is ignored (`NOT_FOUND`). |
-| A model change confirmed after the person picked another | The chip shows the last confirmed value. |
+| A model change confirmed after the person picked another | Claude and ACP show the last confirmed value. Codex keeps the newest selection staged for the next turn. |
 | A diff with thousands of lines | The line starts closed. After the reader opens it, "N more lines" expands the preview up to 400 lines. |
 | A very long command or path in an activity row | Truncated in the middle with the full text on hover (macOS, iPad pointer, Windows) or long-press (iPhone). |
 | A code block in an unknown language | Plain monospace, label shows the given language or nothing. |
