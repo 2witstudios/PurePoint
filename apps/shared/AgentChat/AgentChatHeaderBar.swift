@@ -2,16 +2,7 @@ import SwiftUI
 
 // The header, usage popover and plan panel (CHAT-3.5, Conversation.dc.html and States.dc.html).
 
-/// An overflow menu item the host offers.
-struct AgentChatHeaderAction: Identifiable {
-    let title: String
-    let systemImage: String
-    var isDestructive = false
-    let perform: () -> Void
-    var id: String { title }
-}
-
-/// The header strip: logo, title and subtitle; status pill, context ring, cost and overflow menu.
+/// The header strip: title and subtitle, status pill, usage button, and cost.
 /// On iPhone and in compact width, usage and plan open in sheets (REQ-CHATUI-058).
 struct AgentChatHeaderBar: View {
     let title: String
@@ -21,7 +12,6 @@ struct AgentChatHeaderBar: View {
     var plan: AgentChatPlanProgress? = nil
     var canAct = true
     var onCompact: (() -> Void)? = nil
-    var actions: [AgentChatHeaderAction] = []
     var phoneLayout = false
 
     @State private var showsUsage = false
@@ -45,17 +35,14 @@ struct AgentChatHeaderBar: View {
 
     private var headerRow: some View {
         HStack(alignment: .center, spacing: AgentChatTheme.space12) {
-            HStack(spacing: 10) {
-                AgentChatCardLogo(size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(AgentChatTheme.titleFont).lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(AgentChatTheme.titleFont).lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
-                .accessibilityElement(children: .combine)
             }
+            .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: AgentChatTheme.space8) {
                 AgentChatStatusPill(turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0)
@@ -64,23 +51,6 @@ struct AgentChatHeaderBar: View {
                 if !isCompact, let snapshot, let cost = AgentChatUsageSummary.cost(snapshot) {
                     Text(cost).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
                         .monospacedDigit().padding(.horizontal, 4)
-                }
-                if canAct, !actions.isEmpty {
-                    Menu {
-                        ForEach(actions) { action in
-                            Button(role: action.isDestructive ? .destructive : nil, action: action.perform) {
-                                Label(action.title, systemImage: action.systemImage)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(AgentChatTheme.textTertiary)
-                            .frame(width: 32, height: 32).contentShape(Rectangle())
-                    }
-                    .menuIndicator(.hidden)
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                    .accessibilityLabel("More options")
                 }
             }
         }
@@ -99,7 +69,8 @@ struct AgentChatHeaderBar: View {
     private var usageButton: some View {
         if let snapshot {
             let usage = AgentChatUsageSummary(snapshot: snapshot)
-            if isCompact || usage.context != nil {
+            let compact = canAct && usage.canCompact ? onCompact : nil
+            if isCompact || usage.context != nil || compact != nil {
                 Button { showsUsage = true } label: {
                     if isCompact {
                         Image(systemName: "chart.pie")
@@ -110,13 +81,15 @@ struct AgentChatHeaderBar: View {
                             }
                             Text(context.headerText).monospacedDigit()
                         }
+                    } else {
+                        Text("Usage")
                     }
                 }
                 .buttonStyle(AgentChatChipButtonStyle())
                 .accessibilityLabel(usage.context?.accessibilityLabel ?? "Usage")
                 .modifier(AgentChatHeaderPresentation(isSheet: isCompact, isPresented: $showsUsage) {
                     AgentChatUsagePopover(
-                        usage: usage, onCompact: canAct ? onCompact.map { compact in { showsUsage = false; compact() } } : nil)
+                        usage: usage, onCompact: compact.map { compact in { showsUsage = false; compact() } })
                     .presentationDetents([.medium, .large])
                 })
             }

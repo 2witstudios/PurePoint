@@ -205,6 +205,35 @@ describe('PaneGridView', () => {
     expect(screen.getByTestId('pane-split').dataset.axis).toBe('vertical');
   });
 
+  it('mounts a chat agent directly in the pane content flex row', () => {
+    const { app } = setup();
+    const agent = makeAgentModel({
+      id: 'ag-1',
+      name: 'Claude',
+      agentType: 'claude',
+      status: 'running',
+      prompt: '',
+      startedAt: '',
+      isChat: true,
+    });
+    vi.spyOn(app, 'agent').mockImplementation((id) => (id === agent.id ? agent : null));
+    act(() => {
+      app.store.setState({ projectRevision: app.store.getState().projectRevision + 1 });
+    });
+
+    const chat = screen.getByTestId('agent-chat');
+    const pane = chat.closest('[data-testid="pane-cell"]');
+    expect(chat).toHaveClass('agent-chat');
+    expect(chat.parentElement).toHaveClass('pane-cell-content');
+    expect(chat.parentElement?.parentElement).toBe(pane);
+    expect(pane).toHaveClass('pane-cell');
+    expect(pane?.parentElement).toHaveClass('pane-split-child');
+    const split = pane?.parentElement?.parentElement;
+    expect(split).toHaveClass('pane-split');
+    expect(split?.parentElement).toBe(screen.getByTestId('pane-grid'));
+    expect(split?.parentElement).toHaveClass('pane-grid');
+  });
+
   it('shows an empty tab placeholder, and focuses the pane it is clicked in', () => {
     const { registry, ws } = setup();
     act(() => {
@@ -267,6 +296,36 @@ describe('PaneGridView', () => {
 });
 
 describe('PaneTabBar', () => {
+  it('shows the PurePoint logo for a live agent, a terminal icon for a shell, and a red x for a dead agent', () => {
+    const { app } = setup();
+    const agents = [
+      { id: 'ag-1', agentType: 'claude', status: 'running' },
+      { id: 'ag-2', agentType: 'terminal', status: 'running' },
+      { id: 'ag-3', agentType: 'claude', status: 'broken' },
+    ] as const;
+    vi.spyOn(app, 'agent').mockImplementation((id) => {
+      const agent = agents.find((candidate) => candidate.id === id);
+      return agent === undefined
+        ? null
+        : makeAgentModel({ ...agent, name: id, prompt: '', startedAt: '' });
+    });
+    act(() => {
+      app.store.setState({ projectRevision: app.store.getState().projectRevision + 1 });
+    });
+
+    const logo = tab(0).querySelector('.pane-tab-icon img');
+    expect(logo).toHaveAttribute('src', expect.stringContaining('PurePointLogo-Dark.png'));
+    expect(logo).toHaveAttribute('width', '11');
+    expect(tab(1).querySelector('.pane-tab-icon[data-symbol="terminal"]')).toHaveAttribute(
+      'data-tint',
+      'secondary',
+    );
+    expect(tab(2).querySelector('.pane-tab-icon[data-symbol="xmark.circle"]')).toHaveAttribute(
+      'data-tint',
+      'red',
+    );
+  });
+
   it('always shows the strip: a tab per surface, with the close button on the active tab', () => {
     setup();
     const strip = bar(0);

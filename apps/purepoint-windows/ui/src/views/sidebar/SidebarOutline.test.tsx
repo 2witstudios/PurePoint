@@ -37,6 +37,7 @@ import {
   sidebarKeyCommand,
   visibleRows,
 } from './SidebarOutlineViewController.tsx';
+import { SidebarView } from './SidebarView.tsx';
 
 // MARK: - Helpers
 
@@ -816,6 +817,27 @@ describe('SidebarView', () => {
     );
     return app;
   }
+
+  it('brands the Point Guard button with a decorative 16px PurePoint logo for both themes', () => {
+    render(
+      <AppStateContext.Provider value={makeTestApp()}>
+        <SidebarView selection={null} onSelectionChange={vi.fn()} />
+      </AppStateContext.Provider>,
+    );
+
+    const button = screen.getByRole('button', { name: 'Point Guard' });
+    const logos = Array.from(button.querySelectorAll('img'));
+    expect(logos.map((logo) => logo.getAttribute('src'))).toEqual([
+      expect.stringContaining('PurePointLogo-Dark.png'),
+      expect.stringContaining('PurePointLogo.png'),
+    ]);
+    for (const logo of logos) {
+      expect(logo).toHaveAttribute('width', '16');
+      expect(logo).toHaveAttribute('height', '16');
+      expect(logo).toHaveAttribute('alt', '');
+    }
+    expect(within(button).queryByRole('img')).not.toBeInTheDocument();
+  });
 
   it('shows "No project open" until a project opens, then its row', () => {
     const app = renderShell();

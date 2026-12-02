@@ -18,6 +18,7 @@ import { useSidebarVisibilityStore } from '../../state/sidebarVisibilityStore.ts
 import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import type { SfSymbolName } from '../../theme/icons.ts';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { WorkspaceSidebarToggle } from '../detail/WorkspaceFilesSidebar.tsx';
 import { PointGuardPaneControls } from '../chat/PointGuardPaneControls.tsx';
 import { useAppState } from '../shell/appContext.ts';
@@ -185,14 +186,17 @@ interface PaneTabProps {
   registry: WorkspaceRegistry;
 }
 
-/** The kind/status icon and its color class (Swift `icon`). */
-function tabIcon(surface: Surface, agent: AgentModel | null): [SfSymbolName, string] {
+/** The kind/status icon (Swift `icon`) and, for SF Symbols, its tint. */
+function tabIcon(
+  surface: Surface,
+  agent: AgentModel | null,
+): ['purePoint'] | [SfSymbolName, 'secondary' | 'red'] {
   switch (surface.content.kind) {
     case 'agent': {
       const alive = agent !== null && isAgentStatusAlive(agent.status);
       if (agent?.agentType === 'terminal') return ['terminal', alive ? 'secondary' : 'red'];
       if (agent !== null && !alive) return ['xmark.circle', 'red'];
-      return ['sparkle', 'green'];
+      return ['purePoint'];
     }
     case 'pointGuard':
       return ['bubble.left.and.bubble.right', 'secondary'];
@@ -295,7 +299,13 @@ function PaneTab({ workspaceId, surface, isActive, isFocusedPane, registry }: Pa
       }}
       {...drop.handlers}
     >
-      <Icon name={icon} size={11} className="pane-tab-icon" data-tint={tint} />
+      {icon === 'purePoint' ? (
+        <span className="pane-tab-icon pane-tab-logo">
+          <PurePointLogo size={11} appearance="dark" />
+        </span>
+      ) : (
+        <Icon name={icon} size={11} className="pane-tab-icon" data-tint={tint} />
+      )}
       <span className="pane-tab-title">{title}</span>
       <span className="pane-tab-trailing">
         {isActive || hovered ? (

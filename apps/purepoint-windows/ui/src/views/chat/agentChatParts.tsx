@@ -1,7 +1,6 @@
-// Small pieces every part of the agent chat uses (CHAT-4.x): the PurePoint logo (the only avatar,
-// CHATUI-002), the design's icons, a clock that ticks only while something runs, lezer highlighting
-// for code and diffs, the Copy button and the dropdown menu behind the mode, model and more-options
-// buttons.
+// Small pieces every part of the agent chat uses (CHAT-4.x):
+// the design's icons, a clock that ticks only while something runs, lezer highlighting
+// for code and diffs, the Copy button and the dropdown menus for mode and model.
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -18,22 +17,6 @@ import {
   loadedLanguage,
   loadLanguage,
 } from '../../services/codeHighlight.ts';
-import logoDark from './assets/PurePointLogo-Dark.png';
-import logoLight from './assets/PurePointLogo.png';
-
-// MARK: - Logo
-
-/** The PurePoint logo: the white silhouette in dark appearance, the dark one in light. */
-export function ChatLogo({ size, label }: { size: number; label?: string }) {
-  const a11y = label === undefined ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label };
-  return (
-    <span className="agent-chat-logo" style={{ width: size, height: size }} {...a11y}>
-      <img className="agent-chat-logo-dark" src={logoDark} width={size} height={size} alt="" />
-      <img className="agent-chat-logo-light" src={logoLight} width={size} height={size} alt="" />
-    </span>
-  );
-}
-
 // MARK: - Icons
 
 type IconName =
@@ -47,7 +30,6 @@ type IconName =
   | 'filePlus'
   | 'trash'
   | 'spinner'
-  | 'more'
   | 'plus'
   | 'arrowUp'
   | 'stop'
@@ -89,13 +71,6 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />,
   spinner: <path d="M12 3a9 9 0 1 0 9 9" />,
-  more: (
-    <>
-      <circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
-      <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" />
-    </>
-  ),
   plus: <path d="M12 5v14M5 12h14" />,
   arrowUp: <path d="M12 19V5M5 12l7-7 7 7" />,
   stop: <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" />,

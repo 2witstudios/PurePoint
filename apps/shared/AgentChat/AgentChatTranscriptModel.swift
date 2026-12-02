@@ -616,6 +616,8 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     case usageLimit(resetsAtMs: Int64?)
     /// "Lost connection to Claude" with Retry.
     case lostConnection
+    /// "Message failed" with Retry once an auth failure has been resolved.
+    case retryAfterSignIn
     /// "Codex isn’t signed in" with Sign in.
     case signIn
 
@@ -636,7 +638,7 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
             let reset = (limitedTurn ? turn?.retryAtMs : nil) ?? rateLimit?.resetsAtMs
             return .usageLimit(resetsAtMs: reset.flatMap { $0 > nowMs ? $0 : nil })
         }
-        if failed && !authFailure { return .lostConnection }
+        if failed { return authFailure ? .retryAfterSignIn : .lostConnection }
         return nil
     }
 

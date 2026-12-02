@@ -213,7 +213,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for remote pr
 | `Views/PaneGrid/PaneCellView.swift` | 178 | `ui/src/views/panegrid/PaneCellView.tsx` (file and Point Guard tabs are placeholders until WIN-8.4/8.5 and WIN-9.x; the empty tab's palette is a WIN-7.5 stub; tab drop overlay for centre and edge drops) | WIN-7.4 | ported | — |
 | `Views/PaneGrid/PaneGridView.swift` | 74 | `ui/src/views/panegrid/PaneGridView.tsx`, `ui/src/views/panegrid/paneCommands.ts` (Panes and Tabs menu commands, Close Tab) | WIN-7.4 | ported | — |
 | `Views/PaneGrid/PaneSplitNode.swift` | 223 | `ui/src/model/paneSplit.ts` | WIN-6.2 | ported | — |
-| `Views/PaneGrid/PaneTabBar.swift` | 439 | `ui/src/views/panegrid/PaneTabBar.tsx`, `ui/src/views/panegrid/tabDrag.ts` (HTML5 drag and drop), `ui/src/views/panegrid/tabCloseConfirmation.tsx` (in-page alert), `ui/src/model/workspace.ts` (`dropTabOnEdge`) | WIN-7.4 | ported | — |
+| `Views/PaneGrid/PaneTabBar.swift` | 439 | `ui/src/views/panegrid/PaneTabBar.tsx`, `ui/src/views/panegrid/tabDrag.ts` (HTML5 drag and drop), `ui/src/views/panegrid/tabCloseConfirmation.tsx` (in-page alert), `ui/src/model/workspace.ts` (`dropTabOnEdge`) | WIN-7.4 | ported | The PurePoint logo marks live AI agent tabs on the dark strip. Shell tabs use the terminal icon, and dead AI agent tabs show a red x. |
 | `Views/PaneGrid/PaneTabDragInteraction+iOS.swift` | 172 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/PaneGrid/WorkspacePersistence.swift` | 562 | `ui/src/model/workspacePersistence.ts`, `ui/src/model/swiftJson.ts`, `ui/src/model/workspaceSelection.ts` | WIN-6.3 | ported | — |
 | `Views/PresentedControlDefaults.swift` | 17 | — | — | excluded | DEC-11: unreferenced |
@@ -254,7 +254,7 @@ The Windows pane create dialog offers **Browser** beside **Files** for remote pr
 | `Views/Sidebar/SidebarOutlineViewController+iOSMenus.swift` | 219 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Sidebar/SidebarOutlineViewController.swift` | 841 | `ui/src/views/sidebar/SidebarOutlineViewController.tsx` | WIN-7.2 | ported | Windows shares the row height and theme tokens. Its outline still uses the earlier status dots, pills, and disclosure controls. |
 | `Views/Sidebar/SidebarRowStyle.swift` | 91 | — | — | excluded | Native color and animation adapters. Shared theme tokens are recorded in Windows. |
-| `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | — |
+| `Views/Sidebar/SidebarView.swift` | 108 | `ui/src/views/sidebar/SidebarView.tsx` | WIN-7.2 | ported | The Point Guard button uses the theme-aware PurePoint logo at 16px. |
 | `Views/Terminal/ScrollableTerminal+iOS.swift` | 648 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/ScrollableTerminal+iOSSupport.swift` | 380 | — | — | excluded | `+iOS` file (iPad build only) |
 | `Views/Terminal/ScrollableTerminal.swift` | 564 | `ui/src/views/terminal/scrollableTerminal.ts`, `ui/src/views/terminal/terminalTheme.ts`, `ui/src/views/terminal/terminalFontStore.ts` (xterm.js + WebGL with DOM fallback; wheel, SGR mouse, hover and autoscroll are xterm.js built-ins; Shift forces selection; Windows Terminal clipboard gestures, Ctrl+V and right-click copy/paste; remote-host uploads and file drops are WIN-8.14/WIN-7.4) | WIN-7.3 | ported | — |
@@ -447,7 +447,6 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `shield.checkered` | `shield` | `Views/Triggers/TriggerDetailView.swift` |
 | `sidebar.left` | `panel-left` | `ContentView.swift`, `Views/Chat/ConversationSidebarView.swift`, `Views/Chat/PointGuardConversationLayout.swift` (+5) |
 | `sidebar.right` | `panel-right` | `Views/Detail/DiffListView.swift`, `Views/Detail/WorkspaceFilesLayout.swift` |
-| `sparkle` | `sparkle` | `Views/PaneGrid/PaneTabBar.swift` |
 | `square` | `square` | `Views/Sidebar/SidebarOutlineModel.swift` |
 | `square.and.pencil` | `square-pen` | `Views/Chat/PiPointGuardChatView.swift` |
 | `square.grid.2x2` | `layout-grid` | `Models/PointGuardPlays.swift` |

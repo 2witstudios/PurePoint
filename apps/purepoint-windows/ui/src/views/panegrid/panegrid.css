@@ -9,7 +9,6 @@
   --pane-tab-text: rgba(255, 255, 255, 0.85);
   --pane-tab-secondary: rgba(255, 255, 255, 0.55);
   --pane-tab-hover: rgba(255, 255, 255, 0.08);
-  --pane-green: #32d74b; /* systemGreen, dark */
   --pane-red: #ff453a; /* systemRed, dark */
 }
 
@@ -175,8 +174,9 @@
   width: 14px;
 }
 
-.pane-tab-icon[data-tint='green'] {
-  color: var(--pane-green);
+.pane-tab-logo {
+  display: flex;
+  justify-content: center;
 }
 
 .pane-tab-icon[data-tint='red'] {

@@ -74,7 +74,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-019: Given "Notify me", should schedule a local notification at the reset time that names the agent, and hide the button.
 - REQ-CHATUI-020: Given a turn failed with `other` because the agent's process ended or the session could not open, should show the red banner "Lost connection to {Agent}" with "Retry", which sends `conversation_retry`.
 - REQ-CHATUI-021: Given a turn failed as `auth`, or `agent_health.signed_in` false, should show the banner "{Agent} isn’t signed in" with the logo and "Sign in", which opens a terminal running the agent's own login command.
-- REQ-CHATUI-022: Given the condition behind a banner clears (a turn completes, the agent signs in), should remove the banner.
+- REQ-CHATUI-022: Given the condition behind a banner clears, should remove the banner. When sign-in succeeds after an auth failure, show "Message failed" with "Retry" for the failed message.
 
 ### Approvals, questions and plan (Approvals.dc.html)
 
@@ -87,11 +87,11 @@ Snapshot (conversation.md)          Client
 
 ### Header and usage (Conversation.dc.html, States.dc.html)
 
-- REQ-CHATUI-029: Given a conversation, should show the logo, the session title or the agent's name, "{Agent} · {project} · {branch}" (branch omitted outside a worktree), the status pill, the context ring, the cost and the more-options button.
+- REQ-CHATUI-029: Given a conversation, should start the header at its leading padding with the session title or agent's name and the subtitle "{Agent} · {project} · {branch}" (branch omitted outside a worktree). The header also shows the status pill, Usage and cost.
 - REQ-CHATUI-030: Given the turn state, should show the pill as "Ready" (green dot) with no turn or a finished one, and "Working · m:ss" (accent, ticking from the turn's start) from the moment the message is sent until the turn ends, a pending request included (its card is the signal).
-- REQ-CHATUI-031: Given `usage.context_used` and `usage.context_window`, should show the ring with the percentage and the accessibility label "Context used: {n} percent of {window} tokens"; with no window, the token count without a ring; with no usage, nothing.
+- REQ-CHATUI-031: Given `usage.context_used` and `usage.context_window`, should show the ring with the percentage and the accessibility label "Context used: {n} percent of {window} tokens". With a token count alone, show the count. On desktop, show a plain "Usage" button when the agent has reported no usage and the user can compact the conversation.
 - REQ-CHATUI-032: Given `usage.cost_usd` and the `cost` capability, should show the cost to two decimals ("$0.42", "<$0.01" below a cent); otherwise nothing.
-- REQ-CHATUI-033: Given the ring is activated, should open the usage popover: the ring with "{used} of {window}" and "context used", rows Input, Cached, Output and Cost this chat (the cost row only with cost), a divider, Model (current model's label), MCP ("3 connected", or "2 of 3 connected", with a status dot; omitted with no MCP data), Account (the plan; omitted with no account), and "Compact now" when the agent supports `compact`.
+- REQ-CHATUI-033: Given Usage is activated, should open the usage popover with the reported context and metrics. Show the ring with "{used} of {window}" and "context used" when context is available, rows Input, Cached, Output and Cost this chat when reported, a divider before Model (current model's label), MCP ("3 connected", or "2 of 3 connected", with a status dot; omitted with no MCP data), and Account (the plan; omitted with no account). Show "Compact now" when the agent supports `compact` and the user can act.
 - REQ-CHATUI-034: Given token counts, should abbreviate them as "48.2k", "1.2M", and exact below 1000.
 - REQ-CHATUI-035: Given a todo or plan item with steps and a wide window, should show the sticky plan panel: "Plan", "{done} of {total}", a progress bar in the accent, and each step with a done mark (#B4B4BC text), an active ring (accent, #EDEDEF text) or a todo ring (#9A9AA3 text).
 - REQ-CHATUI-036: Given a plan and a narrow window, should show "Plan · {done} of {total}" as a chip above the composer that opens the panel as a popover (macOS, Windows) or sheet (iPad compact, iPhone).
@@ -168,8 +168,8 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought · 12s" · "Read 3 files, searched 2, ran 1" · verbs "Read", "Searched", "Ran", "Searched web", "Used" · "Running `{command}` · 0:14" · "Copy" · "Edited", "Created", "Deleted", "Open", "38 more lines" · "{Type} agent · {title}" · "Earlier messages summarized" |
 | Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
-| Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
-| Header | "Context used: 38 percent of 200k tokens" (label) · "$0.42" · label "More options" |
+| Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Message failed" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
+| Header | "Context used: 38 percent of 200k tokens" (label) · "Usage" · "$0.42" |
 | Usage popover | "76k of 200k" · "context used" · "Input" · "Cached" · "Output" · "Cost this chat" · "Model" · "MCP" · "3 connected" · "Account" · "Compact now" |
 | Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |
 

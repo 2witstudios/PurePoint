@@ -37,7 +37,7 @@ the builds fails in CI.
 - `AgentChatHeaderModel.swift` / `AgentChatHeaderBar.swift` (CHAT-3.5): title and subtitle,
   status pill (Ready, "Working · m:ss" from the daemon's turn start, Waiting for you, Failed),
   context ring and usage popover ("76k of 200k", Input/Cached/Output/Cost, Model, MCP, Account,
-  Compact now), cost (only with `capabilities.cost`), overflow menu, and the plan panel (a header
+  Compact now), cost (only with `capabilities.cost`), and the plan panel (a header
   button that opens it in a popover, or a sheet on iPhone, when the window is narrow).
 - `AgentChatComposerModel.swift` / `AgentChatComposerBox.swift` (CHAT-3.6): the `/` menu
   (Commands with `agent` kind folded in, Skills, Saved prompts; best 8 per group), the `@` file

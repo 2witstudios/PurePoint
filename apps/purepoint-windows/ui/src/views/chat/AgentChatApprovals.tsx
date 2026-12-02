@@ -12,8 +12,8 @@ import {
 } from '../../model/agentChatSession.ts';
 import { diffRowCounts, diffRows, relativeToRoot } from '../../model/agentChatTranscript.ts';
 import type { Decision, Item, RuntimeRequest } from '../../protocol';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { DiffCounts, DiffLines } from './AgentChatCards.tsx';
-import { ChatLogo } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 
 function Buttons({
@@ -85,7 +85,7 @@ function QuestionCard({
         <fieldset key={question.id} className="agent-chat-question">
           <legend className="agent-chat-sr-only">{question.question}</legend>
           <div className="agent-chat-approval-title" aria-hidden="true">
-            {index === 0 && <ChatLogo size={22} />}
+            {index === 0 && <PurePointLogo size={22} />}
             <span>{index === 0 ? title : question.question}</span>
           </div>
           {question.options.map((option) => {
@@ -178,7 +178,7 @@ export function AgentChatRequestCard({
         data-testid="agent-chat-request"
       >
         <div className="agent-chat-approval-title">
-          <ChatLogo size={22} />
+          <PurePointLogo size={22} />
           <span>{card.title}</span>
           {change !== null && (
             <>
@@ -205,7 +205,7 @@ export function AgentChatRequestCard({
     return (
       <div className="agent-chat-approval" data-testid="agent-chat-request">
         <div className="agent-chat-approval-title">
-          <ChatLogo size={22} />
+          <PurePointLogo size={22} />
           <span>{card.title}</span>
         </div>
         {steps === null ? (
@@ -230,7 +230,7 @@ export function AgentChatRequestCard({
   return (
     <div className="agent-chat-approval" data-testid="agent-chat-request">
       <div className="agent-chat-approval-title">
-        <ChatLogo size={22} />
+        <PurePointLogo size={22} />
         <span>{card.title}</span>
       </div>
       {detail !== '' &&

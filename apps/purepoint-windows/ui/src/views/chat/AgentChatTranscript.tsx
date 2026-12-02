@@ -17,7 +17,8 @@ import {
 } from '../../model/agentChatTranscript.ts';
 import type { Attachment, Item, Turn } from '../../protocol';
 import { AgentChatCodeBlock, DiffCard, SubagentCard } from './AgentChatCards.tsx';
-import { ChatIcon, ChatLogo, CopyButton } from './agentChatParts.tsx';
+import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
+import { ChatIcon, CopyButton } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 
 const renderCode = (language: string, code: string) => (
@@ -398,7 +399,7 @@ const Section = memo(function Section({
       const text = sectionText(section.blocks);
       return (
         <section className="agent-chat-section" data-testid="agent-chat-section">
-          <ChatLogo size={24} />
+          <PurePointLogo size={24} />
           <div className="agent-chat-section-body">
             {section.blocks.map((block) => (
               <Block

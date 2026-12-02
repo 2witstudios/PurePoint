@@ -74,7 +74,6 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var branch: String? = nil
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
-    var headerActions: [AgentChatHeaderAction] = []
     var phoneLayout = false
     var fallbackTitle: String?
     var welcomeBanner: AgentChatBanner? = nil
@@ -90,7 +89,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
-            isFocused: isFocused, headerActions: headerActions, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
+            isFocused: isFocused, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, transcript: transcript)
     }
 }
@@ -109,7 +108,6 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var branch: String? = nil
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
-    var headerActions: [AgentChatHeaderAction] = []
     var phoneLayout = false
     var fallbackTitle: String?
     var welcomeBanner: AgentChatBanner? = nil
@@ -143,7 +141,6 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 plan: beside ? nil : plan,
                 canAct: canAct,
                 onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                actions: menuActions,
                 phoneLayout: phoneLayout)
         } transcript: {
             HStack(alignment: .top, spacing: AgentChatTheme.space32) {
@@ -161,15 +158,6 @@ struct AgentChatScreenContent<Transcript: View>: View {
             composer
         }
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
-    }
-
-    /// The overflow menu: Compact now (when the agent supports it), then the host's items.
-    private var menuActions: [AgentChatHeaderAction] {
-        var result: [AgentChatHeaderAction] = []
-        if snapshot?.capabilities.compact == true, let compact = actions.compact {
-            result.append(AgentChatHeaderAction(title: "Compact now", systemImage: "rectangle.compress.vertical", perform: compact))
-        }
-        return result + headerActions
     }
 
     private var composer: some View {
