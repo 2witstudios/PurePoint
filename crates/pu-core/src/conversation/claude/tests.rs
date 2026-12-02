@@ -10,14 +10,16 @@
 //! (CONV-007): the replay expects the same message once the turn ends.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::io::Write;
 
 use serde_json::{Value, json};
+use tempfile::NamedTempFile;
 
 use super::*;
 use crate::conversation::{Attachment, Conversation, Mention, Snapshot};
 
-const STARTUP: &str = include_str!("../../../tests/fixtures/conversation/live/claude-startup.ndjson");
+const STARTUP: &str =
+    include_str!("../../../tests/fixtures/conversation/live/claude-startup.ndjson");
 const COMMANDS: &str =
     include_str!("../../../tests/fixtures/conversation/live/claude-commands.ndjson");
 const TOOLS: &str = include_str!("../../../tests/fixtures/conversation/live/claude-tools.ndjson");
@@ -64,6 +66,7 @@ struct Live {
     /// Frames the driver must still write: messages it holds until the turn
     /// ends where the recorded client handed them over at once.
     deferred: Vec<Value>,
+    consuming_result: bool,
     /// Messages the driver holds where the recorded client handed them over.
     held: Vec<(String, Value)>,
     script: VecDeque<Value>,
@@ -89,6 +92,7 @@ impl Live {
             writes: Vec::new(),
             unmatched: VecDeque::new(),
             deferred: Vec::new(),
+            consuming_result: false,
             held: Vec::new(),
             script: lines(fixture).into(),
             sends: 0,
@@ -104,6 +108,11 @@ impl Live {
                 Effect::Write(frame) => {
                     self.writes.push(frame.clone());
                     if let Some(at) = self.deferred.iter().position(|d| *d == frame) {
+                        assert!(
+                            self.consuming_result,
+                            "held message sent before the turn ended"
+                        );
+                        assert_eq!(at, 0, "held messages were sent out of order");
                         self.deferred.remove(at);
                     } else {
                         self.unmatched.push_back(frame);
@@ -137,7 +146,9 @@ impl Live {
         let out = self.next_out().unwrap_or(Value::Null);
         let uuid = out["uuid"].as_str().map(str::to_owned);
         let ids = SendIds {
-            message_id: uuid.clone().unwrap_or_else(|| format!("user-{}", self.sends)),
+            message_id: uuid
+                .clone()
+                .unwrap_or_else(|| format!("user-{}", self.sends)),
             turn_id: format!("turn-{}", self.sends),
         };
         if text == COMPACT {
@@ -145,16 +156,20 @@ impl Live {
             self.absorb(effects);
             return;
         }
-        let images: Vec<Attachment> = out["message"]["content"]
+        let (images, _files): (Vec<Attachment>, Vec<NamedTempFile>) = out["message"]["content"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|b| b["type"] == "image")
-            .map(|b| Attachment {
-                path: write_temp(&decode64(b["source"]["data"].as_str().unwrap()), "png"),
-                mime: b["source"]["media_type"].as_str().unwrap().to_owned(),
+            .map(|b| {
+                let file = write_temp(&decode64(b["source"]["data"].as_str().unwrap()), "png");
+                let attachment = Attachment {
+                    path: file.path().to_str().unwrap().to_owned(),
+                    mime: b["source"]["media_type"].as_str().unwrap().to_owned(),
+                };
+                (attachment, file)
             })
-            .collect();
+            .unzip();
         let message = UserMessage {
             text: text.to_owned(),
             attachments: images,
@@ -162,7 +177,7 @@ impl Live {
         };
         let effects = self
             .driver
-            .send_message(ids.clone(), &message)
+            .send_message_with_ids(ids.clone(), &message)
             .expect("send accepted");
         self.absorb(effects);
         match (uuid, out["priority"].as_str()) {
@@ -223,10 +238,12 @@ impl Live {
                 }
                 "interrupt" => self.driver.interrupt(),
                 // Requests the recorded client made and this driver does not.
-                _ => {
+                "mcp_status" | "list_models" | "file_suggestions" | "get_context_usage"
+                | "get_session_cost" => {
                     self.drop_next_out();
                     Vec::new()
                 }
+                other => panic!("unknown captured client call: {other}"),
             };
             self.absorb(effects);
         } else if line["dir"] == "out" {
@@ -241,8 +258,10 @@ impl Live {
                 "the driver sent a different frame than the recorded client"
             );
         } else {
+            self.consuming_result = line["frame"]["type"] == "result";
             let effects = self.driver.handle(&line["frame"]);
             self.absorb(effects);
+            self.consuming_result = false;
         }
         true
     }
@@ -290,14 +309,13 @@ impl Live {
     }
 }
 
-fn write_temp(bytes: &[u8], ext: &str) -> String {
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "pu-claude-test-{}-{}.{ext}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::write(&path, bytes).unwrap();
-    path.to_string_lossy().into_owned()
+fn write_temp(bytes: &[u8], ext: &str) -> NamedTempFile {
+    let mut file = tempfile::Builder::new()
+        .suffix(&format!(".{ext}"))
+        .tempfile()
+        .unwrap();
+    file.write_all(bytes).unwrap();
+    file
 }
 
 fn decode64(text: &str) -> Vec<u8> {
@@ -399,8 +417,15 @@ fn given_the_startup_capture_should_send_what_the_client_sent_and_hold_the_whole
     assert_eq!(command("review").kind, CommandKind::Skill);
     assert_eq!(command("hello").kind, CommandKind::Command);
     assert_eq!(command("hello").argument_hint.as_deref(), Some("<name>"));
-    assert_eq!(command("hello").description, "Say hello to someone (project)");
+    assert_eq!(
+        command("hello").description,
+        "Say hello to someone (project)"
+    );
     assert_eq!(command("compact").kind, CommandKind::Command);
+    assert_eq!(command("context").kind, CommandKind::Command);
+    assert_eq!(command("cost").kind, CommandKind::Command);
+    assert_eq!(command("Explore").kind, CommandKind::Agent);
+    assert_eq!(command("aidd-churn").kind, CommandKind::Skill);
     assert_eq!(command("shout").argument_hint, None);
 
     let haiku = session.models.iter().find(|m| m.id == "haiku").unwrap();
@@ -496,7 +521,9 @@ fn given_the_initialize_reply_should_hold_session_info_before_any_message() {
     assert_eq!(update.current_mode.as_deref(), Some("auto"));
     assert_eq!(update.account.as_ref().unwrap().label, "Claude Ultra");
     assert!(
-        !serde_json::to_string(&events).unwrap().contains("example.com"),
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("example.com"),
         "the account's email is never kept"
     );
 }
@@ -516,6 +543,29 @@ fn given_system_init_on_every_turn_should_merge_it_and_not_repeat_what_did_not_c
         .filter(|l| l["frame"]["subtype"] == "init")
         .count();
     assert!(with_mcp < inits, "{with_mcp} MCP updates for {inits} inits");
+}
+
+#[test]
+fn given_a_partial_usage_delta_should_keep_the_call_input_and_update_output() {
+    let mut driver = running();
+    let frames = lines(TOOLS);
+    let start = frames
+        .iter()
+        .find(|line| line["frame"]["event"]["type"] == "message_start")
+        .unwrap();
+    driver.handle(&start["frame"]);
+    let mut delta = frames
+        .iter()
+        .find(|line| line["frame"]["event"]["type"] == "message_delta")
+        .unwrap()["frame"]
+        .clone();
+    delta["event"]["usage"] = json!({"output_tokens": 368});
+
+    let events = effect_events(driver.handle(&delta));
+
+    let usage = session_updates(&events)[0].usage.as_ref().unwrap();
+    assert_eq!(usage.last.unwrap().input_tokens, 2);
+    assert_eq!(usage.context_used, 2 + 16_561 + 15_473 + 368);
 }
 
 // ----- Controls
@@ -539,11 +589,15 @@ fn given_the_controls_capture_should_send_its_model_mode_and_compact_requests_ex
             .all(|w| !w.to_string().contains("CANCELLED")),
         "a message removed while held is never sent"
     );
-    let cancelled = s.items.iter().find(|i| {
-        matches!(&i.body, ItemBody::UserMessage { text } if text == "Say the word CANCELLED.")
-    });
+    let cancelled = s.items.iter().find(
+        |i| matches!(&i.body, ItemBody::UserMessage { text } if text == "Say the word CANCELLED."),
+    );
     assert_eq!(cancelled.unwrap().status, ItemStatus::Cancelled);
-    assert!(live.turn_ends().iter().all(|(_, s)| *s == TurnStatus::Completed));
+    assert!(
+        live.turn_ends()
+            .iter()
+            .all(|(_, s)| *s == TurnStatus::Completed)
+    );
     assert!(s.queued.is_empty());
 }
 
@@ -570,9 +624,34 @@ fn given_a_model_change_should_show_it_only_once_claude_confirms_it() {
         })]
     );
     assert!(asked.iter().all(|e| matches!(e, Effect::Write(_))));
-    assert!(echoed.is_empty(), "the local echo outside a turn shows nothing");
+    assert!(
+        echoed.is_empty(),
+        "the local echo outside a turn shows nothing"
+    );
     let update = session_updates(&confirmed);
     assert_eq!(update[0].current_model.as_deref(), Some("sonnet"));
+}
+
+#[test]
+fn given_an_unconfirmed_alias_should_keep_the_current_model_even_if_both_resolve_the_same() {
+    let mut driver = ClaudeDriver::new(OpenOptions {
+        model: Some("opus".into()),
+        ..options()
+    });
+    driver.handle(&frame(STARTUP, 10));
+    let mut init = frame(STARTUP, 22);
+    init["model"] = json!("claude-opus-5-5");
+    driver.handle(&init);
+
+    driver.set_model("default").unwrap();
+    let events = effect_events(driver.handle(&init));
+
+    assert!(
+        session_updates(&events)
+            .iter()
+            .all(|u| u.current_model.is_none())
+    );
+    assert_eq!(driver.session.current_model.as_deref(), Some("opus"));
 }
 
 #[test]
@@ -612,7 +691,9 @@ fn given_a_compact_request_should_send_claudes_own_command_as_a_turn_and_show_a_
     // then
     assert_eq!(
         writes(&effects),
-        [&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "/compact"}]}})]
+        [
+            &json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "/compact"}]}})
+        ]
     );
     let events = effect_events(effects);
     assert!(matches!(&events[0], Event::TurnStarted { .. }));
@@ -667,7 +748,10 @@ fn given_a_compact_while_a_turn_runs_should_hold_it_until_the_turn_ends() {
 
     // then
     assert!(writes(&now).is_empty());
-    assert_eq!(writes(&ended)[0]["message"]["content"][0]["text"], "/compact");
+    assert_eq!(
+        writes(&ended)[0]["message"]["content"][0]["text"],
+        "/compact"
+    );
 }
 
 // ----- Queue: send now and remove
@@ -690,7 +774,7 @@ fn given_the_steer_capture_should_send_the_queued_message_now_and_run_it_as_the_
     assert_eq!(
         live.turn_ends(),
         [
-            ("turn-1", TurnStatus::Completed),
+            ("turn-1", TurnStatus::Interrupted),
             ("turn-2", TurnStatus::Completed)
         ]
     );
@@ -740,7 +824,9 @@ fn given_a_handed_over_message_removed_should_ask_claude_to_cancel_it_and_drop_i
         })]
     );
     assert!(matches!(&shown[0], Event::Unqueued { id } if id == uuid));
-    assert!(matches!(&shown[1], Event::Item { item } if item.id == uuid && item.status == ItemStatus::Cancelled));
+    assert!(
+        matches!(&shown[1], Event::Item { item } if item.id == uuid && item.status == ItemStatus::Cancelled)
+    );
     let ended = driver.handle(&frame(STEER, 35));
     assert!(writes(&ended).is_empty(), "never sent");
     assert!(!driver.busy());
@@ -760,6 +846,10 @@ fn given_a_held_message_removed_should_never_send_it_and_ask_nothing_of_claude()
     assert!(writes(&removed).is_empty());
     assert!(matches!(
         &removed[0],
+        Effect::Event(Event::Unqueued { id }) if id == "user-2"
+    ));
+    assert!(matches!(
+        &removed[1],
         Effect::Event(Event::Item { item }) if item.status == ItemStatus::Cancelled
     ));
     assert!(writes(&ended).is_empty());
@@ -767,24 +857,19 @@ fn given_a_held_message_removed_should_never_send_it_and_ask_nothing_of_claude()
 }
 
 #[test]
-fn given_send_now_with_no_turn_running_should_send_the_message_as_the_next_turn() {
-    // given: two waiting while the turn runs, then the turn ends with the
-    // first sent; the second is still held.
+fn given_a_message_waiting_for_claudes_next_turn_should_send_now_with_priority() {
     let mut driver = running();
     driver.send(ids("2"), "two").unwrap();
     driver.send(ids("3"), "three").unwrap();
+    driver.send_now("user-2").unwrap();
     driver.handle(&frame(STEER, 35));
-    let mut finished = frame(STEER, 35);
-    finished["subtype"] = json!("success");
-    driver.handle(&frame(STEER, 15));
-    driver.handle(&finished);
 
-    // when: nothing runs now
     let sent = driver.send_now("user-3").unwrap();
 
-    // then
-    assert!(writes(&sent).is_empty(), "three went when two ended");
-    assert!(driver.send_now("user-9").is_err());
+    let requests = writes(&sent);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["uuid"], "user-3");
+    assert_eq!(requests[0]["priority"], "now");
 }
 
 #[test]
@@ -834,7 +919,10 @@ fn given_the_commands_capture_should_send_its_image_block_and_show_local_command
     let texts = live.texts();
     assert!(texts.contains(&"Hello, Ada!"));
     assert!(texts.contains(&"MAKE IT LOUD!!!"));
-    assert!(texts.iter().any(|t| t.starts_with("## Context Usage")), "/context");
+    assert!(
+        texts.iter().any(|t| t.starts_with("## Context Usage")),
+        "/context"
+    );
     assert!(
         texts.iter().any(|t| t.contains("using your subscription")),
         "/cost"
@@ -865,7 +953,7 @@ fn given_mentions_should_add_each_as_an_at_path_unless_the_text_already_names_it
     };
 
     // when
-    let effects = driver.send_message(ids("1"), &message).unwrap();
+    let effects = driver.send_message(&message).unwrap();
 
     // then
     assert_eq!(
@@ -878,20 +966,20 @@ fn given_mentions_should_add_each_as_an_at_path_unless_the_text_already_names_it
 fn given_an_image_should_send_its_bytes_with_the_type_they_show() {
     // given: JPEG bytes uploaded as PNG
     let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
-    let path = write_temp(&jpeg, "png");
+    let file = write_temp(&jpeg, "png");
     let mut driver = ClaudeDriver::new(options());
     driver.start();
     let message = UserMessage {
         text: String::new(),
         attachments: vec![Attachment {
-            path,
+            path: file.path().to_str().unwrap().to_owned(),
             mime: "image/png".into(),
         }],
         mentions: Vec::new(),
     };
 
     // when
-    let effects = driver.send_message(ids("1"), &message).unwrap();
+    let effects = driver.send_message(&message).unwrap();
 
     // then
     assert_eq!(
@@ -916,8 +1004,8 @@ fn given_an_attachment_that_is_not_an_image_or_cannot_be_read_should_refuse_it_a
     };
 
     // when
-    let not_image = driver.send_message(ids("1"), &with(&text));
-    let missing = driver.send_message(ids("2"), &with("/nonexistent/pu.png"));
+    let not_image = driver.send_message(&with(text.path().to_str().unwrap()));
+    let missing = driver.send_message(&with("/nonexistent/pu.png"));
 
     // then
     assert!(not_image.is_err());
@@ -988,7 +1076,7 @@ fn given_the_tools_capture_should_show_hunks_a_nested_subagent_and_the_agents_ow
         }
     );
     assert_eq!(agent.status, ItemStatus::Completed);
-    assert_eq!(agent.started_at_ms, Some(1_796_160_008_560), "task_started");
+    assert_eq!(agent.started_at_ms, Some(1_796_162_008_560), "task_started");
     assert_eq!(agent.ended_at_ms, Some(1_796_162_012_130), "task_updated");
     let children: Vec<&Item> = s
         .items
@@ -996,8 +1084,10 @@ fn given_the_tools_capture_should_show_hunks_a_nested_subagent_and_the_agents_ow
         .filter(|i| i.parent_item_id.as_deref() == Some("toolu_01JL9GHWXAVjND1zDWostFFY"))
         .collect();
     assert!(
-        children.iter().any(|i| i.id == "toolu_01YGbAicfsm32XpRVnqcD8Ag"
-            && matches!(&i.body, ItemBody::Tool { name, .. } if name == "Read")),
+        children
+            .iter()
+            .any(|i| i.id == "toolu_01YGbAicfsm32XpRVnqcD8Ag"
+                && matches!(&i.body, ItemBody::Tool { name, .. } if name == "Read")),
         "the subagent's Read nests under it"
     );
     assert!(children.iter().all(|i| i.status == ItemStatus::Completed));
@@ -1016,14 +1106,21 @@ fn given_the_tools_capture_should_show_hunks_a_nested_subagent_and_the_agents_ow
         .unwrap();
     assert!(matches!(&bash.body, ItemBody::Command { command, .. } if command == "rm note.txt"));
     assert!(bash.started_at_ms.unwrap() <= bash.ended_at_ms.unwrap());
-    assert_eq!(bash.ended_at_ms, Some(1_796_157_205_413), "the result's timestamp");
+    assert_eq!(
+        bash.ended_at_ms,
+        Some(1_796_162_005_413),
+        "the result's timestamp"
+    );
 
     let thoughts = s
         .items
         .iter()
         .filter(|i| matches!(&i.body, ItemBody::Reasoning { text } if text.is_empty()))
         .count();
-    assert!(thoughts > 0, "empty thinking still gives a timed thought (A7)");
+    assert!(
+        thoughts > 0,
+        "empty thinking still gives a timed thought (A7)"
+    );
     assert!(
         s.items
             .iter()
@@ -1040,6 +1137,37 @@ fn given_the_permissions_capture_should_answer_each_request_exactly_as_recorded(
     // then
     assert!(live.snapshot().requests.is_empty());
     assert_eq!(live.turn_ends().len(), 2);
+}
+
+#[test]
+fn given_interleaved_streams_should_keep_the_children_under_their_subagents() {
+    let mut driver = running();
+    let parent = "toolu_01JL9GHWXAVjND1zDWostFFY";
+    let stream = |parent: Option<&str>, event: Value| json!({"type": "stream_event", "parent_tool_use_id": parent, "event": event});
+    for (parent, id) in [(None, "root"), (Some(parent), "child")] {
+        driver.handle(&stream(
+            parent,
+            json!({"type": "message_start", "message": {"id": id}}),
+        ));
+        driver.handle(&stream(
+            parent,
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "text", "text": id}}),
+        ));
+    }
+
+    let stop = json!({"type": "content_block_stop", "index": 0});
+    let child = effect_events(driver.handle(&stream(Some(parent), stop.clone())));
+    let root = effect_events(driver.handle(&stream(None, stop)));
+
+    assert!(
+        matches!(&child[0], Event::Item { item } if item.id == "child:0"
+        && item.status == ItemStatus::Completed && item.parent_item_id.as_deref() == Some(parent))
+    );
+    assert!(
+        matches!(&root[0], Event::Item { item } if item.id == "root:0"
+        && item.status == ItemStatus::Completed && item.parent_item_id.is_none())
+    );
 }
 
 #[test]
@@ -1096,6 +1224,29 @@ fn given_a_web_search_should_show_the_query_and_the_pages_found() {
             }],
         }
     );
+}
+
+#[test]
+fn given_a_server_web_search_should_pair_its_result_with_the_query() {
+    let mut driver = running();
+    let events = effect_events(driver.handle(&json!({
+        "type": "assistant",
+        "message": {"content": [
+            {"type": "server_tool_use", "name": "web_search", "id": "srvtoolu_1",
+             "input": {"query": "Rust editions"}},
+            {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+             "content": [{"type": "web_search_result", "url": "https://doc.rust-lang.org/edition-guide/",
+                          "title": "Edition Guide"}]}
+        ]},
+    })));
+
+    assert!(matches!(
+        &events[1],
+        Event::Item { item } if item.id == "srvtoolu_1"
+            && item.status == ItemStatus::Completed
+            && matches!(&item.body, ItemBody::WebSearch { query, results }
+                if query == "Rust editions" && results[0].title == "Edition Guide")
+    ));
 }
 
 #[test]
