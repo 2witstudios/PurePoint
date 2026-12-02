@@ -96,7 +96,7 @@ mod tests {
         let window = restarted.window_after(0).unwrap();
 
         assert!(window.first > extended.last);
-        assert!(window.last <= (1 << 53) - 1);
+        assert!(window.last < (1 << 53));
     }
 
     #[test]

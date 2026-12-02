@@ -59,7 +59,13 @@ pub struct SendIds {
 pub enum Effect {
     /// One frame for the agent's stdin.
     Write(Value),
-    Event(Event),
+    Event(Box<Event>),
+}
+
+impl Effect {
+    pub fn event(event: Event) -> Self {
+        Self::Event(Box::new(event))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -246,7 +252,7 @@ impl Turns {
             ended_at_ms: None,
         };
         self.waiting.push_back((ids, text.to_owned()));
-        Ok(Effect::Event(Event::Item { item }))
+        Ok(Effect::event(Event::Item { item }))
     }
 
     /// The next message to send, if the agent is free.
@@ -275,7 +281,7 @@ impl Turns {
         }
         self.acknowledged = true;
         let stop = std::mem::take(&mut self.stop_held);
-        Some((Effect::Event(Event::TurnAcknowledged { turn_id }), stop))
+        Some((Effect::event(Event::TurnAcknowledged { turn_id }), stop))
     }
 
     /// The agent started working with no message from us (a background task
@@ -292,11 +298,11 @@ impl Turns {
         self.interrupting = false;
         self.stop_held = false;
         vec![
-            Effect::Event(Event::TurnStarted {
+            Effect::event(Event::TurnStarted {
                 started_at_ms: None,
                 turn_id: turn_id.clone(),
             }),
-            Effect::Event(Event::TurnAcknowledged { turn_id }),
+            Effect::event(Event::TurnAcknowledged { turn_id }),
         ]
     }
 

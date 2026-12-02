@@ -2188,7 +2188,7 @@ done
             panic!("expected a corrected snapshot, got {reply:?}");
         };
         assert!(snapshot.revision > delivered.revision);
-        assert!(snapshot.revision <= (1 << 53) - 1);
+        assert!(snapshot.revision < (1 << 53));
         assert_eq!(
             snapshot.turn.as_ref().unwrap().status,
             TurnStatus::Interrupted

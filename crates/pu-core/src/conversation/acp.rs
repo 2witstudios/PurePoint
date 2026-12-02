@@ -186,7 +186,7 @@ impl AcpDriver {
     }
 
     fn notice(&self, id: &str, level: NoticeLevel, text: String) -> Effect {
-        Effect::Event(Event::Item {
+        Effect::event(Event::Item {
             item: Item {
                 id: id.to_owned(),
                 turn_id: None,
@@ -204,7 +204,7 @@ impl AcpDriver {
             self.unsent = None;
             self.extras.clear();
             if let Some(turn_id) = self.turns.finish() {
-                out.push(Effect::Event(Event::TurnEnded {
+                out.push(Effect::event(Event::TurnEnded {
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -215,12 +215,12 @@ impl AcpDriver {
                 }));
             }
             while let Some((turn_id, _)) = self.turns.next() {
-                out.push(Effect::Event(Event::TurnStarted {
+                out.push(Effect::event(Event::TurnStarted {
                     started_at_ms: None,
                     turn_id: turn_id.clone(),
                 }));
                 self.turns.finish();
-                out.push(Effect::Event(Event::TurnEnded {
+                out.push(Effect::event(Event::TurnEnded {
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -237,7 +237,7 @@ impl AcpDriver {
         {
             let (mut message, attachments) = self.extras.remove(&turn_id).unwrap_or_default();
             message.text = text;
-            out.push(Effect::Event(Event::TurnStarted {
+            out.push(Effect::event(Event::TurnStarted {
                 turn_id,
                 started_at_ms: None,
             }));
@@ -250,7 +250,7 @@ impl AcpDriver {
         if self.unsent.is_some() && self.turns.interrupting {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
-                out.push(Effect::Event(Event::TurnEnded {
+                out.push(Effect::event(Event::TurnEnded {
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -304,7 +304,7 @@ impl AcpDriver {
                 text: open.text.clone(),
             }
         };
-        Effect::Event(Event::Item {
+        Effect::event(Event::Item {
             item: Item {
                 id: open.id.clone(),
                 turn_id: self.turn(),
@@ -329,7 +329,7 @@ impl AcpDriver {
         if continues {
             let open = self.message.as_mut().expect("checked above");
             open.text.push_str(&text);
-            out.push(Effect::Event(Event::TextDelta {
+            out.push(Effect::event(Event::TextDelta {
                 item_id: open.id.clone(),
                 text,
             }));
@@ -401,7 +401,7 @@ impl AcpDriver {
         if !diffs.is_empty() {
             tool.diffs = diffs;
         }
-        out.push(Effect::Event(Event::Item {
+        out.push(Effect::event(Event::Item {
             item: tool_item(&scoped(&self.options.id_scope, &id), tool),
         }));
         if matches!(tool.status.as_str(), "completed" | "failed") {
@@ -480,7 +480,7 @@ impl AcpDriver {
                             .collect()
                     })
                     .unwrap_or_default();
-                out.push(Effect::Event(Event::Item {
+                out.push(Effect::event(Event::Item {
                     item: Item {
                         id: format!("plan:{turn_id}"),
                         turn_id: Some(turn_id),
@@ -512,7 +512,7 @@ impl AcpDriver {
         } else {
             format!("compaction:{native}")
         };
-        out.push(Effect::Event(Event::Item {
+        out.push(Effect::event(Event::Item {
             item: Item::new(
                 scoped(&self.options.id_scope, &id),
                 self.turn(),
@@ -708,7 +708,7 @@ impl AcpDriver {
     fn set_thread_model(&mut self, model: String, out: &mut Vec<Effect>) {
         if self.thread.model.as_deref() != Some(model.as_str()) {
             self.thread.model = Some(model);
-            out.push(Effect::Event(Event::Thread {
+            out.push(Effect::event(Event::Thread {
                 thread: self.thread.clone(),
             }));
         }
@@ -720,14 +720,14 @@ impl AcpDriver {
         let capabilities = self.capabilities();
         if self.reported != Some(capabilities) {
             self.reported = Some(capabilities);
-            out.push(Effect::Event(Event::Capabilities { capabilities }));
+            out.push(Effect::event(Event::Capabilities { capabilities }));
         }
     }
 
     fn warn(&mut self, text: String) -> Effect {
         self.notices += 1;
         let id = scoped(&self.options.id_scope, &format!("notice:{}", self.notices));
-        Effect::Event(Event::Item {
+        Effect::event(Event::Item {
             item: Item::new(
                 id,
                 None,
@@ -1024,7 +1024,7 @@ impl AcpDriver {
                 };
                 if thread != self.thread {
                     self.thread = thread.clone();
-                    out.push(Effect::Event(Event::Thread { thread }));
+                    out.push(Effect::event(Event::Thread { thread }));
                 }
                 self.config_options(&result["configOptions"], out);
                 self.legacy_settings(result, out);
@@ -1093,7 +1093,7 @@ impl AcpDriver {
                     }
                 });
                 if let Some(turn_id) = self.turns.finish() {
-                    out.push(Effect::Event(Event::TurnEnded {
+                    out.push(Effect::event(Event::TurnEnded {
                         ended_at_ms: None,
                         failure: if status == TurnStatus::Failed {
                             failure.or(Some(FailureKind::Other))
@@ -1211,7 +1211,7 @@ impl AcpDriver {
                 kind: OptionKind::Cancel,
             });
         }
-        out.push(Effect::Event(Event::Request {
+        out.push(Effect::event(Event::Request {
             request: request.clone(),
         }));
         self.pending
@@ -1259,7 +1259,7 @@ impl Driver for AcpDriver {
             },
         });
         vec![
-            Effect::Event(Event::Thread {
+            Effect::event(Event::Thread {
                 thread: self.thread.clone(),
             }),
             self.call(Call::Initialize, "initialize", params),
@@ -1351,7 +1351,7 @@ impl Driver for AcpDriver {
                 "result": {"outcome": {"outcome": "cancelled"}},
             })));
             pending.request.status = RequestStatus::Cancelled;
-            out.push(Effect::Event(Event::Request {
+            out.push(Effect::event(Event::Request {
                 request: pending.request,
             }));
         }
@@ -1390,7 +1390,7 @@ impl Driver for AcpDriver {
                     json!({"outcome": {"outcome": "selected", "optionId": option}})
                 },
             })),
-            Effect::Event(Event::Request {
+            Effect::event(Event::Request {
                 request: pending.request,
             }),
         ])
@@ -1409,7 +1409,7 @@ impl Driver for AcpDriver {
         };
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
-            out.push(Effect::Event(Event::TurnEnded {
+            out.push(Effect::event(Event::TurnEnded {
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1438,7 +1438,7 @@ impl Driver for AcpDriver {
 }
 
 fn session(update: SessionInfoUpdate) -> Effect {
-    Effect::Event(Event::SessionInfo {
+    Effect::event(Event::SessionInfo {
         session: Box::new(update),
     })
 }

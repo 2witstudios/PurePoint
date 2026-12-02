@@ -240,10 +240,10 @@ impl ClaudeDriver {
                 mentions: (!message.mentions.is_empty()).then(|| message.mentions.clone()),
             },
         );
-        let mut out = vec![Effect::Event(Event::Item { item })];
+        let mut out = vec![Effect::event(Event::Item { item })];
         let queued = self.busy();
         if queued {
-            out.push(Effect::Event(Event::Queued {
+            out.push(Effect::event(Event::Queued {
                 message: QueuedMessage {
                     id: ids.message_id.clone(),
                     text: text.clone(),
@@ -289,7 +289,7 @@ impl ClaudeDriver {
             frame["uuid"] = json!(queued_id);
             frame["priority"] = json!("now");
             out.push(Effect::Write(frame));
-            out.push(Effect::Event(Event::Queued {
+            out.push(Effect::event(Event::Queued {
                 message: QueuedMessage {
                     id: queued_id.to_owned(),
                     text: message.text.clone(),
@@ -314,7 +314,7 @@ impl ClaudeDriver {
             let message = self.held.remove(at).expect("found above");
             let mut out = Vec::new();
             if message.queued {
-                out.push(Effect::Event(Event::Unqueued {
+                out.push(Effect::event(Event::Unqueued {
                     id: message.ids.message_id.clone(),
                 }));
             }
@@ -382,11 +382,11 @@ impl ClaudeDriver {
         };
         if let Some(turn_id) = self.open_turn(&message) {
             if message.queued {
-                out.push(Effect::Event(Event::Unqueued {
+                out.push(Effect::event(Event::Unqueued {
                     id: message.ids.message_id.clone(),
                 }));
             }
-            out.push(Effect::Event(Event::TurnStarted {
+            out.push(Effect::event(Event::TurnStarted {
                 turn_id,
                 started_at_ms: None,
             }));
@@ -437,7 +437,7 @@ impl ClaudeDriver {
             account: keep_some(update.account, &s.account),
         };
         if self.session.merge(&changed) {
-            out.push(Effect::Event(Event::SessionInfo {
+            out.push(Effect::event(Event::SessionInfo {
                 session: Box::new(changed),
             }));
         }
@@ -649,7 +649,7 @@ impl ClaudeDriver {
         }
         if thread != self.thread {
             self.thread = thread.clone();
-            out.push(Effect::Event(Event::Thread { thread }));
+            out.push(Effect::event(Event::Thread { thread }));
         }
         if frame["skills"].is_array() {
             self.skills = names(&frame["skills"]);
@@ -691,7 +691,7 @@ impl ClaudeDriver {
     fn set_steer(&mut self, supported: bool, out: &mut Vec<Effect>) {
         if self.steer != supported {
             self.steer = supported;
-            out.push(Effect::Event(Event::Capabilities {
+            out.push(Effect::event(Event::Capabilities {
                 capabilities: self.capabilities(),
             }));
         }
@@ -750,13 +750,13 @@ impl ClaudeDriver {
         match str_at(frame, "state") {
             "started" => {
                 let message = self.handed.remove(at);
-                out.push(Effect::Event(Event::Unqueued {
+                out.push(Effect::event(Event::Unqueued {
                     id: uuid.to_owned(),
                 }));
                 if self.turns.current().is_none()
                     && let Some(turn_id) = self.open_turn(&message)
                 {
-                    out.push(Effect::Event(Event::TurnStarted {
+                    out.push(Effect::event(Event::TurnStarted {
                         turn_id,
                         started_at_ms: None,
                     }));
@@ -767,7 +767,7 @@ impl ClaudeDriver {
             }
             "cancelled" => {
                 let message = self.handed.remove(at);
-                out.push(Effect::Event(Event::Unqueued {
+                out.push(Effect::event(Event::Unqueued {
                     id: uuid.to_owned(),
                 }));
                 out.push(withdrawn(&message));
@@ -785,7 +785,7 @@ impl ClaudeDriver {
         let item = |id, text, reasoning, status| {
             let mut item = Item::new(id, turn.clone(), status, message_body(text, reasoning));
             item.parent_item_id = parent.clone();
-            Effect::Event(Event::Item { item })
+            Effect::event(Event::Item { item })
         };
         match str_at(event, "type") {
             "message_start" => {
@@ -836,7 +836,7 @@ impl ClaudeDriver {
                     stream.blocks.get_mut(&index)
                 {
                     text.push_str(piece);
-                    out.push(Effect::Event(Event::TextDelta {
+                    out.push(Effect::event(Event::TextDelta {
                         item_id: id.clone(),
                         text: piece.to_owned(),
                     }));
@@ -919,7 +919,7 @@ impl ClaudeDriver {
                     if matches!(item.body, ItemBody::Subagent { .. }) {
                         self.subagents.insert(id.clone(), item.clone());
                     }
-                    out.push(Effect::Event(Event::Item { item }));
+                    out.push(Effect::event(Event::Item { item }));
                     self.tools.insert(id, call);
                 }
                 "web_search_tool_result" => {
@@ -934,7 +934,7 @@ impl ClaudeDriver {
                     };
                     let mut item = tool_item(&self.id(id), &call, status, "", block);
                     item.ended_at_ms = at;
-                    out.push(Effect::Event(Event::Item { item }));
+                    out.push(Effect::event(Event::Item { item }));
                 }
                 kind @ ("text" | "thinking") if !streamed => {
                     let text = str_at(block, if kind == "text" { "text" } else { "thinking" });
@@ -952,7 +952,7 @@ impl ClaudeDriver {
                     item.parent_item_id = parent.clone();
                     item.started_at_ms = at;
                     item.ended_at_ms = at;
-                    out.push(Effect::Event(Event::Item { item }));
+                    out.push(Effect::event(Event::Item { item }));
                 }
                 _ => {}
             }
@@ -978,7 +978,7 @@ impl ClaudeDriver {
             item.body = ItemBody::Compaction {
                 summary: Some(text.to_owned()),
             };
-            out.push(Effect::Event(Event::Item { item }));
+            out.push(Effect::event(Event::Item { item }));
             return;
         }
         // A replay echoes a control this client sent (set_model, /compact).
@@ -1008,7 +1008,7 @@ impl ClaudeDriver {
         );
         item.started_at_ms = at;
         item.ended_at_ms = at;
-        out.push(Effect::Event(Event::Item { item }));
+        out.push(Effect::event(Event::Item { item }));
     }
 
     fn tool_results(&mut self, frame: &Value, out: &mut Vec<Effect>) {
@@ -1053,7 +1053,7 @@ impl ClaudeDriver {
             }
             let shows_output =
                 matches!(item.body, ItemBody::Command { .. } | ItemBody::Tool { .. });
-            out.push(Effect::Event(Event::Item { item }));
+            out.push(Effect::event(Event::Item { item }));
             if failed && !shows_output && !output.is_empty() {
                 let mut notice = Item::new(
                     format!("{item_id}:error"),
@@ -1065,7 +1065,7 @@ impl ClaudeDriver {
                     },
                 );
                 notice.parent_item_id = call.parent.clone();
-                out.push(Effect::Event(Event::Item { item: notice }));
+                out.push(Effect::event(Event::Item { item: notice }));
             }
         }
     }
@@ -1110,7 +1110,7 @@ impl ClaudeDriver {
                 };
                 item.started_at_ms = written_at(frame).or(item.started_at_ms);
                 self.subagents.insert(tool_use_id, item.clone());
-                out.push(Effect::Event(Event::Item { item }));
+                out.push(Effect::event(Event::Item { item }));
             }
             "task_updated" | "task_notification" => {
                 if str_at(frame, "subtype") == "task_notification" {
@@ -1140,7 +1140,7 @@ impl ClaudeDriver {
                 }
                 item.status = status;
                 item.ended_at_ms = item.ended_at_ms.or(ended);
-                out.push(Effect::Event(Event::Item { item: item.clone() }));
+                out.push(Effect::event(Event::Item { item: item.clone() }));
             }
             _ => {}
         }
@@ -1163,7 +1163,7 @@ impl ClaudeDriver {
             ItemBody::Compaction { summary: None },
         );
         item.ended_at_ms = written_at(frame);
-        out.push(Effect::Event(Event::Item { item: item.clone() }));
+        out.push(Effect::event(Event::Item { item: item.clone() }));
         self.compaction = Some(item);
         if let Some(after) = frame["compact_metadata"]["post_tokens"].as_u64() {
             self.context_used = after;
@@ -1302,7 +1302,7 @@ impl ClaudeDriver {
             questions,
             status: RequestStatus::Pending,
         };
-        out.push(Effect::Event(Event::Request {
+        out.push(Effect::event(Event::Request {
             request: request.clone(),
         }));
         self.pending.insert(
@@ -1405,7 +1405,7 @@ impl ClaudeDriver {
             total: Some(counts(&frame["usage"], TokenCounts::default())),
             ..self.usage()
         });
-        out.push(Effect::Event(Event::TurnEnded {
+        out.push(Effect::event(Event::TurnEnded {
             ended_at_ms: None,
             failure,
             retry_at_ms,
@@ -1476,7 +1476,7 @@ impl Driver for ClaudeDriver {
 
     fn start(&mut self) -> Vec<Effect> {
         let mut effects = vec![
-            Effect::Event(Event::Thread {
+            Effect::event(Event::Thread {
                 thread: self.thread.clone(),
             }),
             Effect::Write(json!({
@@ -1552,7 +1552,7 @@ impl Driver for ClaudeDriver {
                 let id = self.id(str_at(frame, "request_id"));
                 if let Some(mut pending) = self.pending.remove(&id) {
                     pending.request.status = RequestStatus::Cancelled;
-                    out.push(Effect::Event(Event::Request {
+                    out.push(Effect::event(Event::Request {
                         request: pending.request,
                     }));
                 }
@@ -1675,7 +1675,7 @@ impl Driver for ClaudeDriver {
                 "type": "control_response",
                 "response": {"subtype": "success", "request_id": pending.native_id, "response": response},
             })),
-            Effect::Event(Event::Request {
+            Effect::event(Event::Request {
                 request: pending.request,
             }),
         ])
@@ -1692,7 +1692,7 @@ impl Driver for ClaudeDriver {
         };
         let mut out = Vec::new();
         if let Some(turn_id) = self.turns.finish() {
-            out.push(Effect::Event(Event::TurnEnded {
+            out.push(Effect::event(Event::TurnEnded {
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1721,13 +1721,13 @@ impl Driver for ClaudeDriver {
         unsent.extend(self.turns.drain().into_iter().map(|turn| (turn, None)));
         for (turn_id, handed) in unsent {
             if let Some(id) = handed {
-                out.push(Effect::Event(Event::Unqueued { id }));
+                out.push(Effect::event(Event::Unqueued { id }));
             }
-            out.push(Effect::Event(Event::TurnStarted {
+            out.push(Effect::event(Event::TurnStarted {
                 started_at_ms: None,
                 turn_id: turn_id.clone(),
             }));
-            out.push(Effect::Event(Event::TurnEnded {
+            out.push(Effect::event(Event::TurnEnded {
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1760,7 +1760,7 @@ fn message_body(text: String, reasoning: bool) -> ItemBody {
 
 /// The person's message item again, marked as never sent.
 fn withdrawn(message: &Outgoing) -> Effect {
-    Effect::Event(Event::Item {
+    Effect::event(Event::Item {
         item: Item::new(
             message.ids.message_id.clone(),
             Some(message.ids.turn_id.clone()),

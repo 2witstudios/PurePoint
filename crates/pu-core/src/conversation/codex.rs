@@ -520,14 +520,14 @@ impl CodexDriver {
     }
 
     fn session(&self, update: SessionInfoUpdate) -> Effect {
-        Effect::Event(Event::SessionInfo {
+        Effect::event(Event::SessionInfo {
             session: Box::new(update),
         })
     }
 
     fn capabilities_event(&self, before: bool, out: &mut Vec<Effect>) {
         if self.takes_images() != before {
-            out.push(Effect::Event(Event::Capabilities {
+            out.push(Effect::event(Event::Capabilities {
                 capabilities: self.capabilities(),
             }));
         }
@@ -546,7 +546,7 @@ impl CodexDriver {
         }));
         if self.thread.model.as_deref() != Some(model.as_str()) {
             self.thread.model = Some(model);
-            out.push(Effect::Event(Event::Thread {
+            out.push(Effect::event(Event::Thread {
                 thread: self.thread.clone(),
             }));
         }
@@ -603,10 +603,10 @@ impl CodexDriver {
             while let Some(waiting) = self.waiting.pop_front() {
                 out.extend(waiting.unqueued());
                 let turn_id = waiting.ids.turn_id.clone();
-                out.push(Effect::Event(Event::Item {
+                out.push(Effect::event(Event::Item {
                     item: waiting.item(),
                 }));
-                out.push(Effect::Event(Event::TurnStarted {
+                out.push(Effect::event(Event::TurnStarted {
                     started_at_ms: None,
                     turn_id: turn_id.clone(),
                 }));
@@ -681,21 +681,21 @@ impl CodexDriver {
                     params["sandboxPolicy"] = json!({"type": sandbox});
                 }
                 let mode = settings.mode.or(self.current_mode);
-                if mode == Some(Mode::Plan) || self.current_mode == Some(Mode::Plan) {
-                    if let Some(model) = settings.model.as_ref().or(self.current_model.as_ref()) {
-                        let collaboration = if mode == Some(Mode::Plan) {
-                            "plan"
-                        } else {
-                            "default"
-                        };
-                        params["collaborationMode"] = json!({
-                            "mode": collaboration,
-                            "settings": {
-                                "model": model,
-                                "reasoning_effort": self.effort_for(model),
-                            },
-                        });
-                    }
+                if (mode == Some(Mode::Plan) || self.current_mode == Some(Mode::Plan))
+                    && let Some(model) = settings.model.as_ref().or(self.current_model.as_ref())
+                {
+                    let collaboration = if mode == Some(Mode::Plan) {
+                        "plan"
+                    } else {
+                        "default"
+                    };
+                    params["collaborationMode"] = json!({
+                        "mode": collaboration,
+                        "settings": {
+                            "model": model,
+                            "reasoning_effort": self.effort_for(model),
+                        },
+                    });
                 }
                 out.push(self.call(Call::StartTurn(settings), "turn/start", params));
             }
@@ -736,8 +736,8 @@ impl CodexDriver {
             self.starting_queued = Some(waiting.ids.message_id.clone());
         }
         let (turn_id, _) = self.turns.next().expect("just submitted");
-        out.push(Effect::Event(Event::Item { item }));
-        out.push(Effect::Event(Event::TurnStarted {
+        out.push(Effect::event(Event::Item { item }));
+        out.push(Effect::event(Event::TurnStarted {
             turn_id,
             started_at_ms: None,
         }));
@@ -758,7 +758,7 @@ impl CodexDriver {
 
     fn finish_queued_start(&mut self, out: &mut Vec<Effect>) {
         if let Some(id) = self.starting_queued.take() {
-            out.push(Effect::Event(Event::Unqueued { id }));
+            out.push(Effect::event(Event::Unqueued { id }));
         }
     }
 
@@ -783,7 +783,7 @@ impl CodexDriver {
             let failure = (status == TurnStatus::Failed)
                 .then(|| self.failure.take().unwrap_or(FailureKind::Other));
             self.failure = None;
-            out.push(Effect::Event(Event::TurnEnded {
+            out.push(Effect::event(Event::TurnEnded {
                 ended_at_ms: None,
                 failure,
                 retry_at_ms: (failure == Some(FailureKind::UsageLimit))
@@ -889,7 +889,7 @@ impl CodexDriver {
                     out.extend(waiting.unqueued());
                     let mut item = waiting.item();
                     item.turn_id = Some(turn_id);
-                    out.push(Effect::Event(Event::Item { item }));
+                    out.push(Effect::event(Event::Item { item }));
                 }
                 self.pump(out);
             }
@@ -930,7 +930,7 @@ impl CodexDriver {
         };
         if thread != self.thread {
             self.thread = thread.clone();
-            out.push(Effect::Event(Event::Thread { thread }));
+            out.push(Effect::event(Event::Thread { thread }));
         }
         let approval = result["approvalPolicy"].as_str().unwrap_or("");
         let sandbox = str_at(&result["sandbox"], "type");
@@ -1157,7 +1157,7 @@ impl CodexDriver {
     }
 
     fn open_failed(&mut self, error: String, out: &mut Vec<Effect>) {
-        out.push(Effect::Event(Event::Item {
+        out.push(Effect::event(Event::Item {
             item: Item::new(
                 scoped(&self.options.id_scope, "open-error"),
                 None,
@@ -1197,7 +1197,7 @@ impl CodexDriver {
         );
         item.started_at_ms = None;
         self.children.insert(thread.to_owned(), item.clone());
-        out.push(Effect::Event(Event::Item { item }));
+        out.push(Effect::event(Event::Item { item }));
     }
 
     fn subagent_activity(&mut self, native: &Value, parent: Option<String>, out: &mut Vec<Effect>) {
@@ -1226,7 +1226,7 @@ impl CodexDriver {
                 item.started_at_ms = at;
                 item.parent_item_id = parent;
                 self.children.insert(child, item.clone());
-                out.push(Effect::Event(Event::Item { item }));
+                out.push(Effect::event(Event::Item { item }));
             }
             "completed" => self.close_child(&child, ItemStatus::Completed, ended, out),
             "failed" | "errored" => self.close_child(&child, ItemStatus::Failed, ended, out),
@@ -1252,7 +1252,7 @@ impl CodexDriver {
         }
         item.status = status;
         item.ended_at_ms = at.or(item.ended_at_ms);
-        out.push(Effect::Event(Event::Item { item: item.clone() }));
+        out.push(Effect::event(Event::Item { item: item.clone() }));
     }
 
     fn notice(
@@ -1272,7 +1272,7 @@ impl CodexDriver {
             },
         );
         item.parent_item_id = parent;
-        Effect::Event(Event::Item { item })
+        Effect::event(Event::Item { item })
     }
 
     fn notification(&mut self, method: &str, params: &Value, out: &mut Vec<Effect>) {
@@ -1294,7 +1294,7 @@ impl CodexDriver {
         let delta = |out: &mut Vec<Effect>| {
             let text = str_at(params, "delta");
             if !text.is_empty() {
-                out.push(Effect::Event(Event::TextDelta {
+                out.push(Effect::event(Event::TextDelta {
                     item_id: scoped(scope, str_at(params, "itemId")),
                     text: text.to_owned(),
                 }));
@@ -1310,7 +1310,7 @@ impl CodexDriver {
                 if let Some(mut item) = item(scope, native, method == "item/completed", self.turn())
                 {
                     item.parent_item_id = parent;
-                    out.push(Effect::Event(Event::Item { item }));
+                    out.push(Effect::event(Event::Item { item }));
                 }
             }
             "item/agentMessage/delta"
@@ -1322,7 +1322,7 @@ impl CodexDriver {
                 let id = scoped(scope, &request_key(&params["requestId"]));
                 if let Some(mut pending) = self.pending.remove(&id) {
                     pending.request.status = RequestStatus::Resolved;
-                    out.push(Effect::Event(Event::Request {
+                    out.push(Effect::event(Event::Request {
                         request: pending.request,
                     }));
                 }
@@ -1406,7 +1406,7 @@ impl CodexDriver {
                             .collect()
                     })
                     .unwrap_or_default();
-                out.push(Effect::Event(Event::Item {
+                out.push(Effect::event(Event::Item {
                     item: Item::new(
                         format!("plan:{turn_id}"),
                         Some(turn_id),
@@ -1660,7 +1660,7 @@ impl CodexDriver {
             questions,
             status: RequestStatus::Pending,
         };
-        out.push(Effect::Event(Event::Request {
+        out.push(Effect::event(Event::Request {
             request: request.clone(),
         }));
         self.pending.insert(
@@ -1678,7 +1678,7 @@ impl CodexDriver {
 impl Waiting {
     fn unqueued(&self) -> Option<Effect> {
         self.tracked.then(|| {
-            Effect::Event(Event::Unqueued {
+            Effect::event(Event::Unqueued {
                 id: self.ids.message_id.clone(),
             })
         })
@@ -1730,7 +1730,7 @@ fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
 }
 
 fn failed(turn_id: String, error: &str) -> Effect {
-    Effect::Event(Event::TurnEnded {
+    Effect::event(Event::TurnEnded {
         ended_at_ms: None,
         failure: None,
         retry_at_ms: None,
@@ -1778,7 +1778,7 @@ impl Driver for CodexDriver {
             params["capabilities"] = json!({"experimentalApi": true});
         }
         vec![
-            Effect::Event(Event::Thread {
+            Effect::event(Event::Thread {
                 thread: self.thread.clone(),
             }),
             self.call(Call::Initialize, "initialize", params),
@@ -1930,7 +1930,7 @@ impl Driver for CodexDriver {
         pending.request.status = RequestStatus::Resolved;
         Ok(vec![
             Effect::Write(json!({"id": pending.rpc_id, "result": result})),
-            Effect::Event(Event::Request {
+            Effect::event(Event::Request {
                 request: pending.request,
             }),
         ])
