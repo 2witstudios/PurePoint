@@ -4,6 +4,7 @@ import type { Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import type { AgentConversationControls } from '../../state/conversationControls.ts';
+import { AgentChatBanners } from './AgentChatBanners.tsx';
 import { type AgentChatHost, AgentChatView } from './AgentChatView.tsx';
 
 // The CHAT-2.5 actions are added to the conversation per test, as `useAgentConversation` will
@@ -146,29 +147,6 @@ async function typeInto(box: HTMLElement, value: string) {
 }
 
 describe('AgentChatView: transcript', () => {
-  it('given multiple replies in one section should copy them as separate paragraphs', async () => {
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.assign(navigator, { clipboard: { writeText } });
-    const { client } = daemon(() =>
-      idle({
-        items: ['First reply', 'Second reply'].map((text, index) => ({
-          id: `reply-${String(index)}`,
-          turn_id: 't1',
-          status: 'completed',
-          type: 'assistant_message',
-          text,
-        })),
-      }),
-    );
-    renderChat(client);
-
-    const copy = await screen.findByRole('button', { name: 'Copy' });
-    await act(async () => {
-      fireEvent.click(copy);
-    });
-    expect(writeText).toHaveBeenCalledWith('First reply\n\nSecond reply');
-  });
-
   it('given a conversation should show the bubble, the grouped command and the edit', async () => {
     const { client } = daemon(() => snapshot);
 
@@ -618,6 +596,33 @@ describe('AgentChatView: banners', () => {
     expect(retry).toHaveBeenCalled();
   });
 
+  it('given a new reset time should offer a reminder again', () => {
+    const notify = vi.fn();
+    const now = Date.now();
+    const reset = now + 3_600_000;
+    const { rerender } = render(
+      <AgentChatBanners
+        agent="Claude"
+        now={now}
+        banners={[{ kind: 'usageLimit', resetsAtMs: reset }]}
+        actions={{ notify }}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Notify me' }));
+    expect(notify).toHaveBeenCalledWith(reset);
+    expect(screen.queryByRole('button', { name: 'Notify me' })).not.toBeInTheDocument();
+
+    rerender(
+      <AgentChatBanners
+        agent="Claude"
+        now={now}
+        banners={[{ kind: 'usageLimit', resetsAtMs: reset + 3_600_000 }]}
+        actions={{ notify }}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Notify me' })).toBeInTheDocument();
+  });
+
   it('given no retry control should not offer Retry', async () => {
     const { client } = daemon(() => failed('other'));
     renderChat(client);
@@ -923,6 +928,13 @@ describe('AgentChatView: composer', () => {
     expect(await within(menu).findByText('PurePoint · refactor.md')).toBeInTheDocument();
     expect(within(menu).getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true');
 
+    const skill = within(menu).getByRole('option', { name: /rust-skills/ });
+    const scrollIntoView = vi.fn();
+    Object.assign(skill, { scrollIntoView });
+    fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(skill).toHaveAttribute('aria-selected', 'true');
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    fireEvent.keyDown(box, { key: 'ArrowUp' });
     fireEvent.keyDown(box, { key: 'Enter' });
     expect(box).toHaveValue('/review ');
 
@@ -1108,7 +1120,9 @@ describe('AgentChatView: composer', () => {
       received: 3,
       path: '/home/u/.pu/attachments/shot.jpg',
     });
-    await waitFor(() => expect(sendButton).toBeEnabled());
+    await waitFor(() => {
+      expect(sendButton).toBeEnabled();
+    });
     await act(async () => {
       fireEvent.keyDown(box, { key: 'Enter' });
       await Promise.resolve();

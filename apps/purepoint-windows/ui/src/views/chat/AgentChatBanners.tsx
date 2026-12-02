@@ -24,9 +24,10 @@ function UsageLimitBanner({
   now: number;
   actions: BannerActions;
 }) {
-  const [asked, setAsked] = useState(false);
+  const [askedAt, setAskedAt] = useState<number | null>(null);
   const { notify } = actions;
-  const set = asked || (resetsAtMs !== null && actions.notified?.(resetsAtMs) === true);
+  const set =
+    resetsAtMs !== null && (askedAt === resetsAtMs || actions.notified?.(resetsAtMs) === true);
   return (
     <div className="agent-chat-banner" data-kind="usage" role="alert">
       <ChatIcon name="clock" size={18} />
@@ -40,7 +41,7 @@ function UsageLimitBanner({
           type="button"
           className="agent-chat-banner-button"
           onClick={() => {
-            setAsked(true);
+            setAskedAt(resetsAtMs);
             notify(resetsAtMs);
           }}
         >
