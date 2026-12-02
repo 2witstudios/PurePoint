@@ -16,26 +16,14 @@ struct WorkspaceFilesSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                ForEach(WorkspaceFilesState.Mode.allCases, id: \.self) { mode in
-                    Button {
-                        state.mode = mode
-                        if mode == .files { state.loadTreeIfNeeded() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(mode.rawValue)
-                            if mode == .changes, !state.files.isEmpty {
-                                Text("\(state.files.count)").foregroundStyle(.tertiary)
-                            }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(state.mode == mode ? .primary : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(state.mode == mode ? [.isSelected] : [])
+            HStack(spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    modeButtons
+                    modeMenu
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 WorkspaceSidebarToggle()
+                    .fixedSize()
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)
@@ -59,6 +47,61 @@ struct WorkspaceFilesSidebar: View {
         // Point Guard's composer is raised against the chat surface; on the card color it would vanish.
         .background(surfaceColor)
         .task { await state.observe() }
+    }
+
+    private var modeButtons: some View {
+        HStack(spacing: 8) {
+            ForEach(WorkspaceFilesState.Mode.allCases, id: \.self) { mode in
+                Button {
+                    selectMode(mode)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(mode.rawValue)
+                        if mode == .changes, !state.files.isEmpty {
+                            Text("\(state.files.count)").foregroundStyle(.tertiary)
+                        }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.mode == mode ? .primary : .secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(state.mode == mode ? [.isSelected] : [])
+            }
+        }
+        // Measure the whole row, including the count, before choosing the menu.
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            Picker("Workspace mode", selection: Binding(get: { state.mode }, set: { selectMode($0) })) {
+                ForEach(WorkspaceFilesState.Mode.allCases, id: \.self) { mode in
+                    if mode == .changes, !state.files.isEmpty {
+                        Text("Changes (\(state.files.count))").tag(mode)
+                    } else {
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 11))
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Workspace mode")
+        .accessibilityValue(state.mode.rawValue)
+        .help("Workspace mode")
+    }
+
+    private func selectMode(_ mode: WorkspaceFilesState.Mode) {
+        state.mode = mode
+        if mode == .files { state.loadTreeIfNeeded() }
     }
 
     private var fileContent: some View {

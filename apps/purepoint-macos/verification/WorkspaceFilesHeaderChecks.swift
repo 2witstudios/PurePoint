@@ -15,9 +15,11 @@ struct LocalProjectHost: ProjectHost {
 
 struct GitService {
     static let shared = GitService(host: LocalProjectHost.shared)
+    @MainActor static var fixtureFiles = [FileDiff(filename: "change.swift"), FileDiff(filename: "second.swift")]
     init(host: any ProjectHost) {}
+    @MainActor
     func fetchWorkingTreeChanges(worktreePath: String) async throws -> [FileDiff] {
-        [FileDiff(filename: "change.swift"), FileDiff(filename: "second.swift")]
+        Self.fixtureFiles
     }
     func fetchWorkingTreeFileDiff(worktreePath: String, file: FileDiff) async throws -> FileDiff { file }
 }
@@ -25,7 +27,8 @@ struct GitService {
 struct FileDiff: Identifiable {
     let filename: String
     var id: String { filename }
-    let hunks = [
+    var hunks: [Hunk] { Self.fixtureHunks }
+    private static let fixtureHunks = [
         Hunk(
             header: "",
             lines: FileIOService.lines.map {
@@ -117,6 +120,7 @@ enum HotkeyAction { case toggleSidebar, toggleWorkspaceSidebar, other }
 private struct WorkspaceHeaderFixture: View {
     let state: WorkspaceFilesState
     let probes: Probes
+    var width: CGFloat = 240
 
     var body: some View {
         HSplitView {
@@ -130,7 +134,7 @@ private struct WorkspaceHeaderFixture: View {
 
             WorkspaceFilesSidebar(state: state)
                 .background(Probe(name: "inspector", probes: probes))
-                .frame(width: 240)
+                .frame(width: width)
                 .frame(maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .top)
         }
@@ -167,26 +171,40 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
 
     precondition(abs(sidebar.width - 240) < 1, "Expected the minimum sidebar width")
 
-    var labelLeading = sidebar.minX + 10
-    let font = NSFont.systemFont(ofSize: 11)
-    func textWidth(_ text: String) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: [.font: font]).width)
-    }
-    let modeTargets = WorkspaceFilesState.Mode.allCases.map { mode in
-        let width = textWidth(mode.rawValue)
-        defer { labelLeading += width + 14 + (mode == .changes ? 4 + textWidth("2") : 0) }
-        return (label: mode.rawValue, x: labelLeading + width / 2)
-    }
-    let targets = modeTargets + [(label: "Hide Workspace Sidebar", x: sidebar.maxX - 16)]
-
     // Hit-test at the window frame, including the AppKit title bar. In this
     // inactive test window AppKit can consume mouse-downs during activation.
     let frameView = host.superview!
-    func checkHeaderTargets() {
+    func checkHeaderTargets(compact: Bool = false) {
+        let sidebar = inspector.convert(inspector.bounds, to: nil)
+        var targets = [(label: "Hide Workspace Sidebar", x: sidebar.maxX - 16)]
+        if compact {
+            targets.append((label: "Workspace mode menu", x: sidebar.minX + 21))
+        } else {
+            let font = NSFont.systemFont(ofSize: 11)
+            func textWidth(_ text: String) -> CGFloat {
+                ceil((text as NSString).size(withAttributes: [.font: font]).width)
+            }
+            var leading = sidebar.minX + 10
+            for mode in WorkspaceFilesState.Mode.allCases {
+                let width = textWidth(mode.rawValue)
+                targets.append((label: mode.rawValue, x: leading + width / 2))
+                leading += width + 8
+                if mode == .changes, !state.files.isEmpty {
+                    leading += 4 + textWidth(state.files.count.formatted())
+                }
+            }
+        }
         for target in targets {
             let location = NSPoint(x: target.x, y: sidebar.maxY - PaneTabBar.height / 2)
             let point = frameView.superview?.convert(location, from: nil) ?? location
             let hit = frameView.hitTest(point)
+            if target.label == "Workspace mode menu" {
+                let popup = hit as? NSPopUpButton
+                precondition(
+                    popup?.isDescendant(of: host) == true && popup?.isEnabled == true,
+                    "Compact selector must hit the native mode menu")
+                continue
+            }
             precondition(
                 hit.map { $0 !== host && $0.isDescendant(of: host) && inspector.isDescendant(of: $0) } == true,
                 "\(target.label) in \(state.mode.rawValue) should hit the inspector header, got \(String(describing: hit))"
@@ -209,6 +227,7 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     }
 
     func snapshot(_ name: String) -> NSBitmapImageRep {
+        let sidebar = inspector.convert(inspector.bounds, to: nil)
         let strip = NSRect(x: sidebar.minX, y: sidebar.maxY - 90, width: sidebar.width, height: 90)
         let rect = host.convert(strip, from: nil)
         let bitmap = host.bitmapImageRepForCachingDisplay(in: rect)!
@@ -230,6 +249,56 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         let pixel = image.colorAt(x: image.pixelsWide / 2, y: y)!.usingColorSpace(.deviceRGB)!
         return pixel.redComponent > 0.8 && pixel.greenComponent < 0.5
     }
+
+    func headerImage(width: CGFloat, count: Int) -> NSBitmapImageRep {
+        let files = (0..<count).map { FileDiff(filename: "sample-\($0).swift") }
+        GitService.fixtureFiles = files
+        state.files = files
+        host.rootView = WorkspaceHeaderFixture(state: state, probes: probes, width: width)
+            .environment(appState).defaultAppStorage(defaults)
+        settle()
+        precondition(abs(inspector.frame.width - width) < 1, "Fixture did not adopt the requested width")
+        return snapshot("header-\(Int(width))-\(count)")
+    }
+
+    func leadingHeaderPixels(_ image: NSBitmapImageRep, width: CGFloat) -> Data {
+        let scale = CGFloat(image.pixelsHigh) / 90
+        let bytes = Int(width * scale) * image.bitsPerPixel / 8
+        let rows = Int(PaneTabBar.height * scale)
+        return (0..<rows).reduce(into: Data()) { result, row in
+            result.append(image.bitmapData! + row * image.bytesPerRow, count: bytes)
+        }
+    }
+
+    let initialFiles = GitService.fixtureFiles
+    defer { GitService.fixtureFiles = initialFiles }
+    state.mode = .files
+    for count in [1, 12, 99_999] {
+        let wide = headerImage(width: 360, count: count)
+        let narrow = headerImage(width: 240, count: count)
+        precondition(
+            leadingHeaderPixels(wide, width: 208) == leadingHeaderPixels(narrow, width: 208),
+            "Mode labels and count must render as at the wide width, for \(count) changes")
+        checkHeaderTargets()
+    }
+    let smallCount = headerImage(width: 222, count: 1)
+    checkHeaderTargets()
+    let largeCount = headerImage(width: 222, count: 99_999)
+    checkHeaderTargets(compact: true)
+    let compact = headerImage(width: 160, count: 12)
+    precondition(
+        leadingHeaderPixels(largeCount, width: 100) == leadingHeaderPixels(compact, width: 100),
+        "A large count should trigger the same compact selector as a tighter width")
+    precondition(
+        leadingHeaderPixels(smallCount, width: 100) != leadingHeaderPixels(compact, width: 100),
+        "A small count should keep the full selector when it fits")
+    checkHeaderTargets(compact: true)
+
+    GitService.fixtureFiles = initialFiles
+    state.files = initialFiles
+    host.rootView = WorkspaceHeaderFixture(state: state, probes: probes)
+        .environment(appState).defaultAppStorage(defaults)
+    settle()
 
     state.mode = .files
     state.loadTreeIfNeeded()
