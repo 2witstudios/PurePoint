@@ -26,9 +26,10 @@ export function isSubsequence(q: string, text: string): boolean {
 }
 
 /**
- * The rows for a query: with none, every item but the files; otherwise the items whose name
+ * The rows for a query: with none, every item except individual files; otherwise the items whose name
  * starts with it, then contain it, then whose searchable text contains it, then files matching
  * it as a subsequence, each group in palette order, with at most `MAX_FILE_RESULTS` files.
+ * This ranks the Browser row above Files, which matches "browser" via its search keywords.
  */
 export function filterPaletteItems(
   items: readonly CommandPaletteItem[],

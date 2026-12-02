@@ -28,6 +28,8 @@ Open with `Cmd+N`. Gives instant access to:
 
 Pick one, name the worktree, enter a prompt, and spawn. Fuzzy search narrows the list.
 
+In an empty pane, after **New Tab** or after splitting a pane, the create dialog also offers **Files** and **Browser**. Browser opens immediately in that tab and runs on the project's machine. The iPad app uses the same pane dialog.
+
 ## Pane grid
 
 Split your workspace into panes:
@@ -43,7 +45,7 @@ Drag dividers to resize. Layouts persist across sessions.
 
 ## Tabs
 
-Every pane holds a stack of tabs — agents, shells, or files — shown in a strip along its top. Background tabs keep running; a blue dot marks a tab whose terminal printed output since you last looked at it.
+Every pane holds a stack of tabs for agents, shells, files and browsers. Background tabs keep running. A blue dot marks a tab whose terminal printed output since you last looked at it.
 
 | Action | Shortcut |
 |---|---|

@@ -21,6 +21,7 @@ import {
 } from '../../model/commandPalette.ts';
 import { TERMINAL, allVariants, variantsWithWorktree } from '../../model/agentVariant.ts';
 import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
+import { canOpenProjectBrowser } from '../../model/browser.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { isPointGuard, leafIdOfSurface } from '../../model/workspace.ts';
 import type { AgentDefInfo, SwarmDefInfo } from '../../protocol';
@@ -226,8 +227,7 @@ export function fillSurface(
   result: CommandPaletteResult,
 ): void {
   const registry = app.registry;
-  const projectId = registry?.projectRoot(workspaceId) ?? null;
-  const project = projectId === null ? null : app.projectState(projectId);
+  const project = app.projectStateForWorkspace(workspaceId);
   if (registry === null || project === null) return;
   switch (result.kind) {
     case 'spawnBuiltIn':
@@ -255,11 +255,14 @@ export function fillSurface(
     case 'openFilePane':
       registry.openFile(workspaceId, surfaceId, result.path);
       break;
+    case 'openBrowserPane':
+      registry.openBrowser(workspaceId, surfaceId);
+      break;
   }
   focusSurface(app, workspaceId, surfaceId);
 }
 
-/** Swift `EmptyTabView.openCommandPalette`: spawn an agent into the tab, or open a file in it. */
+/** Swift `EmptyTabView.openCommandPalette`: fill a tab with an agent, files, or a browser. */
 export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceId: number): void {
   const hub = agentsHubStateFor(app);
   const rootPath = app.fileRoot(workspaceId);
@@ -275,6 +278,7 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
         agents: hub.agents.map(agentDefInfo),
         swarms: [],
         includeFiles: true,
+        includeBrowser: canOpenProjectBrowser(project),
         files,
         preferredOrder: palettePreferences().commandPaletteOrder,
       }),

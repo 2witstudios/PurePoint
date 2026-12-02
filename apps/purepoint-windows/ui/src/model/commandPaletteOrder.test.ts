@@ -82,9 +82,10 @@ describe('CommandPaletteOrderTests', () => {
       agents: [],
       swarms: [],
       includeFiles: true,
+      includeBrowser: true,
       preferredOrder: ['builtin:claude:worktree', 'builtin:opencode:agent', 'builtin:codex:agent'],
     });
-    expect(names(palette)).toEqual(['OpenCode', 'Codex', 'Claude', 'Terminal', 'Files']);
+    expect(names(palette)).toEqual(['OpenCode', 'Codex', 'Claude', 'Terminal', 'Files', 'Browser']);
   });
 
   it('movingEntriesPersistsAcrossSettingsInstances', () => {

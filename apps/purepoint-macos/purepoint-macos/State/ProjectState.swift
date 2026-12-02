@@ -566,8 +566,8 @@ final class ProjectState: Identifiable {
             }
         case .createWorktree(let name):
             createWorktree(name: name)
-        case .openFilePane:
-            break  // Only offered by pane-targeted palettes, which handle it themselves.
+        case .openFilePane, .openBrowserPane:
+            break  // Pane-targeted palettes handle these actions.
         }
     }
 
