@@ -100,6 +100,8 @@ pub struct AcpDriver {
     session_id: Option<String>,
     open_error: Option<String>,
     can_load: bool,
+    can_delete: bool,
+    initialized: bool,
     auth_hint: String,
     /// True while the agent replays an earlier session's history on load.
     replaying: bool,
@@ -149,6 +151,8 @@ impl AcpDriver {
             session_id: None,
             open_error: None,
             can_load: false,
+            can_delete: false,
+            initialized: false,
             auth_hint: String::new(),
             replaying: false,
             unsent: None,
@@ -195,6 +199,7 @@ impl AcpDriver {
                 status: ItemStatus::Completed,
                 body: ItemBody::Notice { level, text },
                 parent_item_id: None,
+                sender: None,
                 started_at_ms: None,
                 ended_at_ms: None,
             },
@@ -207,6 +212,7 @@ impl AcpDriver {
             self.extras.clear();
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::event(Event::TurnEnded {
+                    stop_reason: None,
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -223,6 +229,7 @@ impl AcpDriver {
                 }));
                 self.turns.finish();
                 out.push(Effect::event(Event::TurnEnded {
+                    stop_reason: None,
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -253,6 +260,7 @@ impl AcpDriver {
             self.unsent = None;
             if let Some(turn_id) = self.turns.finish() {
                 out.push(Effect::event(Event::TurnEnded {
+                    stop_reason: None,
                     ended_at_ms: None,
                     failure: Default::default(),
                     retry_at_ms: Default::default(),
@@ -328,6 +336,7 @@ impl AcpDriver {
                 status,
                 body,
                 parent_item_id: None,
+                sender: None,
                 started_at_ms: None,
                 ended_at_ms: None,
             },
@@ -504,6 +513,7 @@ impl AcpDriver {
                         status: ItemStatus::Completed,
                         body: ItemBody::Plan { entries },
                         parent_item_id: None,
+                        sender: None,
                         started_at_ms: None,
                         ended_at_ms: None,
                     },
@@ -868,7 +878,7 @@ impl AcpDriver {
         }
         let turn_id = ids.turn_id.clone();
         let mut out = vec![self.turns.submit_message(ids, msg)?];
-        if !msg.attachments.is_empty() || !msg.mentions.is_empty() {
+        if !msg.attachments.is_empty() || !msg.mentions.is_empty() || msg.sender.is_some() {
             self.extras
                 .insert(turn_id, (msg.clone(), attachments.to_vec()));
         }
@@ -929,6 +939,11 @@ impl AcpDriver {
         for mention in &msg.mentions {
             parts.push(resource_link(&self.absolute(&mention.path)));
         }
+        if !msg.text.trim_start().starts_with('/')
+            && let Some(context) = msg.sender_context()
+        {
+            parts.push(json!({"type": "text", "text": context}));
+        }
         parts
     }
 
@@ -940,6 +955,29 @@ impl AcpDriver {
                 .join(path)
                 .to_string_lossy()
                 .into_owned()
+        }
+    }
+
+    fn open_session(&mut self, out: &mut Vec<Effect>) {
+        let mut params = json!({"cwd": self.options.cwd, "mcpServers": []});
+        if let Some(session_id) = self.options.resume.clone() {
+            if self.can_load {
+                params["sessionId"] = session_id.into();
+                self.replaying = true;
+                out.push(self.call(Call::OpenSession { loading: true }, "session/load", params));
+                return;
+            }
+            if self.options.restore_only {
+                return;
+            }
+            out.push(self.notice(
+                &scoped(&self.options.id_scope, "no-resume"),
+                NoticeLevel::Warning,
+                "This agent cannot reopen an earlier session, so a new one was started.".into(),
+            ));
+        }
+        if !self.options.restore_only {
+            out.push(self.call(Call::OpenSession { loading: false }, "session/new", params));
         }
     }
 
@@ -963,7 +1001,9 @@ impl AcpDriver {
                     return;
                 }
                 let agent = &result["agentCapabilities"];
+                self.initialized = true;
                 self.can_load = agent["loadSession"].as_bool().unwrap_or(false);
+                self.can_delete = agent["sessionCapabilities"]["delete"].is_object();
                 self.prompt_image = agent["promptCapabilities"]["image"]
                     .as_bool()
                     .unwrap_or(false);
@@ -988,25 +1028,7 @@ impl AcpDriver {
                     .and_then(|methods| methods.first())
                     .map(|m| str_at(m, "description").to_owned())
                     .unwrap_or_default();
-                let mut params = json!({"cwd": self.options.cwd, "mcpServers": []});
-                let effect = match self.options.resume.clone() {
-                    Some(session_id) if self.can_load => {
-                        params["sessionId"] = session_id.into();
-                        self.replaying = true;
-                        self.call(Call::OpenSession { loading: true }, "session/load", params)
-                    }
-                    resume => {
-                        if resume.is_some() {
-                            out.push(self.notice(
-                                &scoped(&self.options.id_scope, "no-resume"),
-                                NoticeLevel::Warning,
-                                "This agent cannot reopen an earlier session, so a new one was started.".into(),
-                            ));
-                        }
-                        self.call(Call::OpenSession { loading: false }, "session/new", params)
-                    }
-                };
-                out.push(effect);
+                self.open_session(out);
             }
             Call::OpenSession { loading } => {
                 self.replaying = false;
@@ -1066,7 +1088,11 @@ impl AcpDriver {
                 {
                     settings.insert(0, (Setting::Model, model));
                 }
-                if self.options.permission == PermissionMode::Plan {
+                if self.options.permission == PermissionMode::Plan
+                    && !settings
+                        .iter()
+                        .any(|(setting, value)| *setting == Setting::Mode && value != "plan")
+                {
                     let plan = self.setting(Setting::Mode, "plan", true);
                     if plan.is_empty() {
                         self.open_failed("The agent does not offer plan mode.".into(), out);
@@ -1094,7 +1120,13 @@ impl AcpDriver {
                         FailureKind::Other
                     }
                 });
-                let (status, error) = match (error, str_at(result, "stopReason")) {
+                let stop_reason = result["stopReason"].as_str().map(str::to_owned);
+                if stop_reason.is_some()
+                    && let Some((acknowledged, _)) = self.turns.acknowledge()
+                {
+                    out.push(acknowledged);
+                }
+                let (status, error) = match (error, stop_reason.as_deref().unwrap_or_default()) {
                     (Some(_), _) if interrupted => (TurnStatus::Interrupted, None),
                     (Some(error), _) => (TurnStatus::Failed, Some(error)),
                     (None, "cancelled") => (TurnStatus::Interrupted, None),
@@ -1102,7 +1134,19 @@ impl AcpDriver {
                         TurnStatus::Failed,
                         Some("The agent declined to continue.".to_owned()),
                     ),
-                    (None, _) => (TurnStatus::Completed, None),
+                    (None, "max_tokens") => (
+                        TurnStatus::Failed,
+                        Some("The agent reached its token limit before finishing.".into()),
+                    ),
+                    (None, "max_turn_requests") => (
+                        TurnStatus::Failed,
+                        Some("The agent reached its request limit before finishing.".into()),
+                    ),
+                    (None, "end_turn") => (TurnStatus::Completed, None),
+                    (None, _) => (
+                        TurnStatus::Failed,
+                        Some("The agent returned an unrecognized stop reason.".into()),
+                    ),
                 };
                 self.tools.clear();
                 self.pending.clear();
@@ -1122,6 +1166,7 @@ impl AcpDriver {
                 });
                 if let Some(turn_id) = self.turns.finish() {
                     out.push(Effect::event(Event::TurnEnded {
+                        stop_reason,
                         ended_at_ms: None,
                         failure: if status == TurnStatus::Failed {
                             failure.or(Some(FailureKind::Other))
@@ -1178,6 +1223,16 @@ impl AcpDriver {
     fn permission(&mut self, frame: &Value, out: &mut Vec<Effect>) {
         let rpc_id = frame["id"].clone();
         let params = &frame["params"];
+        let mut stop_held = false;
+        // Some agents ask for permission before emitting any session update.
+        // The request itself proves the active prompt reached this session.
+        if params["sessionId"].as_str() == self.session_id.as_deref()
+            && self.calls.values().any(|call| matches!(call, Call::Prompt))
+            && let Some((event, stop)) = self.turns.acknowledge()
+        {
+            out.push(event);
+            stop_held = stop;
+        }
         let call = &params["toolCall"];
         let tool_id = str_at(call, "toolCallId");
         if !tool_id.is_empty() {
@@ -1244,6 +1299,9 @@ impl AcpDriver {
         }));
         self.pending
             .insert(request.id.clone(), Pending { rpc_id, request });
+        if stop_held {
+            out.extend(self.interrupt());
+        }
     }
 }
 
@@ -1292,6 +1350,38 @@ impl Driver for AcpDriver {
             }),
             self.call(Call::Initialize, "initialize", params),
         ]
+    }
+
+    fn activate(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if std::mem::take(&mut self.options.restore_only)
+            && self.initialized
+            && self.session_id.is_none()
+            && !self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::OpenSession { .. }))
+        {
+            self.open_session(&mut out);
+        }
+        out
+    }
+
+    fn discard_unused_session(&mut self) -> Option<Value> {
+        let session_id = self.session_id.as_ref().filter(|_| self.can_delete)?;
+        self.next_id += 1;
+        Some(json!({
+            "jsonrpc": "2.0", "id": self.next_id, "method": "session/delete",
+            "params": {"sessionId": session_id},
+        }))
+    }
+
+    fn starting(&self) -> bool {
+        !self.initialized
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::OpenSession { .. }))
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {
@@ -1438,6 +1528,7 @@ impl Driver for AcpDriver {
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1683,6 +1774,7 @@ fn tool_item(id: &str, tool: &Tool) -> Item {
         status,
         body,
         parent_item_id: None,
+        sender: None,
         started_at_ms: None,
         ended_at_ms: None,
     }

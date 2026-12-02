@@ -549,7 +549,7 @@ pub async fn subscriptions_start_project(
         ),
         None => {
             crate::files::roots::global().add(&project_root);
-            subscriptions.start_project(daemon.lifecycle()?.client(), &project_root)
+            subscriptions.start_project(daemon.ready_lifecycle().await?.client(), &project_root)
         }
     }
     Ok(())
@@ -571,7 +571,7 @@ pub async fn subscriptions_start_projects(
     daemon: State<'_, DaemonState>,
     subscriptions: State<'_, Subscriptions>,
 ) -> Result<bool, DaemonError> {
-    let lifecycle = daemon.lifecycle()?;
+    let lifecycle = daemon.ready_lifecycle().await?;
     let client = lifecycle.client().clone();
     Ok(subscriptions.start_projects(&client, async move {
         let _ = lifecycle.ensure_daemon().await;

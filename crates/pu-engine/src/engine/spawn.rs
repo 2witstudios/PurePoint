@@ -16,7 +16,7 @@ use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
 use super::Engine;
 
-fn resolve_spawn_mode(
+pub(super) fn resolve_spawn_mode(
     requested: Option<AgentMode>,
     configured: Option<AgentMode>,
     terminal_only: bool,
@@ -57,8 +57,7 @@ struct ChatSpawn {
 }
 
 impl Engine {
-    /// Record a chat agent and submit its first message. No process starts
-    /// until there is a message to send.
+    /// Record a chat agent and start its process, submitting a prompt if supplied.
     async fn spawn_chat(&self, spawn: ChatSpawn) -> Response {
         let ChatSpawn {
             project_root,
@@ -80,8 +79,7 @@ impl Engine {
             bare_launch,
             placement,
         } = spawn;
-        // A blank spawn starts no process yet, so nothing else would notice a
-        // worktree that does not exist until the first message failed.
+        // Reject missing working directories before recording the chat.
         if !Path::new(&cwd).is_dir() {
             let what = worktree_id
                 .as_deref()
@@ -260,6 +258,9 @@ impl Engine {
             .ok();
             return undo(e.to_string()).await;
         }
+        if prompt.trim().is_empty() {
+            tokio::spawn(async move { session.start_early().await });
+        }
         self.notify_status_change(&project_root).await;
         Response::SpawnResult {
             worktree_id,
@@ -272,7 +273,7 @@ impl Engine {
         let shell = crate::os::login_shell();
         let agent_id = pu_core::id::agent_id();
 
-        let env = self.agent_env().await;
+        let env = self.terminal_env().await;
         let spawn_config = SpawnConfig {
             args: crate::os::interactive_shell_args(&shell),
             command: shell,
@@ -283,7 +284,7 @@ impl Engine {
             rows: 40,
         };
 
-        let handle = match self.pty_host.spawn(spawn_config).await {
+        let handle = match self.pty_host.spawn_terminal(spawn_config).await {
             Ok(h) => h,
             Err(e) => {
                 return Response::Error {
@@ -369,14 +370,28 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|command| !command.is_empty());
         let asked = mode.or(agent_cfg.mode);
+        let automatic_chat =
+            asked.is_none() && !terminal_only && Self::chat_driver(&agent_cfg, &agent_type).is_ok();
+        let mut argument_reason = None;
         let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
             match Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &extra_args) {
                 Ok(_) => Some(
                     self.agent_health(&agent_type, &agent_cfg, &project_root)
                         .await,
                 ),
+                Err(Response::Error { code, message }) if mode == Some(AgentMode::Chat) => {
+                    return Response::Error {
+                        code,
+                        message: format!(
+                            "cannot spawn '{agent_type}' as a chat: {message}. Use --terminal."
+                        ),
+                    };
+                }
                 Err(error) if mode == Some(AgentMode::Chat) => return error,
-                Err(_) => {
+                Err(error) => {
+                    if let Response::Error { message, .. } = error {
+                        argument_reason = Some(message);
+                    }
                     terminal_only = true;
                     None
                 }
@@ -397,7 +412,9 @@ impl Engine {
                     "the installed program ({}) does not support the chat protocol",
                     health.version.as_deref().unwrap_or("unknown version")
                 ),
-                Some(_) => "the installed program's chat support could not be confirmed".into(),
+                Some(health) => health.chat_fallback_reason.unwrap_or_else(|| {
+                    "the installed program's chat support could not be confirmed".into()
+                }),
             };
             return Response::Error {
                 code: if terminal_only {
@@ -411,6 +428,36 @@ impl Engine {
                 ),
             };
         };
+
+        if automatic_chat {
+            let health_reason = health
+                .as_ref()
+                .and_then(|health| health.chat_fallback_reason.as_deref());
+            let reason = argument_reason.as_deref().or(health_reason);
+            if let Some(reason) = reason {
+                tracing::warn!(%project_root, %agent_type, %reason, "default agent mode fell back to terminal");
+            }
+            // Reports can recompute trusted programs and configured arguments.
+            // A one-off override affects only the daemon log for that spawn.
+            if extra_args.is_empty() && !no_auto {
+                let key = (
+                    project_root.clone(),
+                    agent_type.clone(),
+                    agent_cfg.command.clone(),
+                );
+                let mut reasons = self
+                    .chat_fallbacks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let project_probe = super::chat::command_chosen_by_project(&agent_type, &agent_cfg)
+                    && health.as_ref().is_some_and(|health| health.installed);
+                if project_probe && let Some(reason) = health_reason {
+                    reasons.insert(key, reason.to_owned());
+                } else {
+                    reasons.remove(&key);
+                }
+            }
+        }
 
         // Bind trigger if explicitly specified via --trigger <name>
         let (trigger_name, trigger_total) = if no_trigger {
@@ -679,7 +726,12 @@ impl Engine {
         }
 
         // Spawn PTY process
-        let mut env = self.agent_env().await;
+        let launch_type = if terminal_command.is_some() {
+            "terminal"
+        } else {
+            agent_type.as_str()
+        };
+        let mut env = self.pty_env(launch_type).await;
         let context = self.workspace_context(
             &project_root,
             &agent_id,
@@ -690,7 +742,7 @@ impl Engine {
         context.set_env(&mut env);
         if let Some(index) = prompt_index {
             let flags = context
-                .terminal_args(&agent_type, &command, &args[..index], None)
+                .terminal_args(launch_type, &command, &args[..index], None)
                 .await;
             args.splice(index..index, flags);
         } else {
@@ -701,7 +753,7 @@ impl Engine {
             worktree_id.as_ref().map(|_| Path::new(&cwd)),
         );
         let initial_binding = session_id.as_deref().and_then(|id| {
-            let runtime = match agent_type.as_str() {
+            let runtime = match launch_type {
                 "claude" => pu_core::read::Runtime::Claude,
                 "opencode" => pu_core::read::Runtime::Opencode,
                 _ => return None,
@@ -714,7 +766,7 @@ impl Engine {
                 &cwd,
                 &agent_id,
                 worktree_id.clone(),
-                &agent_type,
+                launch_type,
                 session_id.as_deref(),
                 false,
                 &command,
@@ -727,7 +779,7 @@ impl Engine {
             None
         };
         let read_cwd = cwd.clone();
-        let read_type = agent_type.clone();
+        let read_type = launch_type.to_owned();
         let spawn_config = SpawnConfig {
             command,
             args,
@@ -746,7 +798,7 @@ impl Engine {
             None
         };
 
-        let mut handle = match self.pty_host.spawn(spawn_config).await {
+        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
             Err(e) => {
                 if created_worktree {
@@ -768,7 +820,7 @@ impl Engine {
         // screen confirmation before spawn returns (see below). Other stdin
         // agents (terminal) keep the background quiet-period injection.
         let confirmed_prompt = inject_prompt_via_stdin && agent_type == "claude";
-        handle.screen_aware = agent_type == "claude";
+        handle.screen_aware = launch_type == "claude";
 
         if confirmed_prompt {
             self.pending_initial_inputs
@@ -1147,6 +1199,150 @@ mod launch_tests {
         };
         engine.kill_agents(&[id]).await;
         assert!(found.contains("pu-piped-ok"), "{found}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn user_terminals_can_run_sibling_cmd_and_relative_path_tools_on_spawn_and_resume() {
+        use pu_core::protocol::{Request, Response, SuspendTarget};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let tools = root.join("relative-tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::write(
+            root.join("pu-test-sibling.cmd"),
+            "@echo ok > sibling-ran.txt\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tools.join("pu-test-on-path.cmd"),
+            "@echo ok > path-tool-ran.txt\r\n",
+        )
+        .unwrap();
+        let project_root = root.to_string_lossy().into_owned();
+        let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+        let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(Path::new("relative-tools").to_path_buf())
+                .chain(std::env::split_paths(&inherited_path)),
+        )
+        .unwrap();
+        let mut env: Vec<_> = std::env::vars()
+            .filter(|(key, _)| {
+                !key.eq_ignore_ascii_case("PATH")
+                    && !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath")
+            })
+            .collect();
+        env.push(("PATH".into(), path.to_string_lossy().into_owned()));
+        engine.login_env.set(env).unwrap();
+        let initialized = engine
+            .handle_request(Request::Init {
+                project_root: project_root.clone(),
+            })
+            .await;
+        assert!(
+            matches!(initialized, Response::InitResult { .. }),
+            "{initialized:?}"
+        );
+        std::fs::write(
+            pu_core::paths::config_path(&root),
+            "agents:\n  terminal:\n    name: Terminal\n    command: cmd.exe /d /q\n  custom:\n    name: Custom\n    command: cmd.exe /d /q\n",
+        ).unwrap();
+
+        for (kind, command, allows_project_tools) in [
+            ("terminal", None, true),
+            ("claude", Some("cmd.exe /d /q"), true),
+            ("custom", None, false),
+        ] {
+            let spawned = engine
+                .handle_request(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "spawn", "project_root": project_root, "agent": kind,
+                        "root": true, "prompt": "", "command": command, "mode": "terminal",
+                    }))
+                    .unwrap(),
+                )
+                .await;
+            let Response::SpawnResult { agent_id, .. } = spawned else {
+                panic!("{spawned:?}")
+            };
+
+            for resume in [false, true] {
+                for marker in ["sibling-ran.txt", "path-tool-ran.txt", "check-done.txt"] {
+                    let _ = std::fs::remove_file(root.join(marker));
+                }
+                if resume {
+                    let result = engine
+                        .handle_request(Request::Suspend {
+                            project_root: project_root.clone(),
+                            target: SuspendTarget::Agent(agent_id.clone()),
+                        })
+                        .await;
+                    assert!(
+                        matches!(result, Response::SuspendResult { suspended } if suspended == [agent_id.clone()])
+                    );
+                    let result = engine
+                        .handle_request(Request::Resume {
+                            project_root: project_root.clone(),
+                            agent_id: agent_id.clone(),
+                        })
+                        .await;
+                    assert!(
+                        matches!(result, Response::ResumeResult { .. }),
+                        "{kind}: {result:?}"
+                    );
+                }
+                let result = engine.handle_request(Request::Input {
+                    agent_id: agent_id.clone(),
+                    data: b"pu-test-sibling.cmd & pu-test-on-path.cmd & echo done>check-done.txt\r".to_vec(),
+                    submit: false,
+                    cancel_on_disconnect: false,
+                }).await;
+                assert!(matches!(result, Response::Ok), "{result:?}");
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    while !root.join("check-done.txt").exists() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{kind} resumed={resume} never ran its command"));
+                for marker in ["sibling-ran.txt", "path-tool-ran.txt"] {
+                    assert_eq!(
+                        root.join(marker).exists(),
+                        allows_project_tools,
+                        "{kind} resumed={resume}: {marker}"
+                    );
+                }
+            }
+            engine.kill_agents(&[agent_id]).await;
+        }
+
+        std::fs::write(
+            tools.join("pu-test-direct.cmd"),
+            "@echo ok > direct-tool-ran.txt\r\n",
+        )
+        .unwrap();
+        let spawned = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": project_root, "agent": "claude",
+                    "root": true, "prompt": "", "command": "pu-test-direct",
+                }))
+                .unwrap(),
+            )
+            .await;
+        assert!(
+            matches!(spawned, Response::SpawnResult { .. }),
+            "{spawned:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !root.join("direct-tool-ran.txt").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the direct command on relative PATH never ran");
     }
 
     #[test]

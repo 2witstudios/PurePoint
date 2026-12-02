@@ -74,6 +74,8 @@ pub struct OpenOptions {
     pub cwd: String,
     /// The agent's own session ID to reopen.
     pub resume: Option<String>,
+    /// On automatic recovery, initialize but do not create a native session.
+    pub restore_only: bool,
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,
@@ -141,6 +143,18 @@ pub trait Driver: Send {
     fn launch_args(&self) -> Vec<String>;
     /// Frames to write as soon as the process is up.
     fn start(&mut self) -> Vec<Effect>;
+    /// Explicit chat input can create a session if automatic recovery deferred it.
+    fn activate(&mut self) -> Vec<Effect> {
+        Vec::new()
+    }
+    /// Discard a never-used native session, where the agent supports it.
+    fn discard_unused_session(&mut self) -> Option<serde_json::Value> {
+        None
+    }
+    /// True while waiting on the agent's initial protocol handshake.
+    fn starting(&self) -> bool {
+        false
+    }
     /// One frame read from the agent.
     fn handle(&mut self, frame: &Value) -> Vec<Effect>;
     /// Submit a message. It is queued if a turn is running or the handshake
@@ -198,6 +212,10 @@ pub trait Driver: Send {
     /// Change the model (`Capabilities::set_model`).
     fn set_model(&mut self, _model: &str) -> Result<Vec<Effect>, DriverError> {
         Err(DriverError::Unsupported("changing the model"))
+    }
+    /// The host has already validated this selection against its saved model list.
+    fn set_listed_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        self.set_model(model)
     }
     /// Change the mode (`Capabilities::set_mode`).
     fn set_mode(&mut self, _mode: &str) -> Result<Vec<Effect>, DriverError> {
@@ -289,6 +307,7 @@ impl Turns {
                 mentions,
             },
             parent_item_id: None,
+            sender: None,
             started_at_ms: None,
             ended_at_ms: None,
         };

@@ -949,6 +949,7 @@ fn given_a_file_and_a_mention_should_embed_the_file_and_link_the_mention() {
     let file = h.files.path().join("notes.txt");
     std::fs::write(&file, b"notes").unwrap();
     h.send(UserMessage {
+        sender: None,
         text: "read these".into(),
         attachments: vec![Attachment {
             path: file.to_string_lossy().into_owned(),
@@ -1000,6 +1001,62 @@ fn given_send_message_should_number_the_message_and_its_turn_itself() {
     assert_eq!(user.id, "p1:user-1");
     assert_eq!(user.turn_id.as_deref(), Some("p1:turn-1"));
     assert_eq!(h.last_write()["method"], "session/prompt");
+}
+
+#[test]
+fn given_native_stop_reasons_should_keep_limit_and_refusal_outcomes_incomplete() {
+    for (reason, status) in [
+        ("end_turn", TurnStatus::Completed),
+        ("cancelled", TurnStatus::Interrupted),
+        ("refusal", TurnStatus::Failed),
+        ("max_tokens", TurnStatus::Failed),
+        ("max_turn_requests", TurnStatus::Failed),
+        ("future_reason", TurnStatus::Failed),
+    ] {
+        let mut h = Harness::open(options(), opencode_agent(), json!({}));
+        h.send(UserMessage {
+            text: "test outcome".into(),
+            ..Default::default()
+        });
+        h.answer(json!({"stopReason": reason}));
+        let turn = h.snapshot().turn.as_ref().unwrap();
+        assert_eq!(turn.status, status, "{reason}");
+        assert_eq!(turn.stop_reason.as_deref(), Some(reason));
+        assert_eq!(turn.error.is_some(), status == TurnStatus::Failed);
+    }
+}
+
+#[test]
+fn given_attributed_prompts_should_pass_model_context_without_changing_native_slash_arguments() {
+    for text in ["please look", "/review branch"] {
+        let mut h = Harness::open(options(), opencode_agent(), json!({}));
+        let sender = crate::conversation::Sender {
+            source: crate::conversation::SenderSource::ManagedAgent,
+            id: Some("ag-42".into()),
+            name: Some("Builder".into()),
+            worktree_id: Some("wt-42".into()),
+        };
+        h.send(UserMessage {
+            text: text.into(),
+            sender: Some(sender),
+            ..Default::default()
+        });
+        let parts = h.last_write()["params"]["prompt"].as_array().unwrap();
+        assert_eq!(parts[0], json!({"type":"text", "text":text}));
+        if text.starts_with('/') {
+            assert_eq!(parts.len(), 1);
+        } else {
+            let context = parts[1]["text"].as_str().unwrap();
+            assert!(
+                context.contains("Builder")
+                    && context.contains("ag-42")
+                    && context.contains("wt-42")
+            );
+        }
+        assert!(
+            matches!(&h.snapshot().items[0].body, ItemBody::UserMessage{ text: recorded, .. } if recorded == text)
+        );
+    }
 }
 
 #[test]

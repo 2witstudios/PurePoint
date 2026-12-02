@@ -841,9 +841,11 @@ function Transcript({
 export function AttachmentChip({
   file,
   onRemove,
+  disabled = false,
 }: {
   file: PiComposerAttachment;
   onRemove: () => void;
+  disabled?: boolean;
 }) {
   // A data: URL, not blob: — the CSP's img-src does not allow blob: (and need not be widened).
   const url = attachmentThumbnailSrc(file);
@@ -859,6 +861,7 @@ export function AttachmentChip({
         type="button"
         className="pg-icon-button"
         aria-label={`Remove ${file.name}`}
+        disabled={disabled}
         onClick={onRemove}
       >
         <Icon name="xmark" size={10} />

@@ -372,12 +372,13 @@ export function AgentChatView({
         }
       : null;
   const models = session?.models ?? [];
-  const modelLabel = currentModelLabel(snapshot);
-  const currentModel = session?.current_model ?? snapshot?.thread.model;
+  const currentModel = session?.current_model;
   const modelChip: ComposerChip | null =
-    capabilities?.set_model === true && models.length > 0 && modelLabel !== null
+    capabilities?.set_model === true && models.length > 0
       ? {
-          label: modelLabel,
+          label: currentModel
+            ? (models.find((model) => model.id === currentModel)?.label ?? currentModel)
+            : 'Model',
           items: models.map((model) => ({
             id: model.id,
             label: model.label,
@@ -437,6 +438,9 @@ export function AgentChatView({
     agentName: agent,
     agentNames: host.agentNames,
     turn: snapshot?.turn,
+    deliveriesByMessage: Object.fromEntries(
+      Object.values(snapshot?.deliveries ?? {}).map((delivery) => [delivery.message_id, delivery]),
+    ),
     now,
     root,
     openFile: host.openFile,

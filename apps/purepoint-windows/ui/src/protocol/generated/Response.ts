@@ -8,11 +8,13 @@ import type { AgentStatusReport } from './AgentStatusReport';
 import type { BrowserConsoleEntry } from './BrowserConsoleEntry';
 import type { BrowserTabInfo } from './BrowserTabInfo';
 import type { ChannelMessage } from './ChannelMessage';
+import type { Delivery } from './Delivery';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
 import type { GridCommand } from './GridCommand';
 import type { InventoryReport } from './InventoryReport';
 import type { ReadReport } from './ReadReport';
+import type { RuntimeRequest } from './RuntimeRequest';
 import type { ScheduleInfo } from './ScheduleInfo';
 import type { ScheduleTriggerPayload } from './ScheduleTriggerPayload';
 import type { Snapshot } from './Snapshot';
@@ -142,6 +144,12 @@ export type Response =
       event: Event;
     }
   | { type: 'conversation_sent'; agent_id: string; turn_id: string }
+  | {
+      type: 'conversation_receipt';
+      agent_id: string;
+      delivery: Delivery;
+      requests: Array<RuntimeRequest>;
+    }
   | { type: 'conversation_attachment_data'; data_base64: string; done: boolean }
   | {
       type: 'conversation_updates';

@@ -11,6 +11,7 @@ export class Rpc extends EventEmitter {
     this.child = spawn(executable, args, {
       cwd,
       env: safeEnvironment(env),
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
     const decoder = new LineDecoder((record) => {

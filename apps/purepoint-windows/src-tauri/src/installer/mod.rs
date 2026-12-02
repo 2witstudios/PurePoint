@@ -121,7 +121,7 @@ impl InstallerService {
     pub async fn run<F, Fut>(&self, restart: F) -> InstallerStatus
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(), String>>,
+        Fut: std::future::Future<Output = Result<bool, String>>,
     {
         let Some(home) = self.home.clone() else {
             let status = InstallerStatus::Failed {
@@ -158,7 +158,7 @@ impl InstallerService {
     pub async fn run_with<F, Fut, I>(&self, restart: F, install: I) -> InstallerStatus
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<(), String>>,
+        Fut: std::future::Future<Output = Result<bool, String>>,
         I: FnOnce() -> InstallReport + Send + 'static,
     {
         let _serial = self.run_lock.lock().await;
@@ -167,7 +167,7 @@ impl InstallerService {
             Ok(mut report) => {
                 if report.restart_daemon {
                     match restart().await {
-                        Ok(()) => report.daemon_restarted = true,
+                        Ok(restarted) => report.daemon_restarted = restarted,
                         Err(e) => report.errors.push(format!(
                             "pu-engine.exe was updated, but the daemon did not restart: {e}"
                         )),
@@ -220,17 +220,24 @@ async fn run_for_app(app: AppHandle) -> InstallerStatus {
         .run(move || async move {
             let state = daemon.state::<crate::daemon::DaemonState>();
             let lifecycle = state.lifecycle().map_err(|e| e.to_string())?;
-            lifecycle.restart_daemon().await.map_err(|e| e.to_string())
+            lifecycle
+                .check_after_install()
+                .await
+                .map_err(|e| e.to_string())
         })
         .await
 }
 
 /// Manage the installer and start it in the background, as the Mac does at launch.
-pub fn start(app: &AppHandle) {
+pub fn start(app: &AppHandle, startup_done: tokio::sync::watch::Sender<()>) {
     app.manage(Arc::new(InstallerService::for_app(app)));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_for_app(app).await;
+        run_for_app(app.clone()).await;
+        if let Ok(lifecycle) = app.state::<crate::daemon::DaemonState>().lifecycle() {
+            let _ = lifecycle.ensure_daemon().await;
+        }
+        drop(startup_done);
     });
 }
 
@@ -283,7 +290,7 @@ mod tests {
             .run_with(
                 move || async move {
                     *flag.lock().unwrap() = true;
-                    Ok(())
+                    Ok(true)
                 },
                 || report(false, &[]),
             )
@@ -303,7 +310,7 @@ mod tests {
     async fn given_engine_replaced_in_use_should_restart_daemon() {
         let (service, _) = service();
         let status = service
-            .run_with(|| async { Ok(()) }, || report(true, &[]))
+            .run_with(|| async { Ok(true) }, || report(true, &[]))
             .await;
         let InstallerStatus::Installed { report } = status else {
             panic!("{status:?}");
@@ -325,7 +332,7 @@ mod tests {
 
         let status = service
             .run_with(
-                || async { Ok(()) },
+                || async { Ok(true) },
                 || report(false, &["Could not install pu.exe"]),
             )
             .await;
@@ -337,7 +344,7 @@ mod tests {
     #[tokio::test]
     async fn given_no_home_should_fail_without_installing() {
         let (service, _) = service();
-        let status = service.run(|| async { Ok(()) }).await;
+        let status = service.run(|| async { Ok(true) }).await;
         assert!(matches!(
             status,
             InstallerStatus::Failed { report: None, .. }

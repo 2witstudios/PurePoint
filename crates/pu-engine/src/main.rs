@@ -2,6 +2,8 @@
 // value or by the app would open a window. Stderr is the handle the launcher
 // passes, or `~/.pu/daemon.log` when there is none.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
 use std::path::PathBuf;
 
@@ -108,7 +110,7 @@ async fn main() {
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
-    server.engine().start_chat_queue_recovery();
+    server.engine().start_chat_recovery();
 
     // Start background scheduler for recurring tasks
     server.engine().start_scheduler();

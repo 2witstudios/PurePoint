@@ -134,6 +134,7 @@ fn pump_output(mut reader: Box<dyn std::io::Read + Send>, buffer: &OutputBuffer)
 ///
 /// Separating the snapshot from the walk allows multiple callers (e.g.
 /// kill_all_sessions with N handles) to share a single `ps` invocation.
+#[cfg(unix)]
 pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
     // Linux: read /proc directly; busybox and minimal images lack BSD `ps -ax`.
     if let Ok(Some(tree)) = tokio::task::spawn_blocking(crate::os::proc_process_tree).await {
@@ -161,6 +162,15 @@ pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
         }
     }
     children
+}
+
+#[cfg(windows)]
+pub(crate) async fn snapshot_process_tree() -> HashMap<i32, Vec<i32>> {
+    tokio::task::spawn_blocking(crate::win_proc::process_tree)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
 /// Walk `tree` (parent→children map) from `root_pid` and return all
@@ -238,6 +248,16 @@ pub(crate) fn windows_launch(
     cwd: &std::path::Path,
 ) -> std::io::Result<(std::path::PathBuf, String)> {
     conpty::launch_parts(command, args, env, cwd)
+}
+
+/// Locate a configured agent without executing it.
+#[cfg(windows)]
+pub(crate) fn windows_agent_program(
+    command: &str,
+    env: &[(String, String)],
+    cwd: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    conpty::resolve_program(command, env, Some(cwd)).ok()
 }
 
 /// Resume a process started suspended, once it is in its job.
@@ -346,14 +366,38 @@ impl NativePtyHost {
 
     #[cfg(windows)]
     pub async fn spawn(&self, config: SpawnConfig) -> Result<AgentHandle, std::io::Error> {
+        self.spawn_conpty(config, conpty::ProgramLookup::Agent)
+            .await
+    }
+
+    /// Launch a user terminal with its normal command search rules.
+    pub(crate) async fn spawn_terminal(
+        &self,
+        config: SpawnConfig,
+    ) -> Result<AgentHandle, std::io::Error> {
+        #[cfg(windows)]
+        return self
+            .spawn_conpty(config, conpty::ProgramLookup::Terminal)
+            .await;
+        #[cfg(unix)]
+        self.spawn(config).await
+    }
+
+    #[cfg(windows)]
+    async fn spawn_conpty(
+        &self,
+        config: SpawnConfig,
+        lookup: conpty::ProgramLookup,
+    ) -> Result<AgentHandle, std::io::Error> {
         let buffer = Arc::new(OutputBuffer::new());
         buffer.resize_terminal(config.rows, config.cols);
         let (exit_tx, exit_rx) = watch::channel(None);
         let cwd = config.cwd.clone();
         let read_buf = buffer.clone();
-        let conpty = tokio::task::spawn_blocking(move || conpty::spawn(&config, read_buf, exit_tx))
-            .await
-            .map_err(std::io::Error::other)??;
+        let conpty =
+            tokio::task::spawn_blocking(move || conpty::spawn(&config, read_buf, exit_tx, lookup))
+                .await
+                .map_err(std::io::Error::other)??;
         let pty: Pty = conpty.clone();
         Ok(AgentHandle {
             project_root: None,

@@ -21,6 +21,7 @@ struct AgentChatTranscriptContext {
     var projectRoot: String? = nil
     /// Its end time also freezes any subagent the daemon left marked as running.
     var turn: ConversationTurn? = nil
+    var deliveriesByMessage: [String: ConversationDelivery] = [:]
     /// Fetches the daemon's stored image using its message id and attachment index.
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
@@ -39,7 +40,9 @@ struct AgentChatTranscriptItems: View {
         ForEach(AgentChatTranscriptBuilder.entries(items)) { entry in
             switch entry {
             case .user(let item):
-                AgentChatUserBubble(item: item, fetchAttachment: context.fetchAttachment)
+                AgentChatUserBubble(
+                    item: item, delivery: context.deliveriesByMessage[item.id],
+                    fetchAttachment: context.fetchAttachment)
             case .agent(_, let blocks):
                 AgentChatAgentSection(blocks: blocks, context: context)
             case .compaction:
@@ -428,6 +431,7 @@ private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
 /// The person's message: a right-aligned bubble at most 80% of the column (REQ-CHATUI-003).
 struct AgentChatUserBubble: View {
     let item: ConversationItem
+    var delivery: ConversationDelivery? = nil
     var fetchAttachment: ((String, Int) async -> Data?)? = nil
 
     private var text: String {
@@ -446,6 +450,12 @@ struct AgentChatUserBubble: View {
         let layout = AgentChatTrailingFraction(fraction: 0.8)
         layout {
             VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+                if let sender = item.sender?.label {
+                    Text(sender).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary)
+                }
+                if let status = delivery?.label {
+                    Text(status).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textSecondary)
+                }
                 ForEach(Array(item.attachments.enumerated()), id: \.offset) { index, attachment in
                     if let thumbnail = storedThumbnail(at: index) {
                         thumbnail
@@ -470,7 +480,7 @@ struct AgentChatUserBubble: View {
                 .background(AgentChatTheme.chip, in: Self.shape)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("You")
+        .accessibilityLabel(item.sender?.label ?? "You")
     }
 
     /// 18 on every corner but the tail, bottom right, which is 6.

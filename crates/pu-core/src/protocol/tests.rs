@@ -2898,6 +2898,7 @@ fn given_protocol_17_shapes_should_write_the_names_clients_read() {
         serde_json::to_value(session).unwrap(),
         serde_json::to_value(Event::Queued {
             message: QueuedMessage {
+                sender: None,
                 id: "q1".into(),
                 text: "hi".into(),
                 state: crate::conversation::QueueState::HandedOver,

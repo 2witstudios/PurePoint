@@ -334,12 +334,23 @@ fn create_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ProgramLookup {
+    Agent,
+    Terminal,
+}
+
 /// Spawn `config` under a new pseudoconsole and start its reader and exit
 /// watcher threads. Output goes to `buffer`; the exit code goes to `exit_tx`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "this CreateProcessW attaches to a pseudoconsole"
+)]
 pub(super) fn spawn(
     config: &SpawnConfig,
     buffer: Arc<OutputBuffer>,
     exit_tx: watch::Sender<Option<i32>>,
+    lookup: ProgramLookup,
 ) -> io::Result<Arc<ConPty>> {
     let env = agent_environment(
         crate::win_env::daemon_env(),
@@ -347,7 +358,7 @@ pub(super) fn spawn(
         &config.env,
     );
     let cwd = (!config.cwd.is_empty()).then(|| PathBuf::from(&config.cwd));
-    let program = resolve_program(&config.command, &env, cwd.as_deref())?;
+    let program = resolve_with_lookup(&config.command, &env, cwd.as_deref(), lookup)?;
     let cmdline = command_line(&program, &config.args, &env)?;
     let env_block = env_block(&env)?;
 
@@ -638,13 +649,22 @@ fn extension_lower(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Resolve `command` the way a shell would: a path is used as given (relative
-/// to `cwd`), a bare name is searched on the agent's `PATH`, then the daemon's,
-/// trying the name itself and then each `PATHEXT` extension.
-fn resolve_program(
+/// Resolve explicit paths relative to `cwd` and bare names using absolute
+/// entries in the agent's PATH. A project may contain its own agent shim,
+/// so never let CreateProcess or cmd search the current directory for us.
+pub(super) fn resolve_program(
     command: &str,
     env: &[(String, String)],
     cwd: Option<&Path>,
+) -> io::Result<PathBuf> {
+    resolve_with_lookup(command, env, cwd, ProgramLookup::Agent)
+}
+
+fn resolve_with_lookup(
+    command: &str,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+    lookup: ProgramLookup,
 ) -> io::Result<PathBuf> {
     let pathext = env_get(env, "PATHEXT").unwrap_or(".COM;.EXE;.BAT;.CMD");
     let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
@@ -674,16 +694,34 @@ fn resolve_program(
             Some(cwd) if path.is_relative() => cwd.join(path),
             _ => path.to_path_buf(),
         };
-        return with_ext(&path).ok_or_else(not_found);
+        return with_ext(&path)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(not_found);
     }
-    let daemon_path = std::env::var_os("PATH").unwrap_or_default();
-    let agent_path = env_get(env, "PATH").map(std::ffi::OsString::from);
-    agent_path
-        .iter()
-        .flat_map(std::env::split_paths)
-        .chain(std::env::split_paths(&daemon_path))
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .find_map(|dir| with_ext(&dir.join(command)))
+    let path = env_get(env, "PATH")
+        .filter(|path| !path.is_empty())
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let terminal_cwd = match lookup {
+        ProgramLookup::Agent => None,
+        ProgramLookup::Terminal => cwd,
+    };
+    let search_current_dir = env_get(env, "NoDefaultCurrentDirectoryInExePath").is_none();
+    terminal_cwd
+        .filter(|_| search_current_dir)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(std::env::split_paths(&path).filter_map(|dir| {
+            if dir.is_absolute() {
+                Some(dir)
+            } else {
+                terminal_cwd.map(|cwd| cwd.join(dir))
+            }
+        }))
+        .map(|dir| dir.join(command))
+        .filter(|candidate| candidate.is_absolute())
+        .find_map(|candidate| with_ext(&candidate))
         .ok_or_else(not_found)
 }
 
@@ -697,9 +735,13 @@ fn command_line(program: &Path, args: &[String], env: &[(String, String)]) -> io
         }
         let comspec = env_get(env, "COMSPEC")
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .unwrap_or_else(|| {
-                let root = env_get(env, "SystemRoot").unwrap_or(r"C:\Windows");
-                Path::new(root).join("System32").join("cmd.exe")
+                let root = env_get(env, "SystemRoot")
+                    .map(Path::new)
+                    .filter(|path| path.is_absolute())
+                    .unwrap_or_else(|| Path::new(r"C:\Windows"));
+                root.join("System32").join("cmd.exe")
             });
         let mut inner = format!("\"{}\"", program.display());
         for arg in args {
@@ -1129,6 +1171,41 @@ mod tests {
     }
 
     #[test]
+    fn executable_and_shim_precedence_follows_path_and_pathext() {
+        let root = tempfile::tempdir().unwrap();
+        let native = root.path().join("native");
+        let npm = root.path().join("npm tools");
+        std::fs::create_dir(&native).unwrap();
+        std::fs::create_dir(&npm).unwrap();
+        for name in ["codex", "opencode"] {
+            std::fs::write(native.join(format!("{name}.exe")), b"MZ").unwrap();
+            std::fs::write(
+                native.join(format!("{name}.cmd")),
+                "@echo same-directory-shim",
+            )
+            .unwrap();
+            std::fs::write(npm.join(format!("{name}.cmd")), "@echo npm-shim").unwrap();
+            let path = std::env::join_paths([&native, &npm]).unwrap();
+            let native_first = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".EXE;.CMD")]);
+            let cmd_first = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".CMD;.EXE")]);
+            assert_same(
+                resolve_program(name, &native_first, None).unwrap(),
+                native.join(format!("{name}.exe")),
+            );
+            assert_same(
+                resolve_program(name, &cmd_first, None).unwrap(),
+                native.join(format!("{name}.cmd")),
+            );
+            let path = std::env::join_paths([&npm, &native]).unwrap();
+            let npm_first = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".EXE;.CMD")]);
+            assert_same(
+                resolve_program(name, &npm_first, None).unwrap(),
+                npm.join(format!("{name}.cmd")),
+            );
+        }
+    }
+
+    #[test]
     fn given_empty_agent_path_should_fall_back_to_the_daemon_path() {
         let e = env(&[("PATH", "")]);
         let cmd = resolve_program("cmd", &e, None).unwrap();
@@ -1253,6 +1330,25 @@ mod tests {
         assert!(text.contains("pu-typed-Windows_NT"), "{text}");
         host.write_input(&handle, b"exit 7\r").await.unwrap();
         assert_eq!(wait_exit(&handle).await, Some(7));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conpty_ignores_a_bare_agent_shim_in_the_project_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let bin = dir.path().join("trusted tools");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(project.join("codex.cmd"), "@echo project-shim\r\n").unwrap();
+        std::fs::write(bin.join("codex.cmd"), "@echo path-shim\r\n").unwrap();
+        let mut cfg = config("codex", &[], &project);
+        let path = std::env::join_paths([Path::new(""), Path::new("."), &bin]).unwrap();
+        cfg.env = env(&[("PATH", &path.to_string_lossy()), ("PATHEXT", ".CMD")]);
+        let handle = NativePtyHost::new().spawn(cfg).await.unwrap();
+        assert_eq!(wait_exit(&handle).await, Some(0));
+        let screen = screen_text(&handle);
+        assert!(screen.contains("path-shim"), "{screen}");
+        assert!(!screen.contains("project-shim"), "{screen}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

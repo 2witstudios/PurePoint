@@ -74,3 +74,7 @@ references use the sibling source skill tree. References to project `AGENTS.md`,
 `CLAUDE.md`, `docs/` or `ai/skills/` refer to the working project. The original
 Pointguard license and NOTICE are at `source/LICENSE` and `source/NOTICE.md`.
 All original files, modes and relative tree layout are preserved byte for byte.
+
+### PurePoint conversation monitoring
+
+Use `pu read <agent_id> --json` for structured history and `pu read <agent_id> --follow` for live chat activity. After `pu send <agent_id> "message" --json --request-id <id>`, use `pu wait <agent_id> --request-id <id> --json` to follow that submission through queueing and approvals. Repeat the identical payload with the same ID to reconcile a lost reply. If the receipt is uncertain, check the conversation before submitting a fresh request. Reserve `pu logs` for raw PTY diagnostics.

@@ -1,0 +1,9 @@
+msrv = "1.89"
+
+# The CI step checks production Rust targets. Test fixtures can launch a
+# console or a detached process on purpose.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "use pu_core::process::command for a hidden Windows helper" },
+    { path = "tokio::process::Command::new", reason = "use tokio::process::Command::from(pu_core::process::command(...))" },
+    { path = "windows_sys::Win32::System::Threading::CreateProcessW", reason = "use the shared helper outside a pseudoconsole or detached daemon" },
+]

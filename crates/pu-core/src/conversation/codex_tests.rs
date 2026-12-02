@@ -199,14 +199,20 @@ impl Replay {
                     if recording == CONTROLS {
                         match number {
                             35 => {
-                                let current = self.snapshot().session.current_model;
-                                assert!(self.driver.set_model("gpt-5.6-luna").unwrap().is_empty());
-                                assert_eq!(self.snapshot().session.current_model, current);
+                                let effects = self.driver.set_model("gpt-5.6-luna").unwrap();
+                                self.apply(effects);
+                                assert_eq!(
+                                    self.snapshot().session.current_model.as_deref(),
+                                    Some("gpt-5.6-luna")
+                                );
                             }
                             49 => {
-                                let current = self.snapshot().session.current_mode;
-                                assert!(self.driver.set_mode("auto").unwrap().is_empty());
-                                assert_eq!(self.snapshot().session.current_mode, current);
+                                let effects = self.driver.set_mode("auto").unwrap();
+                                self.apply(effects);
+                                assert_eq!(
+                                    self.snapshot().session.current_mode.as_deref(),
+                                    Some("auto")
+                                );
                             }
                             _ => {}
                         }
@@ -275,6 +281,25 @@ impl Replay {
         // The tools capture ends with the child complete and its parent still running.
         assert_eq!(self.driver.busy(), recording == TOOLS);
     }
+}
+
+#[test]
+fn given_a_model_list_default_without_a_current_model_should_keep_the_current_model_unknown() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.driver.options.restore_only = true;
+    replay.writes.clear();
+    replay.feed(json!({"id": 1, "result": {}}));
+    replay.assert_write(json!({"method": "initialized"}));
+    let list = replay.writes.pop_front().unwrap();
+    assert_eq!(list["method"], "model/list");
+    replay.feed(json!({"id": list["id"], "result": {
+        "data": [{"id": "default-model", "displayName": "Default", "isDefault": true}],
+    }}));
+
+    let snapshot = replay.snapshot();
+    assert_eq!(snapshot.session.models[0].id, "default-model");
+    assert_eq!(snapshot.session.current_model, None);
+    assert!(replay.writes.is_empty());
 }
 
 #[test]
@@ -582,6 +607,7 @@ fn given_a_rejected_steer_should_leave_the_message_cancellable_before_the_fallba
     let id = replay.driver.waiting.back().unwrap().ids.message_id.clone();
     replay.apply(vec![Effect::event(Event::Queued {
         message: crate::conversation::QueuedMessage {
+            sender: None,
             id: id.clone(),
             text: "discard me".into(),
             state: crate::conversation::QueueState::HandedOver,
@@ -723,17 +749,10 @@ fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() 
     replay.play(STARTUP);
     let thread = replay.snapshot().thread.native_session_id.unwrap();
 
-    replay.driver.set_model("gpt-5.6-luna").unwrap();
-    replay.driver.set_mode("auto").unwrap();
-    replay.text("use the new settings");
-    let first = replay.writes.pop_front().unwrap();
-    assert_eq!(first["params"]["model"], "gpt-5.6-luna");
-    assert_eq!(first["params"]["approvalPolicy"], "never");
-
-    replay.driver.set_model("gpt-6.1-sol").unwrap();
-    replay.driver.set_mode("accept_edits").unwrap();
-    replay.text("restore the old settings");
-    replay.feed(json!({"id": first["id"], "result": {"turn": {"id": "first"}}}));
+    let effects = replay.driver.set_model("gpt-5.6-luna").unwrap();
+    replay.apply(effects);
+    let effects = replay.driver.set_mode("auto").unwrap();
+    replay.apply(effects);
     assert_eq!(
         replay.snapshot().session.current_model.as_deref(),
         Some("gpt-5.6-luna")
@@ -741,6 +760,26 @@ fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() 
     assert_eq!(
         replay.snapshot().session.current_mode.as_deref(),
         Some("auto")
+    );
+    assert!(replay.writes.is_empty());
+    replay.text("use the new settings");
+    let first = replay.writes.pop_front().unwrap();
+    assert_eq!(first["params"]["model"], "gpt-5.6-luna");
+    assert_eq!(first["params"]["approvalPolicy"], "never");
+
+    let effects = replay.driver.set_model("gpt-6.1-sol").unwrap();
+    replay.apply(effects);
+    let effects = replay.driver.set_mode("accept_edits").unwrap();
+    replay.apply(effects);
+    replay.text("restore the old settings");
+    replay.feed(json!({"id": first["id"], "result": {"turn": {"id": "first"}}}));
+    assert_eq!(
+        replay.snapshot().session.current_model.as_deref(),
+        Some("gpt-6.1-sol")
+    );
+    assert_eq!(
+        replay.snapshot().session.current_mode.as_deref(),
+        Some("accept_edits")
     );
     assert!(replay.writes.is_empty());
     replay.feed(json!({"method": "turn/completed", "params": {
@@ -886,4 +925,125 @@ fn given_an_initial_plan_should_restore_codexs_native_sandbox_when_leaving_plan(
         assert_eq!(turn["params"]["sandboxPolicy"], native_policy);
         assert_eq!(turn["params"]["approvalPolicy"], "on-request");
     }
+}
+
+#[test]
+fn given_an_automatically_restored_plan_chat_should_recover_its_sandbox_before_leaving_plan() {
+    let mut replay = Replay::new(PermissionMode::Plan, Some("saved".into()));
+    replay.driver.options.restore_only = true;
+    replay.writes.clear();
+    replay.feed(json!({"id": 1, "result": {}}));
+    replay.assert_write(json!({"method": "initialized"}));
+    let resume = replay.writes.pop_front().unwrap();
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["sandbox"], "read-only");
+    assert!(replay.writes.is_empty());
+    replay.feed(json!({"id": resume["id"], "result": {
+        "thread": {"id": "saved"}, "approvalPolicy": "never", "sandbox": {"type": "readOnly"},
+    }}));
+    assert!(
+        replay
+            .writes
+            .iter()
+            .all(|frame| frame["method"] != "thread/start")
+    );
+    replay.writes.clear();
+
+    let activation = replay.driver.activate();
+    replay.apply(activation);
+    let probe = replay.writes.pop_front().unwrap();
+    assert_eq!(probe["method"], "thread/start");
+    assert_eq!(probe["params"]["ephemeral"], true);
+
+    replay.driver.set_mode("accept_edits").unwrap();
+    replay.text("Edit in the original sandbox");
+    assert!(
+        replay.writes.is_empty(),
+        "wait for the original policy before sending"
+    );
+
+    let sandbox = json!({"type": "workspaceWrite", "excludeSlashTmp": true});
+    replay.feed(json!({"id": probe["id"], "result": {
+        "thread": {"id": "probe"}, "sandbox": sandbox,
+    }}));
+    let unsubscribe = replay.writes.pop_front().unwrap();
+    assert_eq!(unsubscribe["method"], "thread/unsubscribe");
+    assert_eq!(unsubscribe["params"]["threadId"], "probe");
+    let turn = replay.writes.pop_front().unwrap();
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["threadId"], "saved");
+    assert_eq!(turn["params"]["sandboxPolicy"], sandbox);
+    assert_eq!(turn["params"]["approvalPolicy"], "on-request");
+}
+
+#[test]
+fn given_a_listed_slash_skill_should_keep_literal_history_and_send_native_skill_with_context() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    replay
+        .driver
+        .skills
+        .push(("example".into(), "/skills/example/SKILL.md".into()));
+    replay.send(UserMessage {
+        text: "/example hello".into(),
+        sender: Some(crate::conversation::Sender {
+            source: crate::conversation::SenderSource::ManagedAgent,
+            id: Some("ag-sender".into()),
+            name: Some("Builder".into()),
+            worktree_id: None,
+        }),
+        ..Default::default()
+    });
+    let rpc = replay.writes.back().unwrap();
+    assert_eq!(rpc["method"], "turn/start");
+    let input = rpc["params"]["input"].as_array().unwrap();
+    assert_eq!(input[0]["text"], "$example hello");
+    assert_eq!(
+        input[1],
+        json!({"type":"skill","name":"example","path":"/skills/example/SKILL.md"})
+    );
+    assert!(input[2]["text"].as_str().unwrap().contains("ag-sender"));
+    assert!(replay.snapshot().items.iter().any(|item| {
+        matches!(&item.body, ItemBody::UserMessage { text, .. } if text == "/example hello")
+            && item
+                .sender
+                .as_ref()
+                .and_then(|sender| sender.name.as_deref())
+                == Some("Builder")
+    }));
+}
+
+#[test]
+fn given_a_compact_slash_submission_should_keep_its_assigned_turn_for_the_native_result() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let ids = SendIds {
+        message_id: "compact-message".into(),
+        turn_id: "compact-turn".into(),
+    };
+    let effects = replay
+        .driver
+        .send_with_ids(
+            ids,
+            &UserMessage {
+                text: "/compact".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    replay.apply(effects);
+    let rpc = replay.writes.back().unwrap();
+    assert_eq!(rpc["method"], "thread/compact/start");
+    let id = rpc["id"].clone();
+    replay.feed(json!({"id":id,"error":{"message":"compaction failed"}}));
+    let snapshot = replay.snapshot();
+    let turn = snapshot.turn.unwrap();
+    assert_eq!(turn.id, "compact-turn");
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert!(
+        snapshot
+            .items
+            .iter()
+            .any(|item| item.id == "compact-message")
+    );
 }

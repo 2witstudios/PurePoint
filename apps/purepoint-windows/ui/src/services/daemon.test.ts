@@ -44,7 +44,7 @@ describe('daemon service', () => {
     expect(seen).toEqual([{ state: 'starting' }]);
   });
 
-  it('shows the banner only for failures', () => {
+  it('shows the banner for actionable startup failures', () => {
     expect(daemon.daemonBannerMessage({ state: 'connected', pid: 1, launched: true })).toBeNull();
     expect(
       daemon.daemonBannerMessage({
@@ -54,9 +54,9 @@ describe('daemon service', () => {
         message: 'Incompatible daemon (protocol 3)',
       }),
     ).toBe('Incompatible daemon (protocol 3)');
-    expect(daemon.daemonBannerMessage({ state: 'failed', kind: 'eof', message: 'closed' })).toBe(
-      'closed',
-    );
+    expect(
+      daemon.daemonBannerMessage({ state: 'failed', kind: 'eof', message: 'closed' }),
+    ).toBeNull();
   });
 
   it('recognizes command errors', () => {

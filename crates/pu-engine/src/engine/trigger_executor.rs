@@ -409,6 +409,9 @@ impl Engine {
         };
         let message = UserMessage {
             text: text.to_owned(),
+            sender: Some(pu_core::conversation::Sender::from_source(
+                pu_core::conversation::SenderSource::Trigger,
+            )),
             ..Default::default()
         };
         self.send_chat_message(&chat, message)

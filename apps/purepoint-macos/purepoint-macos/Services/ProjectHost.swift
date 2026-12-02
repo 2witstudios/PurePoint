@@ -235,12 +235,13 @@ nonisolated struct LocalProjectHost: ProjectHost {
     }
 
     #if os(macOS)
-    /// Run git or gh on this Mac. Moved unchanged from GitService.
+    /// Run git or gh on this Mac.
     func run(_ command: HostCommand) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command.executablePath)
         process.arguments = command.args
         process.currentDirectoryURL = URL(fileURLWithPath: command.cwd)
+        process.environment = ProcessInfo.processInfo.environment.merging(["GIT_OPTIONAL_LOCKS": "0"]) { _, value in value }
         let outputLimit = command.outputLimit
         let outputFile = command.outputFile
 

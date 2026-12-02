@@ -1,3 +1,6 @@
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
+
 pub mod agent_def;
 pub mod canon;
 pub mod config;
@@ -9,6 +12,7 @@ pub mod machines;
 pub mod manifest;
 pub mod paths;
 pub mod private_fs;
+pub mod process;
 pub mod protocol;
 pub mod schedule_def;
 pub mod serde_defaults;
