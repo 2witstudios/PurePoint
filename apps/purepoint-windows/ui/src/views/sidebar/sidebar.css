@@ -120,7 +120,7 @@
 
 .sidebar-brand:hover,
 .sidebar-nav-button:hover,
-.sidebar-row[aria-selected]:hover,
+.sidebar-row[aria-selected='false']:hover,
 .sidebar-add-button:hover,
 .sidebar-footer-button:hover {
   background: var(--pp-sidebar-hover);
@@ -436,7 +436,7 @@
     --pp-point-guard-accent: CanvasText;
   }
 
-  .sidebar-row[aria-selected]:hover,
+  .sidebar-row[aria-selected='false']:hover,
   .sidebar-brand:hover,
   .sidebar-nav-button:hover {
     outline: 1px solid CanvasText;
