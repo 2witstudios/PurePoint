@@ -65,3 +65,46 @@ pub(super) fn same_engine(expected: &std::path::Path, running: &std::path::Path)
     }
     Some(digest(expected).ok()? == digest(running).ok()?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_decision_preserves_busy_and_unknown_images_and_restarts_known_mismatches() {
+        let healthy = Probe::Healthy {
+            pid: 9,
+            protocol_version: PROTOCOL_VERSION,
+        };
+        assert_eq!(decide(Probe::Busy, true, Some(false)), Decision::Attach);
+        assert_eq!(decide(Probe::Unreachable, true, None), Decision::Launch);
+        assert_eq!(decide(healthy.clone(), true, None), Decision::Attach);
+        assert_eq!(decide(healthy.clone(), true, Some(true)), Decision::Attach);
+        assert_eq!(decide(healthy, true, Some(false)), Decision::Restart);
+        let old = Probe::Healthy {
+            pid: 9,
+            protocol_version: PROTOCOL_VERSION - 1,
+        };
+        assert_eq!(decide(old.clone(), true, Some(true)), Decision::Restart);
+        assert_eq!(decide(old, false, None), Decision::Attach);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn engine_image_matches_file_identity_or_contents() {
+        let directory = tempfile::tempdir().unwrap();
+        let expected = directory.path().join("expected.exe");
+        let running = directory.path().join("running.exe");
+        std::fs::write(&expected, b"engine").unwrap();
+        assert_eq!(same_engine(&expected, &expected), Some(true));
+
+        std::fs::write(&running, b"engine").unwrap();
+        assert_eq!(same_engine(&expected, &running), Some(true));
+
+        std::fs::write(&running, b"older!").unwrap();
+        assert_eq!(same_engine(&expected, &running), Some(false));
+
+        std::fs::write(&running, b"short").unwrap();
+        assert_eq!(same_engine(&expected, &running), Some(false));
+    }
+}

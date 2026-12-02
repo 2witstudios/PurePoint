@@ -550,11 +550,15 @@ impl Engine {
             // lookup off the project directory as well.
             env.retain(|(key, _)| !key.eq_ignore_ascii_case("NoDefaultCurrentDirectoryInExePath"));
             env.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+            path
+        };
+        // Relative PATH entries would select code from the project after
+        // changing CWD. Apply the same policy before terminal and chat launch.
+        let path =
             std::env::join_paths(std::env::split_paths(&path).filter(|dir| dir.is_absolute()))
                 .unwrap_or_default()
                 .to_string_lossy()
-                .into_owned()
-        };
+                .into_owned();
 
         // Override PATH, TERM, COLORTERM in the env
         env.retain(|(k, _)| k != "PATH" && k != "TERM" && k != "COLORTERM");

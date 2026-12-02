@@ -1126,6 +1126,46 @@ describe('AgentChatView: composer', () => {
     });
   });
 
+  it('keeps a refused draft when an earlier saved prompt finishes loading', async () => {
+    let finishTemplate!: (value: Response) => void;
+    const template = new Promise<Response>((resolve) => {
+      finishTemplate = resolve;
+    });
+    const savedPrompt = {
+      name: 'refactor',
+      description: '',
+      agent: 'claude',
+      source: 'local',
+      variables: [],
+    };
+    const { client, sent } = daemon(
+      () => idle(),
+      (request) => {
+        if (request.type === 'list_templates')
+          return { type: 'template_list', templates: [savedPrompt] };
+        if (request.type === 'get_template') return template;
+        if (request.type === 'conversation_send')
+          return { type: 'error', code: 'REFUSED', message: 'Try again' };
+        return undefined;
+      },
+    );
+    renderChat(client, { projectRoot: '/repo' });
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+    await typeInto(box, '/ref');
+    await screen.findByRole('option', { name: /refactor/ });
+    fireEvent.keyDown(box, { key: 'Tab' });
+    expect(sent).toContainEqual(expect.objectContaining({ type: 'get_template' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    });
+    await act(async () => {
+      finishTemplate({ type: 'template_detail', ...savedPrompt, body: 'A late template' });
+      await template;
+    });
+    expect(box).toHaveValue('/ref');
+  });
+
   it('given Esc with the menu open should close it and keep the text', async () => {
     const { client } = daemon(() =>
       idle({ session: { commands: [{ name: 'review', kind: 'command' }] } }),

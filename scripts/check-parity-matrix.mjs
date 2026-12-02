@@ -128,7 +128,8 @@ function braceBody(s, i) {
  * functions, and passed to the symbol helpers.
  */
 export function extractSymbols(source) {
-  const s = stripComments(source);
+  // A switch pattern selects a branch. Only its returned string names an icon.
+  const s = stripComments(source).replace(/\bcase\s+(?:"[^"\n]*"\s*(?:,\s*)?)+:/g, '');
   const found = new Set();
   const add = (lits) => { for (const x of lits) if (SYMBOL_SHAPE.test(x)) found.add(x); };
   let m;
@@ -233,7 +234,15 @@ export function checkParity({ appDir, testsDir, sharedDir, matrixText, noTodo = 
     mapped.set(sym, icon);
   }
   const used = new Map();
-  for (const f of appSources) for (const sym of extractSymbols(fs.readFileSync(path.join(appDir, f), 'utf8'))) if (!used.has(sym)) used.set(sym, f);
+  const symbolSources = [
+    ...appSources.map((file) => [path.join(appDir, file), file]),
+    ...shared.filter((file) => !isTest(file)).map((file) => [path.join(sharedDir, file), sharedName(file)]),
+  ];
+  for (const [absolute, file] of symbolSources) {
+    for (const sym of extractSymbols(fs.readFileSync(absolute, 'utf8'))) {
+      if (!used.has(sym)) used.set(sym, file);
+    }
+  }
   for (const [sym, f] of [...used].sort()) if (!mapped.has(sym)) errors.push(`SF Symbol "${sym}" (used in \`${f}\`) has no Lucide icon in the matrix`);
 
   const todo = [

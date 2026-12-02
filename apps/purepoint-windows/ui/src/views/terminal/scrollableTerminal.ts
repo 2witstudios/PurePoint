@@ -317,7 +317,7 @@ export class ScrollableTerminal {
           return;
         }
         const onPasteImage = this.options.onPasteImage;
-        if (fallbackToControlV && onPasteImage !== undefined && clipboard.read !== undefined) {
+        if (onPasteImage !== undefined && clipboard.read !== undefined) {
           const items = await clipboard.read();
           const png = items.find((item) => item.types.includes('image/png'));
           if (png !== undefined) {

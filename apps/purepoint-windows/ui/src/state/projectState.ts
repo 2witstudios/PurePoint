@@ -942,7 +942,6 @@ export class ProjectState {
       const idempotent =
         request.type === 'health' ||
         request.type === 'status' ||
-        request.type === 'rename' ||
         (request.type === 'kill' &&
           typeof request.target === 'object' &&
           'agent' in request.target);

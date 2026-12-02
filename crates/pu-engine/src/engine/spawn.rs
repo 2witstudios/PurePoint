@@ -436,28 +436,25 @@ impl Engine {
             if let Some(reason) = reason {
                 tracing::warn!(%project_root, %agent_type, %reason, "default agent mode fell back to terminal");
             }
-            let key = (
-                project_root.clone(),
-                agent_type.clone(),
-                agent_cfg.command.clone(),
-            );
-            let mut reasons = self
-                .chat_fallbacks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            // Reports can recompute configured arguments and probe trusted programs.
-            // Save per-spawn arguments and the result of explicitly trying a custom command.
-            let per_spawn = !extra_args.is_empty()
-                && argument_reason.is_some()
-                && Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &[]).is_ok();
-            let project_probe = super::chat::command_chosen_by_project(&agent_type, &agent_cfg)
-                && health.as_ref().is_some_and(|health| health.installed);
-            if (per_spawn || project_probe)
-                && let Some(reason) = reason
-            {
-                reasons.insert(key, reason.to_owned());
-            } else {
-                reasons.remove(&key);
+            // Reports can recompute trusted programs and configured arguments.
+            // A one-off override affects only the daemon log for that spawn.
+            if extra_args.is_empty() && !no_auto {
+                let key = (
+                    project_root.clone(),
+                    agent_type.clone(),
+                    agent_cfg.command.clone(),
+                );
+                let mut reasons = self
+                    .chat_fallbacks
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let project_probe = super::chat::command_chosen_by_project(&agent_type, &agent_cfg)
+                    && health.as_ref().is_some_and(|health| health.installed);
+                if project_probe && let Some(reason) = health_reason {
+                    reasons.insert(key, reason.to_owned());
+                } else {
+                    reasons.remove(&key);
+                }
             }
         }
 

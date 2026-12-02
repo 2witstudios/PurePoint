@@ -314,13 +314,9 @@ export function agentProductName(agentType: string): string {
  * look at its program (`agent_health`).
  */
 export function agentHealthSummary(health: AgentHealth): string {
-  if (!health.installed && health.chat_fallback_reason === undefined) return 'Not installed';
+  if (!health.installed) return 'Not installed';
   const parts: string[] = [
-    health.version === undefined
-      ? health.installed
-        ? 'Installed'
-        : 'Not installed'
-      : `Version ${health.version}`,
+    health.version === undefined ? 'Installed' : `Version ${health.version}`,
   ];
   if (health.signed_in === true) parts.push('signed in');
   if (health.signed_in === false) parts.push('not signed in');

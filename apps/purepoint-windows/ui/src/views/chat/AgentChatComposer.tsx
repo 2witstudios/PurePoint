@@ -132,6 +132,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const [importing, setImporting] = useState(0);
   const [sending, setSending] = useState(false);
   const submissionInFlight = useRef(false);
+  const submissionVersion = useRef(0);
   const [templates, setTemplates] = useState<TemplateInfo[] | null>(null);
   const [files, setFiles] = useState<PaletteFileEntry[] | null>(null);
   const [selected, setSelected] = useState(0);
@@ -207,7 +208,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   };
 
   const choose = async (index: number) => {
-    if (menu === null || trigger === null) return;
+    if (menu === null || trigger === null || submissionInFlight.current) return;
     if (menu.kind === 'files') {
       const row = menu.rows[index];
       if (row === undefined) return;
@@ -219,7 +220,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     const row = menu.rows[index];
     if (row === undefined) return;
     if (row.kind === 'prompt') {
+      const beforeSubmit = submissionVersion.current;
       const body = (await props.templateBody(row.template.name)) ?? '';
+      if (submissionVersion.current !== beforeSubmit) return;
       const result = insertCompletion(draft, trigger.range, body);
       edit(result.text, result.caret);
       return;
@@ -264,6 +267,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const submit = async () => {
     if (!canSend || submissionInFlight.current) return;
     submissionInFlight.current = true;
+    submissionVersion.current += 1;
     setSending(true);
     const text = draft.trim();
     const sentMentions = mentionsInText(text, mentions);

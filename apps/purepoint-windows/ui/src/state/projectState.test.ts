@@ -396,6 +396,20 @@ describe('ProjectState', () => {
     }
   });
 
+  it('does not replay a rename after the daemon may have handled it', async () => {
+    const { project, requests, logs } = setup((request) =>
+      request.type === 'rename'
+        ? Promise.reject(
+            Object.assign(new Error('connection closed'), { mayHaveReachedDaemon: true }),
+          )
+        : status(),
+    );
+    project.renameAgent('ag-1', 'old name');
+    project.renameAgent('ag-1', 'new name');
+    await until(() => logs.filter((entry) => entry.includes('rename request')).length === 2);
+    expect(requests.filter(({ type }) => type === 'rename')).toHaveLength(2);
+  });
+
   it('restarts the open sequence when the daemon is lost, clearing signals', async () => {
     const signal = {
       identity: {

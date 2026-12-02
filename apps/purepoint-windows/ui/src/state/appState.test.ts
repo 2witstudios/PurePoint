@@ -136,6 +136,23 @@ describe('AppState project management', () => {
     expect(app.projects).toEqual([]);
   });
 
+  it('shows a local removal failure from the sidebar action', async () => {
+    const { wireCallbacks } = await import('../views/sidebar/sidebarOutlineViewCallbacks');
+    const { app } = setup((request) => {
+      if (request.type === 'remove_project') throw new Error('connection closed');
+      return { type: 'ok' };
+    });
+    app.openProject('C:\\a');
+    const project = app.projects[0] as ProjectState;
+    const showError = vi.spyOn(app, 'showError');
+
+    wireCallbacks(app, { select() {} }).onRemoveProject?.(project.projectId);
+    await tick();
+
+    expect(app.projects).toContain(project);
+    expect(showError).toHaveBeenCalledWith('Could not remove a: connection closed');
+  });
+
   it('refuses roots that are too broad', () => {
     expect(isTooBroadProjectRoot('C:\\', null)).toBe(true);
     expect(isTooBroadProjectRoot('c:', null)).toBe(true);

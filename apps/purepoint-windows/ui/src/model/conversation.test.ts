@@ -420,9 +420,14 @@ describe('turnFailureText', () => {
 
 describe('agentHealthSummary', () => {
   it('given an agent that is not installed should say only that', () => {
-    expect(agentHealthSummary({ agent: 'codex', installed: false, chat: 'unknown' })).toBe(
-      'Not installed',
-    );
+    expect(
+      agentHealthSummary({
+        agent: 'codex',
+        installed: false,
+        chat: 'unknown',
+        chat_fallback_reason: 'agent program not found',
+      }),
+    ).toBe('Not installed');
   });
 
   it('given a signed-in agent that can chat should say so', () => {

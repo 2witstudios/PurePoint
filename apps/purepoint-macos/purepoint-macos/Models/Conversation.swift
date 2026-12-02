@@ -897,8 +897,8 @@ nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
 
     /// One line on whether this agent can be used as a chat on this machine.
     var summary: String {
-        guard installed || chatFallbackReason != nil else { return "Not installed" }
-        var parts = [version.map { "Version \($0)" } ?? (installed ? "Installed" : "Not installed")]
+        guard installed else { return "Not installed" }
+        var parts = [version.map { "Version \($0)" } ?? "Installed"]
         if signedIn == true { parts.append("signed in") }
         if signedIn == false { parts.append("not signed in") }
         if let chatFallbackReason {

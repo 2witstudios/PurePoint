@@ -2803,6 +2803,31 @@ esac
         assert_eq!(health.signed_in, Some(true));
         assert_eq!(health.chat, ChatSupport::Supported);
 
+        let overrides = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": path, "agent": "codex", "root": true,
+                    "prompt": "", "extra_args": ["--profile=one-off"],
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = overrides else {
+            panic!("{overrides:?}")
+        };
+        assert!(
+            pu_core::manifest::read_manifest(&project)
+                .unwrap()
+                .all_agents()
+                .iter()
+                .any(|agent| { agent.id == agent_id && agent.mode == AgentMode::Terminal })
+        );
+        let health = engine
+            .reported_health("codex", &cfg.agents["codex"], &path)
+            .await;
+        assert_eq!(health.chat, ChatSupport::Supported);
+        assert!(health.chat_fallback_reason.is_none());
+
         let mut cfg = cfg.agents["codex"].clone();
         cfg.launch_args = Some(vec!["--profile=restricted".into()]);
         let health = engine.reported_health("codex", &cfg, &path).await;

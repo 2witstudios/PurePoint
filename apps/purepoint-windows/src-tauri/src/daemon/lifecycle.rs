@@ -788,26 +788,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn daemon_decision_preserves_busy_and_unknown_images_and_restarts_known_mismatches() {
-        use compatibility::{Decision, decide};
-        let healthy = Probe::Healthy {
-            pid: 9,
-            protocol_version: PROTOCOL_VERSION,
-        };
-        assert_eq!(decide(Probe::Busy, true, Some(false)), Decision::Attach);
-        assert_eq!(decide(Probe::Unreachable, true, None), Decision::Launch);
-        assert_eq!(decide(healthy.clone(), true, None), Decision::Attach);
-        assert_eq!(decide(healthy.clone(), true, Some(true)), Decision::Attach);
-        assert_eq!(decide(healthy, true, Some(false)), Decision::Restart);
-        let old = Probe::Healthy {
-            pid: 9,
-            protocol_version: PROTOCOL_VERSION - 1,
-        };
-        assert_eq!(decide(old.clone(), true, Some(true)), Decision::Restart);
-        assert_eq!(decide(old, false, None), Decision::Attach);
-    }
-
     #[cfg(windows)]
     #[test]
     fn given_a_running_engine_renamed_aside_compares_its_mapped_image() {

@@ -100,6 +100,28 @@ test('fails when an SF Symbol in source has no Lucide icon', () => {
   assert.ok(!errs.some((e) => e.includes('"circle"')));
 });
 
+test('requires SF Symbols used in shared sources and ignores switch labels', () => {
+  const root = fixture({ swift: SWIFT, tests: TESTS });
+  const sharedDir = path.join(root, 'apps/shared');
+  fs.mkdirSync(sharedDir, { recursive: true });
+  fs.writeFileSync(path.join(sharedDir, 'Diff.swift'), `
+    func diffIcon(_ kind: String) -> String {
+      switch kind {
+        case "add", "replace": return "plus.square"
+        case "delete": return "trash"
+        default: return "doc"
+      }
+    }`);
+  const m = matrix({
+    ...GOOD,
+    sources: [...GOOD.sources, ['apps/shared/Diff.swift', 'ui/diff.tsx', 'WIN-7.1', 'ported']],
+    symbols: [...GOOD.symbols, ['trash', 'trash'], ['doc', 'file']],
+  });
+  assert.deepEqual(run(root, m, { sharedDir }).errors, [
+    'SF Symbol "plus.square" (used in `apps/shared/Diff.swift`) has no Lucide icon in the matrix',
+  ]);
+});
+
 test('fails when a test file is missing from the matrix', () => {
   const root = fixture({ swift: SWIFT, tests: { ...TESTS, 'OtherTests.swift': 'import Testing\n' } });
   assert.ok(run(root, matrix(GOOD)).errors.some((e) => e.includes('`OtherTests.swift` is missing')));

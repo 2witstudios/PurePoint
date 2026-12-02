@@ -85,8 +85,11 @@ export function wireCallbacks(
       const project = app.projectState(projectId);
       if (project === null) return;
       app.removeProject(project).catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'AbortError') return;
         const machine = app.machine(project);
-        if (machine !== null) {
+        if (project.machineId === null) {
+          app.showError(`Could not remove ${project.projectName}: ${errorMessage(error)}`);
+        } else if (machine !== null) {
           machine.actionError = `Could not remove ${project.projectName}: ${errorMessage(error)}`;
         } else {
           app.reportBackground(error, `removing ${project.projectRoot}`);
