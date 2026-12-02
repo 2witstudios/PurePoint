@@ -2703,6 +2703,167 @@ sequence:
         check_queued_trigger_injection(InjectionOutcome::Reject).await;
     }
 
+    async fn check_codex_trigger_steer(reply_after_turn: bool) {
+        use pu_core::types::TriggerState;
+
+        let (engine, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        let config = root.join(".pu/config.yaml");
+        let codex = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("driver: acp", "driver: codex");
+        std::fs::write(config, codex).unwrap();
+        std::fs::write(tmp.path().join("agent.sh"), r#"
+end_user_turn() {
+  touch user-ended
+  echo '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"user","status":"completed"}}}'
+}
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"thread"},"model":"test"}}\n' "$id" ;;
+    *'"turn/start"'*)
+      case "$line" in
+        *during-gate*)
+          printf '{"id":%s,"result":{"turn":{"id":"user"}}}\n' "$id"
+          echo '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"user"}}}' ;;
+        *)
+          printf '{"id":%s,"result":{"turn":{"id":"first"}}}\n' "$id"
+          echo '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"first"}}}'
+          echo '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"first","status":"completed"}}}' ;;
+      esac ;;
+    *'"turn/steer"'*)
+      case "$line" in *'"expectedTurnId":"user"'*queued-injection*) ;; *) exit 3 ;; esac
+      if [ -f reply-after-turn ]; then
+        end_user_turn
+        while [ ! -f release-steer ]; do sleep 0.02; done
+      fi
+      printf '{"id":%s,"result":{"turnId":"user"}}\n' "$id"
+      if [ ! -f reply-after-turn ]; then
+        while [ ! -f release-steer ]; do sleep 0.02; done
+        end_user_turn
+      fi ;;
+    *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#).unwrap();
+        if reply_after_turn {
+            std::fs::write(root.join("reply-after-turn"), "").unwrap();
+        }
+        let triggers = pu_core::paths::triggers_dir(root);
+        std::fs::create_dir_all(&triggers).unwrap();
+        std::fs::write(
+            triggers.join("ordered.yaml"),
+            r#"
+name: ordered
+on: agent_idle
+sequence:
+  - gate:
+      run: touch first-gate; while [ ! -f release-gate ]; do sleep 0.02; done
+    inject: queued-injection
+  - gate:
+      run: test -f user-ended && touch second-gate
+    max_retries: 0
+"#,
+        )
+        .unwrap();
+        let engine = std::sync::Arc::new(engine);
+        engine.start_scheduler();
+        let response = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+                    "prompt": "start", "trigger": "ordered",
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !root.join("first-gate").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let response = engine
+            .handle_conversation_send(&agent_id, "during-gate")
+            .await;
+        let Response::ConversationSent { turn_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        until(&engine, &agent_id, |s| {
+            s.is_running()
+                && s.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.id == turn_id && turn.acknowledged)
+        })
+        .await;
+        std::fs::write(root.join("release-gate"), "").unwrap();
+        let waiting = until(&engine, &agent_id, |s| {
+            s.queued.iter().any(|m| m.text == "queued-injection")
+        })
+        .await;
+        let message_id = &waiting
+            .queued
+            .iter()
+            .find(|m| m.text == "queued-injection")
+            .unwrap()
+            .id;
+
+        let steer = engine
+            .handle_conversation_steer(&agent_id, message_id)
+            .await;
+        assert!(matches!(steer, Response::Ok), "{steer:?}");
+        let delivered = |s: &Snapshot| {
+            s.items.iter().any(|item| {
+                item.id == *message_id && item.turn_id.as_deref() == Some(turn_id.as_str())
+            })
+        };
+        if reply_after_turn {
+            until(&engine, &agent_id, |s| {
+                finished(s) && s.turn.as_ref().is_some_and(|turn| turn.id == turn_id)
+            })
+            .await;
+        } else {
+            until(&engine, &agent_id, delivered).await;
+        }
+        assert!(!root.join("second-gate").exists());
+        std::fs::write(root.join("release-steer"), "").unwrap();
+
+        until(&engine, &agent_id, delivered).await;
+        let report = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let report = status(&engine, &pr, &agent_id).await;
+                if matches!(
+                    report.trigger_state,
+                    Some(TriggerState::Completed | TriggerState::Failed)
+                ) {
+                    break report;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the steered injection released the trigger");
+        assert_eq!(report.trigger_state, Some(TriggerState::Completed));
+        assert!(root.join("second-gate").exists());
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_steered_trigger_injection_should_wait_for_the_receiving_turn() {
+        check_codex_trigger_steer(false).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_steer_reply_after_turn_end_should_complete_the_trigger() {
+        check_codex_trigger_steer(true).await;
+    }
+
     #[tokio::test]
     async fn given_a_swarm_and_schedule_should_spawn_supported_agents_as_chats() {
         use serde_json::json;

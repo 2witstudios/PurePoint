@@ -580,21 +580,21 @@ impl ChatSession {
     }
 
     /// Unqueued also removes the chip on a successful handoff. Read the
-    /// message under the session lock, after the whole effects batch applied.
-    pub(crate) async fn has_message_in_turn(&self, ids: &SendIds) -> bool {
+    /// message and its receiving turn after the whole effects batch applied.
+    pub(crate) async fn delivered_message_turn(&self, message_id: &str) -> Option<(String, bool)> {
         let inner = self.inner.lock().await;
-        inner
-            .conversation
-            .snapshot()
-            .items
-            .iter()
-            .rev()
-            .any(|item| {
-                item.id == ids.message_id
-                    && item.turn_id.as_deref() == Some(ids.turn_id.as_str())
-                    && item.status == ItemStatus::Completed
-                    && matches!(item.body, ItemBody::UserMessage { .. })
-            })
+        let snapshot = inner.conversation.snapshot();
+        let item = snapshot.items.iter().rev().find(|item| {
+            item.id == message_id
+                && item.status == ItemStatus::Completed
+                && matches!(item.body, ItemBody::UserMessage { .. })
+        })?;
+        let turn_id = item.turn_id.as_ref()?;
+        let running = snapshot
+            .turn
+            .as_ref()
+            .is_some_and(|turn| turn.id == *turn_id && turn.status == TurnStatus::Running);
+        Some((turn_id.clone(), running))
     }
 
     /// The current state and every change after it, with no gap between.

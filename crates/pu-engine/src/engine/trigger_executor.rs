@@ -64,17 +64,28 @@ impl Engine {
                 };
                 let failed_delivery = match event {
                     ChatTriggerEvent::Unqueued(id) => {
-                        let Some(turn) = pending.as_ref().filter(|turn| turn.ids.message_id == id)
+                        let Some(turn) = pending.as_mut().filter(|turn| turn.ids.message_id == id)
                         else {
                             continue;
                         };
                         let Some(chat) = engine.live_chat(&agent_id) else {
                             break;
                         };
-                        if chat.has_message_in_turn(&turn.ids).await {
-                            continue;
+                        match chat.delivered_message_turn(&id).await {
+                            Some((receiving_turn, _)) if receiving_turn == turn.ids.turn_id => {
+                                continue;
+                            }
+                            Some((receiving_turn, running)) => {
+                                // Codex can acknowledge a steer after the receiving turn ended.
+                                // Its end event may already have been ignored under the old ID.
+                                turn.ids.turn_id = receiving_turn;
+                                if running {
+                                    continue;
+                                }
+                                false
+                            }
+                            None => true,
                         }
-                        true
                     }
                     ChatTriggerEvent::TurnEnded {
                         turn_id,
