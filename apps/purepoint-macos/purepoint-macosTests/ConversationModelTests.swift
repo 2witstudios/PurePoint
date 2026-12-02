@@ -42,6 +42,17 @@ struct ConversationModelTests {
         #expect(snapshot.requests[0].options[0].isAllow)
     }
 
+    @Test func givenAUserMessageShouldKeepItsAttachmentsAndMentions() throws {
+        let item = try JSONDecoder().decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"user","status":"completed","type":"user_message","text":"look","attachments":[{"path":"/uploads/shot.png","mime":"image/png"}],"mentions":[{"path":"src/main.rs"}]}"#.utf8))
+
+        #expect(item.body == .userMessage(text: "look"))
+        #expect(item.attachments == [ConversationAttachment(path: "/uploads/shot.png", mime: "image/png", name: "shot.png")])
+        #expect(item.mentions == [ConversationMention(path: "src/main.rs")])
+    }
+
     @Test func givenOutputDeltasShouldAppendToTheCommandTheyName() throws {
         var snapshot = try decodeSnapshot()
 

@@ -296,7 +296,7 @@ impl Conversation {
         let target = match &mut self.snapshot.items[i].body {
             ItemBody::AssistantMessage { text }
             | ItemBody::Reasoning { text }
-            | ItemBody::UserMessage { text }
+            | ItemBody::UserMessage { text, .. }
             | ItemBody::Notice { text, .. } => text,
             ItemBody::Command { output, .. } | ItemBody::Tool { output, .. } => output,
             ItemBody::FileChange { .. }

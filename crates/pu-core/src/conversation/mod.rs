@@ -176,6 +176,12 @@ pub enum NoticeLevel {
 pub enum ItemBody {
     UserMessage {
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        attachments: Option<Vec<Attachment>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        mentions: Option<Vec<Mention>>,
     },
     AssistantMessage {
         text: String,
@@ -936,7 +942,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
             }
         };
         match &item.body {
-            ItemBody::UserMessage { text } => out.push(rec(&item.id, RecordKind::User, text)),
+            ItemBody::UserMessage { text, .. } => out.push(rec(&item.id, RecordKind::User, text)),
             ItemBody::AssistantMessage { text } => {
                 out.push(rec(&item.id, RecordKind::Assistant, text))
             }
