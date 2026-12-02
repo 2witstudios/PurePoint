@@ -271,7 +271,11 @@ impl CodexDriver {
                 "Codex does not offer the model {model}"
             )));
         }
-        self.held.model = (self.current_model.as_deref() != Some(model)).then(|| model.to_owned());
+        let next_model = self
+            .in_flight_settings()
+            .and_then(|settings| settings.model.as_deref())
+            .or(self.current_model.as_deref());
+        self.held.model = (next_model != Some(model)).then(|| model.to_owned());
         Ok(Vec::new())
     }
 
