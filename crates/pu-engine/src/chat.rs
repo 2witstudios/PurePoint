@@ -501,7 +501,7 @@ impl ChatSession {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn launch(&self) -> &Launch {
         &self.launch
     }
