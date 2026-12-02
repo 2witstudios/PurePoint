@@ -469,7 +469,8 @@ impl PointGuardService {
         };
         let Some(owned) = owned else { return };
         let unexpected = !owned.expected_stop;
-        let failure = unexpected
+        let crashed_after_ready = unexpected && owned.ready_at.is_some();
+        let failure = crashed_after_ready
             .then(|| {
                 runtime::startup_failure(
                     &self.inner.config.state_dir,
@@ -503,11 +504,9 @@ impl PointGuardService {
             s.running = false;
             s.instance_id = None;
             s.remote_endpoint = None;
-            // A failed start keeps its "Setup needs attention" over the exit it caused.
-            if s.phase != SETUP_NEEDS_ATTENTION {
-                s.phase = "Stopped".into();
-            }
-            if unexpected {
+            // Startup reports its own error after observing the child's exit. Cleanup may
+            // run before or after that report, so only a ready child gets a crash status here.
+            if crashed_after_ready {
                 s.phase = match restart_in {
                     Some(delay) => format!("Point Guard stopped · restarting in {} s", delay.as_secs()),
                     None => "Point Guard stopped".into(),
@@ -515,6 +514,8 @@ impl PointGuardService {
                 s.error = Some(failure.clone().unwrap_or_else(|| format!(
                     "Point Guard exited ({code}). Retry to restore your saved session. Check private state permissions and available ports if startup fails."
                 )));
+            } else if !unexpected && s.phase != SETUP_NEEDS_ATTENTION {
+                s.phase = "Stopped".into();
             }
         });
         if let Some(delay) = restart_in {
@@ -745,6 +746,47 @@ pub fn default_state_dir(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_startup_error_already_reported_should_keep_it_when_child_cleanup_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = PointGuardService::new(app_config(
+            None,
+            vec![],
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+        ));
+        let (_, exited) = watch::channel(Some(3));
+        *lock(&service.inner.owned) = Some(Owned {
+            generation: 1,
+            instance_id: "failed-start".into(),
+            pid: 123,
+            stdin: None,
+            kill: None,
+            exited,
+            descriptor: None,
+            token: None,
+            ready_at: None,
+            expected_stop: false,
+        });
+        service.update(|s| {
+            s.phase = SETUP_NEEDS_ATTENTION.into();
+            s.error = Some("Invalid bridge configuration.".into());
+            s.running = true;
+        });
+
+        service.handle_exit(1, 3);
+
+        let snapshot = service.snapshot();
+        assert_eq!(snapshot.phase, SETUP_NEEDS_ATTENTION);
+        assert_eq!(
+            snapshot.error.as_deref(),
+            Some("Invalid bridge configuration.")
+        );
+        assert!(!snapshot.running);
+        assert_eq!(snapshot.restarts, 0);
+        assert_eq!(service.pid(), None);
+    }
 
     fn runtime() -> Runtime {
         Runtime {
