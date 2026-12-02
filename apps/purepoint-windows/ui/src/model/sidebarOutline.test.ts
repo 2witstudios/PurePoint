@@ -215,14 +215,8 @@ describe('SidebarOutlineModelTests presentation', () => {
 
     const quiet = projectNode(makeProject('/tmp/quiet'), []);
     const populated = projectNode(makeProject('/tmp/populated', { worktreeCount: 1 }), []);
-    expect(sidebarRowPresentation(quiet, false)).toMatchObject({
-      nameTone: 'quiet',
-      nameIsMedium: false,
-    });
-    expect(sidebarRowPresentation(populated, true)).toMatchObject({
-      nameTone: 'primary',
-      nameIsMedium: true,
-    });
+    expect(sidebarRowPresentation(quiet, false).nameIsMedium).toBe(false);
+    expect(sidebarRowPresentation(populated, true).nameIsMedium).toBe(true);
 
     const project = makeProject('/tmp/sample');
     const worktree = makeWorktreeModel({

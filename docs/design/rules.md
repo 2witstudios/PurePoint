@@ -26,6 +26,13 @@ Imperative instructions for UI/UX design in PurePoint.
 - Color used intentionally — status indicators, not decoration
 - Agent status colors must be consistent across sidebar, dashboard, and grid
 
+## Workspace Sidebar
+
+- Use the primary foreground for machine, project, worktree, and agent names. Use indentation and font weight to show hierarchy. Reserve muted text for headings, counts, and secondary status.
+- Use amber folder icons for projects and a Point Guard orange tint for the selected destination. Keep hover and keyboard focus distinct.
+- Use an orange arc for a working turn, a green dot for a live agent without turn activity, and a green check for completion. Keep waiting, error, idle, and stopped states visually distinct.
+- Use the same palette on macOS, Windows, iPad, and iPhone. iPhone uses the dark values in its workspace list.
+
 ## Motion Design
 
 - Transitions should be subtle and fast (150-250ms)

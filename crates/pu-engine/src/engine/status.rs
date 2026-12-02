@@ -74,7 +74,9 @@ impl Engine {
             self.live_agent_status_sync(&agent.id, agent, sessions);
         AgentStatusReport {
             mode: agent.mode,
-            signal: self.signal_snapshot(&agent.id).map(Box::new),
+            signal: self
+                .signal_snapshot(&agent.id, worktree_id.as_deref())
+                .map(Box::new),
             id: agent.id.clone(),
             name: agent.name.clone(),
             agent_type: agent.agent_type.clone(),
