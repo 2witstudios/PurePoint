@@ -2278,7 +2278,7 @@ mod tests {
         let (engine, pr, _tmp) = project().await;
         let agent_id = spawned(&engine, &pr, "list the files").await;
         allow(&engine, &agent_id).await;
-        until(&engine, &agent_id, finished).await;
+        let original = until(&engine, &agent_id, finished).await;
         engine
             .handle_request(Request::Suspend {
                 project_root: pr.clone(),
@@ -2298,13 +2298,37 @@ mod tests {
             .await;
 
         // then
-        assert!(
-            matches!(response, Response::ConversationSent { .. }),
-            "{response:?}"
-        );
+        let Response::ConversationSent { turn_id, .. } = response else {
+            panic!("{response:?}");
+        };
         assert!(!status(&engine, &pr, &agent_id).await.suspended);
-        let s = conversation(&engine, &agent_id).await;
-        assert_eq!(s.items.len(), 4, "the earlier turn is still there");
+        allow(&engine, &agent_id).await;
+        let resumed = until(&engine, &agent_id, |snapshot| {
+            finished(snapshot)
+                && snapshot
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.id == turn_id)
+        })
+        .await;
+        let new_items = resumed
+            .items
+            .strip_prefix(original.items.as_slice())
+            .expect("the earlier turn is preserved unchanged");
+        let [message, command, reply] = new_items else {
+            panic!("expected only the resumed turn's items, got {new_items:?}");
+        };
+        assert!(
+            new_items
+                .iter()
+                .all(|item| item.turn_id.as_deref() == Some(turn_id.as_str()))
+        );
+        assert!(matches!(&message.body, ItemBody::UserMessage { text, .. } if text == "again"));
+        assert!(matches!(
+            &command.body,
+            ItemBody::Command { command, output, .. } if command == "ls" && output == "a.txt"
+        ));
+        assert!(matches!(&reply.body, ItemBody::AssistantMessage { text } if text == "all done"));
     }
 
     #[tokio::test]
