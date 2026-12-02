@@ -4,13 +4,11 @@ Source snapshot of the approved design canvas (https://claude.ai/artifact/CtZJTF
 
 The requirements these screens define are in `docs/product/chat-ui.md`.
 
-On every client, activity groups, commands, live tools, file diffs, and subagents start closed
-with a one-line header. A diff shows its action, path, and counts. A running command or
-subagent shows its live duration. Readers activate a header to reveal output, diff lines,
-or child activity. The expanded cards on the artboards show what readers see after opening them.
-Approval and question cards show their answer controls immediately.
+v0.11.1 removes the logo and overflow menu from the header strip shown in the original artboards. The title starts at the leading padding. The logo marks live agent tabs in the pane tab bar. On every client, "Compact now" is in Usage. "Retry" is on the lost-connection banner and on the failed-message banner that appears after successful sign-in. The header offers Usage when the user can compact a conversation before the agent reports token counts.
 
-v0.11.1 removes the logo and overflow menu from the header strip shown in the original artboards. The title starts at the leading padding. The logo remains in the welcome state and conversation content, and marks live agent tabs in the pane tab bar. On every client, "Compact now" is in Usage. "Retry" is on the lost-connection banner and on the failed-message banner that appears after successful sign-in. The header offers Usage when the user can compact a conversation before the agent reports token counts.
+**2026-12-02 owner decisions.** Agent replies and the live working indicator begin at the transcript column’s leading edge. Screen readers identify each speaker. The logo remains on the welcome screen, in approval, question and plan cards, in the sign-in banner, and in pane tabs and the sidebar.
+
+The three Inline Tools artboards supersede the bordered activity, command, diff and subagent cards in the original artboards. Tools start closed as borderless lines and expand on demand. Diff counts and rows keep their green and red. Command time ticks in the running line. Approval and question cards show their controls immediately.
 
 | File | Screen |
 |---|---|
@@ -19,3 +17,6 @@ v0.11.1 removes the logo and overflow menu from the header strip shown in the or
 | `Composer.dc.html` | 3 · Composer — the `/` menu (Commands, Skills, Saved prompts) and the `@` file menu with an image attachment chip |
 | `Approvals.dc.html` | 4 · Approvals, questions, plan sign-off — run a command (Allow, Always allow, Deny), apply an edit (Apply, Apply all edits this session, Deny), a question with choices and "Something else…", and a plan with "Start building" / "Keep planning" |
 | `States.dc.html` | 5 · Subagents, limits, usage, errors — a subagent card, the compaction divider ("Earlier messages summarized"), usage-limit, lost-connection and sign-in banners, and the usage popover (context used, input / cached / output / cost, model, MCP, account, Compact now) |
+| `InlineTools.dc.html` | Quiet tool disclosures at the leading edge, initially closed and interactive in the canvas |
+| `InlineToolsOpen.dc.html` | Open steps, diff lines and command output |
+| `InlineToolsWorking.dc.html` | Subagent and edit summaries, a running command and the approval card |

@@ -1,7 +1,6 @@
 // The agent chat transcript as the design draws it (docs/product/chat-ui.md, CHAT-4.1): the
 // conversation's items folded into user bubbles and agent sections, and within a section the
-// "Thought" line, activity groups ("Read 3 files, searched 2, ran 1"), the live running line,
-// diff cards, subagent cards and dividers. The daemon keeps one item per thing the agent did; the
+// quiet activity, running and subagent lines, and the compaction divider. The daemon keeps one item per thing the agent did; the
 // client groups them (CHATUI-005). Pure, mirroring the shared Swift views' grouping functions
 // (apps/shared/AgentChat) so both clients show the same thing.
 import type { FileChange, Item, PlanEntry, Turn } from '../protocol';
@@ -10,7 +9,7 @@ import { formatClock, formatDuration, plural, spanSeconds } from './agentChatFor
 // MARK: - Activity
 
 /** What an activity row counts as in a group's summary. */
-export type ActivityKind = 'read' | 'search' | 'command' | 'web' | 'tool';
+export type ActivityKind = 'read' | 'search' | 'command' | 'web' | 'tool' | 'edit';
 
 /** Items that fold into an activity group. */
 export function activityKind(item: Item): ActivityKind | null {
@@ -27,8 +26,10 @@ export function activityKind(item: Item): ActivityKind | null {
           return 'search';
         case 'execute':
           return 'command';
+        case 'edit':
+          return 'edit';
         case 'fetch':
-          return 'web';
+          return item.name.toLowerCase().includes('search') ? 'web' : 'tool';
         default:
           return 'tool';
       }
@@ -40,7 +41,7 @@ export function activityKind(item: Item): ActivityKind | null {
 /** Whether an item ended badly: failed, or a command that exited non-zero. */
 export function isFailedItem(item: Item): boolean {
   if (item.status === 'failed') return true;
-  return item.type === 'command' && (item.exit_code ?? 0) !== 0 && item.status !== 'running';
+  return item.type === 'command' && (item.exit_code ?? 0) !== 0;
 }
 
 const SUMMARY_PART: Record<ActivityKind, (n: number) => string> = {
@@ -49,25 +50,106 @@ const SUMMARY_PART: Record<ActivityKind, (n: number) => string> = {
   command: (n) => `ran ${String(n)}`,
   web: (n) => `searched the web ${String(n)}`,
   tool: (n) => `used ${plural(n, 'tool', 'tools')}`,
+  edit: (n) => `edited ${plural(n, 'file', 'files')}`,
 };
 
-/**
- * A group's summary: counts in order of first appearance, joined by commas, first word
- * capitalised, then ", N failed" when any failed. "Read 3 files, searched 2, ran 1".
- */
-export function activitySummary(items: readonly Item[]): string {
-  const counts = new Map<ActivityKind, number>();
-  let failed = 0;
-  for (const item of items) {
-    const kind = activityKind(item);
-    if (kind === null) continue;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    if (isFailedItem(item)) failed += 1;
+export type ActivityLabel = {
+  readonly text: string;
+  readonly tone?: 'add' | 'remove' | 'error';
+  readonly accessibleText?: string;
+  readonly monospace?: boolean;
+};
+
+export function lineCountLabels(added: number, removed: number): ActivityLabel[] {
+  const parts: ActivityLabel[] = [];
+  if (added > 0) {
+    parts.push(
+      { text: ' ' },
+      { text: `+${String(added)}`, tone: 'add', accessibleText: `${String(added)} added` },
+    );
   }
-  const parts = [...counts].map(([kind, n]) => SUMMARY_PART[kind](n));
-  if (failed > 0) parts.push(`${String(failed)} failed`);
-  const text = parts.join(', ');
-  return text.charAt(0).toUpperCase() + text.slice(1);
+  if (removed > 0) {
+    parts.push(
+      { text: ' ' },
+      { text: `−${String(removed)}`, tone: 'remove', accessibleText: `${String(removed)} removed` },
+    );
+  }
+  return parts;
+}
+
+function fileSummaryKind(change: FileChange): 'create' | 'delete' | 'edit' {
+  if (change.kind === 'add') return 'create';
+  if (change.kind === 'delete') return 'delete';
+  return 'edit';
+}
+
+/** A group heading in order of first appearance, with colored line counts and failures. */
+export function activitySummaryParts(items: readonly Item[]): ActivityLabel[] {
+  type Kind = ActivityKind | 'thought' | 'create' | 'delete';
+  const counts = new Map<Kind, number>();
+  const edits = new Map<Kind, { paths: Set<string>; added: number; removed: number }>();
+  let thoughtMs: number | null = null;
+  let failures = 0;
+
+  const record = (kind: Kind) => {
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  };
+  const recordEdit = (kind: Kind, path: string, added = 0, removed = 0) => {
+    record(kind);
+    const entry = edits.get(kind) ?? { paths: new Set<string>(), added: 0, removed: 0 };
+    entry.paths.add(path);
+    entry.added += added;
+    entry.removed += removed;
+    edits.set(kind, entry);
+  };
+  for (const item of items) {
+    if (isFailedItem(item)) failures += 1;
+    if (item.type === 'reasoning') {
+      record('thought');
+      if (item.started_at_ms !== undefined && item.ended_at_ms !== undefined) {
+        thoughtMs = (thoughtMs ?? 0) + Math.max(0, item.ended_at_ms - item.started_at_ms);
+      }
+    } else if (item.type === 'file_change') {
+      for (const change of item.changes) {
+        const { added, removed } = diffRowCounts(diffRows(change));
+        recordEdit(fileSummaryKind(change), change.path, added, removed);
+      }
+    } else {
+      const kind = activityKind(item);
+      if (kind === 'edit') recordEdit(kind, activityTarget(item));
+      else if (kind !== null) record(kind);
+    }
+  }
+
+  const phrases = {
+    ...SUMMARY_PART,
+    thought: (n: number) => (n === 1 ? 'thought' : `thought ${String(n)} times`),
+    create: (n: number) => `created ${plural(n, 'file', 'files')}`,
+    delete: (n: number) => `deleted ${plural(n, 'file', 'files')}`,
+  };
+  const parts: ActivityLabel[] = [];
+  for (const [kind, count] of counts) {
+    const edit = edits.get(kind);
+    const phrase = phrases[kind](edit?.paths.size ?? count);
+    parts.push({
+      text: parts.length === 0 ? phrase.charAt(0).toUpperCase() + phrase.slice(1) : `, ${phrase}`,
+    });
+    if (kind === 'thought' && thoughtMs !== null) {
+      parts.push({ text: ` ${shortDuration(thoughtMs)}` });
+    }
+    if (edit !== undefined) parts.push(...lineCountLabels(edit.added, edit.removed));
+  }
+  if (failures > 0) {
+    if (parts.length > 0) parts.push({ text: ', ' });
+    parts.push({ text: `${String(failures)} failed`, tone: 'error' });
+  }
+  return parts;
+}
+
+export function activitySummary(items: readonly Item[]): string {
+  return activitySummaryParts(items)
+    .map((part) => part.text)
+    .join('');
 }
 
 const ROW_VERB: Record<ActivityKind, string> = {
@@ -76,6 +158,7 @@ const ROW_VERB: Record<ActivityKind, string> = {
   command: 'Ran',
   web: 'Searched web',
   tool: 'Used',
+  edit: 'Edited',
 };
 
 /** `path` relative to `root` when it is inside it; otherwise as given. */
@@ -110,33 +193,36 @@ export function activityRow(item: Item, root?: string | null): ActivityRow | nul
   const kind = activityKind(item);
   if (kind === null) return null;
   const failed = isFailedItem(item);
-  let target = '';
+  const target = activityTarget(item, root);
   let meta: string | null = null;
   switch (item.type) {
     case 'command':
-      target = item.command;
       if ((item.exit_code ?? 0) !== 0) meta = `exit ${String(item.exit_code)}`;
       break;
     case 'web_search':
-      target = item.query;
+      if (!failed && item.results.length > 0)
+        meta = plural(item.results.length, 'result', 'results');
       break;
     case 'tool': {
-      const title = item.title === '' ? item.name : item.title;
-      if (kind === 'read') {
-        target = relativeToRoot(title, root);
-        if (item.output !== '' && !failed) {
-          const lines = item.output.replace(/\n$/, '').split('\n').length;
-          meta = plural(lines, 'line', 'lines');
+      if (!failed && kind === 'read') {
+        const lines = item.output.trimEnd().split('\n').length;
+        if (item.output.trimEnd() !== '') meta = plural(lines, 'line', 'lines');
+      } else if (!failed && kind === 'search') {
+        const first = item.output
+          .split('\n')
+          .find((line) => line.trim() !== '')
+          ?.trim();
+        if (first !== undefined) {
+          const found = /^Found (\d+)(?: |$)/.exec(first)?.[1];
+          const lines = nonEmptyLines(item.output);
+          const count =
+            found !== undefined
+              ? Number(found)
+              : lines === 1 && first.startsWith('No ')
+                ? 0
+                : lines;
+          meta = plural(count, 'match', 'matches');
         }
-      } else if (kind === 'search') {
-        target = title;
-        if (item.status === 'completed') {
-          meta = plural(nonEmptyLines(item.output), 'match', 'matches');
-        }
-      } else if (kind === 'command' || kind === 'web') {
-        target = title;
-      } else {
-        target = item.name === '' ? item.title : item.name;
       }
       break;
     }
@@ -147,31 +233,68 @@ export function activityRow(item: Item, root?: string | null): ActivityRow | nul
   return { id: item.id, kind, verb: ROW_VERB[kind], target, meta, failed };
 }
 
-/** The live line under a group: "Running" and the command or tool. */
-export function runningTarget(item: Item): string {
+function firstLine(text: string): string {
+  return text.trim().split(/\r?\n/, 1)[0] ?? '';
+}
+
+/** A command, path, query or tool name as shown in a disclosure line. */
+export function activityTarget(item: Item, root?: string | null): string {
   switch (item.type) {
     case 'command':
-      return item.command;
-    case 'tool':
-      return item.title === '' ? item.name : item.title;
+      return firstLine(item.command);
+    case 'tool': {
+      const title = firstLine(item.title === '' ? item.name : item.title);
+      return item.category === 'read' || item.category === 'edit'
+        ? relativeToRoot(title, root)
+        : title;
+    }
     case 'web_search':
       return item.query;
+    case 'file_change':
+      return item.changes.map((change) => fileName(change.path)).join(', ');
     default:
       return '';
   }
 }
 
-// MARK: - Reasoning
-
-/** "Thinking" while it runs, "Thought · 12s" once it ended, "Thought" without times. */
-export function thoughtLabel(item: Item): string {
-  if (item.status === 'running') return 'Thinking';
-  const seconds = spanSeconds(item.started_at_ms, item.ended_at_ms, item.started_at_ms ?? 0);
-  if (seconds === null || item.ended_at_ms === undefined) return 'Thought';
-  return `Thought · ${formatDuration(seconds)}`;
+export function activityVerb(item: Item): string {
+  const kind = activityKind(item);
+  return kind === null ? 'Used' : ROW_VERB[kind];
 }
 
-/** The "· 0:14" clock of a running item, or null without a start time. */
+export function runningVerb(item: Item): string {
+  if (item.type === 'file_change') return 'Editing';
+  switch (activityKind(item)) {
+    case 'read':
+      return 'Reading';
+    case 'search':
+      return 'Searching';
+    case 'command':
+      return 'Running';
+    case 'web':
+      return 'Searching web';
+    case 'edit':
+      return 'Editing';
+    default:
+      return 'Using';
+  }
+}
+
+function shortDuration(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return formatDuration(seconds).replace(/ (0s|0m)$/, '');
+}
+
+/** "Thinking 4s" while it runs, "Thought 12s" when it ends. */
+export function thoughtLabel(item: Item, now?: number): string {
+  const running = item.status === 'running';
+  const word = running ? 'Thinking' : 'Thought';
+  const end = item.ended_at_ms ?? (running ? now : undefined);
+  if (item.started_at_ms === undefined || end === undefined) return word;
+  return `${word} ${shortDuration(end - item.started_at_ms)}`;
+}
+
+/** The clock of a running item, or null without a start time. */
 export function runningClock(item: Item, now: number): string | null {
   const seconds = spanSeconds(item.started_at_ms, item.ended_at_ms, now);
   return seconds === null ? null : formatClock(seconds);
@@ -191,12 +314,16 @@ export function subagentChildren(items: readonly Item[]): Map<string, Item[]> {
   return children;
 }
 
-/** "Explore agent · Map the chat UI"; the title alone when the agent type is not known. */
+/** "Explore agent, map the chat UI"; the title alone when the agent type is not known. */
 export function subagentTitle(item: Extract<Item, { type: 'subagent' }>): string {
   const agent = (item.agent ?? '').trim();
   if (agent === '') return item.title;
   const type = agent.charAt(0).toUpperCase() + agent.slice(1);
-  return item.title === '' ? `${type} agent` : `${type} agent · ${item.title}`;
+  const label = type.toLowerCase().endsWith('agent') ? type : `${type} agent`;
+  const title = /^\p{Lu}{2}/u.test(item.title)
+    ? item.title
+    : item.title.charAt(0).toLowerCase() + item.title.slice(1);
+  return title === '' ? label : `${label}, ${title}`;
 }
 
 /**
@@ -204,12 +331,11 @@ export function subagentTitle(item: Extract<Item, { type: 'subagent' }>): string
  * the turn's end when the turn ended without the subagent reporting completion.
  */
 export function subagentDuration(item: Item, turn: Turn | undefined, now: number): string | null {
-  let end = item.ended_at_ms;
-  if (end === undefined && item.status === 'running') {
-    end = turn !== undefined && turn.status !== 'running' ? turn.ended_at_ms : undefined;
-  }
-  const seconds = spanSeconds(item.started_at_ms, end, now);
-  return seconds === null ? null : formatDuration(seconds);
+  const turnEnd = turn !== undefined && turn.id === item.turn_id ? turn.ended_at_ms : undefined;
+  const end = item.ended_at_ms ?? turnEnd ?? (item.status === 'running' ? now : undefined);
+  return item.started_at_ms === undefined || end === undefined
+    ? null
+    : shortDuration(end - item.started_at_ms);
 }
 
 /** The subagent's final reply: its last assistant message. */
@@ -224,11 +350,9 @@ export function subagentReply(children: readonly Item[]): string | null {
 // MARK: - Sections
 
 export type TranscriptBlock =
-  | { readonly kind: 'reasoning'; readonly item: Item }
   | { readonly kind: 'text'; readonly item: Extract<Item, { type: 'assistant_message' }> }
   | { readonly kind: 'activity'; readonly id: string; readonly items: readonly Item[] }
   | { readonly kind: 'running'; readonly item: Item }
-  | { readonly kind: 'fileChange'; readonly item: Extract<Item, { type: 'file_change' }> }
   | {
       readonly kind: 'subagent';
       readonly item: Extract<Item, { type: 'subagent' }>;
@@ -243,10 +367,8 @@ export type TranscriptSection =
 
 /**
  * The transcript: user bubbles, and one section per agent turn holding its blocks. Items done
- * under a subagent appear only in its card; plans go to the plan panel. Consecutive activity items
- * in a section form one group (reasoning between them stays with the group, shown above it); any
- * other block ends the group. A command or tool still running at the end of the transcript is
- * split off as the live line.
+ * under a subagent appear only under its line. Plans go to the plan panel. Consecutive completed
+ * thought and tool items form a group. Running items sit where they occurred until they finish.
  */
 export function transcriptSections(items: readonly Item[]): TranscriptSection[] {
   const children = subagentChildren(items);
@@ -255,21 +377,11 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
   let sectionId: string | null = null;
   let sectionTurn: string | undefined;
   let run: Item[] = [];
-  let runReasoning: Item[] = [];
-  let trailingReasoning: Item[] = [];
 
   const flushRun = () => {
-    if (run.length === 0) {
-      for (const item of trailingReasoning) blocks.push({ kind: 'reasoning', item });
-      trailingReasoning = [];
-      return;
-    }
-    for (const item of runReasoning) blocks.push({ kind: 'reasoning', item });
-    blocks.push({ kind: 'activity', id: run[0]?.id ?? '', items: run });
-    for (const item of trailingReasoning) blocks.push({ kind: 'reasoning', item });
+    const first = run[0];
+    if (first !== undefined) blocks.push({ kind: 'activity', id: first.id, items: run });
     run = [];
-    runReasoning = [];
-    trailingReasoning = [];
   };
   const flushSection = () => {
     flushRun();
@@ -317,43 +429,25 @@ export function transcriptSections(items: readonly Item[]): TranscriptSection[] 
     if (sectionId === null) sectionId = item.id;
     sectionTurn ??= item.turn_id;
 
-    if (activityKind(item) !== null) {
-      // Reasoning seen since the last activity item belongs with this group.
-      runReasoning.push(...trailingReasoning);
-      trailingReasoning = [];
-      run.push(item);
-      continue;
-    }
-    switch (item.type) {
-      case 'reasoning':
-        if (run.length > 0) trailingReasoning.push(item);
-        else blocks.push({ kind: 'reasoning', item });
-        break;
-      case 'assistant_message':
-        if (item.text !== '') push({ kind: 'text', item });
-        break;
-      case 'file_change':
-        push({ kind: 'fileChange', item });
-        break;
-      case 'subagent':
-        push({ kind: 'subagent', item, childrenByParent: children });
-        break;
-      default:
-        // An item type added after this client was built (CONV-006): nothing to draw.
-        break;
-    }
-  }
-  // The live line: a command or tool still running at the very end.
-  if (run.length > 0 && trailingReasoning.length === 0) {
-    const last = run[run.length - 1];
-    if (last !== undefined && last.status === 'running' && last.type !== 'web_search') {
-      run = run.slice(0, -1);
-      flushRun();
-      blocks.push({ kind: 'running', item: last });
+    if (isInlineActivity(item)) {
+      if (item.status === 'running') push({ kind: 'running', item });
+      else run.push(item);
+    } else if (item.type === 'assistant_message' && item.text !== '') {
+      push({ kind: 'text', item });
+    } else if (item.type === 'subagent') {
+      push({ kind: 'subagent', item, childrenByParent: children });
     }
   }
   flushSection();
   return sections;
+}
+
+export function isInlineActivity(item: Item): boolean {
+  if (item.type === 'reasoning') {
+    return item.text !== '' || item.status === 'running' || item.started_at_ms !== undefined;
+  }
+  if (item.type === 'file_change') return item.changes.length > 0;
+  return activityKind(item) !== null;
 }
 
 /** Whether there is nothing to show yet: the welcome screen. */
@@ -371,6 +465,14 @@ export type DiffRow =
       readonly number: number | null;
       readonly text: string;
     };
+
+export function fileDisclosureId(itemId: string, path: string): string {
+  return `file:${JSON.stringify([itemId, path])}`;
+}
+
+export function fileName(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+}
 
 /** "Edited", "Created" or "Deleted". */
 export function fileChangeVerb(change: FileChange): string {
@@ -436,9 +538,9 @@ export function diffRowCounts(rows: readonly DiffRow[]): { added: number; remove
   return { added, removed };
 }
 
-/** Show all diff lines and hunk headers only when the reader opens the card. */
-export function visibleDiffRows(rows: readonly DiffRow[], expanded: boolean): readonly DiffRow[] {
-  return expanded ? rows : [];
+/** Keep an inline preview bounded even when the reported diff is large. */
+export function diffPreview(rows: readonly DiffRow[], showMore: boolean): readonly DiffRow[] {
+  return rows.slice(0, showMore ? 400 : 24);
 }
 
 // MARK: - Plan

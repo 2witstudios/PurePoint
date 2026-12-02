@@ -191,9 +191,9 @@ final class AgentChatDurationTests: XCTestCase {
     }
 
     func testThoughtLineTitleComesFromTheItemTimes() {
-        XCTAssertEqual(AgentChatDuration.thoughtTitle(thought("r"), nowMs: 0), "Thought · 12s")
+        XCTAssertEqual(AgentChatDuration.thoughtTitle(thought("r"), nowMs: 0), "Thought 12s")
         let running = item("r", .reasoning(text: ""), status: .running, started: 1_000)
-        XCTAssertEqual(AgentChatDuration.thoughtTitle(running, nowMs: 5_000), "Thinking · 4s")
+        XCTAssertEqual(AgentChatDuration.thoughtTitle(running, nowMs: 5_000), "Thinking 4s")
         XCTAssertEqual(AgentChatDuration.thoughtTitle(item("r", .reasoning(text: "")), nowMs: 0), "Thought")
     }
 }
@@ -219,8 +219,27 @@ final class AgentChatActivitySummaryTests: XCTestCase {
         XCTAssertEqual(AgentChatActivity.summary([read("1"), failed, command("3", exit: 1)]), "Read 2 files, ran 1, 2 failed")
     }
 
-    func testSummaryIgnoresThoughtsInsideTheGroup() {
-        XCTAssertEqual(AgentChatActivity.summary([read("1"), thought("r"), read("2")]), "Read 2 files")
+    func testSummaryIncludesThoughtsInFirstAppearanceOrder() {
+        let reason = item("r", .reasoning(text: "Thinking"), started: 1_000, ended: 9_000)
+        let items = [reason, read("1"), read("2"), read("3"), read("4"), search("5"), search("6")]
+        XCTAssertEqual(AgentChatActivity.summary(items), "Thought 8s, read 4 files, searched 2")
+        XCTAssertEqual(AgentChatActivity.summary([read("1"), thought("r"), read("2")]), "Read 2 files, thought 12s")
+    }
+
+    func testSummaryColorsDiffCountsAndFailures() {
+        let files = item("f", .fileChange(changes: [
+            ConversationFileChange(path: "a", kind: "modify", diff: "+one\n+two"),
+            ConversationFileChange(path: "b", kind: "modify", diff: "-three"),
+            ConversationFileChange(path: "c", kind: "modify", diff: "+four"),
+        ]))
+        let items = [files, command("1"), command("2", exit: 1)]
+        XCTAssertEqual(AgentChatActivity.summary(items), "Edited 3 files +3 −1, ran 2, 1 failed")
+        XCTAssertEqual(AgentChatActivity.summaryParts(items).filter {
+            if case .plain = $0 { return false }
+            return true
+        }, [.added(3), .removed(1), .failure("1 failed")])
+        XCTAssertEqual(AgentChatActivity.lineCounts(added: 2, removed: 0).map(\.text).joined(), " +2")
+        XCTAssertEqual(AgentChatDiff.fileName("C:\\repo\\agentChat.css"), "agentChat.css")
     }
 
     func testKindsFollowTheToolCategory() {
@@ -232,7 +251,7 @@ final class AgentChatActivitySummaryTests: XCTestCase {
         XCTAssertEqual(kind("BashOutput", "execute"), .command)
         XCTAssertEqual(kind("WebSearch", "fetch"), .web)
         XCTAssertEqual(kind("WebFetch", "fetch"), .tool)
-        XCTAssertEqual(kind("NotebookEdit", "edit"), .tool)
+        XCTAssertEqual(kind("NotebookEdit", "edit"), .edit)
         XCTAssertEqual(AgentChatActivity.kind(of: command("c")), .command)
         XCTAssertNil(AgentChatActivity.kind(of: text("a", "hi")))
         XCTAssertNil(AgentChatActivity.kind(of: thought("r")))
@@ -302,29 +321,31 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         let blocks = AgentChatTranscriptBuilder.blocks([
             thought("r"), read("1"), search("2"), command("3"), text("a", "Found it"), read("4"),
         ])
-        XCTAssertEqual(blocks.map(\.id), ["r", "group-1", "a", "group-4"])
-        guard case .activity(_, let grouped) = blocks[1] else { return XCTFail("expected a group") }
-        XCTAssertEqual(grouped.map(\.id), ["1", "2", "3"])
+        XCTAssertEqual(blocks.map(\.id), ["group-r", "a", "group-4"])
+        guard case .activity(_, let grouped) = blocks[0] else { return XCTFail("expected a group") }
+        XCTAssertEqual(grouped.map(\.id), ["r", "1", "2", "3"])
     }
 
-    func testFileChangesSubagentsAndPlansBreakAGroup() {
+    func testFileChangesFoldIntoTheGroupAndTheSeparatePlanPanelDoesNotSplitIt() {
         let change = item("f", .fileChange(changes: [ConversationFileChange(path: "a", kind: "modify", diff: "+x")]))
         let plan = item("p", .plan(entries: [ConversationPlanEntry(text: "x", status: "pending")]))
         let blocks = AgentChatTranscriptBuilder.blocks([read("1"), change, read("2"), plan, read("3")])
-        XCTAssertEqual(blocks.map(\.id), ["group-1", "f", "group-2", "p", "group-3"])
+        XCTAssertEqual(blocks.map(\.id), ["group-1"])
+        guard case .activity(_, let grouped) = blocks[0] else { return XCTFail("expected a group") }
+        XCTAssertEqual(grouped.map(\.id), ["1", "f", "2", "3"])
     }
 
     func testThoughtsBetweenActivityStayInTheGroup() {
         let blocks = AgentChatTranscriptBuilder.blocks([read("1"), thought("r"), read("2"), thought("s"), text("a", "ok")])
-        XCTAssertEqual(blocks.map(\.id), ["group-1", "s", "a"])
+        XCTAssertEqual(blocks.map(\.id), ["group-1", "a"])
         guard case .activity(_, let grouped) = blocks[0] else { return XCTFail("expected a group") }
-        XCTAssertEqual(grouped.map(\.id), ["1", "r", "2"])
+        XCTAssertEqual(grouped.map(\.id), ["1", "r", "2", "s"])
     }
 
     func testARunningCommandGetsItsOwnCommandDisclosureUntilItJoinsTheGroup() {
         let blocks = AgentChatTranscriptBuilder.blocks([read("1"), search("2"), command("3", exit: nil, status: .running)])
         XCTAssertEqual(blocks.map(\.id), ["group-1", "3"])
-        guard case .command = blocks.last else { return XCTFail("expected the command card") }
+        guard case .live = blocks.last else { return XCTFail("expected the running line") }
         // When it ends it folds into the group.
         let done = AgentChatTranscriptBuilder.blocks([read("1"), search("2"), command("3")])
         XCTAssertEqual(done.map(\.id), ["group-1"])
@@ -335,9 +356,10 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         guard case .live = blocks.first else { return XCTFail("expected the live tool row") }
     }
 
-    func testACommandOnItsOwnIsACommandCard() {
+    func testACommandOnItsOwnRemainsASingleStep() {
         let blocks = AgentChatTranscriptBuilder.blocks([text("a", "Running the tests"), command("1"), text("b", "Green")])
-        guard case .command = blocks[1] else { return XCTFail("expected a command card") }
+        guard case .activity(_, let grouped) = blocks[1] else { return XCTFail("expected an activity line") }
+        XCTAssertEqual(grouped.map(\.id), ["1"])
         let single = AgentChatTranscriptBuilder.blocks([read("1")])
         guard case .activity = single[0] else { return XCTFail("a single read is a group") }
     }
@@ -358,7 +380,7 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         guard case .subagent(_, let children, let reply, _) = blocks[0] else { return XCTFail("expected a subagent") }
         XCTAssertEqual(children.map(\.id), ["c1", "c2"])
         XCTAssertEqual(reply, "Chat agents render on macOS.")
-        XCTAssertEqual(children.compactMap { AgentChatSubagent.row($0, projectRoot: "/repo", nowMs: 0)?.target }, ["a"])
+        XCTAssertEqual(children.compactMap { AgentChatActivity.row($0, projectRoot: "/repo", nowMs: 0)?.target }, ["a"])
     }
 
     func testNestedSubagentKeepsItsOwnActivityAndReply() {
@@ -382,9 +404,12 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
     func testSubagentTitleNamesTheAgentType() {
         XCTAssertEqual(
             AgentChatSubagent.title(item("s", .subagent(title: "Map the chat UI", agent: "Explore"))),
-            "Explore agent · Map the chat UI")
-        XCTAssertEqual(AgentChatSubagent.title(item("s", .subagent(title: "Fix", agent: "general-purpose"))), "General-purpose agent · Fix")
+            "Explore agent, map the chat UI")
+        XCTAssertEqual(AgentChatSubagent.title(item("s", .subagent(title: "Fix", agent: "general-purpose"))), "General-purpose agent, fix")
         XCTAssertEqual(AgentChatSubagent.title(item("s", .subagent(title: "Fix", agent: nil))), "Fix")
+        XCTAssertEqual(
+            AgentChatSubagent.title(item("s", .subagent(title: "HTTP routing", agent: "Explore"))),
+            "Explore agent, HTTP routing")
     }
 
     func testCompactionIsADividerBetweenSections() {
@@ -400,7 +425,7 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
     func testEmptyTextAndSilentThoughtsDrawNothing() {
         let silent = item("r", .reasoning(text: ""))
         let blocks = AgentChatTranscriptBuilder.blocks([text("a", ""), silent, thought("t")])
-        XCTAssertEqual(blocks.map(\.id), ["t"])
+        XCTAssertEqual(blocks.map(\.id), ["group-t"])
     }
 
     func testSubagentDurationFreezesWhenItsTurnEndsWithoutAnItemEndTime() {
@@ -492,16 +517,25 @@ final class AgentChatDiffTests: XCTestCase {
 }
 
 final class AgentChatToolDisclosureTests: XCTestCase {
-    func testToolCardStartsClosedAndOnlyOpensOnToggle() {
+    func testOpenedLiveDetailSurvivesGroupingAndAnExplicitlyClosedGroupStaysClosed() {
+        let command = command("c", "npm test")
+        let items = [read("r"), command]
         var disclosure = AgentChatToolDisclosure()
-        XCTAssertFalse(disclosure.isOpen)
+        XCTAssertFalse(disclosure.isOpen("item:c"))
+        XCTAssertFalse(disclosure.hasOpenStep(in: items))
 
-        disclosure.toggle()
-        XCTAssertTrue(disclosure.isOpen)
-        XCTAssertFalse(AgentChatToolDisclosure().isOpen)
-
-        disclosure.toggle()
-        XCTAssertFalse(disclosure.isOpen)
+        disclosure.toggle("item:c")
+        XCTAssertTrue(disclosure.isOpen("item:c"))
+        XCTAssertTrue(disclosure.isOpen("group:r", fallback: disclosure.hasOpenStep(in: items)))
+        disclosure.toggle("group:r", fallback: true)
+        XCTAssertFalse(disclosure.isOpen("group:r", fallback: true))
+        XCTAssertTrue(disclosure.isOpen("item:c"))
+    }
+    func testAnOpenGroupStaysOpenWhenItMergesWithAnEarlierStep() {
+        let items = [command("c"), read("r")]
+        var disclosure = AgentChatToolDisclosure()
+        disclosure.toggle("group:r")
+        XCTAssertTrue(disclosure.isOpen("group:c", fallback: disclosure.hasOpenStep(in: items)))
     }
 }
 
