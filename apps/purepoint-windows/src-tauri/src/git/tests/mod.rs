@@ -97,6 +97,79 @@ pub(crate) fn git(args: &[&str], at: &Path) -> String {
     try_git(args, at).unwrap_or_else(|error| panic!("{error}"))
 }
 
+#[test]
+fn local_runner_passes_optional_locks_to_helpers() {
+    let dir = TempDir::new("purepoint-git-environment");
+    #[cfg(windows)]
+    let (shell, args) = (
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"),
+        ["/d", "/c", "echo", "%GIT_OPTIONAL_LOCKS%"].as_slice(),
+    );
+    #[cfg(unix)]
+    let (shell, args) = (
+        PathBuf::from("/bin/sh"),
+        ["-c", "printf '%s' \"$GIT_OPTIONAL_LOCKS\""].as_slice(),
+    );
+    let output = runner::run_local(&HostCommand {
+        program: "gh".into(),
+        executable_path: shell.display().to_string(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        cwd: dir.str(),
+        ..HostCommand::default()
+    });
+    assert!(output.success(), "{output:?}");
+    assert_eq!(output.stdout.trim(), "0");
+}
+
+#[test]
+fn local_git_status_leaves_a_stale_index_untouched() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = repo();
+    let file = dir.file("tracked.txt");
+    let index = dir.file(".git/index");
+    std::fs::write(&file, "tracked\n").unwrap();
+    let set_mtime = |seconds| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    set_mtime(1_600_000_000);
+    git(&["add", "tracked.txt"], dir.path());
+    git(&["commit", "-m", "add tracked file"], dir.path());
+    set_mtime(1_600_000_002);
+    let before = std::fs::read(&index).unwrap();
+    let mtime = std::fs::metadata(&index).unwrap().modified().unwrap();
+
+    let output = runner::run_local(&HostCommand {
+        program: "git".into(),
+        executable_path: runner::git_path().into(),
+        args: vec!["status".into(), "--porcelain".into()],
+        cwd: dir.str(),
+        ..HostCommand::default()
+    });
+    assert!(output.success(), "{output:?}");
+    assert!(output.stdout.trim().is_empty(), "{output:?}");
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    assert_eq!(
+        std::fs::metadata(&index).unwrap().modified().unwrap(),
+        mtime
+    );
+
+    // Check that the fixture really was stale and would refresh without the guard.
+    let control = pu_core::process::command(runner::git_path())
+        .args(["status", "--porcelain"])
+        .env("GIT_OPTIONAL_LOCKS", "1")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(control.status.success(), "{control:?}");
+    assert_ne!(std::fs::read(&index).unwrap(), before);
+}
+
 /// A merge that must fail with real conflicts.
 pub(crate) fn conflicting_merge(branch: &str, at: &Path) {
     let error = try_git(&["merge", branch], at).expect_err("merge unexpectedly succeeded");

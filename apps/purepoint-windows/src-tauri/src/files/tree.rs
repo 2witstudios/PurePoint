@@ -56,6 +56,7 @@ fn git_ignored(root: &Path, relative: &[String]) -> HashSet<String> {
         .arg(root)
         .args(["check-ignore", "--stdin"])
         .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

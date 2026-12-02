@@ -25,6 +25,7 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
         .args(LONGPATHS)
         .args(args)
         .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         // An empty GIT_ASKPASS makes git skip core.askPass and SSH_ASKPASS,
         // so an inherited credential helper cannot prompt either.

@@ -7,7 +7,9 @@
 //! whole process tree.
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -132,6 +134,7 @@ pub fn run_local(command: &HostCommand) -> CommandResult {
     process
         .args(&command.args)
         .current_dir(&command.cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stderr(Stdio::piped());
     process.stdin(if command.stdin.is_some() {
         Stdio::piped()

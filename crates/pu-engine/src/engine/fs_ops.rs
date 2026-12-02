@@ -1425,6 +1425,7 @@ impl Engine {
             .args(exec_args(program, args))
             .current_dir(&cwd)
             .envs(exec_env(program))
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .stdin(if stdin_data.is_some() {
