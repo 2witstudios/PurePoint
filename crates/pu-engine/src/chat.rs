@@ -182,6 +182,7 @@ struct Process {
     opened: bool,
     /// No person has asked this process to send a turn or change its settings.
     background: bool,
+    initialized: watch::Sender<bool>,
     prompted: bool,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
@@ -757,6 +758,7 @@ impl ChatSession {
         {
             return Err(DriverError::EmptyMessage.into());
         }
+        self.wait_for_background_start().await;
         let mut inner = self.inner.lock().await;
         if !message.attachments.is_empty()
             && !inner.conversation.snapshot().capabilities.attachments
@@ -769,6 +771,22 @@ impl ChatSession {
         let ids = entry.ids.clone();
         self.enqueue(&mut inner, entry).await?;
         Ok(ids)
+    }
+
+    /// A first message can reuse a successful warm launch or try its own
+    /// launch if the warm attempt exits, including on handshake timeout.
+    async fn wait_for_background_start(&self) {
+        let start = self
+            .inner
+            .lock()
+            .await
+            .process
+            .as_ref()
+            .filter(|process| process.background && !*process.initialized.borrow())
+            .map(|process| process.initialized.subscribe());
+        if let Some(mut start) = start {
+            let _ = start.wait_for(|ready| *ready).await;
+        }
     }
 
     /// Change the model through the agent's own control (CONV-029). The
@@ -1119,7 +1137,13 @@ impl ChatSession {
         mine: Option<&str>,
     ) -> Result<(), ChatError> {
         inner.dispatch_queue = true;
-        if inner.queue.is_empty() || Self::busy(inner) {
+        if inner.queue.is_empty() {
+            return Ok(());
+        }
+        if Self::busy(inner) {
+            if let Some(process) = inner.process.as_mut() {
+                process.background = false;
+            }
             return Ok(());
         }
         self.ensure_process(inner, Start::Explicit)?;
@@ -1697,6 +1721,7 @@ impl ChatSession {
             plan,
             opened: false,
             background,
+            initialized: watch::Sender::new(false),
             prompted: inner
                 .recovery
                 .as_ref()
@@ -1952,6 +1977,11 @@ impl ChatSession {
             Effect::Write(_) => false,
         });
         let broken = process.driver.broken();
+        if !broken && !process.driver.starting() {
+            process
+                .initialized
+                .send_if_modified(|ready| !std::mem::replace(ready, true));
+        }
         self.run(&mut inner, effects);
         if broken {
             // The agent refused to open the session.
@@ -2645,6 +2675,59 @@ mod tests {
             Some(dir.join("conversation.json")),
             Arc::new(|| {}),
         )
+    }
+
+    #[tokio::test]
+    async fn given_a_timed_out_background_start_should_retry_the_first_message_on_a_new_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            "if [ ! -f attempted ]; then touch attempted; exec sleep 300; fi\n{}",
+            FAKE_ACP_TURNS,
+        );
+        let chat = session(dir.path(), &script);
+        let (_, mut updates) = chat.subscribe().await;
+        chat.start_early().await;
+        let first = chat.pid().await.unwrap();
+        let mut first_exit = chat.control.lock().unwrap().as_ref().unwrap().done.clone();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !dir.path().join("attempted").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::pause();
+        let send = tokio::spawn({
+            let chat = chat.clone();
+            async move { chat.send("first message").await.unwrap() }
+        });
+        tokio::time::advance(STARTUP_TIMEOUT + Duration::from_secs(1)).await;
+        first_exit.wait_for(|exited| *exited).await.unwrap();
+        tokio::time::resume();
+        tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .unwrap()
+            .unwrap();
+        until(&mut updates, |event| {
+            matches!(
+                event,
+                Event::TurnEnded {
+                    status: TurnStatus::Completed,
+                    ..
+                }
+            )
+        })
+        .await;
+        assert_ne!(chat.pid().await, Some(first));
+        assert_eq!(
+            outgoing_frames(dir.path())
+                .iter()
+                .filter(|frame| frame["method"] == "session/prompt")
+                .count(),
+            1
+        );
+        chat.stop().await;
     }
 
     #[tokio::test]
