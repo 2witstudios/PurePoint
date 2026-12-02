@@ -273,6 +273,7 @@ pub struct ChatSession {
     updates: broadcast::Sender<Update>,
     /// Called when the turn state or pending requests change.
     on_change: Notify,
+    on_turn_end: std::sync::OnceLock<Notify>,
 }
 
 impl ChatSession {
@@ -399,6 +400,7 @@ impl ChatSession {
             }),
             updates,
             on_change,
+            on_turn_end: std::sync::OnceLock::new(),
         })
     }
 
@@ -506,6 +508,10 @@ impl ChatSession {
         if let Some(mut done) = done {
             let _ = done.wait_for(|d| *d).await;
         }
+    }
+
+    pub(crate) fn on_turn_end(&self, notify: Notify) -> bool {
+        self.on_turn_end.set(notify).is_ok()
     }
 
     /// The current state and every change after it, with no gap between.
@@ -1287,7 +1293,12 @@ impl ChatSession {
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
-                    ended |= matches!(event, Event::TurnEnded { .. });
+                    if matches!(event, Event::TurnEnded { .. }) {
+                        ended = true;
+                        if let Some(on_turn_end) = self.on_turn_end.get() {
+                            on_turn_end();
+                        }
+                    }
                     match &event {
                         Event::TextDelta { .. } => {}
                         Event::Item { item } => persist |= item.status != ItemStatus::Running,

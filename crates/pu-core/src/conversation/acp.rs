@@ -16,14 +16,15 @@ const DECLINE: &str = "pu:decline";
 use super::{
     Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
     FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
-    PlanEntry, PlanStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds,
-    Thread, ToolCategory, TurnStatus,
+    PermissionMode, PlanEntry, PlanStatus, RequestKind, RequestOption, RequestStatus,
+    RuntimeRequest, SendIds, Thread, ToolCategory, TurnStatus,
 };
 
 enum Call {
     Initialize,
     OpenSession { loading: bool },
     Prompt,
+    PlanMode,
 }
 
 #[derive(Default)]
@@ -156,6 +157,13 @@ impl AcpDriver {
         {
             out.push(Effect::Event(Event::TurnStarted { turn_id }));
             self.unsent = Some(text);
+        }
+        if self
+            .calls
+            .values()
+            .any(|call| matches!(call, Call::PlanMode))
+        {
+            return;
         }
         let Some(session_id) = self.session_id.clone() else {
             return;
@@ -444,14 +452,48 @@ impl AcpDriver {
                 let thread = Thread {
                     agent_version: self.options.agent_version.clone(),
                     driver: DriverKind::Acp,
-                    native_session_id: Some(id),
+                    native_session_id: Some(id.clone()),
                     model: model.map(str::to_owned).or(self.thread.model.clone()),
                 };
                 if thread != self.thread {
                     self.thread = thread.clone();
                     out.push(Effect::Event(Event::Thread { thread }));
                 }
-                self.pump(out);
+                if self.options.permission == PermissionMode::Plan {
+                    let option = result["configOptions"].as_array().and_then(|options| {
+                        options.iter().find(|o| str_at(o, "category") == "mode")
+                    });
+                    let effect = if let Some(option) = option {
+                        self.call(
+                            Call::PlanMode,
+                            "session/set_config_option",
+                            json!({
+                                "sessionId": id,
+                                "configId": str_at(option, "id"),
+                                "value": "plan",
+                            }),
+                        )
+                    } else {
+                        self.call(
+                            Call::PlanMode,
+                            "session/set_mode",
+                            json!({
+                                "sessionId": id,
+                                "modeId": "plan",
+                            }),
+                        )
+                    };
+                    out.push(effect);
+                } else {
+                    self.pump(out);
+                }
+            }
+            Call::PlanMode => {
+                if let Some(error) = error {
+                    self.open_failed(format!("The agent could not enter plan mode: {error}"), out);
+                } else {
+                    self.pump(out);
+                }
             }
             Call::Prompt => {
                 self.close_message(out);

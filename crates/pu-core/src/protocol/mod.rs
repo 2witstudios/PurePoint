@@ -155,12 +155,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<crate::types::SpawnPlacement>,
         /// Host the agent as a chat the daemon drives, or as a terminal.
-        /// Unset uses the agent's configured mode.
+        /// Unset uses the agent's configured mode or the daemon's capability-based default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::types::AgentMode>,
-        /// When neither `mode` nor the agent's config says: open as a chat if
-        /// this agent can be driven as one here, else as a terminal. A client
-        /// that renders chats sets this instead of knowing which agents can.
+        /// Legacy hint from clients that render chat. The daemon now applies
+        /// the same capability-based default even if the hint is absent.
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(optional = nullable))]
         prefer_chat: bool,

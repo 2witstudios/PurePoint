@@ -62,10 +62,8 @@ pub(super) struct SpawnParams {
     trigger: Option<String>,
     /// The app tab the agent is for, stored on its manifest entry.
     placement: Option<pu_core::types::SpawnPlacement>,
-    /// Chat or terminal; unset uses the agent's configured mode.
+    /// Chat or terminal; unset uses the configured mode or capability-based default.
     mode: Option<pu_core::types::AgentMode>,
-    /// Chat if this agent can be one here, when nothing else says.
-    prefer_chat: bool,
 }
 
 pub(super) struct SaveTriggerParams {
@@ -117,6 +115,8 @@ pub struct Engine {
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
+    chat_shutdown: std::sync::atomic::AtomicBool,
+    chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
     /// What the last passive look at each agent's program found, by command.
     agent_probes: Arc<std::sync::Mutex<HashMap<String, (Instant, pu_core::protocol::AgentHealth)>>>,
     /// Each project's headless browser (`docs/product/browser.md`).
@@ -280,6 +280,8 @@ impl Engine {
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
             chat_heartbeat: Arc::default(),
+            chat_shutdown: std::sync::atomic::AtomicBool::new(false),
+            chat_trigger_engine: std::sync::OnceLock::new(),
             agent_probes: Arc::default(),
             browsers: Arc::default(),
         }
@@ -664,7 +666,7 @@ impl Engine {
                 trigger,
                 placement,
                 mode,
-                prefer_chat,
+                prefer_chat: _,
             } => {
                 self.handle_spawn(SpawnParams {
                     project_root,
@@ -682,7 +684,6 @@ impl Engine {
                     trigger,
                     placement,
                     mode,
-                    prefer_chat,
                 })
                 .await
             }

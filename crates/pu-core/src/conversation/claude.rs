@@ -499,6 +499,7 @@ impl Driver for ClaudeDriver {
             PermissionMode::Ask => Some("default"),
             PermissionMode::AcceptEdits => Some("acceptEdits"),
             PermissionMode::Auto => Some("bypassPermissions"),
+            PermissionMode::Plan => Some("plan"),
         };
         if let Some(mode) = mode {
             args.extend(["--permission-mode".into(), mode.into()]);
@@ -510,7 +511,7 @@ impl Driver for ClaudeDriver {
     }
 
     fn start(&mut self) -> Vec<Effect> {
-        vec![
+        let mut effects = vec![
             Effect::Event(Event::Thread {
                 thread: self.thread.clone(),
             }),
@@ -519,7 +520,15 @@ impl Driver for ClaudeDriver {
                 "request_id": "pu-init",
                 "request": {"subtype": "initialize"},
             })),
-        ]
+        ];
+        if self.options.permission == PermissionMode::Plan {
+            effects.push(Effect::Write(json!({
+                "type": "control_request",
+                "request_id": "pu-plan",
+                "request": {"subtype": "set_permission_mode", "mode": "plan"},
+            })));
+        }
+        effects
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {

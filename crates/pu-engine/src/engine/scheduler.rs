@@ -10,6 +10,7 @@ use super::Engine;
 impl Engine {
     /// Start a background task that periodically checks for due schedules and fires them.
     pub fn start_scheduler(self: &Arc<Self>) {
+        let _ = self.chat_trigger_engine.set(Arc::downgrade(self));
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -21,7 +22,7 @@ impl Engine {
         });
     }
 
-    async fn scheduler_tick(&self) {
+    pub(super) async fn scheduler_tick(&self) {
         let projects = self.registered_projects();
         for project_root in projects {
             let defs = {

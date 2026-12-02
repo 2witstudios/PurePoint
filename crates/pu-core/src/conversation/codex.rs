@@ -128,10 +128,18 @@ impl CodexDriver {
             return;
         }
         if let Some(text) = self.unsent.take() {
-            let params = json!({
+            let mut params = json!({
                 "threadId": thread_id,
                 "input": [{"type": "text", "text": text, "text_elements": []}],
             });
+            if self.options.permission == PermissionMode::Plan
+                && let Some(model) = &self.thread.model
+            {
+                params["collaborationMode"] = json!({
+                    "mode": "plan",
+                    "settings": {"model": model},
+                });
+            }
             out.push(self.call(Call::StartTurn, "turn/start", params));
         }
     }
@@ -198,6 +206,10 @@ impl CodexDriver {
                     PermissionMode::AcceptEdits => {
                         params["approvalPolicy"] = "on-request".into();
                         params["sandbox"] = "workspace-write".into();
+                    }
+                    PermissionMode::Plan => {
+                        params["approvalPolicy"] = "never".into();
+                        params["sandbox"] = "read-only".into();
                     }
                     PermissionMode::Auto => {
                         params["approvalPolicy"] = "never".into();
@@ -575,13 +587,16 @@ impl Driver for CodexDriver {
     }
 
     fn start(&mut self) -> Vec<Effect> {
-        let params = json!({
+        let mut params = json!({
             "clientInfo": {
                 "name": "purepoint",
                 "title": "PurePoint",
                 "version": env!("CARGO_PKG_VERSION"),
             },
         });
+        if self.options.permission == PermissionMode::Plan {
+            params["capabilities"] = json!({"experimentalApi": true});
+        }
         vec![
             Effect::Event(Event::Thread {
                 thread: self.thread.clone(),

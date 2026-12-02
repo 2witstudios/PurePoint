@@ -24,6 +24,8 @@ pub enum PermissionMode {
     AcceptEdits,
     /// Never ask.
     Auto,
+    /// Use the agent’s native planning mode.
+    Plan,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -378,6 +380,94 @@ mod tests {
             message_id: "m1".into(),
             turn_id: "t1".into(),
         }
+    }
+
+    #[test]
+    fn given_claude_plan_mode_should_request_native_plan_permissions() {
+        let mut driver = open(
+            DriverKind::Claude,
+            OpenOptions {
+                permission: PermissionMode::Plan,
+                ..Default::default()
+            },
+        );
+        assert!(
+            driver
+                .launch_args()
+                .windows(2)
+                .any(|pair| pair == ["--permission-mode", "plan"])
+        );
+        assert!(driver.start().iter().any(|effect| matches!(effect, Effect::Write(frame)
+            if frame["request"] == serde_json::json!({"subtype":"set_permission_mode", "mode":"plan"}))));
+    }
+
+    #[test]
+    fn given_codex_plan_mode_should_start_a_read_only_plan_turn() {
+        use serde_json::json;
+
+        let mut driver = open(
+            DriverKind::Codex,
+            OpenOptions {
+                permission: PermissionMode::Plan,
+                ..Default::default()
+            },
+        );
+        driver.start();
+        let open_thread = driver.handle(&json!({"id":1, "result":{}}));
+        assert!(
+            open_thread
+                .iter()
+                .any(|effect| matches!(effect, Effect::Write(frame)
+            if frame["method"] == "thread/start" && frame["params"]["sandbox"] == "read-only"))
+        );
+        driver
+            .handle(&json!({"id":2, "result":{"thread":{"id":"abc"}, "model":"configured-model"}}));
+
+        let effects = driver.send(ids(), "plan the change").unwrap();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Write(frame)
+            if frame["method"] == "turn/start" && frame["params"]["collaborationMode"]
+                == json!({"mode":"plan","settings":{"model":"configured-model"}})))
+        );
+    }
+
+    #[test]
+    fn given_acp_plan_mode_should_confirm_it_before_forwarding_the_prompt() {
+        use serde_json::json;
+
+        let mut driver = open(
+            DriverKind::Acp,
+            OpenOptions {
+                permission: PermissionMode::Plan,
+                ..Default::default()
+            },
+        );
+        driver.start();
+        driver.send(ids(), "plan the change").unwrap();
+        driver.handle(&json!({"id":1, "result":{"protocolVersion":1}}));
+        let effects = driver.handle(&json!({"id":2, "result":{
+            "sessionId":"abc", "configOptions":[{"id":"mode", "category":"mode"}]
+        }}));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Write(frame)
+            if frame["method"] == "session/set_config_option"
+                && frame["params"] == json!({"sessionId":"abc","configId":"mode","value":"plan"})))
+        );
+        assert!(!effects.iter().any(
+            |effect| matches!(effect, Effect::Write(frame) if frame["method"] == "session/prompt")
+        ));
+
+        let effects = driver.handle(&json!({"id":3, "result":{}}));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Write(frame)
+            if frame["method"] == "session/prompt"))
+        );
     }
 
     #[test]
