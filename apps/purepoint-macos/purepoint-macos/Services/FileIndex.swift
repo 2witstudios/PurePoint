@@ -10,6 +10,13 @@ nonisolated enum FileIndex {
         "DerivedData", "__pycache__", ".tsbuildinfo", "node_modules", "target",
     ]
 
+    private static func isManagedContext(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        return zip(parts, parts.dropFirst()).contains { parent, child in
+            parent == ".pu" && child == "agent-context"
+        }
+    }
+
     static func list(root: String, limit: Int = defaultLimit) -> [PaletteFileEntry] {
         let rootURL = URL(fileURLWithPath: root, isDirectory: true)
         guard
@@ -21,13 +28,13 @@ nonisolated enum FileIndex {
         let rootPath = rootURL.standardizedFileURL.path
         var entries: [PaletteFileEntry] = []
         for case let url as URL in enumerator {
-            if skippedNames.contains(url.lastPathComponent) {
+            let path = url.standardizedFileURL.path
+            if skippedNames.contains(url.lastPathComponent) || isManagedContext(path) {
                 enumerator.skipDescendants()
                 continue
             }
             let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             if isDirectory { continue }
-            let path = url.standardizedFileURL.path
             let relative = path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : path
             entries.append(PaletteFileEntry(relativePath: relative, absolutePath: path))
             if entries.count >= limit { break }
@@ -42,6 +49,7 @@ nonisolated enum FileIndex {
         guard let listing = try? host.listRecursive(root: root, limit: min(limit * 4, 20_000)) else { return [] }
         var entries: [PaletteFileEntry] = []
         for entry in listing.entries where !entry.isDirectory && entry.ignored != true {
+            if isManagedContext(entry.path) { continue }
             let relative = entry.path.hasPrefix(root + "/") ? String(entry.path.dropFirst(root.count + 1)) : entry.path
             if relative.split(separator: "/").contains(where: { skippedNames.contains(String($0)) }) { continue }
             entries.append(PaletteFileEntry(relativePath: relative, absolutePath: entry.path))

@@ -7,6 +7,7 @@
 //! visited in name order so the listing is stable. Relative paths use `/` on every platform,
 //! as the palette's search text; absolute paths are native.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -45,6 +46,7 @@ fn push_children(stack: &mut Vec<Node>, prefix: &str, dir: &Path) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
+    let in_pu_dir = dir.file_name() == Some(OsStr::new(".pu"));
     let mut children: Vec<(String, PathBuf, bool)> = read
         .filter_map(Result::ok)
         .map(|entry| {
@@ -52,7 +54,9 @@ fn push_children(stack: &mut Vec<Node>, prefix: &str, dir: &Path) {
             let name = entry.file_name().to_string_lossy().into_owned();
             (name, entry.path(), is_dir)
         })
-        .filter(|(name, _, _)| !SKIPPED_NAMES.contains(&name.as_str()))
+        .filter(|(name, _, _)| {
+            !(SKIPPED_NAMES.contains(&name.as_str()) || (in_pu_dir && name == "agent-context"))
+        })
         .collect();
     children.sort_by(|a, b| b.0.cmp(&a.0));
     for (name, path, is_dir) in children {
@@ -197,6 +201,18 @@ mod tests {
             relative_paths(&list(&dir.0, DEFAULT_LIMIT)),
             ["pkg/kept.txt"]
         );
+    }
+
+    #[test]
+    fn skips_managed_agent_context_without_hiding_project_configuration() {
+        let dir = TempDir::new();
+        dir.file(".pu/agent-context/ag-12345678.md")
+            .file("nested/.pu/agent-context/ag-abcdefgh.md")
+            .file(".pu/config.yaml")
+            .file("docs/agent-context/ag-12345678.md");
+        let expected = [".pu/config.yaml", "docs/agent-context/ag-12345678.md"];
+        assert_eq!(relative_paths(&list(&dir.0, DEFAULT_LIMIT)), expected);
+        assert_eq!(relative_paths(&list(&dir.0, 2)), expected);
     }
 
     #[test]
