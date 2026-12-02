@@ -185,6 +185,7 @@ describe('useAgentConversation refreshes', () => {
           { type: 'text_delta', item_id: 'reply', text: 'C' },
         ],
       });
+      await first.promise;
     });
     expect(polls).toEqual([1, 3]);
 

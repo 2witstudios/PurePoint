@@ -332,7 +332,9 @@ function UserImage({
         <img
           src={source}
           alt={name}
-          onError={() => setPreview({ loader: loadImage, source: null })}
+          onError={() => {
+            setPreview({ loader: loadImage, source: null });
+          }}
         />
       )}
     </span>

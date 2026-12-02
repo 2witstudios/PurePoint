@@ -63,12 +63,14 @@ export function useAgentConversation(
 
   useEffect(() => {
     if (client === null) return;
-    let cancelled = false;
+    const lifetime = new AbortController();
+    const isCancelled = () => lifetime.signal.aborted;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let held: Snapshot | null = null;
     let inFlight: Promise<void> | null = null;
     let refreshAgain = false;
     let loadingOlder = false;
+    const needsRefresh = () => refreshAgain && !isCancelled();
 
     const publish = (shown: Snapshot) => {
       held = shown;
@@ -93,7 +95,7 @@ export function useAgentConversation(
                 limit: CONVERSATION_ITEM_LIMIT,
               },
         );
-        if (cancelled) return;
+        if (isCancelled()) return;
         if (response.type === 'conversation') {
           if (response.snapshot.agent_id !== agentId) return;
           if (held !== null && response.snapshot.revision <= held.revision) return;
@@ -128,13 +130,13 @@ export function useAgentConversation(
           setError(response.message);
         }
       } catch (failure) {
-        if (cancelled) return;
+        if (isCancelled()) return;
         setError(message(failure));
       }
     };
 
     const refresh = (): Promise<void> => {
-      if (cancelled) return Promise.resolve();
+      if (isCancelled()) return Promise.resolve();
       if (inFlight !== null) {
         // An action may have completed after the active poll was sent.
         refreshAgain = true;
@@ -145,10 +147,10 @@ export function useAgentConversation(
         do {
           refreshAgain = false;
           await poll();
-        } while (refreshAgain && !cancelled);
+        } while (needsRefresh());
       })().finally(() => {
         inFlight = null;
-        if (!cancelled) {
+        if (!isCancelled()) {
           timer = setTimeout(
             () => void refresh(),
             isConversationRunning(held) ? CONVERSATION_POLL_RUNNING_MS : CONVERSATION_POLL_IDLE_MS,
@@ -159,7 +161,7 @@ export function useAgentConversation(
     };
 
     const loadOlder: AgentConversation['loadOlder'] = async (beforePrepend) => {
-      if (cancelled || loadingOlder || held === null || (held.omitted_items ?? 0) === 0) return;
+      if (isCancelled() || loadingOlder || held === null || (held.omitted_items ?? 0) === 0) return;
       const before = held.items[0]?.id;
       if (before === undefined) return;
       const revision = held.revision;
@@ -171,7 +173,7 @@ export function useAgentConversation(
           limit: CONVERSATION_ITEM_LIMIT,
           before_item_id: before,
         });
-        if (cancelled || held.items[0]?.id !== before) return;
+        if (isCancelled() || held.items[0]?.id !== before) return;
         if (response.type === 'error') {
           setError(response.message);
           return;
@@ -189,7 +191,7 @@ export function useAgentConversation(
         });
         setError(null);
       } catch (failure) {
-        if (!cancelled) setError(message(failure));
+        if (!isCancelled()) setError(message(failure));
       } finally {
         loadingOlder = false;
       }
@@ -199,7 +201,7 @@ export function useAgentConversation(
     loadOlderRef.current = loadOlder;
     void refresh();
     return () => {
-      cancelled = true;
+      lifetime.abort();
       clearTimeout(timer);
       refreshRef.current = noRefresh;
       loadOlderRef.current = noRefresh;
