@@ -45,7 +45,13 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
         str(source / "Views/TitlebarClearance.swift"),
         str(source / "Views/PaneGrid/DraggableSplit.swift"),
         str(source / "Views/PresentedControlDefaults.swift"),
+        str(source / "Views/WindowChrome.swift"),
+        str(source / "Views/Detail/WorkspaceFilesLayout.swift"),
+        str(source / "Views/Detail/WorkspaceFilesSidebar.swift"),
+        str(source / "State/WorkspaceFilesState.swift"),
+        str(source / "State/SidebarVisibility.swift"),
         str(app / "verification/PointGuardSidebarChecks.swift"),
+        str(app / "verification/WorkspaceFilesHeaderChecks.swift"),
         str(root_safety),
         "-o", str(executable),
     ], check=True)
