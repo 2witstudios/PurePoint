@@ -946,6 +946,7 @@ dependencies = [
 name = "pu-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "dunce",
  "fs4",
