@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { EventEmitter, once } from "node:events";
-import { mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
@@ -19,6 +19,7 @@ import {
   conversationPolling,
   conversationReadOperations,
   conversationFileLimit,
+  conversationProtocolVersion,
   conversationReplyBytes,
   fitConversation,
 } from "./conversations.js";
@@ -63,7 +64,7 @@ async function daemon(t, socketPath, label) {
           continue;
         }
         if (r.type === "health")
-          send({ type: "health_report", protocol_version: state.version ?? 17 });
+          send({ type: "health_report", protocol_version: state.version ?? conversationProtocolVersion });
         else if (r.type === "inventory")
           send({
             type: "inventory",
@@ -131,8 +132,6 @@ async function daemon(t, socketPath, label) {
               ? { path: `/home/u/.pu/attachments/${r.upload_id}/${r.name}` }
               : {}),
           });
-        else if (r.type === "conversation_attachment_read")
-          send({ type: "conversation_attachment_data", data_base64: "eA==", done: true });
         else if (r.type === "conversation_get")
           send({
             type: "conversation",
@@ -479,25 +478,6 @@ test("uploads attachments to the agent's machine and sends their paths with the 
   );
 });
 
-test("a View phone can fetch only a conversation item attachment by index through its daemon", async (t) => {
-  const f = await fixture(t);
-  const c = client(f, "view");
-  t.after(c.connection.dispose);
-  const request = {
-    op: "conversation_attachment_read", machine: "local", agent_id: "ag-chat",
-    item_id: "user-item", attachment_index: 1, offset: 512 * 1024,
-  };
-  const reply = await c.request({ ...request, path: "/ignored.png" });
-  assert.deepEqual(reply, { type: "conversation_attachment_data", data_base64: "eA==", done: true });
-  assert.deepEqual(f.local.requests.filter(conversation).at(-1), {
-    type: "conversation_attachment_read", agent_id: "ag-chat",
-    item_id: "user-item", attachment_index: 1, offset: 512 * 1024,
-  });
-  await assert.rejects(c.request({ ...request, attachment_index: -1 }), /attachment index/i);
-  c.change("off");
-  await assert.rejects(c.request(request), /View or Control/);
-});
-
 test("every op under every grant in the unit relay: View reads only, Control acts, Off and unknown get nothing", async (t) => {
   const f = await fixture(t);
   for (const grant of ["control", "view", "off", "bogus"]) {
@@ -786,10 +766,15 @@ test("the file index makes mentions relative to the daemon's canonical Windows f
   assert.deepEqual(reply.files, ["src/main.rs"]);
 });
 
+test("the bridge expects the daemon protocol version shipped in this source tree", async () => {
+  const source = await readFile(new URL("../../../crates/pu-core/src/protocol/mod.rs", import.meta.url), "utf8");
+  assert.equal(conversationProtocolVersion, Number(source.match(/PROTOCOL_VERSION: u32 = (\d+);/)?.[1]));
+});
+
 test("refuses incompatible daemons before dispatching a conversation read or action", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);
-  for (const version of [16, 99]) {
+  for (const version of [conversationProtocolVersion - 1, conversationProtocolVersion + 1]) {
     f.studio.state.version = version;
     for (const op of ["conversation_get", "conversation_send"]) {
       await assert.rejects(c.request({ ...sample(op), machine: "studio" }), /protocol.*(update|incompatible)/i);
@@ -854,6 +839,7 @@ test("View only reads an authorized transcript attachment through the daemon", a
     { type: read.op, agent_id: "ag-chat", item_id: "image", attachment_index: 0, offset: 0 },
   ]);
   await assert.rejects(c.request({ ...read, item_id: "other" }), /attachment/i);
+  await assert.rejects(c.request({ ...read, attachment_index: -1 }), /attachment/i);
   c.change("off");
   await assert.rejects(c.request(read), /View or Control/);
 });

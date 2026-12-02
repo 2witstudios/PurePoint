@@ -6,7 +6,7 @@ import UIKit
 #endif
 
 extension ChatCodeHighlighter {
-    /// Tree-sitter highlighting for chat code blocks on macOS and iPad: the code editor's
+    /// Tree-sitter highlighting for chat code blocks using the code editor's
     /// grammars, queries and colors (`SyntaxHighlightManager.highlightRuns`).
     static let treeSitter = ChatCodeHighlighter { code, fence in
         guard let language = EditorLanguage(fence: fence) else { return nil }

@@ -187,9 +187,8 @@ extension EnvironmentValues {
 }
 
 /// Colors fenced code for `ChatMarkdownCodeView`. Hosts inject one with
-/// `.environment(\.chatCodeHighlighter, ...)` or pass it to the view: macOS and iPad use
-/// tree-sitter (`SyntaxHighlightManager.highlightRuns`), the iPhone the shared regex highlighter
-/// (`apps/shared/AgentChat/ChatRegexHighlighter.swift`). Returning nil leaves the code plain.
+/// `.environment(\.chatCodeHighlighter, ...)` or pass it to the view. Apple agent chats use
+/// Tree-sitter (`SyntaxHighlightManager.highlightRuns`). Returning nil leaves the code plain.
 nonisolated struct ChatCodeHighlighter: Sendable {
     let highlight: @MainActor @Sendable (_ code: String, _ language: String) -> AttributedString?
 

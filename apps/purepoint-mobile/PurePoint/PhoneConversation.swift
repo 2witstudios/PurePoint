@@ -136,7 +136,8 @@ final class PhoneConversation: AgentConversationControls {
     var canAct: Bool { access == .act }
     private(set) var signedIn: Bool?
     private var signInAvailable = false
-    var canSignIn: Bool { canAct && signInAvailable }
+    var canSignIn: Bool { canAct && signInAvailable && !signingIn }
+    private var signingIn = false
 
     @ObservationIgnored private let request: Request
     @ObservationIgnored private let sleep: Sleep
@@ -291,6 +292,8 @@ final class PhoneConversation: AgentConversationControls {
 
     func signIn() async -> String? {
         guard canSignIn else { return nil }
+        signingIn = true
+        defer { signingIn = false }
         do {
             let reply = try await relay("conversation_sign_in")
             guard canAct else { return nil }

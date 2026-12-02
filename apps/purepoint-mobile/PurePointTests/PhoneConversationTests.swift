@@ -1,4 +1,7 @@
 import XCTest
+#if os(iOS)
+import SwiftUI
+#endif
 @testable import PurePoint
 
 /// The iPhone's chat agent client (CHAT-5.2) against fixture bridge replies.
@@ -77,6 +80,17 @@ final class PhoneConversationTests: XCTestCase {
     func settle() async {
         for _ in 0..<20 { await Task.yield() }
     }
+
+    #if os(iOS)
+    func testGivenASwiftFenceShouldHighlightTheWholeNestedCommentWithTreeSitter() throws {
+        let comment = "/* outer /* inner */ outer */"
+        let code = comment + "\nlet answer = 42"
+        let highlighted = try XCTUnwrap(ChatCodeHighlighter.treeSitter.highlight(code, "swift"))
+        XCTAssertTrue(highlighted.runs.contains { run in
+            run.foregroundColor != nil && String(highlighted[run.range].characters) == comment
+        })
+    }
+    #endif
 
     // MARK: - Rules
 
