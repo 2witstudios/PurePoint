@@ -872,3 +872,52 @@ fn given_an_initial_plan_should_restore_codexs_native_sandbox_when_leaving_plan(
         assert_eq!(turn["params"]["approvalPolicy"], "on-request");
     }
 }
+
+#[test]
+fn given_an_automatically_restored_plan_chat_should_recover_its_sandbox_before_leaving_plan() {
+    let mut replay = Replay::new(PermissionMode::Plan, Some("saved".into()));
+    replay.driver.options.restore_only = true;
+    replay.writes.clear();
+    replay.feed(json!({"id": 1, "result": {}}));
+    replay.assert_write(json!({"method": "initialized"}));
+    let resume = replay.writes.pop_front().unwrap();
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["sandbox"], "read-only");
+    assert!(replay.writes.is_empty());
+    replay.feed(json!({"id": resume["id"], "result": {
+        "thread": {"id": "saved"}, "approvalPolicy": "never", "sandbox": {"type": "readOnly"},
+    }}));
+    assert!(
+        replay
+            .writes
+            .iter()
+            .all(|frame| frame["method"] != "thread/start")
+    );
+    replay.writes.clear();
+
+    let activation = replay.driver.activate();
+    replay.apply(activation);
+    let probe = replay.writes.pop_front().unwrap();
+    assert_eq!(probe["method"], "thread/start");
+    assert_eq!(probe["params"]["ephemeral"], true);
+
+    replay.driver.set_mode("accept_edits").unwrap();
+    replay.text("Edit in the original sandbox");
+    assert!(
+        replay.writes.is_empty(),
+        "wait for the original policy before sending"
+    );
+
+    let sandbox = json!({"type": "workspaceWrite", "excludeSlashTmp": true});
+    replay.feed(json!({"id": probe["id"], "result": {
+        "thread": {"id": "probe"}, "sandbox": sandbox,
+    }}));
+    let unsubscribe = replay.writes.pop_front().unwrap();
+    assert_eq!(unsubscribe["method"], "thread/unsubscribe");
+    assert_eq!(unsubscribe["params"]["threadId"], "probe");
+    let turn = replay.writes.pop_front().unwrap();
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["threadId"], "saved");
+    assert_eq!(turn["params"]["sandboxPolicy"], sandbox);
+    assert_eq!(turn["params"]["approvalPolicy"], "on-request");
+}

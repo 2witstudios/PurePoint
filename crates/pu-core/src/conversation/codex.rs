@@ -61,7 +61,9 @@ const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
 
 enum Call {
     Initialize,
-    ProbeSandbox,
+    ProbeSandbox {
+        open_thread: bool,
+    },
     OpenThread,
     /// A turn (`turn/start` or `review/start`), with the held settings it
     /// carries.
@@ -661,7 +663,13 @@ impl CodexDriver {
             self.begin_next(out);
             return;
         };
-        if self.steering() || self.in_flight_settings().is_some() {
+        if self.steering()
+            || self.in_flight_settings().is_some()
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::ProbeSandbox { .. }))
+        {
             return;
         }
         if self.turns.current().is_none() && !self.compacting && self.compact_held {
@@ -871,7 +879,7 @@ impl CodexDriver {
                     out.push(self.begin_open());
                 }
             }
-            Call::ProbeSandbox => {
+            Call::ProbeSandbox { open_thread } => {
                 if error.is_none() {
                     self.thread_sandbox = reported_sandbox(result);
                     let thread_id = str_at(&result["thread"], "id");
@@ -883,7 +891,11 @@ impl CodexDriver {
                         ));
                     }
                 }
-                out.push(self.open_thread());
+                if open_thread {
+                    out.push(self.open_thread());
+                } else {
+                    self.pump(out);
+                }
             }
             Call::OpenThread => {
                 if let Some(error) = error {
@@ -962,15 +974,19 @@ impl CodexDriver {
         }
     }
 
+    /// Read the normal policy from an ephemeral thread so a Plan chat can
+    /// restore it when leaving the read-only Plan sandbox.
+    fn probe_sandbox(&mut self, open_thread: bool) -> Effect {
+        let mut params = json!({"cwd": self.options.cwd, "ephemeral": true});
+        if let Some(sandbox) = self.options.codex_sandbox {
+            params["sandbox"] = sandbox.thread_value().into();
+        }
+        self.call(Call::ProbeSandbox { open_thread }, "thread/start", params)
+    }
+
     fn begin_open(&mut self) -> Effect {
         if self.options.permission == PermissionMode::Plan && !self.options.restore_only {
-            // The active Plan thread opens read-only. Read the underlying policy
-            // from an ephemeral thread so a later mode change can restore it.
-            let mut params = json!({"cwd": self.options.cwd, "ephemeral": true});
-            if let Some(sandbox) = self.options.codex_sandbox {
-                params["sandbox"] = sandbox.thread_value().into();
-            }
-            self.call(Call::ProbeSandbox, "thread/start", params)
+            self.probe_sandbox(true)
         } else {
             self.open_thread()
         }
@@ -1912,17 +1928,22 @@ impl Driver for CodexDriver {
             || self.calls.values().any(|call| {
                 matches!(
                     call,
-                    Call::OpenThread | Call::ProbeSandbox | Call::Read(Read::Models)
+                    Call::OpenThread | Call::ProbeSandbox { .. } | Call::Read(Read::Models)
                 )
             })
     }
 
     fn activate(&mut self) -> Vec<Effect> {
-        if std::mem::take(&mut self.options.restore_only)
-            && self.initialized
-            && self.options.resume.is_none()
-        {
+        if !std::mem::take(&mut self.options.restore_only) || !self.initialized {
+            return Vec::new();
+        }
+        if self.options.resume.is_none() {
             return vec![self.begin_open()];
+        }
+        if self.options.permission == PermissionMode::Plan && self.options.codex_sandbox.is_none() {
+            // Automatic recovery may only resume the saved thread. Restore
+            // this policy when there is explicit work and a probe is allowed.
+            return vec![self.probe_sandbox(false)];
         }
         Vec::new()
     }
