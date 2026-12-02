@@ -381,13 +381,17 @@ impl Engine {
         }
     }
 
-    pub(super) fn signal_snapshot(&self, id: &str) -> Option<pu_core::signals::SignalSnapshot> {
+    pub(super) fn signal_snapshot(
+        &self,
+        id: &str,
+        worktree_id: Option<&str>,
+    ) -> Option<pu_core::signals::SignalSnapshot> {
         let observed = self
             .signal_states
             .lock()
             .ok()
             .and_then(|states| states.get(id)?.snapshot());
-        observed.or_else(|| self.chat_signal(id))
+        observed.or_else(|| self.chat_signal(id, worktree_id))
     }
 
     pub fn registered_projects(&self) -> Vec<String> {
