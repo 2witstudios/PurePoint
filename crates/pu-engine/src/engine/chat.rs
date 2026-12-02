@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    Decision, DriverError, DriverKind, PermissionMode, SendIds, Snapshot, TurnStatus, UserMessage,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, SendIds, Snapshot, TurnStatus,
+    UserMessage,
 };
 use pu_core::protocol::Response;
 use pu_core::signals::{
@@ -94,6 +95,22 @@ impl Engine {
             .join(format!("{agent_id}.json"))
     }
 
+    pub(super) fn chat_args_path(project_root: &Path, agent_id: &str) -> PathBuf {
+        Self::chat_store(project_root, agent_id).with_extension("launch.json")
+    }
+
+    pub(super) async fn save_chat_args(path: PathBuf, args: Vec<String>) -> std::io::Result<()> {
+        tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec(&args).map_err(std::io::Error::other)?;
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            pu_core::private_fs::write_private_file(&path, &bytes)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
     /// The driver an agent type uses in chat mode, or why it has none.
     #[allow(clippy::result_large_err)]
     pub(super) fn chat_driver(
@@ -112,6 +129,83 @@ impl Engine {
             })
     }
 
+    /// Translate the terminal launch options the driver supports. Called before
+    /// selecting the host and again when opening a saved chat.
+    #[allow(clippy::result_large_err)]
+    pub(super) fn prepare_chat_command(
+        agent_cfg: &AgentConfig,
+        agent_type: &str,
+        bare_launch: bool,
+        extra_args: &[String],
+    ) -> Result<ChatCommand, Response> {
+        let kind = Self::chat_driver(agent_cfg, agent_type)?;
+        let (command, mut args) = Self::parse_agent_command(agent_cfg, agent_type)?;
+        let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, bare_launch);
+        configured.extend_from_slice(extra_args);
+        let mut session = configured_session(kind, configured);
+        let cannot_translate = || Response::Error {
+            code: "INVALID_ARGUMENT".into(),
+            message: format!(
+                "cannot spawn '{agent_type}' as a chat: its launch arguments include settings this chat driver cannot preserve. Use --terminal."
+            ),
+        };
+        if kind == DriverKind::Claude {
+            // Claude carries over its native permission flags, except for an
+            // alternate approval tool: the driver requires approval over stdio.
+            if custom_claude_permission_tool(&args) || custom_claude_permission_tool(&session.rest)
+            {
+                return Err(cannot_translate());
+            }
+            args.append(&mut session.rest);
+        } else if !session.rest.is_empty() {
+            return Err(cannot_translate());
+        }
+
+        if kind == DriverKind::Codex
+            && (agent_type == "codex"
+                || Path::new(&command)
+                    .file_stem()
+                    .is_some_and(|name| name == "codex"))
+        {
+            let mut command_session = configured_session(kind, args);
+            if command_session.rest.iter().any(|arg| {
+                matches!(
+                    arg.split('=').next().unwrap_or(arg),
+                    "-s" | "--sandbox"
+                        | "-a"
+                        | "--ask-for-approval"
+                        | "-p"
+                        | "--profile"
+                        | "--add-dir"
+                )
+            }) {
+                return Err(cannot_translate());
+            }
+            // The command's flags precede launchArgs and --agent-args in a terminal.
+            session.model = session.model.or(command_session.model);
+            session.sandbox = session.sandbox.or(command_session.sandbox);
+            if session.permission == PermissionMode::AgentDefault {
+                session.permission = command_session.permission;
+            }
+            args = std::mem::take(&mut command_session.rest);
+        }
+
+        // A custom command may already start the protocol server.
+        if agent_cfg.driver.is_none() || args.is_empty() {
+            for arg in DriverKind::default_protocol_args(agent_type) {
+                if !args.iter().any(|a| a == arg) {
+                    args.push((*arg).to_owned());
+                }
+            }
+        }
+        Ok(ChatCommand {
+            kind,
+            command,
+            args,
+            session,
+        })
+    }
+
     /// How to start a chat agent's process. The same inputs give the same
     /// launch, so a session can be rebuilt from the manifest after a restart.
     #[allow(clippy::result_large_err)]
@@ -125,39 +219,12 @@ impl Engine {
         extra_args: &[String],
     ) -> Result<Launch, Response> {
         let agent_type = entry.agent_type.as_str();
-        let kind = Self::chat_driver(agent_cfg, agent_type)?;
-        let (command, mut args) = Self::parse_agent_command(agent_cfg, agent_type)?;
-        // An agent's own command needs the args that put it in protocol mode;
-        // a command the user wrote for a custom agent already has them.
-        if agent_cfg.driver.is_none() || args.is_empty() {
-            for arg in DriverKind::default_protocol_args(agent_type) {
-                if !args.iter().any(|a| a == arg) {
-                    args.push((*arg).to_owned());
-                }
-            }
-        }
-        // Claude's structured mode takes the same flags as its terminal UI,
-        // so the user's configured launch args (model, permissions) carry over.
-        // Codex and ACP servers take different flags and get none of them.
-        // The model and permission mode they set become the driver's, which
-        // passes them on in the agent's own way (CHAT-2.5).
-        let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, entry.bare_launch);
-        let (model, permission) = if kind == DriverKind::Claude {
-            configured.extend(extra_args.iter().cloned());
-            let session = configured_session(kind, configured);
-            Self::append_launch_args(&mut args, session.rest);
-            (session.model, session.permission)
-        } else {
-            let session = configured_session(kind, configured);
-            let extra = configured_session(kind, extra_args.to_vec());
-            args.extend(extra.rest);
-            let permission = if extra.permission == PermissionMode::AgentDefault {
-                session.permission
-            } else {
-                extra.permission
-            };
-            (extra.model.or(session.model), permission)
-        };
+        let ChatCommand {
+            kind,
+            command,
+            args,
+            session,
+        } = Self::prepare_chat_command(agent_cfg, agent_type, entry.bare_launch, extra_args)?;
 
         // Also reached when a saved chat is only reopened: a program the
         // project chose is not run for it (a spawn has already asked).
@@ -185,8 +252,9 @@ impl Engine {
             cwd: cwd.to_owned(),
             env,
             env_remove: vec!["CLAUDECODE".into()],
-            permission: if entry.plan_mode { PermissionMode::Plan } else { permission },
-            model,
+            permission: if entry.plan_mode { PermissionMode::Plan } else { session.permission },
+            codex_sandbox: session.sandbox,
+            model: session.model,
             session_id: entry.session_id.clone(),
         })
     }
@@ -387,8 +455,25 @@ impl Engine {
                 code: "INVALID_ARGUMENT".into(),
                 message: format!("unknown agent type: {}", entry.agent_type),
             })?;
+        let args = if entry.has_chat_launch_args {
+            let path = Self::chat_args_path(Path::new(&project_root), agent_id);
+            tokio::task::spawn_blocking(move || -> std::io::Result<Vec<String>> {
+                let file = pu_core::private_fs::open_private_no_follow(&path)?;
+                pu_core::private_fs::check_private_file(&file, &path)?;
+                serde_json::from_reader(file).map_err(std::io::Error::other)
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|result| result)
+            .map_err(|e| Response::Error {
+                code: "IO_ERROR".into(),
+                message: format!("could not read saved chat launch arguments: {e}"),
+            })?
+        } else {
+            Vec::new()
+        };
         let launch = self
-            .chat_launch(&project_root, agent_cfg, &entry, &cwd, in_worktree, &[])
+            .chat_launch(&project_root, agent_cfg, &entry, &cwd, in_worktree, &args)
             .await?;
         let store = Self::chat_store(Path::new(&project_root), agent_id);
         let stored = tokio::task::spawn_blocking(move || {
@@ -439,6 +524,7 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             for id in agent_ids {
                 let _ = std::fs::remove_file(Self::chat_store(&project, &id));
+                let _ = std::fs::remove_file(Self::chat_args_path(&project, &id));
                 crate::chat_attachments::remove_agent_cache(&id);
             }
         })
@@ -800,30 +886,37 @@ impl Engine {
     }
 }
 
-/// The repository picked this agent's program: its config sets the command,
-/// or names an agent that is neither built in nor given a command on this
-/// machine, whose own key is then run as the command.
+pub(super) struct ChatCommand {
+    kind: DriverKind,
+    command: String,
+    args: Vec<String>,
+    session: ConfiguredSession,
+}
+
 /// What an agent's launch args say about its session.
 #[derive(Debug, PartialEq, Eq)]
 struct ConfiguredSession {
     model: Option<String>,
     permission: PermissionMode,
-    /// The args left once the model and permission flags are taken out.
+    sandbox: Option<CodexSandbox>,
+    /// The args left once the model and policy flags are taken out.
     rest: Vec<String>,
 }
 
 /// Read the model and permission mode from launch args, in each agent's own
 /// flags: Claude `--model`, `--permission-mode`, `--dangerously-skip-permissions`;
-/// Codex `-m`/`--model`, `-a`/`--ask-for-approval`, `--dangerously-bypass-approvals-and-sandbox`
+/// Codex `-m`/`--model`, `-a`/`--ask-for-approval`, `-s`/`--sandbox`,
+/// `--dangerously-bypass-approvals-and-sandbox`
 /// (`--yolo`); ACP agents `-m`/`--model`. Unrecognized modes stay in the args.
 fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession {
     let mut model = None;
     let mut permission = PermissionMode::AgentDefault;
+    let mut sandbox = None;
     let mut rest = Vec::with_capacity(args.len());
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => {
+            Some((flag, value)) if flag.starts_with('-') => {
                 (flag.to_owned(), Some(value.to_owned()))
             }
             _ => (arg.clone(), None),
@@ -834,7 +927,8 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
             DriverKind::Codex => flag == "-a" || flag == "--ask-for-approval",
             DriverKind::Acp => false,
         };
-        if model_flag || mode_flag {
+        let sandbox_flag = kind == DriverKind::Codex && matches!(flag.as_str(), "-s" | "--sandbox");
+        if model_flag || mode_flag || sandbox_flag {
             let value = match inline {
                 Some(value) => Some(value),
                 None if args.peek().is_some_and(|next| !next.starts_with('-')) => args.next(),
@@ -846,6 +940,14 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
             };
             if model_flag {
                 model = Some(value);
+                continue;
+            }
+            if sandbox_flag {
+                if let Some(value) = CodexSandbox::from_flag(&value) {
+                    sandbox = Some(value);
+                } else {
+                    rest.extend([flag, value]);
+                }
                 continue;
             }
             let mode = match (kind, value.as_str()) {
@@ -864,8 +966,11 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
             match mode {
                 Some(mode) => permission = mode,
                 None => {
-                    rest.push(flag);
-                    rest.push(value);
+                    if kind == DriverKind::Claude {
+                        // Let Claude handle native modes the shared controls don't label.
+                        permission = PermissionMode::AgentDefault;
+                    }
+                    rest.extend([flag, value]);
                 }
             }
             continue;
@@ -879,6 +984,9 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
         };
         if bypass {
             permission = PermissionMode::Auto;
+            if kind == DriverKind::Codex {
+                sandbox = Some(CodexSandbox::DangerFullAccess);
+            }
             continue;
         }
         rest.push(arg);
@@ -886,10 +994,24 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
     ConfiguredSession {
         model,
         permission,
+        sandbox,
         rest,
     }
 }
 
+fn custom_claude_permission_tool(args: &[String]) -> bool {
+    args.iter().enumerate().any(|(index, arg)| {
+        if let Some(tool) = arg.strip_prefix("--permission-prompt-tool=") {
+            return tool != "stdio";
+        }
+        arg == "--permission-prompt-tool"
+            && args.get(index + 1).map(String::as_str) != Some("stdio")
+    })
+}
+
+/// The repository picked this agent's program: its config sets the command,
+/// or names an agent that is neither built in nor given a command on this
+/// machine, whose own key is then run as the command.
 fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
     agent_cfg.project_command.is_some()
         || (agent_cfg.machine_command.is_none()
@@ -936,6 +1058,31 @@ async fn probe(
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     Some((output.status.success(), text))
+}
+
+async fn probe_signed_in(
+    agent_type: &str,
+    command: &str,
+    cwd: &str,
+    env: &[(String, String)],
+) -> Option<bool> {
+    match agent_type {
+        "claude" => {
+            let (_, text) = probe(command, &["auth", "status"], cwd, env).await?;
+            serde_json::from_str::<serde_json::Value>(text.trim()).ok()?["loggedIn"].as_bool()
+        }
+        "codex" => {
+            let (_, text) = probe(command, &["login", "status"], cwd, env).await?;
+            if text.contains("Not logged in") {
+                Some(false)
+            } else if text.contains("Logged in") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 impl Engine {
@@ -990,25 +1137,6 @@ impl Engine {
             return health.clone();
         }
         let env = self.agent_env().await;
-        let signed_in = async {
-            let text = match agent_type {
-                "claude" => probe(&command, &["auth", "status"], cwd, &env).await?.1,
-                "codex" => probe(&command, &["login", "status"], cwd, &env).await?.1,
-                _ => return None,
-            };
-            if agent_type == "claude" {
-                let status: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-                status.get("loggedIn")?.as_bool()
-            } else if text.contains("Not logged in") {
-                Some(false)
-            } else if text.contains("Logged in") {
-                Some(true)
-            } else {
-                None
-            }
-        };
-        // The built-in agents each have a way to ask, without starting
-        // anything, whether the mode exists.
         let mode = async {
             let supported: Option<bool> = match (driver, agent_cfg.driver, agent_type) {
                 (None, ..) => return ChatSupport::None,
@@ -1033,8 +1161,7 @@ impl Engine {
                 None => ChatSupport::Unknown,
             }
         };
-        let (version, signed_in, mode) =
-            tokio::join!(probe(&command, &["--version"], cwd, &env), signed_in, mode);
+        let (version, mode) = tokio::join!(probe(&command, &["--version"], cwd, &env), mode);
         let installed = version.is_some();
         let version = version.and_then(|(_, text)| {
             pu_core::conversation::version_parts(&text).map(|parts| {
@@ -1057,7 +1184,7 @@ impl Engine {
             agent: agent_type.to_owned(),
             installed,
             version,
-            signed_in,
+            signed_in: None,
             chat: if installed { mode } else { unknown.chat },
             tested_version: older.then(|| tested.unwrap_or_default().to_owned()),
         };
@@ -1085,14 +1212,33 @@ impl Engine {
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
             // A command the repository chose is run only when someone starts
             // that agent, never because a page asked how agents are doing.
-            let health = if command_chosen_by_project(name, agent_cfg) {
-                self.located_health(name, agent_cfg, project_root).await
-            } else {
-                self.agent_health(name, agent_cfg, project_root).await
-            };
+            let health = self.reported_health(name, agent_cfg, project_root).await;
             agents.push(health);
         }
         Response::AgentHealthReport { agents }
+    }
+
+    async fn reported_health(
+        &self,
+        agent_type: &str,
+        agent_cfg: &AgentConfig,
+        cwd: &str,
+    ) -> pu_core::protocol::AgentHealth {
+        if command_chosen_by_project(agent_type, agent_cfg) {
+            return self.located_health(agent_type, agent_cfg, cwd).await;
+        }
+        let mut health = self.agent_health(agent_type, agent_cfg, cwd).await;
+        // Capability probes can be cached. Login may have completed just before this request.
+        if health.installed && agent_cfg.driver.is_none() {
+            let command = agent_cfg
+                .command
+                .split_whitespace()
+                .next()
+                .unwrap_or_default();
+            let env = self.agent_env().await;
+            health.signed_in = probe_signed_in(agent_type, command, cwd, &env).await;
+        }
+        health
     }
 
     /// What can be said about an agent's program without running it: the
@@ -1352,8 +1498,12 @@ mod tests {
         // then
         assert_eq!(session.model.as_deref(), Some("gpt-5"));
         assert_eq!(session.permission, PermissionMode::Ask);
+        assert_eq!(session.sandbox, Some(super::CodexSandbox::WorkspaceWrite));
+        assert!(session.rest.is_empty());
         assert_eq!(yolo.permission, PermissionMode::Auto);
+        assert_eq!(yolo.sandbox, Some(super::CodexSandbox::DangerFullAccess));
         assert_eq!(migrated.permission, PermissionMode::AcceptEdits);
+        assert_eq!(migrated.sandbox, Some(super::CodexSandbox::WorkspaceWrite));
     }
 
     #[test]
@@ -1392,7 +1542,7 @@ mod tests {
         let (engine, project, temp) = project().await;
         let script = temp.path().join("agent.sh");
         let config = format!(
-            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: codex\n    mode: chat\n    launchArgs: \"--model test-model --ask-for-approval on-request\"\n",
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: codex\n    mode: chat\n    launchArgs: \"--model test-model --ask-for-approval on-request --sandbox=read-only\"\n",
             script.display()
         );
         std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
@@ -1402,6 +1552,109 @@ mod tests {
         let chat = engine.chat(&agent_id).await.expect("a chat agent");
         assert_eq!(chat.launch().model.as_deref(), Some("test-model"));
         assert_eq!(chat.launch().permission, PermissionMode::AcceptEdits);
+        assert_eq!(
+            chat.launch().codex_sandbox,
+            Some(super::CodexSandbox::ReadOnly)
+        );
+    }
+
+    #[tokio::test]
+    async fn given_unrepresentable_launch_permissions_should_fall_back_or_refuse_explicit_chat() {
+        for (driver, flag) in [
+            ("codex", "--sandbox=custom"),
+            ("codex", "--profile restricted"),
+            ("acp", "--permission=read-only"),
+            ("claude", "--permission-prompt-tool=restricted"),
+        ] {
+            let (engine, project, temp) = project().await;
+            let script = temp.path().join("agent.sh");
+            let config = format!(
+                "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: {driver}\n    mode: chat\n    launchArgs: \"{flag}\"\n",
+                script.display()
+            );
+            std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
+
+            let refused = spawn(&engine, &project, "", Some(AgentMode::Chat)).await;
+            assert!(
+                matches!(refused, Response::Error { message, .. } if message.contains("cannot") && message.contains("--terminal")),
+                "{flag} should be refused"
+            );
+            let agent_id = spawned(&engine, &project, "").await;
+            assert_eq!(
+                code(&engine.chat(&agent_id).await.err().expect("terminal agent")),
+                "NOT_A_CHAT"
+            );
+            engine
+                .handle_request(Request::Kill {
+                    project_root: project,
+                    target: KillTarget::Agent(agent_id),
+                    exclude: vec![],
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn given_per_spawn_sandbox_should_keep_it_after_a_daemon_restart() {
+        let (engine, project, temp) = project().await;
+        let script = temp.path().join("agent.sh");
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: codex\n    launchArgs: \"--sandbox workspace-write\"\n",
+            script.display()
+        );
+        std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
+        let response = engine
+            .handle_request(Request::Spawn {
+                prefer_chat: Default::default(),
+                mode: Some(AgentMode::Chat),
+                project_root: project.clone(),
+                prompt: String::new(),
+                agent: "fake".into(),
+                name: None,
+                base: None,
+                root: true,
+                worktree: None,
+                command: None,
+                no_auto: false,
+                extra_args: strings(&["-s=read-only", "-a", "on-request"]),
+                plan_mode: false,
+                no_trigger: false,
+                trigger: None,
+                placement: None,
+            })
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("expected SpawnResult, got {response:?}");
+        };
+        drop(engine);
+
+        let restarted = Engine::new();
+        restarted
+            .handle_request(Request::Init {
+                project_root: project.clone(),
+            })
+            .await;
+        let chat = restarted.chat(&agent_id).await.expect("reopened chat");
+        assert_eq!(
+            chat.launch().codex_sandbox,
+            Some(super::CodexSandbox::ReadOnly)
+        );
+        assert_eq!(chat.launch().permission, PermissionMode::AcceptEdits);
+
+        let args_path = Engine::chat_args_path(Path::new(&project), &agent_id);
+        std::fs::remove_file(args_path).unwrap();
+        let restarted = Engine::new();
+        restarted
+            .handle_request(Request::Init {
+                project_root: project,
+            })
+            .await;
+        let response = restarted
+            .chat(&agent_id)
+            .await
+            .err()
+            .expect("missing policy must fail closed");
+        assert_eq!(code(&response), "IO_ERROR");
     }
 
     #[tokio::test]
@@ -2372,6 +2625,30 @@ done
             !marked.exists(),
             "a project's program ran from a health check"
         );
+    }
+
+    #[tokio::test]
+    async fn given_login_completed_should_report_fresh_auth_with_cached_capabilities() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (engine, project, temp) = project().await;
+        let executable = temp.path().join("codex");
+        let login = temp.path().join("login");
+        std::fs::write(&executable, format!(
+            "#!/bin/sh\ncase \"$1\" in\nlogin) cat '{}' ;;\n--version) echo 'codex-cli 0.171.0' ;;\napp-server) exit 0 ;;\nesac\n",
+            login.display()
+        )).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut agent = pu_core::types::AgentConfig::named("codex");
+        agent.command = executable.to_str().unwrap().to_owned();
+        std::fs::write(&login, "Not logged in").unwrap();
+        let before = engine.reported_health("codex", &agent, &project).await;
+        assert_eq!(before.signed_in, Some(false));
+
+        std::fs::write(&login, "Logged in").unwrap();
+        let after = engine.reported_health("codex", &agent, &project).await;
+        assert_eq!(after.signed_in, Some(true));
+        assert_eq!(after.chat, before.chat);
     }
 
     #[tokio::test]

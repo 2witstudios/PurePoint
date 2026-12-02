@@ -259,10 +259,31 @@ export function AgentChatView({
   const root = host.root ?? projectRoot;
   const reminders = host.reminders ?? chatReminders;
 
-  // Whether the agent is signed in, checked again when a turn ends.
-  const [health, setHealth] = useState<AgentHealth | null>(null);
-  const turnStatus = snapshot?.turn?.status;
+  const turn = snapshot?.turn;
+  const authFailureId = turn?.status === 'failed' && turn.failure === 'auth' ? turn.id : null;
+  const healthScope = useMemo(
+    () => ({ client, projectRoot, agentType, agentId, authFailureId }),
+    [client, projectRoot, agentType, agentId, authFailureId],
+  );
+  const [health, setHealth] = useState<{
+    scope: typeof healthScope;
+    value: AgentHealth | null;
+  } | null>(null);
+  const [windowFocus, setWindowFocus] = useState(0);
   useEffect(() => {
+    if (!autoFocus) return;
+    const refresh = () => {
+      setWindowFocus((value) => value + 1);
+    };
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+    };
+  }, [autoFocus]);
+
+  const turnStatus = turn?.status;
+  useEffect(() => {
+    const { client, projectRoot, agentType } = healthScope;
     if (client === null || projectRoot === null || agentType === '') return;
     if (turnStatus === 'running') return;
     let current = true;
@@ -270,13 +291,14 @@ export function AgentChatView({
       .send({ type: 'agent_health', project_root: projectRoot })
       .then((response) => {
         if (!current || response.type !== 'agent_health_report') return;
-        setHealth(response.agents.find((entry) => entry.agent === agentType) ?? null);
+        const value = response.agents.find((entry) => entry.agent === agentType) ?? null;
+        setHealth({ scope: healthScope, value });
       })
       .catch(() => undefined);
     return () => {
       current = false;
     };
-  }, [client, projectRoot, agentType, turnStatus]);
+  }, [healthScope, turnStatus, autoFocus, windowFocus]);
 
   const status = chatStatus(snapshot, now);
   const header = headerText({
@@ -307,7 +329,7 @@ export function AgentChatView({
     void conversation.retry();
   };
 
-  const banners = chatBanners(snapshot, health, now);
+  const banners = chatBanners(snapshot, health?.scope === healthScope ? health.value : null, now);
   const loginCommand = agentLoginCommand(agentType);
   const { signIn } = host;
   const bannerActions: BannerActions = {

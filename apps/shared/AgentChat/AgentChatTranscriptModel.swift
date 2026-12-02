@@ -627,7 +627,8 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     ) -> AgentChatBanner? {
         let failed = turn?.status == "failed"
         let completed = turn?.status == "completed"
-        if failed && turn?.failure == "auth" { return .signIn }
+        let authFailure = failed && turn?.failure == "auth"
+        if authFailure && signedIn != true { return .signIn }
         if signedIn == false && !completed { return .signIn }
         let limitedTurn = failed && turn?.failure == "usage_limit"
         let limited = rateLimit?.status == "limited"
@@ -635,7 +636,7 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
             let reset = (limitedTurn ? turn?.retryAtMs : nil) ?? rateLimit?.resetsAtMs
             return .usageLimit(resetsAtMs: reset.flatMap { $0 > nowMs ? $0 : nil })
         }
-        if failed { return .lostConnection }
+        if failed && !authFailure { return .lostConnection }
         return nil
     }
 

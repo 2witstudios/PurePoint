@@ -771,6 +771,50 @@ describe('AgentChatView: banners', () => {
     expect(signIn).toHaveBeenCalledWith('claude /login');
   });
 
+  it('given a successful login should refresh health on return and keep the failed turn available', async () => {
+    let signedIn = false;
+    const { client, sent } = daemon(
+      () => failed('auth'),
+      (request) =>
+        request.type === 'agent_health'
+          ? {
+              type: 'agent_health_report',
+              agents: [
+                { agent: 'claude', installed: true, signed_in: signedIn, chat: 'supported' },
+              ],
+            }
+          : undefined,
+    );
+    const signIn = vi.fn();
+    const host = { projectRoot: '/repo', signIn };
+    const view = (autoFocus: boolean) => (
+      <AgentChatView
+        agentId="ag-1"
+        agentName="Chris"
+        agentType="claude"
+        client={client}
+        host={host}
+        autoFocus={autoFocus}
+      />
+    );
+    const { rerender } = render(view(true));
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }));
+    expect(signIn).toHaveBeenCalledWith('claude /login');
+    rerender(view(false));
+    const checksBeforeReturn = sent.filter(({ type }) => type === 'agent_health').length;
+    signedIn = true;
+    rerender(view(true));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Claude isn’t signed in')).not.toBeInTheDocument();
+    });
+    expect(sent.filter(({ type }) => type === 'agent_health')).toHaveLength(checksBeforeReturn + 1);
+    expect(screen.queryByText('Lost connection to Claude')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    fireEvent.click(screen.getByText('Retry'));
+    expect(sent).toContainEqual({ type: 'conversation_retry', agent_id: 'ag-1' });
+  });
+
   it('given the agent reports it is signed out should show the sign-in banner before any message', async () => {
     const { client } = daemon(
       () => fresh(),

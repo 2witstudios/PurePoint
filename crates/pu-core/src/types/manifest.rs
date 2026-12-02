@@ -120,6 +120,7 @@ mod tests {
                 trigger_name: None,
                 signal: None,
                 bare_launch: false,
+                has_chat_launch_args: false,
                 placement: None,
             },
         );
@@ -158,6 +159,7 @@ mod tests {
                 trigger_name: None,
                 signal: None,
                 bare_launch: false,
+                has_chat_launch_args: false,
                 placement: None,
             },
         );
@@ -211,6 +213,7 @@ mod tests {
             trigger_name: None,
             signal: None,
             bare_launch: false,
+            has_chat_launch_args: false,
             placement: None,
         };
         m.agents.insert("ag-root".into(), make_agent("ag-root"));

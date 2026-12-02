@@ -41,6 +41,12 @@ struct ChatComposerTextView {
     static let fontSize: CGFloat = 15
 }
 
+nonisolated enum ChatComposerFocus {
+    static func shouldRequest(previousPaneFocus: Bool, paneFocused: Bool) -> Bool {
+        paneFocused && !previousPaneFocus
+    }
+}
+
 /// Pasted and dropped images as plain local files the composer can upload.
 nonisolated enum ChatComposerImageFile {
     static func write(_ data: Data, fileExtension: String, name: String = "Pasted Image") -> URL? {
@@ -134,9 +140,7 @@ extension ChatComposerTextView: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         }
         coordinator.highlightMentions()
-        if isFocused, let window = textView.window, window.firstResponder !== textView {
-            DispatchQueue.main.async { window.makeFirstResponder(textView) }
-        }
+        coordinator.updatePaneFocus()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -154,9 +158,23 @@ extension ChatComposerTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ChatComposerTextView
+        private var previousPaneFocus = false
         weak var textView: NSTextView?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
+
+        func updatePaneFocus() {
+            let paneFocused = parent.isFocused
+            let shouldRequest = ChatComposerFocus.shouldRequest(
+                previousPaneFocus: previousPaneFocus, paneFocused: paneFocused)
+            previousPaneFocus = paneFocused
+            if shouldRequest {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.parent.isFocused else { return }
+                    self.focus()
+                }
+            }
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
@@ -226,8 +244,8 @@ extension ChatComposerTextView: NSViewRepresentable {
         }
 
         func focus() {
-            guard let textView else { return }
-            textView.window?.makeFirstResponder(textView)
+            guard let textView, let window = textView.window, window.firstResponder !== textView else { return }
+            window.makeFirstResponder(textView)
         }
 
         private func replace(with text: String, cursor: Int) {
@@ -379,9 +397,7 @@ extension ChatComposerTextView: UIViewRepresentable {
             textView.selectedTextRange = textView.textRange(from: end, to: end)
         }
         coordinator.highlightMentions()
-        if isFocused, !textView.isFirstResponder, textView.window != nil {
-            DispatchQueue.main.async { textView.becomeFirstResponder() }
-        }
+        coordinator.updatePaneFocus()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: KeyedTextView, context: Context) -> CGSize? {
@@ -466,9 +482,23 @@ extension ChatComposerTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate {
         var parent: ChatComposerTextView
+        private var previousPaneFocus = false
         weak var textView: KeyedTextView?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
+
+        func updatePaneFocus() {
+            let paneFocused = parent.isFocused
+            let shouldRequest = ChatComposerFocus.shouldRequest(
+                previousPaneFocus: previousPaneFocus, paneFocused: paneFocused)
+            previousPaneFocus = paneFocused
+            if shouldRequest {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.parent.isFocused else { return }
+                    self.focus()
+                }
+            }
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
@@ -567,7 +597,8 @@ extension ChatComposerTextView: UIViewRepresentable {
         }
 
         func focus() {
-            textView?.becomeFirstResponder()
+            guard let textView, textView.window != nil, !textView.isFirstResponder else { return }
+            textView.becomeFirstResponder()
         }
 
         private func reportTrigger() {

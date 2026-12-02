@@ -134,7 +134,17 @@ final class PhoneConversation: AgentConversationControls {
     private(set) var answering: Set<String> = []
     private(set) var access: PhoneConversationAccess
     var canAct: Bool { access == .act }
-    private(set) var signedIn: Bool?
+    var signedIn: Bool? {
+        guard healthFailedTurnId == authFailure(in: snapshot) else { return nil }
+        return healthSignedIn
+    }
+    private var healthSignedIn: Bool?
+    private var healthFailedTurnId: String?
+
+    private func authFailure(in snapshot: ConversationSnapshot?) -> String? {
+        let turn = snapshot?.turn
+        return turn?.status == "failed" && turn?.failure == "auth" ? turn?.id : nil
+    }
     private var signInAvailable = false
     var canSignIn: Bool { canAct && signInAvailable && !signingIn }
     private var signingIn = false
@@ -203,7 +213,8 @@ final class PhoneConversation: AgentConversationControls {
             snapshot = nil
             answering = []
             files = nil
-            signedIn = nil
+            healthSignedIn = nil
+            healthFailedTurnId = nil
             signInAvailable = false
             needsHealth = true
         } else {
@@ -243,17 +254,18 @@ final class PhoneConversation: AgentConversationControls {
         } else {
             op = "conversation_get"
         }
-        if needsHealth { fields["include_health"] = true }
+        if needsHealth || healthFailedTurnId != authFailure(in: snapshot) { fields["include_health"] = true }
         do {
             let data = try await request(op, fields)
             let reply = try PhoneConversationRules.reply(data)
             guard token == pollToken, access != .off else { return }
+            let next = PhoneConversationRules.fold(snapshot, reply, agentId: scope.agent)
             if fields["include_health"] as? Bool == true {
-                signedIn = (try? data["signed_in"].decode(Bool.self)) ?? signedIn
+                healthSignedIn = try? data["signed_in"].decode(Bool.self)
+                healthFailedTurnId = authFailure(in: next)
                 signInAvailable = (try? data["can_sign_in"].decode(Bool.self)) ?? signInAvailable
                 needsHealth = false
             }
-            let next = PhoneConversationRules.fold(snapshot, reply, agentId: scope.agent)
             if let next {
                 if next != snapshot { snapshot = next }
                 answering = PhoneConversationRules.answering(answering, in: next)
