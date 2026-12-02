@@ -679,14 +679,15 @@ export class ProjectState {
     registry.saveNow(root);
     const saver = this.remoteLayoutSaver;
     void (async () => {
+      let layoutFlushed = true;
       if (saver === null) {
         await this.layout?.flush();
       } else {
+        layoutFlushed = await saver.flush(5000);
         // A save that met another machine's write merges and queues the merge; write that too.
-        for (let pass = 0; pass < 2; pass += 1) {
-          await saver.flush(5000);
-          if (!registry.hasPendingSave(root)) break;
+        if (layoutFlushed && registry.hasPendingSave(root)) {
           registry.saveNow(root);
+          layoutFlushed = await saver.flush(5000);
         }
       }
       // The tab may have been closed or filled while the layout was written.
@@ -694,6 +695,14 @@ export class ProjectState {
       const surface = current === null ? null : surfaceById(current, surfaceId);
       if (surface?.content.kind !== 'empty') {
         registry.releaseReservation(root, workspaceId, surfaceId);
+        return;
+      }
+      if (
+        saver !== null &&
+        (!layoutFlushed || !registry.hasPersistedEmptySurface(root, workspaceId, surfaceId))
+      ) {
+        registry.releaseReservation(root, workspaceId, surfaceId);
+        this.owner?.setDaemonError('Could not save the remote tab before starting the agent.');
         return;
       }
       this.sendSurfaceSpawn(request, workspaceId, surfaceId);

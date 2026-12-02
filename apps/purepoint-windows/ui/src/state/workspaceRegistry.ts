@@ -475,6 +475,14 @@ export class WorkspaceRegistry {
     this.layoutBases.set(projectId, this.decoded(workspaces, projectId));
   }
 
+  /** Whether the last confirmed layout contains the empty tab a remote spawn will target. */
+  hasPersistedEmptySurface(projectId: string, workspaceId: string, surfaceId: number): boolean {
+    const workspace = this.layoutBases
+      .get(projectId)
+      ?.find((candidate) => candidate.id === workspaceId);
+    return workspace !== undefined && surfaceById(workspace, surfaceId)?.content.kind === 'empty';
+  }
+
   /** `workspaces` as a document read back would give them, so they compare with one. */
   private decoded(workspaces: readonly Workspace[], projectId: string): Workspace[] {
     const data = this.persistence.documentData(workspaces, null);

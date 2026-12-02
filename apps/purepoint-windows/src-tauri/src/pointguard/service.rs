@@ -402,16 +402,33 @@ impl PointGuardService {
             .await_readiness(pid, &launch.instance_id, exited, epoch)
             .await?;
         let token = runtime::read_token(&config.state_dir.join("admin-token")).map_err(Some)?;
+        self.claim_readiness(generation, epoch, descriptor, token)
+    }
+
+    fn claim_readiness(
+        &self,
+        generation: u64,
+        epoch: u64,
+        descriptor: Descriptor,
+        token: String,
+    ) -> Result<(), Option<String>> {
         {
             let mut owned = lock(&self.inner.owned);
-            match owned.as_mut() {
-                Some(o) if o.generation == generation => {
-                    o.descriptor = Some(descriptor.clone());
-                    o.token = Some(token);
-                    o.ready_at = Some(Instant::now());
-                }
-                _ => return Err(None),
+            if self.canceled(epoch) {
+                return Err(None);
             }
+            let Some(child) = owned
+                .as_mut()
+                .filter(|child| child.generation == generation && child.exited.borrow().is_none())
+            else {
+                drop(owned);
+                return Err(Some(
+                    self.startup_exit_error(descriptor.pid, &descriptor.instance_id),
+                ));
+            };
+            child.descriptor = Some(descriptor.clone());
+            child.token = Some(token);
+            child.ready_at = Some(Instant::now());
         }
         self.update(|s| {
             s.ready = true;
@@ -436,11 +453,7 @@ impl PointGuardService {
                 return Err(None);
             }
             if exited.borrow().is_some() {
-                return Err(Some(
-                    runtime::startup_failure(&state, pid, instance_id).unwrap_or_else(|| {
-                        "Point Guard could not start. Check state permissions, existing runtime ownership and ports, then Retry.".into()
-                    }),
-                ));
+                return Err(Some(self.startup_exit_error(pid, instance_id)));
             }
             let (dir, id) = (state.clone(), instance_id.to_string());
             if let Ok(Some(descriptor)) =
@@ -456,6 +469,12 @@ impl PointGuardService {
             }
             let _ = tokio::time::timeout(Duration::from_millis(100), exited.changed()).await;
         }
+    }
+
+    fn startup_exit_error(&self, pid: u32, instance_id: &str) -> String {
+        runtime::startup_failure(&self.inner.config.state_dir, pid, instance_id).unwrap_or_else(|| {
+            "Point Guard could not start. Check state permissions, existing runtime ownership and ports, then Retry.".into()
+        })
     }
 
     /// Only the exact owned child's exit clears its state.
@@ -746,6 +765,52 @@ pub fn default_state_dir(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn given_exit_after_readiness_should_fail_start_unless_canceled() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = PointGuardService::new(app_config(
+            None,
+            vec![],
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+        ));
+        let descriptor = serde_json::from_value::<Descriptor>(serde_json::json!({
+            "schemaVersion": 1,
+            "contractVersion": 1,
+            "pid": 123,
+            "instanceId": "exited-after-readiness",
+            "nativeChatURL": "ws://127.0.0.1:1234/v1",
+            "desktopClientId": uuid::Uuid::nil().to_string(),
+        }))
+        .unwrap();
+        let epoch = service.inner.epoch.load(Ordering::SeqCst);
+        let (_exit_tx, exited) = watch::channel(Some(3));
+        *lock(&service.inner.owned) = Some(Owned {
+            generation: 1,
+            instance_id: descriptor.instance_id.clone(),
+            pid: descriptor.pid,
+            stdin: None,
+            kill: None,
+            exited,
+            descriptor: None,
+            token: None,
+            ready_at: None,
+            expected_stop: false,
+        });
+        // The wait task has observed exit, but cleanup has not removed the child yet.
+        let result = service.claim_readiness(1, epoch, descriptor.clone(), "token".into());
+        assert!(matches!(result, Err(Some(message)) if message.contains("could not start")));
+        service.handle_exit(1, 3);
+        // Exit cleanup already removed the child after the readiness poll got its descriptor.
+        let result = service.claim_readiness(1, epoch, descriptor.clone(), "token".into());
+        assert!(matches!(result, Err(Some(message)) if message.contains("could not start")));
+        assert!(!service.snapshot().ready);
+
+        service.begin_stop().unwrap();
+        let result = service.claim_readiness(1, epoch, descriptor, "token".into());
+        assert_eq!(result, Err(None));
+    }
 
     #[test]
     fn given_startup_error_already_reported_should_keep_it_when_child_cleanup_finishes() {

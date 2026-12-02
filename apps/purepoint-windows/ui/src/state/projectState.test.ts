@@ -488,6 +488,68 @@ describe('ProjectState', () => {
 describe('ProjectState remote projects', () => {
   const machineId = '6f1c2b3a-1111-4222-8333-944455556666';
 
+  it.each(['timed out', 'failed', 'saved'])(
+    'only spawns into a remote tab after its layout write is confirmed (%s)',
+    async (outcome) => {
+      const registry = new WorkspaceRegistry({
+        persistence: new MemoryWorkspacePersistence(),
+        scheduler: new ManualScheduler(),
+      });
+      const { client, requests } = daemon(() => ({ type: 'ok' }));
+      let finishWrite = () => {};
+      const blocked = new Promise<number>((resolve) => {
+        finishWrite = () => {
+          resolve(5);
+        };
+      });
+      const host: LayoutHostIO = {
+        ...memoryHost(),
+        write: () => {
+          if (outcome === 'timed out') return blocked;
+          if (outcome === 'failed') return Promise.reject(new Error('write failed'));
+          return Promise.resolve(5);
+        },
+      };
+      const project = new ProjectState({
+        projectRoot: '/srv/app',
+        machineId,
+        client,
+        registry,
+        layoutHost: host,
+      });
+      const saver = project.remoteLayoutSaver;
+      if (saver === null) throw new Error('Expected a remote layout saver');
+      await ProjectState.restoreRemoteLayout({
+        projectRoot: project.projectRoot,
+        projectId: project.projectId,
+        host,
+        registry,
+        saver,
+        isCancelled: () => false,
+        sleep: () => Promise.resolve(),
+      });
+      project.applyStatusEvent([], [report('ag-1')]);
+      const id = 'ws-ag-1';
+      await until(() => registry.workspace(id) !== null);
+      vi.useFakeTimers();
+      try {
+        project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(requests.filter((request) => request.type === 'spawn')).toHaveLength(
+          outcome === 'saved' ? 1 : 0,
+        );
+        if (outcome !== 'saved') {
+          project.applyStatusEvent([], [report('ag-1'), report('ag-other')]);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(registry.workspaceIdForAgent('ag-other')).toBe('ws-ag-other');
+        }
+      } finally {
+        finishWrite();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('restores the remote layout through the host, retrying a failed read', async () => {
     const registry = new WorkspaceRegistry({
       persistence: new MemoryWorkspacePersistence(),
