@@ -95,14 +95,12 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
         }
     }
 
-    /// The text after choosing `replacement` (for example `/review` or `@src/main.rs`) for this
-    /// trigger, with a trailing space so typing continues, and the cursor after that space.
+    /// Replace the trigger with the selected text and move the cursor to the end of the insertion.
     func applying(_ replacement: String, to text: String) -> (text: String, cursor: Int) {
         let string = text as NSString
         guard NSMaxRange(range) <= string.length else { return (text, string.length) }
-        let inserted = replacement + " "
-        let result = string.replacingCharacters(in: range, with: inserted)
-        return (result, range.location + (inserted as NSString).length)
+        let result = string.replacingCharacters(in: range, with: replacement)
+        return (result, range.location + (replacement as NSString).length)
     }
 
     private static let slash = UInt16(UInt8(ascii: "/"))
