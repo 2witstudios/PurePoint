@@ -87,6 +87,27 @@ jobs:
         with:
           key: windows
       - run: cargo clippy --all-targets $WINDOWS_CRATES
+      - name: Repeat shutdown on Windows Chrome and Edge
+        shell: pwsh
+        run: |
+          $roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) | Where-Object { $_ }
+          $browsers = [ordered]@{
+            Chrome = 'Google\Chrome\Application\chrome.exe'
+            Edge = 'Microsoft\Edge\Application\msedge.exe'
+          }
+          $failures = 0
+          foreach ($browser in $browsers.Keys) {
+            $exe = $roots | ForEach-Object { Join-Path $_ $browsers[$browser] } |
+              Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (!$exe) { throw "$browser is required on the Windows CI runner" }
+            $env:PU_BROWSER = $exe
+            for ($run = 1; $run -le 20; $run++) {
+              Write-Host "$browser shutdown run $run of 20 ($exe)"
+              cargo test -p pu-engine --test browser -- given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to_exit --exact
+              if ($LASTEXITCODE -ne 0) { $failures++ }
+            }
+          }
+          if ($failures -ne 0) { throw "$failures shutdown test invocations failed" }
       - run: cargo test --all-targets $WINDOWS_CRATES
       - name: Repeat Windows browser shutdown and disconnect regressions
         run: >-

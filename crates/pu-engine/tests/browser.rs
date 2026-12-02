@@ -1117,6 +1117,11 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
         return;
     }
     use pu_engine::browser::{BrowserManager, Caller};
+    #[cfg(windows)]
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
     for round in 0..5 {
         let tmp = TempDir::new().unwrap();
         let base = tmp.path().join("browser");
@@ -1165,7 +1170,7 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
             }
         });
         tokio::time::sleep(Duration::from_millis(round * 10)).await;
-        manager.shutdown().await;
+        let confirmed = manager.shutdown().await;
         #[cfg(unix)]
         {
             // A zombie still "exists" to kill(0); it is gone once reaped, which
@@ -1173,11 +1178,18 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
             assert_ne!(
                 unsafe { libc::kill(pid, 0) },
                 0,
-                "round {round}: shutdown returned with browser {pid} still running"
+                "round {round}: shutdown returned with browser {pid} still running (exit confirmed: {confirmed})"
             );
         }
         #[cfg(windows)]
-        windows::assert_exited(&processes);
+        windows::assert_exited(
+            &processes,
+            &format!("round {round}, exit confirmed: {confirmed}"),
+        );
+        assert!(
+            confirmed,
+            "round {round}: shutdown returned an unconfirmed exit"
+        );
         let _ = closing.await;
     }
 }

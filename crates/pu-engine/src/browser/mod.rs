@@ -434,13 +434,20 @@ async fn stop_child(
         return Ok(()); // already reaped
     };
     child.stop();
-    if wait.is_zero() {
-        return Err(child);
-    }
-    match tokio::time::timeout(wait, child.wait()).await {
-        Ok(Ok(_)) => Ok(()),
-        _ => Err(child),
-    }
+    let error = if wait.is_zero() {
+        "exit wait disabled".to_string()
+    } else {
+        match tokio::time::timeout(wait, child.wait()).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => format!("exit wait timed out after {wait:?}"),
+        }
+    };
+    #[cfg(windows)]
+    child.log_unconfirmed_exit(&error);
+    #[cfg(unix)]
+    tracing::warn!(pid = child.id(), %error, "browser exit unconfirmed");
+    Err(child)
 }
 
 /// The browser's first exchange: target discovery on, and its starting tabs.
@@ -542,8 +549,9 @@ impl BrowserManager {
     ///
     /// Startups in flight are waited for (each holds its project's startup lock) and
     /// may not publish once this has begun; every browser, including one an op still
-    /// holds, is stopped and waited for rather than just forgotten.
-    pub async fn shutdown(&self) {
+    /// holds, is stopped and waited for rather than just forgotten. Returns true
+    /// when all exits were confirmed.
+    pub async fn shutdown(&self) -> bool {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // Every project's startup lock is held until the end: a launch or a retirement
@@ -579,6 +587,7 @@ impl BrowserManager {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|root, _| unconfirmed.contains(root));
         drop(held);
+        unconfirmed.is_empty()
     }
 
     fn closing_error() -> BrowserError {

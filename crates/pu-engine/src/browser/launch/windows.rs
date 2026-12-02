@@ -90,6 +90,11 @@ impl Child {
         }
     }
 
+    pub fn log_unconfirmed_exit(&self, error: &str) {
+        let members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+        tracing::warn!(pid = self.pid, tracked_pids = ?members.handles.keys(), error, "browser exit unconfirmed");
+    }
+
     pub fn stop(&mut self) {
         self.stop_tree();
     }
@@ -103,6 +108,7 @@ impl Child {
         }
         loop {
             if active_processes(&self.job)? == 0 && processes_exited(&members.handles)? {
+                tracing::debug!(pid = self.pid, tracked_pids = ?members.handles.keys(), "browser exit confirmed");
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(15)).await;

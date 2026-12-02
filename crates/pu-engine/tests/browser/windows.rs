@@ -71,12 +71,12 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
     processes
 }
 
-pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)]) {
+pub(super) fn assert_exited(processes: &[(u32, OwnedHandle)], context: &str) {
     for (pid, process) in processes {
         assert_eq!(
             unsafe { WaitForSingleObject(process.as_raw_handle(), 0) },
             WAIT_OBJECT_0,
-            "browser process {pid} is still running"
+            "{context}: browser process {pid} is still running"
         );
     }
 }
@@ -155,7 +155,7 @@ async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_p
         matches!(&reopened, Response::BrowserTab { tab } if tab.title == "Fixture"),
         "{reopened:?}"
     );
-    assert_exited(&processes);
+    assert_exited(&processes, "profile reopened after daemon kill");
     assert!(matches!(
         client.call(&Request::Shutdown).await,
         Response::ShuttingDown
