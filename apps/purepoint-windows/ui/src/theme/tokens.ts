@@ -206,6 +206,8 @@ export const TOKEN_NAMES = [
   'sidebar-chip',
   'sidebar-success',
   'sidebar-error',
+  'sidebar-accent-text',
+  'sidebar-error-text',
   'card-background',
   'card-header-background',
   'addition-background',

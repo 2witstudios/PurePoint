@@ -355,19 +355,25 @@ struct SidebarOutlineViewControllerTests {
 }
 
 extension SidebarOutlineViewControllerTests {
-    @Test func givenAttentionShouldRefreshCollapsedRowsWithoutRebuildingOnDisclosure() throws {
+    @Test func givenAttentionShouldRefreshCollapsedMachineProjectAndWorktreeRows() throws {
         let (controller, suite) = try makeSidebarController()
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         controller.view.frame = CGRect(x: 0, y: 0, width: 240, height: 300)
         controller.view.layoutSubtreeIfNeeded()
         let project = makeSidebarProject(root: "/tmp/example", worktreeCount: 1)
-        project.worktrees[0].agents = [sidebarSignalAgent("primary", state: "question", now: Date())]
+        let machine = MachineState(machine: Machine(name: "Lab", sshHost: "lab"), appState: nil, registry: nil)
+        machine.replaceProjectsForTesting([project])
+        func updateSignal(_ state: String) {
+            project.worktrees[0].agents = [sidebarSignalAgent("primary", state: state, now: Date())]
+            controller.rebuildNodes(projects: [], machines: [machine])
+        }
         controller.workspacesByProject[project.projectId] = [
             Workspace.adopting(agentId: "primary", container: .worktree("wt-0"))
         ]
-        controller.rebuildNodes(projects: [project])
+        updateSignal("question")
         let outline = controller.outlineView
-        let projectNode = try #require(controller.projectNodes.first)
+        let machineNode = try #require(controller.projectNodes.last)
+        let projectNode = try #require(machineNode.children.first)
         let worktreeNode = try #require(projectNode.children.first)
         func cell(_ node: SidebarNode) throws -> NSView {
             let row = outline.row(forItem: node)
@@ -376,19 +382,31 @@ extension SidebarOutlineViewControllerTests {
         }
         let projectCell = try cell(projectNode)
         let worktreeCell = try cell(worktreeNode)
+        let machineCell = try cell(machineNode)
         #expect(projectCell.accessibilityLabel()?.contains("Needs you") == false)
+        #expect(NSAccessibility.unignoredChildren(from: [projectCell]).first as? NSView === projectCell)
+        #expect(projectCell.accessibilityCustomActions()?.map(\.name) == ["Collapse", "Add"])
         outline.collapseItem(worktreeNode)
         #expect(worktreeCell.accessibilityLabel()?.contains("Needs you") == true)
         outline.collapseItem(projectNode)
         #expect(projectCell.accessibilityLabel()?.contains("Needs you") == true)
         #expect(outline.row(forItem: worktreeNode) == -1)
-        outline.expandItem(projectNode)
-        #expect(projectCell.accessibilityLabel()?.contains("Needs you") == false)
-        #expect(try cell(worktreeNode).accessibilityLabel()?.contains("Needs you") == true)
-        #expect(controller.projectNodes.first === projectNode)
-        project.worktrees[0].agents = [sidebarSignalAgent("primary", state: "working", now: Date())]
-        controller.rebuildNodes(projects: [project])
-        let updated = try #require(controller.projectNodes.first?.children.first)
-        #expect(try cell(updated).accessibilityLabel()?.contains("Needs you") == false)
+        outline.collapseItem(machineNode)
+        #expect(machineCell.accessibilityLabel()?.contains("Needs you") == true)
+        #expect(outline.row(forItem: projectNode) == -1)
+        #expect(controller.projectNodes.last === machineNode)
+
+        updateSignal("working")
+        let updatedMachine = try #require(controller.projectNodes.last)
+        #expect(!outline.isItemExpanded(updatedMachine))
+        #expect(try cell(updatedMachine).accessibilityLabel()?.contains("Needs you") == false)
+        outline.expandItem(updatedMachine)
+        let updatedProject = try #require(updatedMachine.children.first)
+        #expect(!outline.isItemExpanded(updatedProject))
+        #expect(try cell(updatedProject).accessibilityLabel()?.contains("Needs you") == false)
+        outline.expandItem(updatedProject)
+        let updatedWorktree = try #require(updatedProject.children.first)
+        #expect(!outline.isItemExpanded(updatedWorktree))
+        #expect(try cell(updatedWorktree).accessibilityLabel()?.contains("Needs you") == false)
     }
 }

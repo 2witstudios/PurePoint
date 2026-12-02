@@ -40,6 +40,9 @@ nonisolated enum Theme {
     static let sidebarChip = adaptive(dark: (1, 1, 1, 0.085), light: (0, 0, 0, 0.07))
     static let sidebarSuccess = adaptive(dark: (0.455, 0.741, 0.561, 1), light: (0.184, 0.490, 0.306, 1))
     static let sidebarError = adaptive(dark: (0.941, 0.514, 0.482, 1), light: (0.725, 0.196, 0.161, 1))
+    // Keep small trailing status words at 4.5:1 even over the light selected row.
+    static let sidebarAccentText = adaptive(dark: (1.0, 0.478, 0.102, 1), light: (0.620, 0.251, 0, 1))
+    static let sidebarErrorText = adaptive(dark: (0.941, 0.514, 0.482, 1), light: (0.667, 0.188, 0.157, 1))
 
     // MARK: - Cards
     static let cardBackground = adaptive(dark: (0.14, 0.14, 0.15, 1.0), light: (1.0, 1.0, 1.0, 1.0))

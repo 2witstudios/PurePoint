@@ -114,17 +114,23 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(try cell(nodes.children[0]).chevron.transform == .identity)
     }
 
-    @Test func givenAttentionShouldMoveTheNoteBetweenCollapsedRowsAfterTouchDisclosure() throws {
+    @Test func givenAttentionShouldUpdateCollapsedMachineProjectAndWorktreeRowsThroughDisclosureAndSignals() throws {
         let (controller, window) = try makeController()
         defer { window.isHidden = true }
         let project = makeProject(root: "/tmp/example-\(UUID().uuidString)", worktreeCount: 1)
-        project.worktrees[0].agents = [sidebarSignalAgent("sample", state: "permission", now: Date())]
+        let machine = MachineState(machine: Machine(name: "Lab", sshHost: "lab"), appState: nil, registry: nil)
+        machine.replaceProjectsForTesting([project])
         controller.workspacesByProject[project.projectId] = [
             Workspace.adopting(agentId: "sample", container: .worktree("0"))
         ]
-        controller.rebuildNodes(projects: [project])
-        let node = controller.projectNodes[0]
-        let worktree = node.children[0]
+        func updateSignal(_ state: String) {
+            project.worktrees[0].agents = [sidebarSignalAgent("sample", state: state, now: Date())]
+            controller.rebuildNodes(projects: [], machines: [machine])
+        }
+        updateSignal("permission")
+        let machineNode = try #require(controller.projectNodes.last)
+        let node = try #require(machineNode.children.first)
+        let worktree = try #require(node.children.first)
 
         func cell(_ node: SidebarNode) throws -> SidebarRowCell {
             controller.outlineView.layoutIfNeeded()
@@ -132,17 +138,25 @@ struct SidebarOutlineViewControllerIOSTests {
             return try #require(controller.outlineView.cellForItem(at: path) as? SidebarRowCell)
         }
 
-        let worktreeCell = try cell(worktree)
-        worktreeCell.disclosureButton.sendActions(for: .primaryActionTriggered)
-        #expect(worktreeCell.accessibilityLabel?.contains("Needs you") == true)
-        let projectCell = try cell(node)
-        projectCell.disclosureButton.sendActions(for: .primaryActionTriggered)
-        #expect(projectCell.accessibilityLabel?.contains("Needs you") == true)
-        #expect(controller.dataSource.indexPath(for: worktree.rowKey) == nil)
-        projectCell.disclosureButton.sendActions(for: .primaryActionTriggered)
-        #expect(projectCell.accessibilityLabel?.contains("Needs you") == false)
-        #expect((try cell(worktree)).accessibilityLabel?.contains("Needs you") == true)
-        #expect(controller.projectNodes.first === node)
+        for row in [worktree, node, machineNode] {
+            let current = try cell(row)
+            current.disclosureButton.sendActions(for: .primaryActionTriggered)
+            #expect(current.accessibilityLabel?.contains("Needs you") == true)
+        }
+        #expect(controller.dataSource.indexPath(for: node.rowKey) == nil)
+        #expect(controller.projectNodes.last === machineNode)
+
+        updateSignal("working")
+        let updatedMachine = try #require(controller.projectNodes.last)
+        let updatedProject = try #require(updatedMachine.children.first)
+        let updatedWorktree = try #require(updatedProject.children.first)
+        for row in [updatedMachine, updatedProject, updatedWorktree] {
+            let current = try cell(row)
+            #expect(current.accessibilityLabel?.contains("Needs you") == false)
+            #expect(current.accessibilityValue == "Collapsed")
+            current.disclosureButton.sendActions(for: .primaryActionTriggered)
+            #expect(current.accessibilityValue == "Expanded")
+        }
     }
 
     @Test func givenMachinesShouldShowTheMachinesSectionAndMachineRows() throws {

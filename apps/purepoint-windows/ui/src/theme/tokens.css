@@ -93,6 +93,8 @@
   --pp-sidebar-chip: rgba(0, 0, 0, 0.07); /* Theme.sidebarChip */
   --pp-sidebar-success: #2f7d4e; /* Theme.sidebarSuccess */
   --pp-sidebar-error: #b93229; /* Theme.sidebarError */
+  --pp-sidebar-accent-text: #9e4000; /* Theme.sidebarAccentText */
+  --pp-sidebar-error-text: #aa3028; /* Theme.sidebarErrorText */
   --pp-card-background: #ffffff; /* Theme.cardBackground */
   --pp-card-header-background: #edeceb; /* Theme.cardHeaderBackground */
   --pp-addition-background: #d1edd6; /* Theme.additionBackground */
@@ -308,6 +310,8 @@
   --pp-sidebar-chip: rgba(255, 255, 255, 0.085);
   --pp-sidebar-success: #74bd8f;
   --pp-sidebar-error: #f0837b;
+  --pp-sidebar-accent-text: #ff7a1a;
+  --pp-sidebar-error-text: #f0837b;
   --pp-card-background: #242426;
   --pp-card-header-background: #29292b;
   --pp-addition-background: #213826;
@@ -410,6 +414,8 @@
     --pp-sidebar-chip: rgba(255, 255, 255, 0.085);
     --pp-sidebar-success: #74bd8f;
     --pp-sidebar-error: #f0837b;
+    --pp-sidebar-accent-text: #ff7a1a;
+    --pp-sidebar-error-text: #f0837b;
     --pp-card-background: #242426;
     --pp-card-header-background: #29292b;
     --pp-addition-background: #213826;

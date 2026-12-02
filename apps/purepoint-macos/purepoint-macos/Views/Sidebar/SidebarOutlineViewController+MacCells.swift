@@ -46,6 +46,8 @@ final class SidebarMacCell: NSTableCellView {
 
     init() {
         super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.cell)
         stack.orientation = .horizontal
         stack.spacing = SidebarRowLayout.spacing
         stack.alignment = .centerY
@@ -256,7 +258,7 @@ final class SidebarMacCell: NSTableCellView {
     private func makeNote(_ note: SidebarRowPresentation.Note) -> NSTextField {
         let label = NSTextField(labelWithString: note.text)
         label.font = .monospacedDigitSystemFont(ofSize: 11, weight: note.tone == .quiet ? .regular : .medium)
-        label.textColor = note.tone.color
+        label.textColor = note.tone.textColor
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         return label

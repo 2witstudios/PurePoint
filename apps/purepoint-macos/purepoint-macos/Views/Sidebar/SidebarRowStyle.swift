@@ -31,6 +31,14 @@ extension SidebarTone {
         case .success: Theme.sidebarSuccess
         }
     }
+
+    var textColor: NSColor {
+        switch self {
+        case .accent: Theme.sidebarAccentText
+        case .error: Theme.sidebarErrorText
+        default: color
+        }
+    }
 }
 
 enum SidebarRowLayout {

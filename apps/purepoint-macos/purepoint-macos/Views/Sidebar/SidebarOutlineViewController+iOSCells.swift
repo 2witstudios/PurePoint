@@ -292,7 +292,7 @@ enum SidebarRowContent {
     static func note(_ note: SidebarRowPresentation.Note) -> UILabel {
         let label = label(
             note.text, font: .monospacedDigitSystemFont(ofSize: 11, weight: note.tone == .quiet ? .regular : .medium),
-            color: note.tone.color)
+            color: note.tone.textColor)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         return label
     }
