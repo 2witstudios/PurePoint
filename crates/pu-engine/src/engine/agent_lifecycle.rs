@@ -381,6 +381,17 @@ impl Engine {
             };
         }
 
+        // A one-off command resumes as a user terminal, without replaying the command.
+        let launch_type = if agent_entry
+            .command
+            .as_deref()
+            .is_some_and(|command| !command.is_empty())
+        {
+            "terminal"
+        } else {
+            agent_entry.agent_type.as_str()
+        };
+
         // 2. Load agent config
         let cfg = match config::load_config_strict(root_path) {
             Ok(c) => c,
@@ -391,18 +402,18 @@ impl Engine {
                 };
             }
         };
-        let mut agent_cfg = match config::resolve_agent(&cfg, &agent_entry.agent_type) {
+        let mut agent_cfg = match config::resolve_agent(&cfg, launch_type) {
             Some(c) => c.clone(),
             None => {
                 return Response::Error {
                     code: "INVALID_ARGUMENT".into(),
-                    message: format!("unknown agent type: {}", agent_entry.agent_type),
+                    message: format!("unknown agent type: {launch_type}"),
                 };
             }
         };
 
         // 3. Repair corrupted session files before resume (claude-code#24304)
-        let mut env = self.agent_env().await;
+        let mut env = self.pty_env(launch_type).await;
         let binding_root = project_root.to_owned();
         let binding_agent = agent_id.to_owned();
         let binding = tokio::task::spawn_blocking(move || {
@@ -411,7 +422,7 @@ impl Engine {
         .await;
         match binding {
             Ok(Ok(binding)) => {
-                let runtime = match agent_entry.agent_type.as_str() {
+                let runtime = match launch_type {
                     "claude" => pu_core::read::Runtime::Claude,
                     "codex" => pu_core::read::Runtime::Codex,
                     "opencode" => pu_core::read::Runtime::Opencode,
@@ -441,7 +452,7 @@ impl Engine {
                 };
             }
         }
-        if agent_entry.agent_type == "claude"
+        if launch_type == "claude"
             && let Some(ref sid) = agent_entry.session_id
         {
             let cwd_clone = cwd.clone();
@@ -460,7 +471,7 @@ impl Engine {
 
         // 4. Construct resume command based on agent type
         let (command, mut args, session_id) = match self.build_resume_command(
-            &agent_entry.agent_type,
+            launch_type,
             &agent_cfg,
             effective_session_id.as_deref(),
         ) {
@@ -481,7 +492,7 @@ impl Engine {
                 &cwd,
                 agent_id,
                 worktree_id.clone(),
-                &agent_entry.agent_type,
+                launch_type,
                 session_id.as_deref(),
                 true,
                 &command,
@@ -503,7 +514,7 @@ impl Engine {
             rows: 40,
         };
 
-        let mut handle = match self.pty_host.spawn(spawn_config).await {
+        let mut handle = match self.spawn_pty(spawn_config, launch_type).await {
             Ok(h) => h,
             Err(e) => {
                 return Response::Error {
@@ -526,7 +537,7 @@ impl Engine {
                     self.native_sources.clone(),
                 );
         }
-        handle.screen_aware = agent_entry.agent_type == "claude";
+        handle.screen_aware = launch_type == "claude";
         handle.project_root = Some(project_root.to_string());
         handle.name = agent_entry.name.clone();
         handle.agent_type = agent_entry.agent_type.clone();

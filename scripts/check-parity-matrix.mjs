@@ -2,7 +2,7 @@
 // Checks docs/reference/windows-parity-matrix.md against the macOS app source (WIN-1.4).
 //
 // Fails (exit 1) when:
-// - a Swift file under apps/purepoint-macos/purepoint-macos/ has no row, or a row names a file that no longer exists;
+// - a Swift file under apps/purepoint-macos/purepoint-macos/ or apps/shared/ has no row, or a row names a file that no longer exists;
 // - a test file under apps/purepoint-macos/purepoint-macosTests/ has no row, or a row names a missing file;
 // - a row has a bad status, a non-excluded row does not name exactly one WIN leaf, or an excluded row gives no reason;
 // - an SF Symbol used in the Swift sources has no Lucide icon in the symbol table.
@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const APP_DIR = 'apps/purepoint-macos/purepoint-macos';
 export const TESTS_DIR = 'apps/purepoint-macos/purepoint-macosTests';
+const SHARED_DIR = 'apps/shared';
 export const MATRIX = 'docs/reference/windows-parity-matrix.md';
 
 const SOURCE_HEADER = ['Swift file', 'Lines', 'Windows location', 'Leaf', 'Status', 'Exclusion reason'];
@@ -127,7 +128,8 @@ function braceBody(s, i) {
  * functions, and passed to the symbol helpers.
  */
 export function extractSymbols(source) {
-  const s = stripComments(source);
+  // A switch pattern selects a branch. Only its returned string names an icon.
+  const s = stripComments(source).replace(/\bcase\s+(?:"[^"\n]*"\s*(?:,\s*)?)+:/g, '');
   const found = new Set();
   const add = (lits) => { for (const x of lits) if (SYMBOL_SHAPE.test(x)) found.add(x); };
   let m;
@@ -175,9 +177,9 @@ function checkLeafAndStatus(row, kind, fileCol, statuses, reasonCol, errors) {
 
 /**
  * Checks the matrix. Returns { errors, todo, summary }.
- * @param {{ appDir: string, testsDir: string, matrixText: string, noTodo?: boolean }} opts
+ * @param {{ appDir: string, testsDir: string, sharedDir?: string, matrixText: string, noTodo?: boolean }} opts
  */
-export function checkParity({ appDir, testsDir, matrixText, noTodo = false }) {
+export function checkParity({ appDir, testsDir, sharedDir, matrixText, noTodo = false }) {
   const errors = [];
   const sources = parseTable(matrixText, SOURCE_HEADER);
   const tests = parseTable(matrixText, TEST_HEADER);
@@ -192,27 +194,31 @@ export function checkParity({ appDir, testsDir, matrixText, noTodo = false }) {
   }
 
   // Source files.
-  const swift = listSwift(appDir, true);
+  const shared = sharedDir && fs.existsSync(sharedDir) ? listSwift(sharedDir, true) : [];
+  const sharedName = (file) => `${SHARED_DIR}/${file}`;
+  const isTest = (file) => /Tests?\.swift$/.test(file) || file.split('/').includes('Tests');
+  const appSources = listSwift(appDir, true);
+  const swift = [...appSources, ...shared.filter((file) => !isTest(file)).map(sharedName)];
   const swiftSet = new Set(swift);
   const seen = new Map();
   for (const r of sources) {
     const f = unquote(r['Swift file']);
     if (seen.has(f)) errors.push(`source row \`${f}\` (line ${r.line}) duplicates line ${seen.get(f)}`);
     seen.set(f, r.line);
-    if (!swiftSet.has(f)) errors.push(`source row \`${f}\` (line ${r.line}) names a file that is not in ${APP_DIR}/`);
+    if (!swiftSet.has(f)) errors.push(`source row \`${f}\` (line ${r.line}) names a file that is not in ${APP_DIR}/ or ${SHARED_DIR}/`);
     checkLeafAndStatus(r, 'source', 'Swift file', SOURCE_STATUSES, 'Exclusion reason', errors);
     if (r.Status !== 'excluded' && NONE.has(r['Windows location'])) errors.push(`source row \`${f}\` (line ${r.line}) has no Windows location`);
   }
   for (const f of swift) if (!seen.has(f)) errors.push(`Swift file \`${f}\` is missing from the matrix`);
 
   // Test files (a file may have one row per suite).
-  const testFiles = listSwift(testsDir, false);
+  const testFiles = [...listSwift(testsDir, true), ...shared.filter(isTest).map(sharedName)];
   const testSet = new Set(testFiles);
   const testSeen = new Set();
   for (const r of tests) {
     const f = unquote(r['Test file']);
     testSeen.add(f);
-    if (!testSet.has(f)) errors.push(`test row \`${f}\` (line ${r.line}) names a file that is not in ${TESTS_DIR}/`);
+    if (!testSet.has(f)) errors.push(`test row \`${f}\` (line ${r.line}) names a file that is not in ${TESTS_DIR}/ or ${SHARED_DIR}/`);
     checkLeafAndStatus(r, 'test', 'Test file', TEST_STATUSES, 'Note', errors);
     if ((r.Status === 'todo' || r.Status === 'ported') && NONE.has(r['Windows test'])) errors.push(`test row \`${f}\` (line ${r.line}) has no Windows test`);
   }
@@ -228,7 +234,15 @@ export function checkParity({ appDir, testsDir, matrixText, noTodo = false }) {
     mapped.set(sym, icon);
   }
   const used = new Map();
-  for (const f of swift) for (const sym of extractSymbols(fs.readFileSync(path.join(appDir, f), 'utf8'))) if (!used.has(sym)) used.set(sym, f);
+  const symbolSources = [
+    ...appSources.map((file) => [path.join(appDir, file), file]),
+    ...shared.filter((file) => !isTest(file)).map((file) => [path.join(sharedDir, file), sharedName(file)]),
+  ];
+  for (const [absolute, file] of symbolSources) {
+    for (const sym of extractSymbols(fs.readFileSync(absolute, 'utf8'))) {
+      if (!used.has(sym)) used.set(sym, file);
+    }
+  }
   for (const [sym, f] of [...used].sort()) if (!mapped.has(sym)) errors.push(`SF Symbol "${sym}" (used in \`${f}\`) has no Lucide icon in the matrix`);
 
   const todo = [
@@ -257,6 +271,7 @@ function main(argv) {
   const { errors, summary } = checkParity({
     appDir: path.join(repo, APP_DIR),
     testsDir: path.join(repo, TESTS_DIR),
+    sharedDir: path.join(repo, SHARED_DIR),
     matrixText: fs.readFileSync(matrixPath, 'utf8'),
     noTodo,
   });

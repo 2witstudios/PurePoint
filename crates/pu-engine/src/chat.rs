@@ -2528,23 +2528,23 @@ async fn terminate(child: &mut Child, pid: u32) {
 /// agent runs in a kill-on-close job: closing the handle, when the process is
 /// let go, ends everything it started.
 #[cfg(unix)]
-type Containment = ();
+pub(crate) type Containment = ();
 #[cfg(windows)]
-type Containment = std::os::windows::io::OwnedHandle;
+pub(crate) type Containment = std::os::windows::io::OwnedHandle;
 
 /// Start the agent so that nothing it starts can escape [`Containment`]. On
 /// Windows it starts suspended and runs only once it is in its job; if it
 /// cannot be put there it is not run at all.
 #[cfg(unix)]
-fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
     command.process_group(0);
     Ok((command.spawn()?, ()))
 }
 
 #[cfg(windows)]
-fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
-    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
-    command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+pub(crate) fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment)> {
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+    command.creation_flags(crate::git::HELPER_CREATION_FLAGS | CREATE_SUSPENDED);
     let mut child = command.spawn()?;
     let contained = (|| {
         let missing = || std::io::Error::other("the new process has no handle");
@@ -2565,32 +2565,60 @@ fn spawn_contained(command: &mut Command) -> std::io::Result<(Child, Containment
 }
 
 #[cfg(unix)]
-fn agent_command(
+pub(crate) fn agent_command(
     command: &str,
     args: &[String],
-    _env: &[(String, String)],
-    _cwd: &Path,
+    env: &[(String, String)],
+    cwd: &Path,
 ) -> std::io::Result<Command> {
-    let mut cmd = Command::new(command);
+    let program = unix_agent_program(command, env, cwd)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "program not found"))?;
+    let mut cmd = Command::new(program);
     cmd.args(args);
     Ok(cmd)
 }
 
-/// On Windows most agent CLIs are npm `.cmd` shims, which `CreateProcess`
-/// cannot start directly.
+#[cfg(unix)]
+pub(crate) fn unix_agent_program(
+    command: &str,
+    env: &[(String, String)],
+    cwd: &Path,
+) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let executable = |file: &Path| {
+        file.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    if command.contains('/') {
+        let path = cwd.join(command);
+        return executable(&path).then_some(path);
+    }
+    let path = env
+        .iter()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| std::ffi::OsString::from(value))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(command))
+        .find(|file| executable(file))
+}
+
 /// On Windows an npm `.cmd` shim is run through `cmd.exe`, which parses its
 /// command line by its own rules, so the line is built exactly as the PTY host
 /// builds it (`/d /v:off /s /c` with cmd quoting, or the shim's target run
 /// directly) and passed as is.
 #[cfg(windows)]
-fn agent_command(
+pub(crate) fn agent_command(
     command: &str,
     args: &[String],
     env: &[(String, String)],
     cwd: &Path,
 ) -> std::io::Result<Command> {
     let (program, rest) = crate::pty_manager::windows_launch(command, args, env, cwd)?;
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::from(pu_core::process::command(program));
     if !rest.is_empty() {
         cmd.raw_arg(rest);
     }

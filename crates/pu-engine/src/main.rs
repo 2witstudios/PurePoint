@@ -2,6 +2,8 @@
 // value or by the app would open a window. Stderr is the handle the launcher
 // passes, or `~/.pu/daemon.log` when there is none.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
 
 use std::path::PathBuf;
 

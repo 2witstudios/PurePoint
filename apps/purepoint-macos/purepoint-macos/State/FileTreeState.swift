@@ -174,6 +174,7 @@ final class FileTreeState {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
             process.arguments = ["-C", worktreeRoot, "check-ignore", "--stdin"]
             process.currentDirectoryURL = URL(fileURLWithPath: worktreeRoot)
+            process.environment = ProcessInfo.processInfo.environment.merging(["GIT_OPTIONAL_LOCKS": "0"]) { _, value in value }
 
             let inputPipe = Pipe()
             let outputPipe = Pipe()

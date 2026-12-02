@@ -200,7 +200,7 @@ pub async fn attach_open(
 ) -> Result<u32, DaemonError> {
     let client = match machine_id {
         Some(machine) => machines.client(&machine),
-        None => daemon.lifecycle()?.client().clone(),
+        None => daemon.ready_lifecycle().await?.client().clone(),
     };
     let mut options = AttachOptions::new(agent_id, cols, rows);
     options.focused = focused.unwrap_or(false);

@@ -150,7 +150,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_gate_needs_every_routed_job(self):
         needs = self.jobs()["build-and-test"]["needs"]
-        self.assertEqual(set(needs.strip("[]").split(", ")), {"changes"} | {job for job, _ in CHECKS})
+        self.assertEqual(set(needs.strip("[]").split(", ")), {"changes", "windows-parity"} | {job for job, _ in CHECKS})
 
     def test_each_routed_job_runs_on_its_component(self):
         jobs = self.jobs()
@@ -166,6 +166,7 @@ class GateTests(unittest.TestCase):
     def results(self, *required):
         return {
             "changes": {"result": "success", "outputs": {c: str(c in required).lower() for c in self.COMPONENTS}},
+            "windows-parity": {"result": "success"},
             **{job: {"result": "success" if component in required else "skipped"} for job, component in CHECKS},
         }
 
@@ -199,6 +200,18 @@ class GateTests(unittest.TestCase):
             results["release-archive"]["result"] = result
             with self.assertRaises(ValueError):
                 require_checks(results)
+
+    def test_windows_parity_must_pass_even_without_routed_builds(self):
+        for result in ("failure", "cancelled", "skipped"):
+            with self.subTest(result=result):
+                results = self.results()
+                results["windows-parity"] = {"result": result}
+                with self.assertRaises(ValueError):
+                    require_checks(results)
+        results = self.results()
+        del results["windows-parity"]
+        with self.assertRaises(ValueError):
+            require_checks(results)
 
     def test_detection_failure_or_missing_output_cannot_pass(self):
         for result in ("failure", "cancelled", "skipped"):

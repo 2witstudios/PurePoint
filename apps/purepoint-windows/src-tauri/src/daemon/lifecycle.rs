@@ -1,15 +1,13 @@
 //! Port of `Services/DaemonLifecycle.swift` (REQ-WINAPP-063): find `pu-engine.exe`, reuse a
-//! healthy daemon, otherwise start one tied to the app, and restart a daemon older than its
-//! binary.
+//! healthy daemon, otherwise start one tied to the app, and restart a daemon speaking another
+//! protocol or running a different image from the bundled engine.
 //!
 //! - The binary: `PU_ENGINE_PATH` alone when set, else beside the app exe (the Tauri
 //!   sidecar), the resource dir, then `%USERPROFILE%\.pu\bin`. Every candidate must pass
 //!   `pu_core::win_security::check_trusted_binary`; the order and check are `pu`'s
 //!   ([`pu_core::engine_binary`]).
-//! - Reuse: a daemon answering health (or `BUSY`, which proves it alive) within three tries
-//!   is kept, unless the binary is newer than its PID file (the Swift `shouldRestart`). A
-//!   daemon of another protocol version is reported as [`ConnectionState::Incompatible`]
-//!   with the banner text, never restarted on that ground alone: that would end its agents.
+//! - Reuse: a compatible protocol and the same bundled image (or a byte-identical copy)
+//!   identify a current daemon. BUSY proves the daemon is alive and leaves it running.
 //! - Start: `pu-engine.exe --managed --parent-pid <app pid> --socket <socket>`, detached,
 //!   with no window, stderr appended to `daemon.log`, then health polled with backoff.
 //!
@@ -23,7 +21,8 @@ use std::time::Duration;
 use pu_core::protocol::{PROTOCOL_VERSION, Request, Response};
 use serde::Serialize;
 
-use super::client::{DaemonClient, DaemonError};
+use super::client::{DaemonClient, DaemonError, write_request};
+use super::compatibility::{self, Decision};
 
 /// Longest a single health probe may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -119,11 +118,25 @@ impl BinaryLocator {
         };
         engine_binary::first_trusted(candidates)
     }
+
+    /// Development installs may have only a CLI engine. Compare images only when the app
+    /// supplies one, and honor PU_ENGINE_PATH as an explicit choice of executable.
+    fn bundled(&self) -> Option<PathBuf> {
+        if self.explicit.is_some() {
+            return self.find().ok();
+        }
+        use pu_core::engine_binary;
+        engine_binary::first_trusted(engine_binary::candidates(
+            self.dirs.iter().map(PathBuf::as_path),
+            None,
+        ))
+        .ok()
+    }
 }
 
 /// What one health probe learned.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Probe {
+pub(super) enum Probe {
     Healthy {
         pid: u32,
         protocol_version: u32,
@@ -218,11 +231,18 @@ impl DaemonLifecycle {
     /// Ensure a compatible daemon is running, starting one if needed.
     pub async fn ensure_daemon(&self) -> Result<(), DaemonError> {
         let _serial = self.operation.lock().await;
-        if matches!(self.state(), ConnectionState::Connected { .. })
-            && self.probe().await != Probe::Unreachable
-        {
-            return Ok(());
+        if let ConnectionState::Connected { pid, .. } = self.state() {
+            let probe = self.probe().await;
+            if probe == Probe::Busy
+                || matches!(probe, Probe::Healthy { pid: live, protocol_version: PROTOCOL_VERSION } if pid == Some(live))
+            {
+                return Ok(());
+            }
         }
+        self.check_and_record().await.map(|_| ())
+    }
+
+    async fn check_and_record(&self) -> Result<bool, DaemonError> {
         self.set_state(ConnectionState::Starting);
         let result = self.ensure_now().await;
         if let Err(error) = &result {
@@ -231,16 +251,10 @@ impl DaemonLifecycle {
         result
     }
 
-    /// Stop the running daemon and start a fresh one.
-    pub async fn restart_daemon(&self) -> Result<(), DaemonError> {
+    /// Recheck after a binary was replaced by the installer, even if already connected.
+    pub async fn check_after_install(&self) -> Result<bool, DaemonError> {
         let _serial = self.operation.lock().await;
-        self.set_state(ConnectionState::Starting);
-        self.stop_existing().await;
-        let result = self.launch(self.locator.find()).await;
-        if let Err(error) = &result {
-            self.set_state(ConnectionState::failed(error));
-        }
-        result
+        self.check_and_record().await
     }
 
     /// Shut the running daemon down (`Shutdown`, then terminate after 3 s) before an update
@@ -248,6 +262,7 @@ impl DaemonLifecycle {
     pub async fn stop_daemon(&self) {
         let _serial = self.operation.lock().await;
         self.stop_existing().await;
+        *lock(&self.launched_pid) = None;
         self.set_state(ConnectionState::Idle);
     }
 
@@ -258,18 +273,42 @@ impl DaemonLifecycle {
             .await
     }
 
-    async fn ensure_now(&self) -> Result<(), DaemonError> {
-        let binary = self.locator.find();
+    async fn ensure_now(&self) -> Result<bool, DaemonError> {
         let probe = self.probe_with_retries().await;
-        let restart = probe != Probe::Unreachable
-            && binary
+        let locator = self.locator.clone();
+        let healthy_pid = match probe {
+            Probe::Healthy { pid, .. } => Some(pid),
+            _ => None,
+        };
+        let (binary, verified, matching_image) = tokio::task::spawn_blocking(move || {
+            let binary = locator.find();
+            let verified =
+                healthy_pid.and_then(|pid| process::Engine::open(pid).map(|engine| (pid, engine)));
+            let matching_image = verified
                 .as_ref()
-                .is_ok_and(|binary| should_restart(binary, &self.pid_path()));
-        if probe != Probe::Unreachable && !restart {
-            return self.adopt(probe, false);
+                .zip(locator.bundled())
+                .and_then(|((_, engine), expected)| engine.matches_image(&expected));
+            (binary, verified, matching_image)
+        })
+        .await
+        .map_err(|e| DaemonError::Io(format!("Checking the daemon executable failed: {e}")))?;
+        match compatibility::decide(probe.clone(), binary.is_ok(), matching_image) {
+            Decision::Attach => self.adopt(probe, false).map(|()| false),
+            Decision::Launch => {
+                let binary = binary.map_err(DaemonError::BinaryNotFound)?;
+                self.stop_existing().await;
+                self.launch(Ok(binary)).await.map(|()| false)
+            }
+            Decision::Restart => {
+                if let Some((pid, engine)) = verified
+                    && Self::pid_from_file(&self.pid_path()) == Some(pid)
+                    && self.stop_engine(pid, engine).await
+                {
+                    return self.launch(binary).await.map(|()| true);
+                }
+                self.adopt(probe, false).map(|()| false)
+            }
         }
-        self.stop_existing().await;
-        self.launch(binary).await
     }
 
     /// Take the answering daemon as the connected one, or fail if it is incompatible.
@@ -346,38 +385,58 @@ impl DaemonLifecycle {
         Probe::Unreachable
     }
 
-    /// Stop the daemon named by the PID file: `Shutdown` first (the clean stop the engine
-    /// handles), then `TerminateProcess` after 3 s. The socket is never touched; only the
-    /// daemon holding the lock may remove it.
-    async fn stop_existing(&self) {
-        *lock(&self.launched_pid) = None;
-        let pid_path = self.pid_path();
-        let pid = std::fs::read_to_string(&pid_path)
+    fn pid_from_file(pid_path: &Path) -> Option<u32> {
+        std::fs::read_to_string(pid_path)
             .ok()
             .and_then(|text| text.trim().parse::<u32>().ok())
-            .filter(|pid| *pid > 0);
-        // One handle for the check, the wait and the kill: the PID cannot be reused by
-        // another process while it is open, so what is killed is what was verified.
-        let Some(engine) = pid.and_then(process::Engine::open) else {
+            .filter(|pid| *pid > 0)
+    }
+
+    async fn stop_existing(&self) {
+        let pid_path = self.pid_path();
+        let verified = Self::pid_from_file(&pid_path)
+            .and_then(|pid| process::Engine::open(pid).map(|engine| (pid, engine)));
+        if let Some((pid, engine)) = verified {
+            self.stop_engine(pid, engine).await;
+        } else {
             let _ = std::fs::remove_file(&pid_path);
-            return;
-        };
-        let _ = self
-            .client
-            .request_with_timeout(&Request::Shutdown, PROBE_TIMEOUT)
-            .await;
-        let terminated = tokio::task::spawn_blocking(move || {
-            let exited = engine.wait_exit(Duration::from_secs(3));
-            if !exited {
-                engine.terminate();
+        }
+    }
+
+    /// Use the same verified handle that identified the executable. This prevents PID reuse
+    /// between the identity check and a later shutdown or termination.
+    async fn stop_engine(&self, pid: u32, engine: process::Engine) -> bool {
+        let pid_path = self.pid_path();
+        // The pipe connection is pinned to one process. Check the PID file after connecting
+        // so a replacement daemon cannot receive this daemon's shutdown request.
+        let shutdown = async {
+            let (mut reader, mut writer) = self.client.connect().await?;
+            if Self::pid_from_file(&pid_path) != Some(pid) {
+                return Ok(false);
             }
-            !exited
+            let sent = write_request(&mut writer, &Request::Shutdown).await;
+            match reader.next_response().await {
+                Err(DaemonError::Busy(_)) => Ok(false),
+                _ => sent.map(|()| true),
+            }
+        };
+        // The first health probe may have succeeded just before the daemon hit its limit.
+        if matches!(
+            tokio::time::timeout(PROBE_TIMEOUT, shutdown).await,
+            Ok(Ok(false))
+        ) {
+            return false;
+        }
+        *lock(&self.launched_pid) = None;
+        tokio::task::spawn_blocking(move || {
+            if !engine.wait_exit(Duration::from_secs(3)) {
+                engine.terminate();
+                return engine.wait_exit(Duration::from_secs(3));
+            }
+            true
         })
         .await
-        .unwrap_or(false);
-        if terminated {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
+        .unwrap_or(false)
     }
 
     async fn launch(&self, binary: Result<PathBuf, String>) -> Result<(), DaemonError> {
@@ -405,16 +464,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The Swift rule: restart when the binary was modified after the PID file was written.
-/// Missing either date means no restart.
-pub fn should_restart(binary: &Path, pid_file: &Path) -> bool {
-    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    match (modified(binary), modified(pid_file)) {
-        (Some(binary), Some(pid)) => binary > pid,
-        _ => false,
-    }
-}
-
 /// Start `binary --managed --parent-pid <parent> --socket <socket>` detached, with no
 /// window, stdin and stdout on NUL and stderr appended to `daemon.log`. Returns its PID.
 fn spawn_daemon(
@@ -423,7 +472,7 @@ fn spawn_daemon(
     parent_pid: u32,
     env: &[(OsString, OsString)],
 ) -> std::io::Result<u32> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let log_path = env
         .iter()
         .find(|(key, _)| key == "HOME" || key == "USERPROFILE")
@@ -442,7 +491,7 @@ fn spawn_daemon(
         })
         .map_or_else(Stdio::null, Stdio::from);
     let socket = std::path::absolute(socket)?;
-    let mut command = Command::new(binary);
+    let mut command = pu_core::process::command(binary);
     command
         .arg("--managed")
         .arg("--parent-pid")
@@ -461,10 +510,9 @@ fn spawn_daemon(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::{
-            CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
-        };
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+        use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
+        // The daemon survives the app and has no console of its own.
+        command.creation_flags(DETACHED_PROCESS | pu_core::process::HELPER_CREATION_FLAGS);
     }
     // Dropping the handle neither waits for nor kills the daemon.
     Ok(command.spawn()?.id())
@@ -473,12 +521,16 @@ fn spawn_daemon(
 /// The running `pu-engine.exe` named by a PID file.
 #[cfg(windows)]
 pub(crate) mod process {
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::ProcessStatus::{K32EnumProcessModules, K32GetMappedFileNameW};
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ,
+        QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
     };
 
     struct Process(HANDLE);
@@ -505,7 +557,7 @@ pub(crate) mod process {
     /// it: a PID file outlives a killed daemon and the PID may since belong to an unrelated
     /// process, so the image is checked on the same handle that is later waited on and
     /// killed (the PID cannot be reused while it is open).
-    pub struct Engine(Process);
+    pub struct Engine(Process, u32);
 
     impl Engine {
         pub fn open(pid: u32) -> Option<Self> {
@@ -513,7 +565,14 @@ pub(crate) mod process {
                 pid,
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
             )?;
-            is_engine_image(&process).then_some(Self(process))
+            is_engine_image(&process).then_some(Self(process, pid))
+        }
+
+        pub fn matches_image(&self, expected: &Path) -> Option<bool> {
+            let process = Process::open(self.1, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+            let image = mapped_image_path(&process)?;
+            let matches = super::compatibility::same_engine(expected, &image)?;
+            (mapped_image_path(&process)? == image).then_some(matches)
         }
 
         /// Wait up to `timeout` for it to exit; true once it has.
@@ -527,6 +586,44 @@ pub(crate) mod process {
         }
     }
 
+    fn mapped_image_path(process: &Process) -> Option<PathBuf> {
+        use std::ffi::OsString;
+
+        let mut module: HMODULE = std::ptr::null_mut();
+        let mut required = 0;
+        // SAFETY: PSAPI writes at most one module handle into this buffer. The first
+        // module is the main executable. The module handle belongs to the target process.
+        let ok = unsafe {
+            K32EnumProcessModules(
+                process.0,
+                &mut module,
+                std::mem::size_of::<HMODULE>() as u32,
+                &mut required,
+            )
+        };
+        if ok == 0 || module.is_null() {
+            return None;
+        }
+        let prefix = r"\\?\GLOBALROOT";
+        let mut path: Vec<u16> = prefix.encode_utf16().collect();
+        let offset = path.len();
+        path.resize(32768, 0);
+        // SAFETY: module is a base address in process and the remaining path buffer is writable.
+        let len = unsafe {
+            K32GetMappedFileNameW(
+                process.0,
+                module.cast(),
+                path[offset..].as_mut_ptr(),
+                (path.len() - offset) as u32,
+            )
+        } as usize;
+        if len == 0 || len == path.len() - offset {
+            return None;
+        }
+        path.truncate(offset + len);
+        Some(PathBuf::from(OsString::from_wide(&path)))
+    }
+
     fn is_engine_image(process: &Process) -> bool {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
@@ -538,9 +635,11 @@ pub(crate) mod process {
             return false;
         }
         let path = String::from_utf16_lossy(&buf[..len as usize]);
-        path.rsplit('\\')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case(pu_core::engine_binary::ENGINE_EXE))
+        let name = path.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
+        name == pu_core::engine_binary::ENGINE_EXE
+            || name.split_once(".old-").is_some_and(|(base, index)| {
+                base == pu_core::engine_binary::ENGINE_EXE && index.parse::<u32>().is_ok()
+            })
     }
 
     fn wait_handle(process: &Process, timeout: Duration) -> bool {
@@ -564,14 +663,13 @@ pub(crate) mod process {
         pub fn open(_pid: u32) -> Option<Self> {
             None
         }
+        pub fn matches_image(&self, _expected: &std::path::Path) -> Option<bool> {
+            None
+        }
         pub fn wait_exit(&self, _timeout: Duration) -> bool {
             true
         }
         pub fn terminate(&self) {}
-    }
-    #[cfg(test)]
-    pub fn wait_exit(_pid: u32, _timeout: Duration) -> bool {
-        true
     }
 }
 
@@ -690,23 +788,48 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
-    fn given_binary_newer_than_pid_file_should_restart() {
+    fn given_a_running_engine_renamed_aside_compares_its_mapped_image() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
         let tmp = tempfile::TempDir::new().unwrap();
-        let pid = tmp.path().join("d.sock.pid");
-        let binary = tmp.path().join("pu-engine.exe");
-        std::fs::write(&pid, "1").unwrap();
-        std::fs::write(&binary, "MZ").unwrap();
-        let older = std::time::SystemTime::now() - Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(&pid)
-            .unwrap()
-            .set_modified(older)
-            .unwrap();
-        assert!(should_restart(&binary, &pid));
-        assert!(!should_restart(&pid, &binary));
-        assert!(!should_restart(&binary, &tmp.path().join("missing.pid")));
+        let old = tmp.path().join(pu_core::engine_binary::ENGINE_EXE);
+        let copy = tmp.path().join("copy.exe");
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let cmd = system.join("System32").join("cmd.exe");
+        std::fs::copy(&cmd, &old).unwrap();
+        std::fs::copy(&cmd, &copy).unwrap();
+        let running = Child(
+            Command::new(&old)
+                .args(["/D", "/K"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap(),
+        );
+        let engine = process::Engine::open(running.0.id()).expect("verified engine process");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while engine.matches_image(&old).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(engine.matches_image(&old), Some(true));
+        assert_eq!(engine.matches_image(&copy), Some(true));
+        std::fs::rename(&old, tmp.path().join("pu-engine.exe.old-1")).unwrap();
+        std::fs::write(&old, "new engine").unwrap();
+        assert_eq!(engine.matches_image(&old), Some(false));
     }
 
     #[test]
@@ -725,6 +848,7 @@ mod tests {
 
     /// The real engine built from this repo (`cargo build -p pu-engine` at the root), or
     /// `PU_ENGINE_TEST_BIN`.
+    #[cfg(windows)]
     fn built_engine() -> Option<PathBuf> {
         let path = std::env::var_os("PU_ENGINE_TEST_BIN")
             .map(PathBuf::from)

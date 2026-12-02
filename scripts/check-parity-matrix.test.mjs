@@ -100,6 +100,28 @@ test('fails when an SF Symbol in source has no Lucide icon', () => {
   assert.ok(!errs.some((e) => e.includes('"circle"')));
 });
 
+test('requires SF Symbols used in shared sources and ignores switch labels', () => {
+  const root = fixture({ swift: SWIFT, tests: TESTS });
+  const sharedDir = path.join(root, 'apps/shared');
+  fs.mkdirSync(sharedDir, { recursive: true });
+  fs.writeFileSync(path.join(sharedDir, 'Diff.swift'), `
+    func diffIcon(_ kind: String) -> String {
+      switch kind {
+        case "add", "replace": return "plus.square"
+        case "delete": return "trash"
+        default: return "doc"
+      }
+    }`);
+  const m = matrix({
+    ...GOOD,
+    sources: [...GOOD.sources, ['apps/shared/Diff.swift', 'ui/diff.tsx', 'WIN-7.1', 'ported']],
+    symbols: [...GOOD.symbols, ['trash', 'trash'], ['doc', 'file']],
+  });
+  assert.deepEqual(run(root, m, { sharedDir }).errors, [
+    'SF Symbol "plus.square" (used in `apps/shared/Diff.swift`) has no Lucide icon in the matrix',
+  ]);
+});
+
 test('fails when a test file is missing from the matrix', () => {
   const root = fixture({ swift: SWIFT, tests: { ...TESTS, 'OtherTests.swift': 'import Testing\n' } });
   assert.ok(run(root, matrix(GOOD)).errors.some((e) => e.includes('`OtherTests.swift` is missing')));
@@ -157,6 +179,20 @@ test('the CLI exits 1 on a broken matrix and 0 on a good one', () => {
   const bad = spawnSync(process.execPath, [SCRIPT, '--repo', root], { encoding: 'utf8' });
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /Extra\.swift/);
+});
+
+test('the CLI requires decisions for new shared Swift sources and tests', () => {
+  const root = fixture({ swift: SWIFT, tests: TESTS });
+  const shared = path.join(root, 'apps/shared', 'AgentChat');
+  fs.mkdirSync(shared, { recursive: true });
+  fs.writeFileSync(path.join(shared, 'New.swift'), 'struct New {}\n');
+  fs.writeFileSync(path.join(shared, 'NewTests.swift'), 'import Testing\n');
+  fs.mkdirSync(path.join(root, path.dirname(MATRIX)), { recursive: true });
+  fs.writeFileSync(path.join(root, MATRIX), matrix(GOOD));
+  const result = spawnSync(process.execPath, [SCRIPT, '--repo', root], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Swift file `apps\/shared\/AgentChat\/New\.swift` is missing/);
+  assert.match(result.stderr, /test file `apps\/shared\/AgentChat\/NewTests\.swift` is missing/);
 });
 
 test('the real matrix passes without --no-todo', () => {

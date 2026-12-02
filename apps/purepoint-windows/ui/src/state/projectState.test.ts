@@ -93,6 +93,7 @@ function status(agents: AgentStatusReport[] = [], worktrees: WorktreeEntry[] = [
 
 function owner(): ProjectStateOwner & {
   errors: (string | null)[];
+  toasts: string[];
   active: string | null;
   pendingAgent: string | null;
   pendingWorktree: string | null;
@@ -100,6 +101,10 @@ function owner(): ProjectStateOwner & {
 } {
   const o = {
     errors: [] as (string | null)[],
+    toasts: [] as string[],
+    showError(message: string) {
+      o.toasts.push(message);
+    },
     active: null as string | null,
     pendingAgent: null as string | null,
     pendingWorktree: null as string | null,
@@ -170,7 +175,8 @@ function setup(answer: (request: Request) => Response | Promise<Response>) {
   const { client, requests } = daemon(answer);
   const layout = new CachedWorkspacePersistence({ host: memoryHost() });
   const registry = new WorkspaceRegistry({ persistence: layout, scheduler: new ManualScheduler() });
-  const { env, calls } = environment();
+  const logs: string[] = [];
+  const { env, calls } = environment({ log: (message) => logs.push(message) });
   const project = new ProjectState({
     projectRoot: root,
     client,
@@ -181,7 +187,7 @@ function setup(answer: (request: Request) => Response | Promise<Response>) {
   const o = owner();
   o.project = project;
   project.owner = o;
-  return { project, registry, layout, requests, calls, owner: o };
+  return { project, registry, layout, requests, calls, logs, owner: o };
 }
 
 describe('ProjectState', () => {
@@ -225,7 +231,7 @@ describe('ProjectState', () => {
     expect(project.keepsSuspendedAgentsOnNextOpen).toBe(false);
   });
 
-  it('retries a busy daemon with backoff and surfaces a refusal', async () => {
+  it('retries a busy daemon with backoff and logs a project-open refusal', async () => {
     let attempts = 0;
     const busy = setup((request) => {
       if (request.type !== 'init') return status();
@@ -240,15 +246,34 @@ describe('ProjectState', () => {
 
     const refused = setup(() => ({ type: 'error', code: 'BAD_ROOT', message: 'no such root' }));
     refused.project.startWatching();
-    await until(() => refused.owner.errors.length > 0);
-    expect(refused.owner.errors).toEqual(['no such root']);
+    await until(() => refused.logs.some((entry) => entry.includes('no such root')));
+    expect(refused.owner.errors).toEqual([]);
+    expect(refused.owner.toasts).toEqual([]);
+  });
+
+  it('shows a daemon refusal when the user chose the project from the picker', async () => {
+    const {
+      project,
+      owner: o,
+      requests,
+    } = setup(() => ({
+      type: 'error',
+      code: 'project_root_not_allowed',
+      message: 'Register a project directory instead',
+    }));
+    project.startWatching('picker');
+    await until(() => o.toasts.length > 0);
+    expect(o.toasts).toEqual(['Register a project directory instead']);
+    expect(o.errors).toEqual([]);
+    expect(requests).toHaveLength(1);
   });
 
   it('gives up after the connect budget', async () => {
-    const { project, owner: o } = setup(() => Promise.reject(new Error('pipe closed')));
+    const { project, owner: o, logs } = setup(() => Promise.reject(new Error('pipe closed')));
     project.startWatching();
-    await until(() => o.errors.length > 0);
-    expect(o.errors).toEqual(['pipe closed']);
+    await until(() => logs.some((entry) => entry.includes('giving up')));
+    expect(o.errors).toEqual([]);
+    expect(o.toasts).toEqual([]);
   });
 
   it('applies status events and drops a killed agent until the manifest catches up', async () => {
@@ -292,7 +317,120 @@ describe('ProjectState', () => {
     project.removeAndKillAgent('ag-1');
     expect(project.agent('ag-1')).toBeNull();
     await until(() => project.agent('ag-1') !== null);
-    expect(o.errors).toContain('refused');
+    expect(o.errors).toEqual([]);
+    expect(o.toasts).toEqual(['refused']);
+  });
+
+  it('coalesces rapid refreshes into the active load and one more, and drops queued work on stop', async () => {
+    const gates: ((response: Response) => void)[] = [];
+    const { project, requests } = setup(() => new Promise((resolve) => gates.push(resolve)));
+    project.refresh();
+    project.refresh();
+    project.refresh();
+    expect(requests).toHaveLength(1);
+    gates[0]?.(status([report('ag-first')]));
+    await until(() => requests.length === 2);
+    expect(project.rootAgents.map(({ id }) => id)).toEqual(['ag-first']);
+    gates[1]?.(status([report('ag-last')]));
+    await until(() => project.agent('ag-last') !== null);
+    expect(requests).toHaveLength(2);
+
+    project.refresh();
+    expect(requests).toHaveLength(3);
+    project.refresh();
+    project.stopWatching();
+    gates[2]?.(status([report('ag-stopped')]));
+    await tick();
+    expect(requests).toHaveLength(3);
+    expect(project.agent('ag-stopped')).toBeNull();
+
+    project.refresh();
+    expect(requests).toHaveLength(4);
+    gates[3]?.(status());
+  });
+
+  it('logs a failed refresh and loads the queued snapshot', async () => {
+    let loads = 0;
+    const {
+      project,
+      owner: o,
+      logs,
+    } = setup(() => {
+      loads += 1;
+      return loads === 1
+        ? Promise.reject(new Error('connection closed'))
+        : status([report('ag-live')]);
+    });
+    project.refresh();
+    project.refresh();
+    await until(() => project.agent('ag-live') !== null);
+    expect(logs).toEqual([expect.stringContaining('connection closed')]);
+    expect(o.errors).toEqual([]);
+    expect(o.toasts).toEqual([]);
+  });
+
+  it('retries actions only when safe and logs the exhausted transport failure', async () => {
+    for (const [action, mayHaveReachedDaemon, expectedAttempts] of [
+      ['all', false, 2],
+      ['all', true, 1],
+      ['worktree', true, 1],
+      ['agent', true, 2],
+    ] as const) {
+      const {
+        project,
+        requests,
+        logs,
+        owner: o,
+      } = setup((request) =>
+        request.type === 'status'
+          ? status()
+          : Promise.reject(Object.assign(new Error('connection closed'), { mayHaveReachedDaemon })),
+      );
+      if (action === 'all') project.killAllAgents();
+      else if (action === 'worktree') project.killWorktreeAgents('wt-1');
+      else project.killAgent('ag-1');
+      await until(() => logs.some((entry) => entry.includes('kill request')));
+      expect(requests.filter(({ type }) => type === 'kill')).toHaveLength(expectedAttempts);
+      expect(o.errors).toEqual([]);
+      expect(o.toasts).toEqual([]);
+    }
+  });
+
+  it('does not replay a rename after the daemon may have handled it', async () => {
+    const { project, requests, logs } = setup((request) =>
+      request.type === 'rename'
+        ? Promise.reject(
+            Object.assign(new Error('connection closed'), { mayHaveReachedDaemon: true }),
+          )
+        : status(),
+    );
+    project.renameAgent('ag-1', 'old name');
+    project.renameAgent('ag-1', 'new name');
+    await until(() => logs.filter((entry) => entry.includes('rename request')).length === 2);
+    expect(requests.filter(({ type }) => type === 'rename')).toHaveLength(2);
+  });
+
+  it('does not retry an older rename after a newer rename succeeds', async () => {
+    let currentName = '';
+    let rejected = false;
+    const { project, requests, logs } = setup((request) => {
+      if (request.type !== 'rename') return status();
+      if (request.name === 'old name' && !rejected) {
+        rejected = true;
+        return Promise.reject(
+          Object.assign(new Error('connection closed'), { mayHaveReachedDaemon: false }),
+        );
+      }
+      currentName = request.name;
+      return { type: 'ok' };
+    });
+    project.renameAgent('ag-1', 'old name');
+    project.renameAgent('ag-1', 'new name');
+    await until(
+      () => requests.length >= 3 || logs.some((entry) => entry.includes('rename request')),
+    );
+    expect(requests.filter(({ type }) => type === 'rename')).toHaveLength(2);
+    expect(currentName).toBe('new name');
   });
 
   it('restarts the open sequence when the daemon is lost, clearing signals', async () => {
@@ -337,7 +475,7 @@ describe('ProjectState', () => {
     await until(() => project.rootAgents.length === 2);
   });
 
-  it('spawns into the selected worktree and selects the new agent', async () => {
+  it('spawns Codex in the selected worktree with automatic mode when no preference is set', async () => {
     const {
       project,
       requests,
@@ -350,7 +488,7 @@ describe('ProjectState', () => {
           : { type: 'ok' },
     );
     project.createAgent({
-      agent: 'claude',
+      agent: 'codex',
       prompt: 'go',
       selection: { kind: 'worktree', id: 'wt-1' },
     });
@@ -359,7 +497,7 @@ describe('ProjectState', () => {
       type: 'spawn',
       project_root: root,
       prompt: 'go',
-      agent: 'claude',
+      agent: 'codex',
       name: null,
       root: false,
       worktree: 'wt-1',

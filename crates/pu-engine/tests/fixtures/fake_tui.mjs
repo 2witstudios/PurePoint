@@ -19,7 +19,9 @@
 //                     landing mid-redraw, so the box cannot be read)
 //   SUBMIT_LOG        file that receives one JSON line per submitted turn
 //   BOX_LOG           file overwritten with the box contents on every redraw
-import { appendFileSync, writeFileSync } from 'node:fs';
+//   HOLD_DRAW_FOR     when the box equals this text, log it before waiting
+//   BOX_DRAW_RELEASE  file the test creates to release that redraw
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 
 const READY_DELAY = Number(process.env.READY_DELAY_MS ?? '0');
 const PROCESS_DELAY = Number(process.env.PROCESS_DELAY_MS ?? '0');
@@ -31,6 +33,9 @@ const ignoreCtrlU = process.env.IGNORE_CTRL_U === '1';
 const noEcho = process.env.NO_ECHO === '1';
 const logPath = process.env.SUBMIT_LOG;
 const boxLog = process.env.BOX_LOG;
+const holdDrawFor = process.env.HOLD_DRAW_FOR;
+const boxDrawRelease = process.env.BOX_DRAW_RELEASE;
+const drawWait = new Int32Array(new SharedArrayBuffer(4));
 let printable = 0;
 const COLS = 60;
 
@@ -44,6 +49,9 @@ const emit = (s) => process.stdout.write(s);
 function draw() {
   const text = buf.join('');
   if (boxLog) writeFileSync(boxLog, text);
+  if (text === holdDrawFor) {
+    while (!existsSync(boxDrawRelease)) Atomics.wait(drawWait, 0, 0, 10);
+  }
   const rows = ['\x1b[2J\x1b[H'];
   for (const t of transcript.slice(-8)) rows.push('\x1b[1m> ' + t + '\x1b[0m\r\n');
   rows.push('╭' + '─'.repeat(COLS - 2) + '╮\r\n');

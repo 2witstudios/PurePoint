@@ -34,15 +34,13 @@ pub struct GateShell {
 
 impl GateShell {
     fn command(&self, script: &str) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(&self.program);
+        let mut command = tokio::process::Command::from(pu_core::process::command(&self.program));
         if self.name == "sh" {
             command.arg("-c");
         } else {
             command.args(["-NoProfile", "-NonInteractive", "-Command"]);
         }
         command.arg(script);
-        #[cfg(windows)]
-        command.creation_flags(crate::git::HELPER_CREATION_FLAGS);
         command
     }
 }

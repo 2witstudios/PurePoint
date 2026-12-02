@@ -30,11 +30,10 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_SUSPENDED, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, STARTUPINFOEXW, TerminateProcess, WaitForSingleObject,
 };
 
 use crate::win_proc::{AttributeList, create_kill_on_close_job};
@@ -414,6 +413,10 @@ struct Process {
     pid: u32,
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "Chromium receives explicit pipe handles and a kill-on-close job at creation"
+)]
 fn create_process(
     executable: &Path,
     args: &[OsString],
@@ -438,7 +441,7 @@ fn create_process(
             null(),
             null(),
             i32::from(inherit),
-            flags | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            flags | crate::git::HELPER_CREATION_FLAGS | EXTENDED_STARTUPINFO_PRESENT,
             null(),
             null(),
             &startup.StartupInfo,

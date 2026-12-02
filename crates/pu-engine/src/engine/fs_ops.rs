@@ -296,7 +296,7 @@ fn git_ignored(
     use std::os::unix::process::CommandExt as _;
     // The same hardening as `git_exec`: a listing must not run what a planted
     // or cloned bare repository configures (fsmonitor, hooks, ...).
-    let mut command = std::process::Command::new("git");
+    let mut command = pu_core::process::command("git");
     command
         .args(global_excludes_args())
         .args(exec_args(
@@ -318,11 +318,6 @@ fn git_ignored(
     // (`kill_process_group`).
     #[cfg(unix)]
     command.process_group(0);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        command.creation_flags(crate::git::HELPER_CREATION_FLAGS);
-    }
     let child = command.spawn();
     let Ok(mut child) = child else {
         return ignored;
@@ -1154,17 +1149,12 @@ fn global_excludes_args() -> Vec<String> {
     static EXCLUDES: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     EXCLUDES
         .get_or_init(|| {
-            let mut command = std::process::Command::new("git");
+            let mut command = pu_core::process::command("git");
             command
                 .args(["config", "--global", "--path", "--get", "core.excludesFile"])
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .stdin(Stdio::null())
                 .stderr(Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt as _;
-                command.creation_flags(crate::git::HELPER_CREATION_FLAGS);
-            }
             let output = command.output().ok()?;
             let path = String::from_utf8(output.stdout).ok()?.trim().to_string();
             (output.status.success() && !path.is_empty()).then_some(path)
@@ -1199,14 +1189,12 @@ fn exec_env(program: &str) -> Vec<(&'static str, &'static str)> {
 /// the root itself is killed, while its children still name it as parent.
 #[cfg(windows)]
 fn kill_process_group(pid: u32) {
-    use std::os::windows::process::CommandExt as _;
     let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let _ = std::process::Command::new(Path::new(&system).join(r"System32\taskkill.exe"))
+    let _ = pu_core::process::command(Path::new(&system).join(r"System32\taskkill.exe"))
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(crate::git::HELPER_CREATION_FLAGS)
         .status();
 }
 
@@ -1431,12 +1419,13 @@ impl Engine {
             .find(|(k, _)| k == "PATH")
             .map(|(_, v)| v.clone());
 
-        let mut command = tokio::process::Command::new(program);
+        let mut command = tokio::process::Command::from(pu_core::process::command(program));
         command.args(excludes);
         command
             .args(exec_args(program, args))
             .current_dir(&cwd)
             .envs(exec_env(program))
+            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GH_PROMPT_DISABLED", "1")
             .stdin(if stdin_data.is_some() {
@@ -1452,8 +1441,6 @@ impl Engine {
         // window; a timeout kills the tree (`kill_process_group`).
         #[cfg(unix)]
         command.process_group(0);
-        #[cfg(windows)]
-        command.creation_flags(crate::git::HELPER_CREATION_FLAGS);
         if let Some(path) = login_path {
             command.env("PATH", path);
         }

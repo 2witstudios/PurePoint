@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// Tailscale's CGNAT range, 100.64.0.0/10.
@@ -80,7 +80,7 @@ pub fn query(
     candidates: &BTreeSet<String>,
     timeout: Duration,
 ) -> Option<String> {
-    let mut command = Command::new(executable);
+    let mut command = pu_core::process::command(executable);
     command
         .args(args)
         .env_clear()
@@ -97,12 +97,6 @@ pub fn query(
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
