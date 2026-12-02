@@ -94,7 +94,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.mobile_swift == 'true'
     runs-on: macos-26
-    timeout-minutes: 20
+    # Leave room for a cold package checkout and a slow simulator boot.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/purepoint-mobile
@@ -142,6 +143,31 @@ jobs:
           bash .github/scripts/checkout-tree-sitter.sh
           bash .github/scripts/prepare-tree-sitter-packages.sh
           python3 apps/purepoint-mobile/verification/check-xcode-project.py
+      - name: Restore pinned iOS SwiftPM sources
+        id: mobile-swiftpm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/mobile-source-packages/repositories
+            ${{ runner.temp }}/mobile-source-packages/checkouts
+          key: ${{ runner.os }}-${{ runner.arch }}-mobile-swiftpm-v1-${{ hashFiles('apps/purepoint-mobile/PurePoint.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Resolve pinned iOS Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project PurePoint.xcodeproj \
+            -scheme PurePoint-Debug \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/mobile-source-packages" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackageUpdates
+      # Save successful resolution even if the simulator job later needs a retry.
+      - name: Save pinned iOS SwiftPM sources
+        if: steps.mobile-swiftpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/mobile-source-packages/repositories
+            ${{ runner.temp }}/mobile-source-packages/checkouts
+          key: ${{ steps.mobile-swiftpm.outputs.cache-primary-key }}
       - name: iOS simulator tests
         run: |
           xcrun simctl list devices available --json > "$RUNNER_TEMP/mobile-simulators.json"
@@ -149,7 +175,9 @@ jobs:
           xcodebuild build-for-testing \
             -project PurePoint.xcodeproj \
             -scheme PurePoint-Debug \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/mobile-source-packages" \
             -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackageUpdates \
             -destination "platform=iOS Simulator,id=$simulator_id" \
             -derivedDataPath "$RUNNER_TEMP/mobile-derived" \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=""
@@ -157,6 +185,9 @@ jobs:
           xcodebuild test-without-building \
             -project PurePoint.xcodeproj \
             -scheme PurePoint-Debug \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/mobile-source-packages" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackageUpdates \
             -destination "platform=iOS Simulator,id=$simulator_id" \
             -derivedDataPath "$RUNNER_TEMP/mobile-derived" \
             -resultBundlePath "$RUNNER_TEMP/mobile-diagnostics/tests.xcresult" \
