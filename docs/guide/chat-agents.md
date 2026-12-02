@@ -6,7 +6,7 @@ The agent stays signed in the way you signed it in, so a chat uses the plan you 
 
 ## Start one
 
-The CLI, apps, swarms, schedules, and point guard tools open new agents as chats when their installed programs support chat. Other agents and command spawns open in a terminal. On macOS, iPad, and Windows, turn off **Open new agents as chats** in Settings › Agents to use terminals for app spawns.
+The CLI, apps, swarms, schedules, and point guard tools open new agents as chats when their installed programs support chat. Automatic selection opens other agents and command spawns in a terminal. On macOS, iPad, and Windows, turn off **Open new agents as chats** in Settings › Agents to use terminals for app spawns.
 
 Settings › Agents also lists each agent with what PurePoint found: whether it is installed, its version, whether it is signed in, and whether it opens as a chat. `pu doctor` prints the same list:
 
@@ -34,7 +34,7 @@ agents:
     mode: terminal
 ```
 
-Use `pu spawn --chat` to override a terminal setting for a supported agent. Use `pu spawn --terminal` for a one-time opt-out. Use `--plan` to start a chat in the agent’s native planning mode.
+Use `pu spawn --chat` to override a terminal setting for a supported agent. When a requested chat is unavailable, the daemon explains why and refuses the spawn. Use `pu spawn --terminal` for a one-time opt-out. Use `--plan` to start a chat in the agent’s native planning mode.
 
 ## Work with one from the command line
 
@@ -102,7 +102,7 @@ What a chat can do depends on the agent, and PurePoint shows only what the agent
 
 - A chat agent's program only runs while there is something to do. It starts with your first message and, for agents that can reopen a session, is stopped after 15 idle minutes. Your next message reopens the same session.
 - Conversations are saved in `.pu/conversations/` and survive a daemon restart. Killing the agent deletes its conversation.
-- Messages you send while the agent is working are queued and run one at a time. A bound idle trigger runs when a turn ends. Its gates run in the agent’s working directory, and its injections join the same queue.
+- Messages you send while the agent is working are queued and run one at a time. A bound idle trigger runs when a turn ends. Its gates run in the agent’s working directory, and its injections join the same queue. The sequence waits for each injected turn to end before advancing.
 - If the agent says something without being asked (a background task finishing, for example), it appears as a turn of its own.
 - Every approval can be declined, including for agents that only offer ways to allow.
 - A long conversation opens with its newest 400 items in the apps. `pu chat <agent>` prints all of it.

@@ -1791,7 +1791,7 @@ done
     }
 
     #[tokio::test]
-    async fn given_terminal_agent_should_force_terminal_even_when_chat_is_requested() {
+    async fn given_terminal_agent_should_refuse_an_explicit_chat() {
         // given
         let (engine, pr, _tmp) = project().await;
 
@@ -1817,13 +1817,16 @@ done
             })
             .await;
 
-        // then
-        let Response::SpawnResult { agent_id, .. } = response else {
-            panic!("expected SpawnResult, got {response:?}");
-        };
-        assert_eq!(
-            status(&engine, &pr, &agent_id).await.mode,
-            AgentMode::Terminal
+        assert!(
+            matches!(&response, Response::Error { message, .. }
+            if message.contains("terminal")),
+            "{response:?}"
+        );
+        assert!(
+            pu_core::manifest::read_manifest(Path::new(&pr))
+                .unwrap()
+                .all_agents()
+                .is_empty()
         );
     }
     /// A project whose `claude` is a program too old to have the mode chats use.
@@ -2119,16 +2122,52 @@ done
     }
 
     #[tokio::test]
-    async fn given_an_explicit_chat_for_an_unsupported_agent_should_fall_back_to_terminal() {
-        let (engine, pr, _tmp) = project_with_old_claude().await;
-        let response = spawn_claude(&engine, &pr, Some(AgentMode::Chat), false).await;
+    async fn given_an_explicit_chat_for_an_unavailable_agent_should_refuse() {
+        let (engine, pr, tmp) = project_with_old_claude().await;
+        let config_path = Path::new(&pr).join(".pu/config.yaml");
+        let mut config = std::fs::read_to_string(&config_path).unwrap();
+        config.push_str("  basic:\n    name: basic\n    command: /bin/cat\n  cursor:\n    name: cursor\n    command: /usr/bin/true\n");
+        std::fs::write(config_path, config).unwrap();
 
-        let Response::SpawnResult { agent_id, .. } = response else {
-            panic!("expected SpawnResult, got {response:?}");
-        };
-        assert_eq!(
-            status(&engine, &pr, &agent_id).await.mode,
-            AgentMode::Terminal
+        for (agent, reason) in [
+            ("claude", "0.2.9"),
+            ("codex", "not installed"),
+            ("basic", "no chat driver"),
+            ("cursor", "chat support could not be confirmed"),
+        ] {
+            let response = engine
+                .handle_request(
+                    serde_json::from_value(serde_json::json!({
+                        "type": "spawn", "project_root": pr, "agent": agent, "mode": "chat",
+                        "root": true, "prompt": "",
+                    }))
+                    .unwrap(),
+                )
+                .await;
+            assert!(
+                matches!(&response, Response::Error { message, .. }
+                if message.contains(reason)),
+                "{agent}: {response:?}"
+            );
+            assert!(
+                pu_core::manifest::read_manifest(Path::new(&pr))
+                    .unwrap()
+                    .all_agents()
+                    .is_empty()
+            );
+        }
+
+        // A configured chat request is explicit too.
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    driver: acp\n    mode: chat\n    command: {}\n",
+            tmp.path().join("absent").display()
+        );
+        std::fs::write(Path::new(&pr).join(".pu/config.yaml"), config).unwrap();
+        let response = spawn(&engine, &pr, "", None).await;
+        assert!(
+            matches!(&response, Response::Error { message, .. }
+            if message.contains("not installed")),
+            "{response:?}"
         );
     }
 
@@ -2251,6 +2290,96 @@ sequence:
         let report = status(&engine, &pr, &agent_id).await;
         assert_eq!(report.mode, AgentMode::Chat);
         assert_eq!(report.trigger_state, None);
+    }
+
+    #[tokio::test]
+    async fn given_user_turn_ends_during_a_gate_should_wait_for_the_injected_turn() {
+        use pu_core::types::TriggerState;
+
+        let (engine, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        let fixture = crate::chat::FAKE_ACP_TURNS.replace(
+            r#"case "$line" in *slow*) sleep 1 ;; esac"#,
+            r#"case "$line" in *first-injection*) while [ ! -f release-injection ]; do sleep 0.02; done; touch injection-done ;; esac"#,
+        );
+        assert_ne!(fixture, crate::chat::FAKE_ACP_TURNS);
+        std::fs::write(tmp.path().join("agent.sh"), fixture).unwrap();
+        let trigger_dir = pu_core::paths::triggers_dir(root);
+        std::fs::create_dir_all(&trigger_dir).unwrap();
+        std::fs::write(
+            trigger_dir.join("ordered.yaml"),
+            r#"
+name: ordered
+on: agent_idle
+sequence:
+  - gate:
+      run: touch first-gate; while [ ! -f release-gate ]; do sleep 0.02; done
+    inject: first-injection
+  - gate:
+      run: touch second-gate; test -f injection-done
+    max_retries: 0
+"#,
+        )
+        .unwrap();
+        let engine = std::sync::Arc::new(engine);
+        engine.start_scheduler();
+        let response = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+                    "prompt": "start", "trigger": "ordered",
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !root.join("first-gate").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let response = engine
+            .handle_conversation_send(&agent_id, "unrelated user turn")
+            .await;
+        let Response::ConversationSent { turn_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        until(&engine, &agent_id, |s| {
+            finished(s) && s.turn.as_ref().unwrap().id == turn_id
+        })
+        .await;
+        std::fs::write(root.join("release-gate"), "").unwrap();
+
+        until(&engine, &agent_id, |s| {
+            s.is_running() && s.items.iter().any(|item|
+            matches!(&item.body, ItemBody::UserMessage { text, .. } if text == "first-injection")
+        )
+        })
+        .await;
+        let early_gate = tokio::time::timeout(Duration::from_millis(500), async {
+            while !root.join("second-gate").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok();
+        std::fs::write(root.join("release-injection"), "").unwrap();
+        assert!(!early_gate, "the unrelated turn released the second gate");
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status(&engine, &pr, &agent_id).await.trigger_state
+                != Some(TriggerState::Completed)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the injected turn released the second gate");
+        assert!(root.join("injection-done").exists());
     }
 
     #[tokio::test]
