@@ -42,24 +42,26 @@ struct AgentChatWelcome<Composer: View>: View {
     @ViewBuilder var composer: () -> Composer
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: AgentChatTheme.space32) {
-                VStack(spacing: AgentChatTheme.space20) {
-                    AgentChatLogo(size: AgentChatTheme.welcomeLogoFrame)
-                    Text("What are we working on?")
-                        .font(AgentChatTheme.heroFont)
-                        .tracking(-0.6)
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: AgentChatTheme.space32) {
+                    VStack(spacing: AgentChatTheme.space20) {
+                        AgentChatLogo(size: AgentChatTheme.welcomeLogoFrame)
+                        Text("What are we working on?")
+                            .font(AgentChatTheme.heroFont)
+                            .tracking(-0.6)
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    composer()
                 }
-                composer()
+                .agentChatColumn()
+                .padding(.top, 2 * AgentChatTheme.space20)
+                .padding(.bottom, 2 * AgentChatTheme.space20 + AgentChatTheme.space32)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
-            .agentChatColumn()
-            .padding(.vertical, AgentChatTheme.space32)
-            .frame(maxWidth: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .defaultScrollAnchor(.center)
-        .scrollBounceBehavior(.basedOnSize)
     }
 }
 

@@ -219,10 +219,28 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(entries.count, 2)
         guard case .agent(_, let blocks) = entries[1] else { return XCTFail("expected an agent section") }
         XCTAssertEqual(blocks.map(\.id), ["s", "a"])
-        guard case .subagent(_, let children, let reply) = blocks[0] else { return XCTFail("expected a subagent") }
+        guard case .subagent(_, let children, let reply, _) = blocks[0] else { return XCTFail("expected a subagent") }
         XCTAssertEqual(children.map(\.id), ["c1", "c2"])
         XCTAssertEqual(reply, "Chat agents render on macOS.")
-        XCTAssertEqual(AgentChatSubagent.rows(children, projectRoot: "/repo", nowMs: 0).map(\.target), ["a"])
+        XCTAssertEqual(children.compactMap { AgentChatSubagent.row($0, projectRoot: "/repo", nowMs: 0)?.target }, ["a"])
+    }
+
+    func testNestedSubagentKeepsItsOwnActivityAndReply() {
+        let parent = item("parent", .subagent(title: "Review", agent: "Explore"))
+        let child = item("child", .subagent(title: "Read the model", agent: "Explore"), parent: parent.id)
+        let activity = item("read", .command(command: "cat Model.swift", output: "", exitCode: 0), parent: child.id)
+        let reply = text("reply", "Model reviewed.", parent: child.id)
+        let entries = AgentChatTranscriptBuilder.entries([parent, child, activity, reply])
+        guard case .agent(_, let blocks) = entries.first,
+            case .subagent(_, let directChildren, let parentReply, let nested) = blocks.first,
+            case .subagent(let nestedItem, let childItems, let childReply, _) = nested.first
+        else { return XCTFail("expected nested subagent cards") }
+        XCTAssertEqual(blocks.map(\.id), [parent.id])
+        XCTAssertEqual(directChildren.map(\.id), [child.id])
+        XCTAssertNil(parentReply)
+        XCTAssertEqual(nestedItem.id, child.id)
+        XCTAssertEqual(childItems.map(\.id), [activity.id, reply.id])
+        XCTAssertEqual(childReply, "Model reviewed.")
     }
 
     func testSubagentTitleNamesTheAgentType() {
@@ -249,9 +267,15 @@ final class AgentChatTranscriptBuilderTests: XCTestCase {
         XCTAssertEqual(blocks.map(\.id), ["t"])
     }
 
-    func testCopyTextIsWhatTheAgentSaid() {
-        let blocks = AgentChatTranscriptBuilder.blocks([text("a", "One"), read("1"), text("b", "Two")])
-        XCTAssertEqual(AgentChatTranscriptBuilder.copyText(blocks), "One\n\nTwo")
+    func testSubagentDurationFreezesWhenItsTurnEndsWithoutAnItemEndTime() {
+        let subagent = item("s", .subagent(title: "Review", agent: "Explore"), status: .running, started: 100)
+        let finished = ConversationTurn(id: "t1", status: "completed", endedAtMs: 500)
+        let unrelated = ConversationTurn(id: "t2", status: "completed", endedAtMs: 1000)
+        XCTAssertEqual(AgentChatSubagent.endedAtMs(subagent, turn: finished), 500)
+        XCTAssertNil(AgentChatSubagent.endedAtMs(subagent, turn: unrelated))
+        var reportedEnd = subagent
+        reportedEnd.endedAtMs = 300
+        XCTAssertEqual(AgentChatSubagent.endedAtMs(reportedEnd, turn: finished), 300)
     }
 
     func testFollowKeyChangesAsTextGrowsInPlace() {
@@ -292,18 +316,26 @@ final class AgentChatDiffTests: XCTestCase {
         XCTAssertTrue(lines.allSatisfy { $0.number == nil })
     }
 
-    func testCollapsedCardShowsThreeChangedLinesThenTheRest() {
-        let diff = (1...10).map { "+line \($0)" }.joined(separator: "\n")
+    func testCollapsedCardShowsTheFirst24RowsThenTheRest() {
+        let diff = (["@@ x @@", " context"] + (1...30).map { "+line \($0)" }).joined(separator: "\n")
         let lines = AgentChatDiff.lines(ConversationFileChange(path: "a", kind: "add", diff: diff))
         let collapsed = AgentChatDiff.visible(lines, expanded: false)
-        XCTAssertEqual(collapsed.shown.count, 3)
-        XCTAssertEqual(collapsed.more, 7)
+        XCTAssertEqual(collapsed.shown.count, 24)
+        XCTAssertEqual(collapsed.shown.prefix(2).map(\.kind), [.header, .context])
+        XCTAssertEqual(collapsed.more, 8)
         let expanded = AgentChatDiff.visible(lines, expanded: true)
-        XCTAssertEqual(expanded.shown.count, 10)
+        XCTAssertEqual(expanded.shown.count, 32)
         XCTAssertEqual(expanded.more, 0)
-        // Context and headers before the third change come with it.
-        let mixed = AgentChatDiff.lines(ConversationFileChange(path: "a", kind: "modify", diff: "@@ x @@\n a\n-b\n c\n+d\n+e\n+f"))
-        XCTAssertEqual(AgentChatDiff.collapsedCount(mixed), 6)
+        XCTAssertEqual(AgentChatDiff.visible(Array(lines.prefix(4)), expanded: false).more, 0)
+    }
+
+    func testHunklessPreviewPreservesChangedLinesThatLookLikeFileHeaders() {
+        let change = ConversationFileChange(
+            path: "notes.md", kind: "modify",
+            diff: "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n--- old heading\n+++ new heading\n")
+        let lines = AgentChatDiff.lines(change)
+        XCTAssertEqual(lines.map(\.kind), [.header, .removed, .added])
+        XCTAssertEqual(lines.dropFirst().map(\.text), ["-- old heading", "++ new heading"])
     }
 
     func testExpandedCardStopsAtTheLineLimit() {
@@ -354,6 +386,12 @@ final class AgentChatBannerTests: XCTestCase {
         XCTAssertEqual(AgentChatBanner.derive(turn: turn("completed"), rateLimit: limited, nowMs: now), .usageLimit(resetsAtMs: reset))
         let warning = ConversationRateLimit(status: "warning", utilization: 0.93, resetsAtMs: reset)
         XCTAssertNil(AgentChatBanner.derive(turn: turn("completed"), rateLimit: warning, nowMs: now))
+    }
+
+    func testResetTimeIsRemovedWhenItPasses() {
+        XCTAssertEqual(
+            AgentChatBanner.usageLimitTitle(resetsAtMs: now, nowMs: now),
+            "Usage limit reached")
     }
 
     func testAnyOtherFailureIsALostConnection() {

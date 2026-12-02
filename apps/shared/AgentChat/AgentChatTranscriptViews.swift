@@ -18,6 +18,8 @@ struct AgentChatTranscriptContext {
     var agentName: String
     /// Paths inside it are shown relative to it.
     var projectRoot: String? = nil
+    /// Its end time also freezes any subagent the daemon left marked as running.
+    var turn: ConversationTurn? = nil
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
 }
@@ -81,19 +83,30 @@ struct AgentChatTranscript<Content: View>: View {
 
     var body: some View {
         ScrollViewReader { proxy in
+            let tracking = AgentChatFollowTracking(follow: $follow, scroller: scroller) { requestScroll(proxy) }
             ScrollView {
                 // Eager on purpose: a LazyVStack re-lays out selectable text on every pass while
                 // scrolling, and layout never settles (the Point Guard chat's lesson).
                 VStack(alignment: .leading, spacing: AgentChatTheme.space28) {
                     content()
-                    Color.clear.frame(height: 1).id(Self.bottomID)
+                    Color.clear.frame(height: AgentChatTheme.space16).id(Self.bottomID)
                 }
                 .agentChatColumn(width: AgentChatTheme.transcriptWidth)
                 .padding(.top, AgentChatTheme.space32)
-                .padding(.bottom, AgentChatTheme.space16)
+                #if os(iOS)
+                .background {
+                    if #unavailable(iOS 18.0) {
+                        AgentChatLegacyScrollObserver(
+                            geometryChanged: tracking.geometryChanged,
+                            scrollBegan: tracking.scrollBegan,
+                            scrollEnded: tracking.scrollEnded)
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                    }
+                }
+                #endif
             }
-            .defaultScrollAnchor(.bottom)
-            .modifier(AgentChatFollowTracking(follow: $follow, scroller: scroller) { requestScroll(proxy) })
+            .modifier(tracking)
             .onAppear {
                 visible = true
                 scroller.reset()
@@ -139,14 +152,13 @@ struct AgentChatTranscript<Content: View>: View {
     }
 }
 
-/// Reads the scroll position and the reader's gestures (iOS 18, macOS 15 and later). Before
-/// that the transcript simply follows every change, as CHAT-3.1 did.
+/// Reads the scroll position and the reader's gestures.
 private struct AgentChatFollowTracking: ViewModifier {
     @Binding var follow: AgentChatFollowState
     let scroller: AgentChatScrollRequester
     let requestScroll: () -> Void
 
-    private struct Geometry: Equatable {
+    struct Geometry: Equatable {
         let contentHeight: CGFloat
         let viewportHeight: CGFloat
         let offsetY: CGFloat
@@ -160,41 +172,141 @@ private struct AgentChatFollowTracking: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, macOS 15.0, *) {
             content
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollGeometryChange(for: Geometry.self) { geometry in
                     Geometry(
                         contentHeight: geometry.contentSize.height, viewportHeight: geometry.containerSize.height,
                         offsetY: geometry.contentOffset.y)
                 } action: { old, geometry in
-                    if follow.resumes(atDistanceFromBottom: geometry.distanceFromBottom) { follow.jumpToLatest() }
-                    scroller.update(
-                        contentHeight: geometry.contentHeight, viewportHeight: geometry.viewportHeight,
-                        atBottom: geometry.distanceFromBottom <= 1)
-                    // Markdown and growing text resize after the change arrives; our own scroll
-                    // only moves the offset and must not ask for another.
-                    if old.contentHeight != geometry.contentHeight || old.viewportHeight != geometry.viewportHeight {
-                        requestScroll()
-                    }
+                    geometryChanged(from: old, to: geometry)
                 }
                 .onScrollPhaseChange { oldPhase, phase, context in
                     if phase == .tracking || phase == .interacting {
-                        scroller.cancel()
-                        follow.userBeganScrolling()
+                        scrollBegan()
                     }
                     if phase == .idle && oldPhase != .animating {
                         let geometry = context.geometry
                         guard geometry.containerSize.height > 0 else { return }
-                        follow.userEndedScrolling(
-                            distanceFromBottom: AgentChatFollowState.distanceFromBottom(
-                                contentHeight: geometry.contentSize.height,
-                                viewportHeight: geometry.containerSize.height, offsetY: geometry.contentOffset.y))
-                        if follow.shouldFollowNewOutput { requestScroll() }
+                        scrollEnded(Geometry(
+                            contentHeight: geometry.contentSize.height,
+                            viewportHeight: geometry.containerSize.height, offsetY: geometry.contentOffset.y))
                     }
                 }
         } else {
             content
         }
     }
+
+    func scrollBegan() {
+        scroller.cancel()
+        follow.userBeganScrolling()
+    }
+
+    func scrollEnded(_ geometry: Geometry) {
+        follow.userEndedScrolling(distanceFromBottom: geometry.distanceFromBottom)
+        if follow.shouldFollowNewOutput { requestScroll() }
+    }
+
+    func geometryChanged(from old: Geometry?, to geometry: Geometry) {
+        if follow.resumes(atDistanceFromBottom: geometry.distanceFromBottom) { follow.jumpToLatest() }
+        scroller.update(
+            contentHeight: geometry.contentHeight, viewportHeight: geometry.viewportHeight,
+            atBottom: geometry.distanceFromBottom <= 1)
+        // Streaming Markdown can resize after its update. Moving only the offset must not
+        // request another scroll.
+        if old?.contentHeight != geometry.contentHeight || old?.viewportHeight != geometry.viewportHeight {
+            requestScroll()
+        }
+    }
 }
+
+#if os(iOS)
+/// iOS 17's SwiftUI scroll view has no scroll geometry or phase callbacks. Observe its native
+/// scroll view without replacing the delegate SwiftUI uses for ScrollViewReader.
+private struct AgentChatLegacyScrollObserver: UIViewRepresentable {
+    typealias Geometry = AgentChatFollowTracking.Geometry
+    var geometryChanged: (Geometry?, Geometry) -> Void
+    var scrollBegan: () -> Void
+    var scrollEnded: (Geometry) -> Void
+
+    func makeUIView(context: Context) -> Marker { Marker() }
+
+    func updateUIView(_ view: Marker, context: Context) {
+        view.geometryChanged = geometryChanged
+        view.scrollBegan = scrollBegan
+        view.scrollEnded = scrollEnded
+        view.connect()
+    }
+
+    final class Marker: UIView {
+        var geometryChanged: ((Geometry?, Geometry) -> Void)?
+        var scrollBegan: (() -> Void)?
+        var scrollEnded: ((Geometry) -> Void)?
+        private weak var scrollView: UIScrollView?
+        private var observations: [NSKeyValueObservation] = []
+        private var lastGeometry: Geometry?
+        private var updatePending = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            connect()
+        }
+
+        func connect() {
+            var ancestor = window == nil ? nil : superview
+            while let view = ancestor, !(view is UIScrollView) {
+                ancestor = view.superview
+            }
+            let parent = ancestor as? UIScrollView
+            guard parent !== scrollView else { return }
+            scrollView?.panGestureRecognizer.removeTarget(self, action: #selector(panChanged))
+            observations.removeAll()
+            lastGeometry = nil
+            scrollView = parent
+            guard let parent else { return }
+            parent.panGestureRecognizer.addTarget(self, action: #selector(panChanged))
+            observations = [
+                parent.observe(\.contentOffset) { [weak self] _, _ in self?.scheduleUpdate() },
+                parent.observe(\.contentSize) { [weak self] _, _ in self?.scheduleUpdate() },
+                parent.observe(\.bounds) { [weak self] _, _ in self?.scheduleUpdate() },
+            ]
+            scheduleUpdate()
+        }
+
+        private func scheduleUpdate() {
+            guard !updatePending else { return }
+            updatePending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.updatePending = false
+                guard let geometry = self.geometry, geometry != self.lastGeometry else { return }
+                let old = self.lastGeometry
+                self.lastGeometry = geometry
+                self.geometryChanged?(old, geometry)
+            }
+        }
+
+        @objc private func panChanged(_ gesture: UIPanGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                scrollBegan?()
+            case .ended, .cancelled, .failed:
+                if let geometry { scrollEnded?(geometry) }
+            default:
+                break
+            }
+        }
+
+        private var geometry: Geometry? {
+            guard let scrollView, scrollView.bounds.height > 0 else { return nil }
+            return Geometry(
+                contentHeight: scrollView.contentSize.height + scrollView.adjustedContentInset.bottom,
+                viewportHeight: scrollView.bounds.height,
+                offsetY: scrollView.contentOffset.y)
+        }
+    }
+}
+#endif
 
 /// Scrolls to the bottom outside SwiftUI's layout pass, at most once per content size, so a
 /// layout that keeps resizing cannot loop (a port of `PiTranscriptScrollCoordinator`).
@@ -269,12 +381,9 @@ struct AgentChatUserBubble: View {
                 .padding(.horizontal, AgentChatTheme.space16)
                 .padding(.vertical, AgentChatTheme.space12)
                 .background(AgentChatTheme.chip, in: Self.shape)
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
-                }
+                .modifier(AgentChatMessageActions(text: text, isUserMessage: true))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(text)
     }
 
     /// 18 on every corner but the tail, bottom right, which is 6.
@@ -304,15 +413,10 @@ private struct AgentChatTrailingFraction: Layout {
     }
 }
 
-/// Everything the agent did in one stretch, beside the 24-point logo, with a Copy action on
-/// hover and long press.
+/// Everything the agent did in one stretch, beside the 24-point logo.
 struct AgentChatAgentSection: View {
     let blocks: [AgentChatBlock]
     let context: AgentChatTranscriptContext
-    @State private var hovering = false
-    @State private var copied = false
-
-    private var copyText: String { AgentChatTranscriptBuilder.copyText(blocks) }
 
     var body: some View {
         HStack(alignment: .top, spacing: AgentChatTheme.space14) {
@@ -322,25 +426,33 @@ struct AgentChatAgentSection: View {
                 ForEach(blocks) { block in
                     AgentChatBlockView(block: block, context: context)
                 }
-                // On hover (the Mac, an iPad pointer); long press opens the same Copy.
-                #if os(macOS)
-                if !copyText.isEmpty {
-                    copyButton.opacity(hovering || copied ? 1 : 0)
-                }
-                #else
-                if !copyText.isEmpty && (hovering || copied) {
-                    copyButton
-                }
-                #endif
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .contentShape(Rectangle())
+    }
+}
+
+private struct AgentChatMessageActions: ViewModifier {
+    let text: String
+    var isUserMessage = false
+    @State private var hovering = false
+    @State private var copied = false
+    @FocusState private var copyFocused: Bool
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: AgentChatTheme.space4) {
+            content
+                .overlay(alignment: .leading) {
+                    if isUserMessage { copyButton.offset(x: -AgentChatTheme.space24) }
+                }
+            if !isUserMessage { copyButton }
+        }
         .onHover { hovering = $0 }
         .contextMenu {
-            if !copyText.isEmpty {
-                Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(copyText) }
-            }
+            Button("Copy", systemImage: "doc.on.doc") { AgentChatPasteboard.copy(text) }
+        }
+        .accessibilityAction(named: Text("Copy message")) {
+            AgentChatPasteboard.copy(text)
         }
         .task(id: copied) {
             guard copied else { return }
@@ -349,9 +461,20 @@ struct AgentChatAgentSection: View {
         }
     }
 
+    @ViewBuilder
     private var copyButton: some View {
+        #if os(macOS)
+        button.opacity(hovering || copyFocused || copied ? 1 : 0)
+        #else
+        if hovering || copyFocused || copied {
+            button
+        }
+        #endif
+    }
+
+    private var button: some View {
         Button {
-            AgentChatPasteboard.copy(copyText)
+            AgentChatPasteboard.copy(text)
             copied = true
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
@@ -361,6 +484,8 @@ struct AgentChatAgentSection: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focused($copyFocused)
+        .onHover { hovering = $0 }
         .help("Copy")
         .accessibilityLabel("Copy message")
     }
@@ -389,6 +514,7 @@ struct AgentChatBlockView: View {
         case .text(let item):
             if case .assistantMessage(let text) = item.body {
                 ChatMarkdownView(text: text).equatable()
+                    .modifier(AgentChatMessageActions(text: text))
             }
         case .thought(let item):
             AgentChatThoughtLine(item: item)
@@ -406,8 +532,9 @@ struct AgentChatBlockView: View {
                     }
                 }
             }
-        case .subagent(let item, let children, let reply):
-            AgentChatSubagentCard(item: item, children: children, reply: reply, projectRoot: context.projectRoot)
+        case .subagent(let item, let children, let reply, let nested):
+            AgentChatSubagentCard(
+                item: item, children: children, reply: reply, nested: nested, context: context)
         case .plan:
             // The plan is drawn by the plan panel beside the transcript (CHAT-3.5).
             EmptyView()
@@ -554,27 +681,24 @@ struct AgentChatActivityGroup: View {
     private func row(_ item: ConversationItem, nowMs: Int64) -> some View {
         let isOpen = opened.contains(item.id)
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if isOpen { opened.remove(item.id) } else { opened.insert(item.id) }
-            } label: {
-                if let row = AgentChatActivity.row(item, projectRoot: projectRoot, nowMs: nowMs) {
+            if let row = AgentChatActivity.row(item, projectRoot: projectRoot, nowMs: nowMs) {
+                Button {
+                    if isOpen { opened.remove(item.id) } else { opened.insert(item.id) }
+                } label: {
                     AgentChatActivityRowView(row: row)
-                } else {
-                    // A thought between two tool calls.
-                    AgentChatActivityRowView(row: AgentChatActivityRow(
-                        id: item.id, kind: .tool, verb: "Thought", target: "",
-                        meta: AgentChatDuration.elapsedMs(
-                            startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, nowMs: nowMs
-                        ).map { AgentChatDuration.short(ms: $0) }, failed: false))
                 }
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 40 - AgentChatTheme.space14)
-            if isOpen {
-                AgentChatRawDetail(item: item)
+                .buttonStyle(.plain)
+                .padding(.leading, 40 - AgentChatTheme.space14)
+                if isOpen {
+                    AgentChatRawDetail(item: item)
+                        .padding(.leading, 40)
+                        .padding(.trailing, AgentChatTheme.space14)
+                        .padding(.bottom, AgentChatTheme.space8)
+                }
+            } else {
+                AgentChatThoughtLine(item: item)
                     .padding(.leading, 40)
                     .padding(.trailing, AgentChatTheme.space14)
-                    .padding(.bottom, AgentChatTheme.space8)
             }
         }
     }
@@ -631,7 +755,7 @@ struct AgentChatRawDetail: View {
             case .webSearch(let query, let results):
                 block(query)
                 ForEach(Array(results.enumerated()), id: \.offset) { _, result in
-                    if let url = URL(string: result.url) {
+                    if let url = URL(string: result.url), url.scheme == "https" || url.scheme == "http" {
                         Link(destination: url) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(result.title.isEmpty ? result.url : result.title)
@@ -656,7 +780,7 @@ struct AgentChatRawDetail: View {
     private func block(_ text: String) -> some View {
         if !text.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(String(text.prefix(8_000)))
+                Text(text)
                     .font(AgentChatTheme.monoFont)
                     .foregroundStyle(AgentChatTheme.textTertiary)
                     .textSelection(.enabled)
@@ -745,8 +869,10 @@ struct AgentChatCommandCard: View {
                                 .monospacedDigit()
                         }
                     }
-                    if let exitCode, exitCode != 0 {
-                        Text("exit \(exitCode)").font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error)
+                    if let exitCode {
+                        Text("exit \(exitCode)")
+                            .font(AgentChatTheme.captionFont)
+                            .foregroundStyle(failed ? AgentChatTheme.error : AgentChatTheme.textMuted)
                     } else if failed {
                         Text("failed").font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error)
                     }
@@ -755,7 +881,7 @@ struct AgentChatCommandCard: View {
                 if !output.isEmpty {
                     VStack(alignment: .leading, spacing: AgentChatTheme.space6) {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            Text(expanded ? String(output.prefix(40_000)) : Self.lastLines(output, count: Self.collapsedLines))
+                            Text(expanded ? output : Self.lastLines(output, count: Self.collapsedLines))
                                 .font(AgentChatTheme.monoFont)
                                 .foregroundStyle(AgentChatTheme.textTertiary)
                                 .textSelection(.enabled)
@@ -810,7 +936,7 @@ struct AgentChatCard<Header: View, Content: View>: View {
 // MARK: - Diffs
 
 /// "Edited <path> +n −n" with Open, its hunks with line numbers when the agent gave them (else
-/// the removed and added lines), three changed lines, then "N more lines" (REQ-CHATUI-012).
+/// the removed and added lines), with a 24-row preview and an expander.
 struct AgentChatDiffCard: View {
     let change: ConversationFileChange
     let status: ConversationItemStatus
@@ -973,7 +1099,8 @@ struct AgentChatSubagentCard: View {
     let item: ConversationItem
     let children: [ConversationItem]
     let reply: String?
-    var projectRoot: String?
+    let nested: [AgentChatBlock]
+    let context: AgentChatTranscriptContext
     /// The reader's choice; until they make one, open while running and closed once done.
     @State private var toggled: Bool?
 
@@ -981,6 +1108,9 @@ struct AgentChatSubagentCard: View {
 
     var body: some View {
         let title = AgentChatSubagent.title(item)
+        let nestedByID = Dictionary(nested.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let end = AgentChatSubagent.endedAtMs(item, turn: context.turn)
+        let ticking = item.status == .running && end == nil
         VStack(alignment: .leading, spacing: 0) {
             Button { toggled = !expanded } label: {
                 HStack(spacing: AgentChatTheme.space10) {
@@ -990,8 +1120,8 @@ struct AgentChatSubagentCard: View {
                         .foregroundStyle(AgentChatTheme.textPrimary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    AgentChatTicking(running: item.status == .running) { nowMs in
-                        if let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, nowMs: nowMs) {
+                    AgentChatTicking(running: ticking) { nowMs in
+                        if let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: end, nowMs: nowMs) {
                             Text(AgentChatDuration.short(ms: ms))
                                 .font(AgentChatTheme.captionFont)
                                 .foregroundStyle(AgentChatTheme.textTertiary)
@@ -1011,23 +1141,28 @@ struct AgentChatSubagentCard: View {
             .accessibilityLabel(title)
             .accessibilityAddTraits(expanded ? .isSelected : [])
             if expanded {
-                AgentChatTicking(running: item.status == .running) { nowMs in
+                AgentChatTicking(running: ticking) { nowMs in
                     VStack(alignment: .leading, spacing: AgentChatTheme.space6) {
-                        ForEach(AgentChatSubagent.rows(children, projectRoot: projectRoot, nowMs: nowMs)) { row in
-                            HStack(alignment: .firstTextBaseline, spacing: AgentChatTheme.space10) {
-                                Text(row.verb)
-                                    .foregroundStyle(AgentChatTheme.textMuted)
-                                    .frame(width: 64, alignment: .leading)
-                                    .lineLimit(1)
-                                Text(row.target)
-                                    .font(AgentChatTheme.monoFont)
-                                    .foregroundStyle(AgentChatTheme.textMono)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .help(row.target)
+                        ForEach(children) { child in
+                            if case .subagent(let item, let children, let reply, let nested) = nestedByID[child.id] {
+                                AgentChatSubagentCard(
+                                    item: item, children: children, reply: reply, nested: nested, context: context)
+                            } else if let row = AgentChatSubagent.row(child, projectRoot: context.projectRoot, nowMs: end ?? nowMs) {
+                                HStack(alignment: .firstTextBaseline, spacing: AgentChatTheme.space10) {
+                                    Text(row.verb)
+                                        .foregroundStyle(AgentChatTheme.textMuted)
+                                        .frame(width: 64, alignment: .leading)
+                                        .lineLimit(1)
+                                    Text(row.target)
+                                        .font(AgentChatTheme.monoFont)
+                                        .foregroundStyle(AgentChatTheme.textMono)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .help(row.target)
+                                }
+                                .font(AgentChatTheme.smallFont)
+                                .accessibilityElement(children: .combine)
                             }
-                            .font(AgentChatTheme.smallFont)
-                            .accessibilityElement(children: .combine)
                         }
                         if let reply {
                             Text(reply)
@@ -1085,7 +1220,9 @@ struct AgentChatBannerView: View {
     var onRetry: (() -> Void)? = nil
     /// Opens a terminal running the agent's login command.
     var onSignIn: (() -> Void)? = nil
-    @State private var notifyScheduled = false
+    var canNotify = true
+    @State private var scheduledNotificationID: String?
+    @State private var expiredReset: Int64?
 
     var body: some View {
         HStack(spacing: AgentChatTheme.space12) {
@@ -1096,11 +1233,14 @@ struct AgentChatBannerView: View {
                 Text(AgentChatBanner.usageLimitTitle(resetsAtMs: resetsAtMs, nowMs: ConversationSnapshot.nowMs()))
                     .foregroundStyle(AgentChatTheme.warningText)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let resetsAtMs, !notifyScheduled {
+                if let resetsAtMs, let notificationID, resetsAtMs != expiredReset, resetsAtMs > ConversationSnapshot.nowMs(),
+                    canNotify, scheduledNotificationID != notificationID
+                {
                     Button("Notify me") {
                         Task {
-                            notifyScheduled = await AgentChatUsageResetNotifier.schedule(
-                                agentName: agentName, resetsAtMs: resetsAtMs)
+                            if await AgentChatUsageResetNotifier.schedule(agentName: agentName, resetsAtMs: resetsAtMs) {
+                                scheduledNotificationID = notificationID
+                            }
                         }
                     }
                     .buttonStyle(AgentChatBannerButtonStyle(
@@ -1138,9 +1278,15 @@ struct AgentChatBannerView: View {
         .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius14).strokeBorder(stroke))
         .accessibilityElement(children: .contain)
         .task(id: notificationID) {
-            if let notificationID {
-                notifyScheduled = await AgentChatUsageResetNotifier.isScheduled(id: notificationID)
+            guard case .usageLimit(let resetsAtMs?) = banner else { return }
+            if let notificationID, canNotify {
+                let scheduled = await AgentChatUsageResetNotifier.isScheduled(id: notificationID)
+                guard !Task.isCancelled else { return }
+                if scheduled { scheduledNotificationID = notificationID }
             }
+            let delay = resetsAtMs - ConversationSnapshot.nowMs()
+            if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
+            if !Task.isCancelled { expiredReset = resetsAtMs }
         }
     }
 
