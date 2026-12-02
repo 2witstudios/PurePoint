@@ -79,6 +79,11 @@ impl Conversation {
         &self.snapshot
     }
 
+    /// Record a snapshot change that has no corresponding stream event.
+    pub fn advance_revision(&mut self) {
+        self.snapshot.revision += 1;
+    }
+
     pub fn set_capabilities(&mut self, capabilities: Capabilities) {
         self.snapshot.capabilities = capabilities;
     }
@@ -264,7 +269,7 @@ impl Conversation {
             }
         };
         if changed {
-            self.snapshot.revision += 1;
+            self.advance_revision();
         }
         changed
     }

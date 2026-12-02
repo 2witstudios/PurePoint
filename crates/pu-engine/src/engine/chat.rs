@@ -2095,6 +2095,48 @@ done
     }
 
     #[tokio::test]
+    async fn given_a_reopened_running_turn_should_refresh_a_poll_at_the_saved_revision() {
+        let (first, project, _tmp) = project().await;
+        let agent_id = spawned(&first, &project, "list the files").await;
+        let running = until(&first, &agent_id, |snapshot| !snapshot.requests.is_empty()).await;
+        assert!(running.is_running());
+        saved(&first, &agent_id, &running).await;
+
+        let reader = Engine::new();
+        reader
+            .handle_request(Request::Init {
+                project_root: project,
+            })
+            .await;
+        let reply = reader
+            .handle_request(Request::ConversationPoll {
+                agent_id: agent_id.clone(),
+                after_revision: running.revision,
+                limit: None,
+            })
+            .await;
+
+        let Response::Conversation { snapshot } = reply else {
+            panic!("expected a refreshed snapshot, got {reply:?}");
+        };
+        assert_eq!(snapshot.revision, running.revision + 1);
+        assert_eq!(
+            snapshot.turn.as_ref().unwrap().status,
+            TurnStatus::Interrupted
+        );
+        assert!(snapshot.requests.is_empty());
+        saved(&reader, &agent_id, &snapshot).await;
+        let reply = reader
+            .handle_request(Request::ConversationPoll {
+                agent_id,
+                after_revision: snapshot.revision,
+                limit: None,
+            })
+            .await;
+        assert!(matches!(reply, Response::ConversationUpdates { events, .. } if events.is_empty()));
+    }
+
+    #[tokio::test]
     async fn given_a_saved_queue_should_never_resume_work_from_read_requests() {
         use pu_core::conversation::{QueueState, QueuedMessage};
 
