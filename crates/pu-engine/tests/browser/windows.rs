@@ -20,7 +20,6 @@ struct ProcessSnapshot {
     process_id: u32,
     parent_process_id: u32,
     created: u64,
-    name: String,
 }
 
 /// The WMI walk emits parents before their children. Windows reuses process IDs,
@@ -94,7 +93,6 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
                         ProcessId = $id
                         ParentProcessId = $process.ParentProcessId
                         Created = $process.CreationDate.ToFileTimeUtc()
-                        Name = $process.Name
                     }
                     foreach ($child in $processes | Where-Object { $_.ParentProcessId -eq $id }) {
                         $queue.Enqueue($child.ProcessId)
@@ -143,8 +141,12 @@ pub(super) async fn process_tree(profile: &Path) -> Vec<(u32, OwnedHandle)> {
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         // CIM timestamps have microsecond precision. A different creation time
         // means the PID was reused between the snapshot and OpenProcess.
-        if creation_time(&handle).abs_diff(entry.created) >= 10 {
-            assert_ne!(index, 0, "the browser root PID was reused: {}", entry.name);
+        let handle_created = creation_time(&handle);
+        if handle_created.abs_diff(entry.created) >= 10 {
+            assert_ne!(
+                index, 0,
+                "the browser root PID was reused: {entry:?}, handle creation time {handle_created}"
+            );
             continue;
         }
         processes.push((pid, handle));
@@ -166,7 +168,6 @@ fn given_a_reused_parent_pid_should_keep_only_the_new_browser_descendants() {
         process_id,
         parent_process_id,
         created,
-        name: String::new(),
     });
 
     let pids: Vec<_> = browser_descendants(&snapshot)
