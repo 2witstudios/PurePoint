@@ -36,6 +36,14 @@ import Foundation
         precondition(location.storageKey != collisionLocation.storageKey)
         let workspaceJSON = #"{"machines":[{"id":"machine","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"agents":[{"id":"agent","name":"Worker","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"w","screenAware":false}],"projects":[{"id":"/repo","name":"Repo","available":true}],"worktrees":[{"projectId":"/repo","id":"w","name":"Task","path":"/repo/.pu/w","branch":"feature","status":"active","agentIds":["agent"]}]}]}"#
         let inventory = try JSONDecoder().decode(AgentInventory.self, from: Data(workspaceJSON.utf8))
+        let agent = inventory.machines[0].agents[0]
+        precondition(agent.sidebarStatus(available: true).label == "Running", "A live agent remains visible without a turn signal")
+        precondition(agent.sidebarStatus(available: false).label == "Unavailable", "Cached rows must not claim live activity")
+        for (phase, status) in [("busy", "Working"), ("has_draft", "Running"), ("dialog", "Dialog")] {
+            let json = workspaceJSON.replacingOccurrences(of: #""screenAware":false"#, with: #""screenAware":true,"phase":"\#(phase)""#)
+            let terminal = try JSONDecoder().decode(AgentInventory.self, from: Data(json.utf8)).machines[0].agents[0]
+            precondition(terminal.sidebarStatus(available: true).label == status, "Use terminal phase when turn activity is unavailable")
+        }
         let exact = WorkspaceLocation.locate(AgentScope(host: "bridge", machine: "machine", agent: "agent"), machines: inventory.machines)
         precondition(exact == WorkspaceLocation(host: "bridge", machine: "machine", project: "/repo", worktree: "w"))
         precondition(WorkspaceLocation.locate(AgentScope(host: "bridge", machine: "other", agent: "agent"), machines: inventory.machines) == nil)

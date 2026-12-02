@@ -128,7 +128,10 @@
 
 .sidebar-brand[aria-current='page'],
 .sidebar-nav-button[aria-current='page'],
-.sidebar-row[aria-selected='true'],
+.sidebar-row[aria-selected='true'] {
+  background: var(--pp-sidebar-destination-selection);
+}
+
 .sidebar-footer-button:active {
   background: var(--pp-sidebar-selection);
 }
@@ -137,6 +140,10 @@
 .sidebar-view button:focus-visible {
   outline: 1px solid var(--pp-sidebar-icon);
   outline-offset: -1px;
+}
+
+.sidebar-outline:focus-visible .sidebar-row[aria-selected='true'] {
+  outline-color: var(--sidebar-accent);
 }
 
 .sidebar-glyph-slot {
@@ -154,6 +161,10 @@
   color: var(--pp-sidebar-icon);
 }
 
+.sidebar-row-glyph[data-glyph='project'] {
+  color: var(--pp-sidebar-project-icon);
+}
+
 .sidebar-row-glyph[data-glyph='working'],
 .sidebar-row-glyph[data-glyph='attention'] {
   color: var(--pp-point-guard-accent);
@@ -163,7 +174,8 @@
   color: var(--pp-sidebar-error);
 }
 
-.sidebar-row-glyph[data-glyph='finished'] {
+.sidebar-row-glyph[data-glyph='finished'],
+.sidebar-row-glyph[data-glyph='running'] {
   color: var(--pp-sidebar-success);
 }
 
@@ -267,8 +279,7 @@
   margin-inline-end: auto;
 }
 
-.sidebar-row-name[data-tone='quiet'],
-.sidebar-row[data-unavailable='true'] .sidebar-row-name {
+.sidebar-row[data-kind='sectionHeader'] .sidebar-row-name {
   color: var(--pp-sidebar-secondary-text);
 }
 
@@ -433,6 +444,7 @@
     --pp-sidebar-error-text: CanvasText;
     --pp-sidebar-error: CanvasText;
     --pp-sidebar-success: CanvasText;
+    --pp-sidebar-project-icon: CanvasText;
     --pp-point-guard-accent: CanvasText;
   }
 

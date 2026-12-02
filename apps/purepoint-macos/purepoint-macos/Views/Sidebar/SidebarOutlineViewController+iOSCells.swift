@@ -154,36 +154,36 @@ final class SidebarRowCell: UICollectionViewCell {
             slot.heightAnchor.constraint(equalToConstant: PurePointTheme.sidebarRowHeight),
         ])
 
-        if let machineColor, let symbol = glyph.symbol {
-            let icon = SidebarRowContent.icon(symbol, size: canDisclose ? 10 : glyph.pointSize, color: glyph.tone.color)
-            place(icon, in: slot, offset: canDisclose ? 3 : 0)
-            let badge = UIView()
-            badge.backgroundColor = machineColor
-            badge.layer.cornerRadius = 3
-            badge.translatesAutoresizingMaskIntoConstraints = false
-            slot.addSubview(badge)
-            NSLayoutConstraint.activate([
-                badge.widthAnchor.constraint(equalToConstant: 6),
-                badge.heightAnchor.constraint(equalToConstant: 6),
-                badge.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 2),
-                badge.bottomAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
-            ])
-        } else if !canDisclose {
-            if let symbol = glyph.symbol {
-                place(SidebarRowContent.icon(symbol, size: glyph.pointSize, color: glyph.tone.color), in: slot)
-            } else {
-                let view = SidebarUIKitArcView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
-                place(view, in: slot)
-                view.widthAnchor.constraint(equalToConstant: 16).isActive = true
-                view.heightAnchor.constraint(equalToConstant: 16).isActive = true
-                view.isRowVisible = isRowVisible
-                arc = view
+        let showsKindWithDisclosure = canDisclose && (machineColor != nil || glyph == .project)
+        if let symbol = glyph.symbol, !canDisclose || showsKindWithDisclosure {
+            let icon = SidebarRowContent.icon(
+                symbol, size: showsKindWithDisclosure ? 10 : glyph.pointSize, color: glyph.tone.color)
+            place(icon, in: slot, offset: showsKindWithDisclosure ? 3 : 0)
+            if let machineColor {
+                let badge = UIView()
+                badge.backgroundColor = machineColor
+                badge.layer.cornerRadius = 3
+                badge.translatesAutoresizingMaskIntoConstraints = false
+                slot.addSubview(badge)
+                NSLayoutConstraint.activate([
+                    badge.widthAnchor.constraint(equalToConstant: 6),
+                    badge.heightAnchor.constraint(equalToConstant: 6),
+                    badge.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 2),
+                    badge.bottomAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
+                ])
             }
+        } else if glyph == .working {
+            let view = SidebarUIKitArcView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
+            place(view, in: slot)
+            view.widthAnchor.constraint(equalToConstant: 16).isActive = true
+            view.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            view.isRowVisible = isRowVisible
+            arc = view
         }
 
         if canDisclose {
-            chevron.preferredSymbolConfiguration = .init(pointSize: machineColor == nil ? 9 : 6, weight: .medium)
-            place(chevron, in: slot, offset: machineColor == nil ? 0 : -5)
+            chevron.preferredSymbolConfiguration = .init(pointSize: showsKindWithDisclosure ? 6 : 9, weight: .medium)
+            place(chevron, in: slot, offset: showsKindWithDisclosure ? -5 : 0)
             place(disclosureButton, in: slot)
             NSLayoutConstraint.activate([
                 disclosureButton.widthAnchor.constraint(equalTo: slot.widthAnchor),
@@ -203,7 +203,7 @@ final class SidebarRowCell: UICollectionViewCell {
     }
 
     private func updateSelectionBackground() {
-        rowView.backgroundColor = isSelected ? Theme.sidebarSelection : (isHighlighted || isHovered ? Theme.sidebarHover : .clear)
+        rowView.backgroundColor = isSelected ? Theme.sidebarDestinationSelection : (isHighlighted || isHovered ? Theme.sidebarHover : .clear)
         rowView.layer.borderWidth = isSelected && isEmphasized ? 1 : 0
         rowView.layer.borderColor = Theme.sidebarIcon.resolvedColor(with: traitCollection).cgColor
     }

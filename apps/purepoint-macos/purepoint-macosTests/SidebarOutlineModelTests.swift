@@ -170,7 +170,7 @@ extension SidebarOutlineModelTests {
         }
     }
 
-    @Test func givenProjectsAndBranchesShouldKeepFullBranchAndUsePrimaryProjectTypeOnlyWhenPopulated() {
+    @Test func givenProjectsAndBranchesShouldKeepFullBranchAndUsePrimaryText() {
         #expect(!SidebarRowPresentation.projectIsProminent(hasChildren: false, unread: 0))
         #expect(SidebarRowPresentation.projectIsProminent(hasChildren: true, unread: 0))
         #expect(SidebarRowPresentation.projectIsProminent(hasChildren: false, unread: 1))
@@ -180,7 +180,7 @@ extension SidebarOutlineModelTests {
 
         let quiet = SidebarNode.projectNode(makeProject(root: "/tmp/quiet", worktreeCount: 0), workspaces: [])
         let populated = SidebarNode.projectNode(makeProject(root: "/tmp/populated", worktreeCount: 1), workspaces: [])
-        #expect(quiet.presentation(isExpanded: false).nameTone == .quiet)
+        #expect(quiet.presentation(isExpanded: false).nameTone == .primary)
         #expect(!quiet.presentation(isExpanded: false).nameIsMedium)
         #expect(populated.presentation(isExpanded: true).nameTone == .primary)
         #expect(populated.presentation(isExpanded: true).nameIsMedium)
@@ -190,6 +190,7 @@ extension SidebarOutlineModelTests {
         let worktreeNode = SidebarNode(kind: .worktree(worktree), rowKey: "sample")
         let row = worktreeNode.presentation(isExpanded: false)
         #expect(row.title == "sample")
+        #expect(row.nameTone == .primary)
         #expect(row.tooltip == "pu/sample")
         #expect(row.accessibilityLabel == "pu/sample")
     }
