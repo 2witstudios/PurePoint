@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarView.swift (WIN-7.2).
 //
 // The sidebar column: the Point Guard header (which doubles as the Dashboard button), the other
-// nav items, a divider, the project outline (or "No project open"), and the footer.
+// nav items, the Projects heading and outline (or "No project open"), and the footer.
 
 import { useStore } from 'zustand';
 import {
@@ -87,15 +87,15 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
         })}
       </div>
 
-      <div className="sidebar-divider" role="presentation" />
-
-      {/* Project tree — compact 24px rows. */}
       {hasProjects || hasMachines ? (
-        <SidebarOutlineView
-          selection={selection}
-          onSelectionChange={onSelectionChange}
-          {...(expansionStore === undefined ? {} : { expansionStore })}
-        />
+        <>
+          <h2 className="sidebar-heading">Projects</h2>
+          <SidebarOutlineView
+            selection={selection}
+            onSelectionChange={onSelectionChange}
+            {...(expansionStore === undefined ? {} : { expansionStore })}
+          />
+        </>
       ) : (
         <div className="sidebar-empty">No project open</div>
       )}

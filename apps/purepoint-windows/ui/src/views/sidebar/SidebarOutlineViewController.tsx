@@ -1,8 +1,8 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarOutlineViewController.swift
 // (WIN-7.2).
 //
-// The project tree: projects, their worktrees, the workspaces (agents) in each, and a MACHINES
-// section. The Mac hosts an `NSOutlineView`; here it is a virtualized list of 24px rows drawn from
+// The project tree: projects, their worktrees, the workspaces (agents) in each, and a Machines
+// section. The Mac hosts an `NSOutlineView`; here it is a virtualized list of 26px rows drawn from
 // the outline model (`model/sidebarOutline.ts`), which already holds everything platform-free —
 // the tree, which rows are open, what a row's selection means. This file only draws it and turns
 // clicks and keys into the model's operations.
@@ -23,13 +23,11 @@
 //   drag and drop (sidebarOutlineViewControllerProjectDrag.ts). A machine row also shows its two
 //   actions inline (WIN-8.14): Start Daemon while its daemon is stopped, and an add button (Open
 //   Remote Project) while it runs.
-// - The agent signal pill is `AgentModel.signalPresentation` (WIN-7.7) read when the row draws;
-//   callers can pass their own `presentSignal`.
 
 import {
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -45,7 +43,7 @@ import {
   isDaemonRunning,
   isDaemonStopped,
   isExpandable,
-  projectName,
+  projectAllAgents,
   selectionsEqual,
 } from '../../model/sidebarItem.ts';
 import {
@@ -57,8 +55,7 @@ import {
   worktreeAddMenu,
 } from '../../model/sidebarMenu.ts';
 import {
-  type WorkspaceRenderState,
-  type WorkspaceSignal,
+  hasDisclosure,
   type WorkspacesByProject,
   buildSidebarTree,
   isSelectable,
@@ -67,14 +64,11 @@ import {
   selectionFor,
   sidebarAncestors,
   sidebarExpansion,
-  sidebarStatusColor,
+  sidebarRowPresentation,
   targetId,
-  workspaceRenderState,
 } from '../../model/sidebarOutline.ts';
 import { primaryAgentId } from '../../model/workspace.ts';
-import { LEGACY_RELAY_NOTE } from '../../model/machine.ts';
-import { signalAccessibilityDescription } from '../../model/agentSignalSnapshot.ts';
-import { agentSignalPresentation, structurallyEqual } from '../../model/workspaceModel.ts';
+import { structurallyEqual } from '../../model/workspaceModel.ts';
 import {
   type createSidebarExpansionStore,
   useSidebarExpansionStore,
@@ -95,12 +89,11 @@ import {
   projectDropTarget,
   startProjectDrag,
 } from './sidebarOutlineViewControllerProjectDrag.ts';
+import { SidebarGlyphView, useSidebarMotion } from './SidebarRowStyle.tsx';
 import './sidebar.css';
 
 /** `PurePointTheme.sidebarRowHeight`. */
 export const SIDEBAR_ROW_HEIGHT = 26;
-/** `NSOutlineView.indentationPerLevel`. */
-const INDENTATION_PER_LEVEL = 12;
 /** Rows drawn above and below the visible ones, so a scroll never shows a gap. */
 const OVERSCAN_ROWS = 8;
 /** The viewport assumed before one has been measured (tests have no layout). */
@@ -108,21 +101,48 @@ const FALLBACK_VIEWPORT_HEIGHT = 800;
 
 export type SidebarExpansionStoreApi = ReturnType<typeof createSidebarExpansionStore>;
 
-/** What a row's signal pill shows (Swift `AgentSignalPresentation`). */
-export interface SignalPill {
-  readonly label: string;
-  readonly needsAttention: boolean;
-  readonly accessibilityDescription: string;
+function sidebarTime(): number {
+  return Date.now();
 }
 
-/** The row's pill: its first agent's signal presentation, now. */
-export function signalPill(signal: WorkspaceSignal, nowMs: number = Date.now()): SignalPill {
-  const presentation = agentSignalPresentation(signal.agent, signal.available, nowMs);
-  return {
-    label: presentation.label,
-    needsAttention: presentation.needsAttention,
-    accessibilityDescription: signalAccessibilityDescription(presentation),
-  };
+function useSidebarSignalRefresh(
+  projects: readonly ProjectSnapshot[],
+  machines: readonly MachineSnapshot[],
+): void {
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const transitions = [...projects, ...machines.flatMap((machine) => machine.projects)]
+      .filter((project) => !project.isUnavailable)
+      .flatMap(projectAllAgents)
+      .flatMap((agent) => {
+        const observation = agent.signal?.observation;
+        return observation?.state === 'current'
+          ? [observation.last_received_at_ms, observation.expires_at_ms]
+          : [];
+      });
+    let timer: number | undefined;
+    const schedule = () => {
+      const now = sidebarTime();
+      const next = transitions.reduce<number>(
+        (earliest, time) =>
+          typeof time === 'number' && time > now ? Math.min(earliest, time) : earliest,
+        Infinity,
+      );
+      if (next < Infinity) {
+        timer = window.setTimeout(
+          () => {
+            refresh((revision) => revision + 1);
+            schedule();
+          },
+          Math.min(next - now, 2_147_483_647),
+        );
+      }
+    };
+    schedule();
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [projects, machines]);
 }
 
 /** How a row was chosen. */
@@ -188,7 +208,6 @@ export interface SidebarOutlineViewControllerProps extends SidebarOutlineCallbac
   readonly expansionStore?: SidebarExpansionStoreApi;
   /** What the confirmations read beyond the row (machine names, Point Guard folders). */
   readonly menuContext?: SidebarMenuContext;
-  readonly presentSignal?: (signal: WorkspaceSignal) => SignalPill;
 }
 
 /** One visible row. */
@@ -260,7 +279,7 @@ export function sidebarKeyCommand(
       if (current === null) return { kind: 'none' };
       const row = rows[current];
       if (row === undefined) return { kind: 'none' };
-      if (isExpandable(row.node) && row.isExpanded) return { kind: 'collapse', index: current };
+      if (hasDisclosure(row.node) && row.isExpanded) return { kind: 'collapse', index: current };
       if (row.parent !== null && selectable(row.parent)) {
         return { kind: 'select', index: row.parent };
       }
@@ -270,7 +289,7 @@ export function sidebarKeyCommand(
       if (current === null) return { kind: 'none' };
       const row = rows[current];
       if (row === undefined) return { kind: 'none' };
-      return isExpandable(row.node) && !row.isExpanded
+      return hasDisclosure(row.node) && !row.isExpanded
         ? { kind: 'expand', index: current }
         : { kind: 'none' };
     }
@@ -298,17 +317,6 @@ function findNode(
   return null;
 }
 
-/** The project a row belongs to (itself for a project row). */
-function owningProject(nodes: readonly SidebarNode[], node: SidebarNode): ProjectSnapshot | null {
-  if (node.kind === 'project') return node.project;
-  const chain = sidebarAncestors((candidate) => candidate === node, nodes);
-  for (let index = chain.length - 1; index >= 0; index--) {
-    const ancestor = chain[index];
-    if (ancestor?.kind === 'project') return ancestor.project;
-  }
-  return null;
-}
-
 function rowDomId(rowKey: string): string {
   return 'sidebar-row-' + rowKey.replace(/[^\w-]/g, '_');
 }
@@ -317,62 +325,37 @@ function rowDomId(rowKey: string): string {
  * A row's stable test id: `sidebar-row-<kind>-<name>`, named as the row reads (a project by its
  * folder, a worktree by its name, an agent by its title).
  */
-function rowTestId(
-  node: SidebarNode,
-  project: ProjectSnapshot | null,
-  workspace: WorkspaceRenderState | null,
-): string {
+function rowTestId(node: SidebarNode, title: string): string {
   switch (node.kind) {
-    case 'project':
-      return `sidebar-row-project-${projectName(node.project)}`;
     case 'worktree':
       return `sidebar-row-worktree-${node.worktree.name}`;
     case 'workspace':
-      return `sidebar-row-agent-${workspace?.title ?? project?.projectId ?? node.workspace.id}`;
-    case 'machine':
-      return `sidebar-row-machine-${node.machine.name}`;
+      return `sidebar-row-agent-${title}`;
     case 'sectionHeader':
-      return `sidebar-row-section-${node.title}`;
+      return `sidebar-row-section-${node.title.toUpperCase()}`;
+    default:
+      return `sidebar-row-${node.kind}-${title}`;
   }
 }
 
 // MARK: - Cells
 
-function StatusDot({ color }: { color: string }) {
-  return <span className="sidebar-status-dot" data-color={color} aria-hidden="true" />;
-}
-
-function Badge({
-  count,
-  accent,
+function AddButton({
   label,
-  testId,
+  onClick,
+  tabIndex,
 }: {
-  count: number;
-  accent?: boolean;
-  label?: string;
-  testId?: string;
+  label: string;
+  onClick: (anchor: DOMRect) => void;
+  tabIndex: number;
 }) {
-  return (
-    <span
-      className="sidebar-badge"
-      data-accent={accent === true ? 'true' : undefined}
-      data-testid={testId}
-      aria-label={label}
-    >
-      {count}
-    </span>
-  );
-}
-
-function AddButton({ label, onClick }: { label: string; onClick: (anchor: DOMRect) => void }) {
   return (
     <button
       type="button"
       className="sidebar-add-button"
       aria-label={label}
       title={label}
-      tabIndex={-1}
+      tabIndex={tabIndex}
       onMouseDown={(event) => {
         event.stopPropagation();
       }}
@@ -381,212 +364,54 @@ function AddButton({ label, onClick }: { label: string; onClick: (anchor: DOMRec
         onClick(event.currentTarget.getBoundingClientRect());
       }}
     >
-      <Icon name="plus.circle" size={14} />
+      <Icon name="plus" size={11} />
     </button>
   );
 }
 
-interface CellProps {
+type CellActionsProps = {
   readonly node: SidebarNode;
-  readonly project: ProjectSnapshot | null;
-  readonly workspace: WorkspaceRenderState | null;
-  readonly presentSignal: (signal: WorkspaceSignal) => SignalPill;
-  readonly renameEditor: ReactNode;
+  readonly tabIndex: number;
   readonly onAdd: (node: SidebarNode, anchor: DOMRect) => void;
-  readonly onStartDaemon: (machineId: string) => void;
-}
+  readonly onStartDaemon: ((machineId: string) => void) | undefined;
+};
 
-/** A row's content (Swift `make…Cell`) and its accessible name and tooltip. */
-function cellFor({
-  node,
-  workspace,
-  presentSignal,
-  renameEditor,
-  onAdd,
-  onStartDaemon,
-}: CellProps): {
-  content: ReactNode;
-  label: string;
-  tooltip?: string;
-  unavailable?: boolean;
-} {
-  switch (node.kind) {
-    case 'project': {
-      const project = node.project;
-      const name = projectName(project);
-      let status: ReactNode = null;
-      let label = name;
-      let tooltip: string | undefined;
-      if (project.isUnavailable) {
-        status = <span className="sidebar-status-text">Unavailable</span>;
-        tooltip =
-          "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back.";
-        label = `${name}, unavailable`;
-      } else if (node.project.layoutError !== null && project.projectId.startsWith('machine:')) {
-        status = (
-          <Icon
-            name="exclamationmark.triangle.fill"
-            size={12}
-            className="sidebar-warning"
-            label="Layout error"
-          />
-        );
-        tooltip = node.project.layoutError + ' Retrying; choose Retry Layout to try now.';
-        label = `${name}, ${node.project.layoutError}`;
-      }
-      return {
-        label,
-        ...(tooltip === undefined ? {} : { tooltip }),
-        unavailable: project.isUnavailable,
-        content: (
-          <>
-            <Icon name="folder.fill" size={13} className="sidebar-row-icon" />
-            <span className="sidebar-row-name">{name}</span>
-            <span className="sidebar-row-spacer" />
-            {status}
-            {project.channelUnread > 0 && (
-              <Badge
-                count={project.channelUnread}
-                accent
-                testId="channelUnreadCount"
-                label={`${String(project.channelUnread)} unread channel messages`}
-              />
-            )}
-            <AddButton
-              label="Add"
-              onClick={(anchor) => {
-                onAdd(node, anchor);
-              }}
-            />
-          </>
-        ),
-      };
-    }
-    case 'sectionHeader':
-      return {
-        label: 'Machines',
-        content: <span className="sidebar-section-title">{node.title}</span>,
-      };
-    case 'machine': {
-      const machine = node.machine;
-      let tooltip = `${machine.name} (${machine.sshHost}): ${machine.statusText}`;
-      if (machine.state.kind === 'offline') {
-        tooltip += ' — ' + machine.state.reason;
-        if (machine.state.summary !== undefined) tooltip += '\n' + machine.state.summary;
-      }
-      if (machine.state.kind === 'connected' && machine.state.daemon.kind === 'running') {
-        if (machine.state.daemon.legacyRelay === true) tooltip += '\n' + LEGACY_RELAY_NOTE;
-      }
-      if (machine.actionError !== null) tooltip += '\n' + machine.actionError;
-      return {
-        label: tooltip,
-        tooltip,
-        content: (
-          <>
-            <StatusDot color={sidebarStatusColor(machine.state)} />
-            <Icon name="desktopcomputer" size={13} className="sidebar-row-icon" />
-            <span className="sidebar-row-name">{machine.name}</span>
-            <span className="sidebar-row-spacer" />
-            <span className="sidebar-status-text">{machine.statusText}</span>
-            {machine.actionError !== null && (
-              <Icon
-                name="exclamationmark.triangle.fill"
-                size={12}
-                className="sidebar-warning"
-                label="Error"
-              />
-            )}
-            {isDaemonStopped(machine.state) && (
-              <button
-                type="button"
-                className="sidebar-row-action"
-                tabIndex={-1}
-                disabled={machine.isStartingDaemon}
-                onMouseDown={(event) => {
-                  event.stopPropagation();
-                }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onStartDaemon(machine.id);
-                }}
-              >
-                {machine.isStartingDaemon ? 'Starting Daemon…' : 'Start Daemon'}
-              </button>
-            )}
-            {isDaemonRunning(machine.state) && (
-              <AddButton
-                label="Open Remote Project"
-                onClick={(anchor) => {
-                  onAdd(node, anchor);
-                }}
-              />
-            )}
-          </>
-        ),
-      };
-    }
-    case 'worktree': {
-      const worktree = node.worktree;
-      return {
-        label: worktree.branch,
-        content: (
-          <>
-            <Icon name="arrow.triangle.branch" size={12} className="sidebar-row-icon" />
-            <span className="sidebar-row-name">{worktree.branch}</span>
-            <span className="sidebar-row-spacer" />
-            <AddButton
-              label="Add"
-              onClick={(anchor) => {
-                onAdd(node, anchor);
-              }}
-            />
-            {worktree.agents.length > 0 && (
-              <Badge
-                count={worktree.agents.length}
-                label={`${String(worktree.agents.length)} agents`}
-              />
-            )}
-          </>
-        ),
-      };
-    }
-    case 'workspace': {
-      if (workspace === null) return { label: node.workspace.id, content: null };
-      const pill = workspace.signal === null ? null : presentSignal(workspace.signal);
-      const dot =
-        workspace.status === null ? 'tertiary' : workspace.status === 'running' ? 'green' : 'red';
-      const paneNote = workspace.paneCount > 1 ? `, ${String(workspace.paneCount)} panes` : '';
-      const tabNote =
-        workspace.tabCount > workspace.paneCount ? `, ${String(workspace.tabCount)} tabs` : '';
-      return {
-        label: `${workspace.title}, ${pill?.accessibilityDescription ?? workspace.status ?? 'files'}${paneNote}${tabNote}`,
-        content: (
-          <>
-            <StatusDot color={dot} />
-            {renameEditor ?? <span className="sidebar-row-name">{workspace.title}</span>}
-            {pill !== null && renameEditor === null && (
-              <span className="sidebar-pill" data-attention={pill.needsAttention}>
-                {pill.label}
-              </span>
-            )}
-            <span className="sidebar-row-spacer" />
-            {workspace.paneCount > 1 && (
-              <span className="sidebar-count">
-                <Icon name="rectangle.split.2x2" size={11} label="Panes" />
-                {workspace.paneCount}
-              </span>
-            )}
-            {workspace.tabCount > workspace.paneCount && (
-              <span className="sidebar-count">
-                <Icon name="square.stack" size={11} label="Tabs" />
-                {workspace.tabCount}
-              </span>
-            )}
-          </>
-        ),
-      };
-    }
+function CellActions({ node, tabIndex, onAdd, onStartDaemon }: CellActionsProps) {
+  if (node.kind === 'machine' && isDaemonStopped(node.machine.state)) {
+    return (
+      <button
+        type="button"
+        className="sidebar-row-action"
+        tabIndex={tabIndex}
+        disabled={node.machine.isStartingDaemon}
+        onMouseDown={(event) => {
+          event.stopPropagation();
+        }}
+        onClick={(event) => {
+          event.stopPropagation();
+          onStartDaemon?.(node.machine.id);
+        }}
+      >
+        {node.machine.isStartingDaemon ? 'Starting Daemon…' : 'Start Daemon'}
+      </button>
+    );
   }
+  if (
+    node.kind === 'project' ||
+    node.kind === 'worktree' ||
+    (node.kind === 'machine' && isDaemonRunning(node.machine.state))
+  ) {
+    return (
+      <AddButton
+        label={node.kind === 'machine' ? 'Open Remote Project' : 'Add'}
+        tabIndex={tabIndex}
+        onClick={(anchor) => {
+          onAdd(node, anchor);
+        }}
+      />
+    );
+  }
+  return null;
 }
 
 // MARK: - Rename editor
@@ -732,24 +557,26 @@ export function SidebarOutlineViewController({
   selection = null,
   expansionStore = useSidebarExpansionStore,
   menuContext,
-  presentSignal = signalPill,
   ...callbacks
 }: SidebarOutlineViewControllerProps) {
   // Rebuild the tree only when what the rows show has changed (Swift `lastRenderState`), so an
   // unchanged refresh keeps every node — and with it the selection and scroll — as it was.
+  useSidebarSignalRefresh(projects, machines);
+  const now = sidebarTime();
   const renderState = makeSidebarRenderState(
     projects,
     machines,
     workspacesByProject,
     activeWorkspaceId,
+    now,
   );
   const [tree, setTree] = useState<TreeCache>(() => ({
     renderState,
-    nodes: buildSidebarTree(projects, machines, workspacesByProject),
+    nodes: buildSidebarTree(projects, machines, workspacesByProject, now),
   }));
   let nodes = tree.nodes;
   if (!structurallyEqual(tree.renderState, renderState)) {
-    nodes = buildSidebarTree(projects, machines, workspacesByProject);
+    nodes = buildSidebarTree(projects, machines, workspacesByProject, now);
     setTree({ renderState, nodes });
   }
 
@@ -772,6 +599,7 @@ export function SidebarOutlineViewController({
   const dragging = useRef<string | null>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 0 });
   const scroller = useRef<HTMLDivElement>(null);
+  const motion = useSidebarMotion();
   const lastRevealedKey = useRef<string | null>(null);
 
   // The selected row: the user's pick while it still stands for the shell's selection, otherwise
@@ -866,9 +694,7 @@ export function SidebarOutlineViewController({
 
   const beginRename = (node: SidebarNode) => {
     if (node.kind !== 'workspace') return;
-    const project = owningProject(nodes, node);
-    const title =
-      project === null ? node.workspace.id : workspaceRenderState(node.workspace, project).title;
+    const title = node.workspaceState.title;
     setRenaming({ workspaceId: node.workspace.id, original: title });
   };
 
@@ -1058,34 +884,13 @@ export function SidebarOutlineViewController({
   const rendered = rows.slice(first, last).map((row, offset) => {
     const index = first + offset;
     const { node } = row;
-    const project = owningProject(nodes, node);
-    const workspace =
-      node.kind === 'workspace' && project !== null
-        ? workspaceRenderState(node.workspace, project)
-        : null;
-    const cell = cellFor({
-      node,
-      project,
-      workspace,
-      presentSignal,
-      renameEditor:
-        renaming !== null &&
-        node.kind === 'workspace' &&
-        renaming.workspaceId === node.workspace.id ? (
-          <RenameField
-            initial={renaming.original}
-            onCommit={endRename}
-            onCancel={() => {
-              endRename(null);
-            }}
-          />
-        ) : null,
-      onAdd: add,
-      onStartDaemon: (machineId) => {
-        callbacks.onStartDaemon?.(machineId);
-      },
-    });
-    const expandable = isExpandable(node);
+    const rowY = index * SIDEBAR_ROW_HEIGHT;
+    const isVisible =
+      rowY < viewport.top + viewportHeight && rowY + SIDEBAR_ROW_HEIGHT > viewport.top;
+    const tabIndex = isVisible ? 0 : -1;
+    const disclosure = hasDisclosure(node);
+    const cell = sidebarRowPresentation(node, disclosure && row.isExpanded);
+    const isRenaming = node.kind === 'workspace' && renaming?.workspaceId === node.workspace.id;
     const selected = node.rowKey === selectedKey;
     return (
       <div
@@ -1095,21 +900,21 @@ export function SidebarOutlineViewController({
         role="treeitem"
         data-kind={node.kind}
         data-row-key={node.rowKey}
-        data-testid={rowTestId(node, project, workspace)}
+        data-testid={rowTestId(node, cell.title)}
         data-agent-id={
           node.kind === 'workspace' ? (primaryAgentId(node.workspace) ?? undefined) : undefined
         }
-        data-unavailable={cell.unavailable === true ? 'true' : undefined}
+        data-unavailable={
+          node.kind === 'project' && node.project.isUnavailable ? 'true' : undefined
+        }
         aria-level={row.depth + 1}
         aria-selected={isSelectable(node) ? selected : undefined}
-        aria-expanded={expandable ? row.isExpanded : undefined}
-        aria-label={cell.label}
+        aria-expanded={disclosure ? row.isExpanded : undefined}
+        aria-label={cell.accessibilityLabel}
         title={cell.tooltip}
-        style={{
-          top: index * SIDEBAR_ROW_HEIGHT,
-          height: SIDEBAR_ROW_HEIGHT,
-          paddingLeft: 4 + row.depth * INDENTATION_PER_LEVEL,
-        }}
+        style={
+          { top: rowY, height: SIDEBAR_ROW_HEIGHT, '--sidebar-depth': row.depth } as CSSProperties
+        }
         data-drop-position={
           dropIndicator?.rowKey === node.rowKey ? dropIndicator.position : undefined
         }
@@ -1140,27 +945,94 @@ export function SidebarOutlineViewController({
           onRowDrop(event, node);
         }}
       >
-        {expandable ? (
-          <button
-            type="button"
-            className="sidebar-disclosure"
-            tabIndex={-1}
-            aria-label={row.isExpanded ? 'Collapse' : 'Expand'}
-            onMouseDown={(event) => {
-              event.stopPropagation();
-              event.preventDefault();
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              setExpanded(node, !row.isExpanded);
-            }}
-          >
-            <Icon name={row.isExpanded ? 'chevron.down' : 'chevron.right'} size={11} />
-          </button>
-        ) : (
-          <span className="sidebar-disclosure-spacer" />
+        {cell.glyph !== null && (
+          <span className="sidebar-glyph-slot" data-disclosure={disclosure}>
+            <SidebarGlyphView
+              glyph={cell.glyph}
+              node={node}
+              animate={motion && viewport.height > 0 && isVisible}
+            />
+            {disclosure && (
+              <button
+                type="button"
+                className="sidebar-disclosure"
+                tabIndex={tabIndex}
+                aria-label={row.isExpanded ? 'Collapse' : 'Expand'}
+                onMouseDown={(event) => {
+                  event.stopPropagation();
+                }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setExpanded(node, !row.isExpanded);
+                  scroller.current?.focus();
+                }}
+              >
+                <Icon name={row.isExpanded ? 'chevron.down' : 'chevron.right'} size={9} />
+              </button>
+            )}
+          </span>
         )}
-        {cell.content}
+        {isRenaming ? (
+          <RenameField
+            initial={renaming.original}
+            onCommit={endRename}
+            onCancel={() => {
+              endRename(null);
+            }}
+          />
+        ) : (
+          <span
+            className="sidebar-row-name"
+            data-tone={cell.nameTone}
+            data-medium={cell.nameIsMedium}
+            style={{ fontSize: cell.nameSize }}
+          >
+            {cell.title}
+          </span>
+        )}
+        {cell.warning !== undefined && (
+          <Icon
+            name="exclamationmark.triangle.fill"
+            size={10}
+            className="sidebar-warning"
+            label={cell.warning}
+          />
+        )}
+        {cell.counts.map(({ label, value }) => (
+          <span className="sidebar-count" key={label}>
+            <Icon
+              name={label === 'panes' ? 'rectangle.split.2x2' : 'square.stack'}
+              size={9}
+              label={label === 'panes' ? 'Panes' : 'Tabs'}
+            />
+            {value}
+          </span>
+        ))}
+        {cell.notes.map(({ text, tone }, index) => (
+          <span
+            className="sidebar-note"
+            data-tone={tone}
+            data-machine-status={node.kind === 'machine' && index === 0 ? 'true' : undefined}
+            key={index}
+          >
+            {text}
+          </span>
+        ))}
+        {cell.unreadCount > 0 && (
+          <span
+            className="sidebar-badge"
+            data-testid="channelUnreadCount"
+            aria-label={`${String(cell.unreadCount)} unread channel messages`}
+          >
+            {cell.unreadCount}
+          </span>
+        )}
+        <CellActions
+          node={node}
+          tabIndex={tabIndex}
+          onAdd={add}
+          onStartDaemon={callbacks.onStartDaemon}
+        />
       </div>
     );
   });
