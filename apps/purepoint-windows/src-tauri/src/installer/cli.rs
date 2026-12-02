@@ -137,18 +137,13 @@ impl ClaudeCli for SystemClaude {
     }
 
     fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<bool> {
-        use std::process::{Command, Stdio};
-        let mut command = Command::new(exe);
+        use std::process::Stdio;
+        let mut command = pu_core::process::command(exe);
         command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
         let mut child = command.spawn()?;
         let deadline = std::time::Instant::now() + CLAUDE_TIMEOUT;
         loop {

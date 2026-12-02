@@ -80,6 +80,7 @@ export type { Machine } from '../model/machine';
  * `LiveMachineState` in `machineState.ts`).
  */
 export interface MachineState {
+  actionError?: string | null;
   readonly machine: Machine;
   readonly projects: readonly ProjectState[];
   /** The machine's daemon, through the backend's ssh relay. */
@@ -131,6 +132,7 @@ export interface AppStateFields {
   /** The shell starts on Dashboard before its first selection-change callback. */
   readonly activeSidebarSelection: SidebarSelection | null;
   readonly daemonError: string | null;
+  readonly toast: string | null;
   /** The local daemon connection (the backend's `daemon-state`). */
   readonly daemonConnection: DaemonConnectionState;
   readonly showSettings: boolean;
@@ -156,7 +158,7 @@ export interface AppStateOptions {
   readonly service?: WorkspaceService;
   readonly client?: DaemonRequester;
   /** How an opened project starts (tests pass one that does nothing). */
-  readonly startProject?: (project: ProjectState) => void;
+  readonly startProject?: (project: ProjectState, source?: 'picker') => void;
   /** Whether `restoreProjects` follows the local daemon's project list (off in tests). */
   readonly followsLocalDaemon?: boolean;
   readonly storage?: AppStorage | null;
@@ -257,7 +259,7 @@ export class AppState implements ProjectStateOwner {
   private readonly persistence: CachedWorkspacePersistence | null;
   private readonly service: WorkspaceService;
   private readonly daemon: DaemonRequester;
-  private readonly startProjectFn: (project: ProjectState) => void;
+  private readonly startProjectFn: NonNullable<AppStateOptions['startProject']>;
   private readonly followsLocalDaemon: boolean;
   private readonly storage: AppStorage | null;
   private homeDirectory: string | null;
@@ -291,8 +293,8 @@ export class AppState implements ProjectStateOwner {
     this.service = options.service ?? new DaemonWorkspaceService(this.daemon);
     this.startProjectFn =
       options.startProject ??
-      ((project) => {
-        project.startWatching();
+      ((project, source) => {
+        project.startWatching(source);
       });
     this.followsLocalDaemon = options.followsLocalDaemon ?? true;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
@@ -315,6 +317,7 @@ export class AppState implements ProjectStateOwner {
       activeProjectRoot: null,
       activeSidebarSelection: sidebarSelection.nav('dashboard'),
       daemonError: null,
+      toast: null,
       daemonConnection: { state: 'idle' },
       showSettings: false,
       pendingSelectAgentId: null,
@@ -373,6 +376,27 @@ export class AppState implements ProjectStateOwner {
   }
 
   // ProjectStateOwner
+
+  private toastDismissTimer: ReturnType<typeof setTimeout> | undefined;
+
+  showError(message: string): void {
+    clearTimeout(this.toastDismissTimer);
+    this.store.setState({ toast: message });
+    this.toastDismissTimer = setTimeout(() => {
+      this.dismissToast();
+    }, 5000);
+  }
+
+  dismissToast(): void {
+    clearTimeout(this.toastDismissTimer);
+    this.toastDismissTimer = undefined;
+    this.store.setState({ toast: null });
+  }
+
+  reportBackground(error: unknown, context: string): void {
+    if (error instanceof Error && error.name === 'AbortError') return;
+    console.warn(`[Daemon] ${context}: ${errorMessage(error)}`);
+  }
 
   setDaemonError(message: string | null): void {
     this.store.setState({ daemonError: message });
@@ -539,6 +563,8 @@ export class AppState implements ProjectStateOwner {
         this.setDaemonError(null);
       }
       this.daemonStateBanner = null;
+    } else if (state.state === 'failed') {
+      this.reportBackground(state.message, 'local daemon');
     }
   }
 
@@ -598,13 +624,13 @@ export class AppState implements ProjectStateOwner {
     this.store.setState({ projectRevision: this.s.projectRevision + 1 });
   }
 
-  private startProject(project: ProjectState): void {
+  private startProject(project: ProjectState, source?: 'picker'): void {
     this.follow(project);
-    this.startProjectFn(project);
+    this.startProjectFn(project, source);
   }
 
   /** Open a project on this PC. */
-  openProject(root: string, resumingSuspendedAgents = true): void {
+  openProject(root: string, resumingSuspendedAgents = true, source?: 'picker'): void {
     if (this.projects.some((project) => project.projectRoot === root)) return;
     const promoted = this.pointGuardProjects.get(root);
     this.pointGuardProjects.delete(root);
@@ -613,7 +639,7 @@ export class AppState implements ProjectStateOwner {
     if (!resumingSuspendedAgents) project.keepsSuspendedAgentsOnNextOpen = true;
     this.store.setState({ projects: [...this.projects, project] });
     if (this.pointGuardFolders.has(root)) this.shownPointGuardFolders.add(root);
-    this.startProject(project);
+    this.startProject(project, source);
     this.initializeActiveProjectIfNeeded(root);
     this.persistOpenProjects();
   }
@@ -685,7 +711,10 @@ export class AppState implements ProjectStateOwner {
         project_root: root,
         suspend_agents: true,
       });
-      if (response.type === 'error') throw new Error(response.message);
+      if (response.type === 'error') {
+        this.showError(response.message);
+        return;
+      }
     }
     this.closeProject(root);
   }
@@ -722,7 +751,7 @@ export class AppState implements ProjectStateOwner {
     void this.localOrderSaver.save(
       next.map((p) => p.projectRoot),
       () => {
-        this.setDaemonError('Could not save the project order.');
+        this.reportBackground('Could not save the project order.', 'project order');
         this.sortLocalProjects(this.localProjectOrder);
       },
     );
@@ -771,7 +800,7 @@ export class AppState implements ProjectStateOwner {
     this.followingLocalProjects = true;
     // The daemon holds the project list, so it runs even before any project opens.
     void startProjectsSubscription().catch((error: unknown) => {
-      this.setDaemonError(errorMessage(error));
+      this.reportBackground(error, 'following local projects');
     });
   }
 
@@ -859,9 +888,7 @@ export class AppState implements ProjectStateOwner {
     try {
       registered = await directory.load();
     } catch (error) {
-      this.setDaemonError(
-        `Could not read machines from ${directory.displayPath}: ${errorMessage(error)}`,
-      );
+      this.reportBackground(error, `reading machines from ${directory.displayPath}`);
       return;
     }
     let machines = [...this.machines];
@@ -913,7 +940,7 @@ export class AppState implements ProjectStateOwner {
     const directory = this.machineDirectory;
     if (directory !== null) {
       void directory.remove(id).catch((error: unknown) => {
-        this.setDaemonError(
+        this.showError(
           `Could not remove ${name} from ${directory.displayPath}: ${errorMessage(error)}`,
         );
       });

@@ -150,7 +150,7 @@ pub async fn browser_open(
 ) -> Result<u32, DaemonError> {
     let client = match machine_id {
         Some(machine) => machines.client(&machine),
-        None => daemon.lifecycle()?.client().clone(),
+        None => daemon.ready_lifecycle().await?.client().clone(),
     };
     let options = BrowserOptions::new(project_root, tab_id, url);
     Ok(browser.open(client, options, on_event))
