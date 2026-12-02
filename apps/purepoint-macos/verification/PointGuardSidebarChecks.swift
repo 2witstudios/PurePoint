@@ -187,6 +187,14 @@ struct PaneGridView: View {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
+        let suite = "PointGuardSidebarChecks-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let appState = AppState(chat: PiChatModel(defaults: defaults))
+        if CommandLine.arguments.dropFirst() == ["--workspace-files"] {
+            checkWorkspaceFilesHeader(appState: appState, defaults: defaults)
+            return
+        }
         let state = LayoutState()
         let probes = Probes()
         let host = NSHostingView(rootView: AnyView(Fixture(state: state, probes: probes, split: false)))
@@ -294,12 +302,8 @@ struct PaneGridView: View {
         }
         // Exercise the actual chat and its AppStorage/notification wrapper with two
         // visible chat splits, using disconnected Pi and isolated preferences/storage.
-        let suite = "PointGuardSidebarChecks-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
         let preference = "PP_pointGuardShowConversations"
         defaults.set(false, forKey: preference)
-        let appState = AppState(chat: PiChatModel(defaults: defaults))
         precondition(appState.isTooBroadProjectRoot("/"), "Production root guard must reject filesystem root")
         precondition(!appState.isTooBroadProjectRoot("/fixture"), "Fixture root must remain usable")
         window.setContentSize(NSSize(width: 1200, height: 600))

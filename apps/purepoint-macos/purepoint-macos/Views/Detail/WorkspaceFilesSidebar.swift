@@ -10,6 +10,10 @@ struct WorkspaceFilesSidebar: View {
     @Environment(AppState.self) private var appState
     @State private var showConversations = false
 
+    private var surfaceColor: Color {
+        Color(nsColor: state.mode == .pointGuard ? Theme.chatBackground : Theme.cardBackground)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
@@ -37,8 +41,8 @@ struct WorkspaceFilesSidebar: View {
             .padding(.trailing, 4)
             .frame(height: PaneTabBar.height)
             #if os(macOS)
-                // A native scroll view can extend into the title-bar safe area.
-                // Keep the header in front of it so the buttons receive clicks.
+                .background(surfaceColor, ignoresSafeAreaEdges: [])
+                // Keep the selector above the native scroll view for AppKit hit testing.
                 .zIndex(1)
             #endif
             Divider()
@@ -53,7 +57,7 @@ struct WorkspaceFilesSidebar: View {
             }
         }
         // Point Guard's composer is raised against the chat surface; on the card color it would vanish.
-        .background(Color(nsColor: state.mode == .pointGuard ? Theme.chatBackground : Theme.cardBackground))
+        .background(surfaceColor)
         .task { await state.observe() }
     }
 
@@ -78,6 +82,11 @@ struct WorkspaceFilesSidebar: View {
                 }
             }
         }
+        #if os(macOS)
+            // The native viewport can extend into the title bar. Clip to the
+            // sidebar's layout bounds below the selector and its divider.
+            .clipped()
+        #endif
     }
 
     @ViewBuilder
