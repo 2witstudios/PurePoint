@@ -67,7 +67,7 @@ final class ChatComposerController {
 
     init() {}
 
-    /// Replaces `trigger`'s text with `replacement` (and a space) and puts the cursor after it.
+    /// Replaces the trigger's text and puts the cursor after the insertion.
     func apply(_ trigger: ChatComposerTrigger, replacement: String) {
         coordinator?.apply(trigger, replacement: replacement)
     }
@@ -104,6 +104,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.importsGraphics = false
+        textView.registerForDraggedTypes(textView.registeredDraggedTypes + [.fileURL, .png, .tiff])
         textView.allowsUndo = true
         textView.drawsBackground = false
         textView.font = .systemFont(ofSize: Self.fontSize)
@@ -185,6 +186,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         func textDidEndEditing(_ notification: Notification) { parent.onFocusChange(false) }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
             let flags = NSApp.currentEvent?.modifierFlags ?? []
             var modifiers = ChatComposerModifiers(flags)
             let key: ChatComposerKey
@@ -200,7 +202,7 @@ extension ChatComposerTextView: NSViewRepresentable {
             default: return false
             }
             let action = ChatComposerKeyHandling.action(
-                for: key, modifiers: modifiers, hasMarkedText: textView.hasMarkedText(),
+                for: key, modifiers: modifiers, hasMarkedText: false,
                 completionOpen: parent.completionOpen)
             switch action {
             case .passThrough:
@@ -257,12 +259,14 @@ final class ImageAcceptingTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         let pasteboard = NSPasteboard.general
-        if let onImages, pasteboard.string(forType: .string) == nil {
+        if let onImages {
             if let urls = imageFiles(on: pasteboard) {
                 onImages(urls)
                 return
             }
-            if let png = pastedPNG(pasteboard), let url = ChatComposerImageFile.write(png, fileExtension: "png") {
+            if pasteboard.string(forType: .string) == nil,
+                let url = imageFile(on: pasteboard)
+            {
                 onImages([url])
                 return
             }
@@ -271,21 +275,32 @@ final class ImageAcceptingTextView: NSTextView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if onImages != nil, imageFiles(on: sender.draggingPasteboard) != nil { return .copy }
+        if acceptsImageDrop(sender.draggingPasteboard) { return .copy }
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if onImages != nil, imageFiles(on: sender.draggingPasteboard) != nil { return .copy }
+        if acceptsImageDrop(sender.draggingPasteboard) { return .copy }
         return super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        if let onImages, let urls = imageFiles(on: sender.draggingPasteboard) {
-            onImages(urls)
-            return true
+        if let onImages {
+            let pasteboard = sender.draggingPasteboard
+            if let urls = imageFiles(on: pasteboard) {
+                onImages(urls)
+                return true
+            }
+            if let url = imageFile(on: pasteboard) {
+                onImages([url])
+                return true
+            }
         }
         return super.performDragOperation(sender)
+    }
+
+    private func acceptsImageDrop(_ pasteboard: NSPasteboard) -> Bool {
+        onImages != nil && (imageFiles(on: pasteboard) != nil || pasteboard.availableType(from: [.png, .tiff]) != nil)
     }
 
     /// Image files on the pasteboard, when every file is an image.
@@ -297,12 +312,16 @@ final class ImageAcceptingTextView: NSTextView {
         return urls
     }
 
-    private func pastedPNG(_ pasteboard: NSPasteboard) -> Data? {
-        if let png = pasteboard.data(forType: .png) { return png }
+    private func imageFile(on pasteboard: NSPasteboard) -> URL? {
+        if let png = pasteboard.data(forType: .png) {
+            return ChatComposerImageFile.write(png, fileExtension: "png")
+        }
         guard let image = NSImage(pasteboard: pasteboard), let tiff = image.tiffRepresentation,
             let bitmap = NSBitmapImageRep(data: tiff)
         else { return nil }
-        return bitmap.representation(using: .png, properties: [:])
+        return bitmap.representation(using: .png, properties: [:]).flatMap {
+            ChatComposerImageFile.write($0, fileExtension: "png")
+        }
     }
 }
 
@@ -516,9 +535,9 @@ extension ChatComposerTextView: UIViewRepresentable {
 
         /// A hardware key; false lets the text view handle it.
         func handle(_ key: ChatComposerKey, modifiers: ChatComposerModifiers) -> Bool {
-            guard let textView else { return false }
+            guard let textView, textView.markedTextRange == nil else { return false }
             let action = ChatComposerKeyHandling.action(
-                for: key, modifiers: modifiers, hasMarkedText: textView.markedTextRange != nil,
+                for: key, modifiers: modifiers, hasMarkedText: false,
                 completionOpen: parent.completionOpen)
             switch action {
             case .passThrough:

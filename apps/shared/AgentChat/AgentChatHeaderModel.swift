@@ -76,15 +76,17 @@ nonisolated struct AgentChatContextUsage: Equatable, Sendable {
     let window: Int?
 
     init?(usage: ConversationUsage?) {
-        guard let usage, usage.contextUsed > 0 else { return nil }
-        used = usage.contextUsed
-        window = usage.contextWindow.flatMap { $0 > 0 ? $0 : nil }
+        guard let usage else { return nil }
+        let window = usage.contextWindow.flatMap { $0 > 0 ? $0 : nil }
+        guard usage.contextUsed > 0 || window != nil else { return nil }
+        used = max(0, usage.contextUsed)
+        self.window = window
     }
 
     /// 0–100, nil without a window (no ring).
     var percent: Int? {
         guard let window else { return nil }
-        return min(100, max(0, Int((Double(used) / Double(window) * 100).rounded())))
+        return Int((min(1, Double(used) / Double(window)) * 100).rounded())
     }
 
     var fraction: Double { window.map { min(1, Double(used) / Double($0)) } ?? 0 }

@@ -32,7 +32,7 @@ struct AgentChatRequestCard: View {
     let request: ConversationRequest
     var items: [ConversationItem] = []
     var isAnswering = false
-    /// False on a device that may only read: buttons are shown disabled.
+    /// False on a device that may only read: decision controls are hidden.
     var canAct = true
     let onDecide: (ConversationDecision) -> Void
 
@@ -54,11 +54,10 @@ struct AgentChatRequestCard: View {
                 Text(command)
                     .font(AgentChatControlsStyle.monoFont).foregroundStyle(AgentChatControlsStyle.codeText)
                     .textSelection(.enabled)
-                    .lineLimit(12)
                     .padding(.horizontal, 14).padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-                buttonRow(model.buttons)
+                if canAct { buttonRow(model.buttons) }
             case .edit(let path, let added, let removed, let lines):
                 editBody(title: model.title, path: path, added: added, removed: removed, lines: lines, buttons: model.buttons)
             case .questions(let questions):
@@ -66,22 +65,30 @@ struct AgentChatRequestCard: View {
                 ForEach(questions) { question in
                     questionBlock(question, showsQuestion: questions.count > 1)
                 }
-                let answers = AgentChatApproval.answers(for: questions, picked: picked, typed: typed)
-                Button("Answer") { if let answers { onDecide(ConversationDecision(answers: answers)) } }
-                    .buttonStyle(AgentChatButtonStyle(role: .primary))
-                    .disabled(!enabled || answers == nil)
+                if canAct {
+                    let answers = AgentChatApproval.answers(for: questions, picked: picked, typed: typed)
+                    HStack(spacing: 8) {
+                        Button("Answer") { if let answers { onDecide(ConversationDecision(answers: answers)) } }
+                            .buttonStyle(AgentChatButtonStyle(role: .primary))
+                            .disabled(!enabled || answers == nil)
+                        Spacer(minLength: 0)
+                        Button("Deny") { onDecide(ConversationDecision()) }
+                            .buttonStyle(AgentChatButtonStyle(role: .deny))
+                            .disabled(!enabled)
+                    }
+                }
             case .plan(let steps):
                 titleRow(model.title)
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("\(index + 1).").foregroundStyle(AgentChatTheme.textSecondary).monospacedDigit()
-                            Text(LocalizedStringKey(step))
+                            Text(step)
                         }
                     }
                 }
                 .font(.system(size: 14.5)).lineSpacing(5).textSelection(.enabled)
-                buttonRow(model.buttons, denyAtEnd: false)
+                if canAct { buttonRow(model.buttons, denyAtEnd: false) }
             case .other(let detail):
                 titleRow(model.title)
                 if !detail.isEmpty {
@@ -92,7 +99,7 @@ struct AgentChatRequestCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AgentChatControlsStyle.code, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
                 }
-                buttonRow(model.buttons)
+                if canAct { buttonRow(model.buttons) }
             }
         }
         .padding(isEdit(model) ? 0 : 16)
@@ -177,8 +184,10 @@ struct AgentChatRequestCard: View {
                 .overlay(alignment: .bottom) { Rectangle().fill(AgentChatTheme.chip).frame(height: 1) }
                 .textSelection(.enabled)
             }
-            buttonRow(buttons)
-                .padding(.horizontal, 16).padding(.vertical, 12)
+            if canAct {
+                buttonRow(buttons)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+            }
         }
     }
 
@@ -213,48 +222,67 @@ struct AgentChatRequestCard: View {
                 Text(question.question).font(.system(size: 14, weight: .medium)).textSelection(.enabled)
             }
             ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
-                let isPicked = picked[question.id, default: []].contains(option.label)
-                Button {
-                    picked[question.id] = AgentChatApproval.toggle(option.label, in: question, current: picked[question.id, default: []])
-                } label: {
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: symbol(isPicked: isPicked, multiSelect: question.multiSelect))
-                            .foregroundStyle(isPicked ? AgentChatTheme.accent : AgentChatTheme.textTertiary)
-                            .padding(.top, 2)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(option.label).font(.system(size: 14))
-                            if !option.description.isEmpty {
-                                Text(option.description).font(.system(size: 12.5)).foregroundStyle(AgentChatTheme.textTertiary)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        isPicked ? AgentChatTheme.accent.opacity(0.07) : Color.clear,
-                        in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AgentChatTheme.radius12)
-                            .strokeBorder(isPicked ? AgentChatTheme.accent.opacity(0.4) : AgentChatTheme.borderStrong))
-                    .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
+                if canAct {
+                    questionChoice(option, in: question)
+                } else {
+                    questionChoiceLabel(option)
                 }
-                .buttonStyle(.plain)
-                .disabled(!enabled)
-                .accessibilityAddTraits(isPicked ? .isSelected : [])
             }
-            if question.allowCustom || question.options.isEmpty {
+            if canAct, question.allowCustom || question.options.isEmpty {
                 TextField(
                     "Something else…",
-                    text: Binding(get: { typed[question.id, default: ""] }, set: { typed[question.id] = $0 })
+                    text: Binding(get: { typed[question.id, default: ""] }, set: {
+                        typed[question.id] = $0
+                        if !question.multiSelect, !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            picked[question.id] = []
+                        }
+                    })
                 )
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
-                .padding(.horizontal, 12).frame(height: 40)
+                .padding(.horizontal, 12).frame(minHeight: 40)
                 .background(AgentChatControlsStyle.cardBody, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
                 .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius12).strokeBorder(AgentChatTheme.borderStrong))
                 .disabled(!enabled)
                 .accessibilityLabel("Something else")
+            }
+        }
+    }
+
+    private func questionChoice(_ option: ConversationQuestionOption, in question: ConversationQuestion) -> some View {
+        let isPicked = picked[question.id, default: []].contains(option.label)
+        return Button {
+            picked[question.id] = AgentChatApproval.toggle(
+                option.label, in: question, current: picked[question.id, default: []])
+            if !question.multiSelect { typed[question.id] = "" }
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: symbol(isPicked: isPicked, multiSelect: question.multiSelect))
+                    .foregroundStyle(isPicked ? AgentChatTheme.accent : AgentChatTheme.textTertiary)
+                    .padding(.top, 2)
+                questionChoiceLabel(option)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isPicked ? AgentChatTheme.accent.opacity(0.07) : Color.clear,
+                in: RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
+            .overlay(
+                RoundedRectangle(cornerRadius: AgentChatTheme.radius12)
+                    .strokeBorder(isPicked ? AgentChatTheme.accent.opacity(0.4) : AgentChatTheme.borderStrong))
+            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius12))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityAddTraits(isPicked ? .isSelected : [])
+    }
+
+    private func questionChoiceLabel(_ option: ConversationQuestionOption) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(option.label).font(.system(size: 14))
+            if !option.description.isEmpty {
+                Text(option.description).font(.system(size: 12.5)).foregroundStyle(AgentChatTheme.textTertiary)
             }
         }
     }
@@ -275,7 +303,7 @@ struct AgentChatRequestList: View {
 
     var body: some View {
         if let snapshot {
-            ForEach(snapshot.requests) { request in
+            ForEach(snapshot.requests.filter { $0.status == "pending" }) { request in
                 AgentChatRequestCard(
                     request: request, items: snapshot.items, isAnswering: answering.contains(request.id), canAct: canAct,
                     onDecide: { onDecide(request, $0) })

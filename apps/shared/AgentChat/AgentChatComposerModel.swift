@@ -80,12 +80,12 @@ nonisolated enum AgentChatMenu {
         return ((index + delta) % count + count) % count
     }
 
-    /// What choosing `row` inserts in place of the trigger (the trigger adds the trailing space).
-    static func replacement(for row: AgentChatMenuRow) -> String {
+    /// What choosing `row` inserts in place of the trigger.
+    static func insertion(for row: AgentChatMenuRow) -> String {
         switch row.action {
-        case .command(let name, _): return "/\(name)"
-        case .savedPrompt(let body): return body.trimmingCharacters(in: .whitespacesAndNewlines)
-        case .file(let path): return "@\(path)"
+        case .command(let name, _): return "/\(name) "
+        case .savedPrompt(let body): return body
+        case .file(let path): return "@\(path) "
         }
     }
 }
@@ -94,18 +94,21 @@ nonisolated enum AgentChatMentions {
     /// The chosen mentions still in the text as "@path" followed by whitespace or the end, in
     /// the order chosen, once each.
     static func resolve(text: String, chosen: [String]) -> [ConversationMention] {
-        var seen: Set<String> = []
+        var remaining = Set(matches(in: text, chosen: chosen).map(\.path))
         return chosen.compactMap { path in
-            guard !seen.contains(path), contains(text, token: "@" + path) else { return nil }
-            seen.insert(path)
+            guard remaining.remove(path) != nil else { return nil }
             return ConversationMention(path: path)
         }
     }
 
     /// The UTF-16 ranges of each chosen "@path" token in the text, for the accent colour.
     static func ranges(in text: String, chosen: [String]) -> [NSRange] {
+        matches(in: text, chosen: chosen).map(\.range)
+    }
+
+    private static func matches(in text: String, chosen: [String]) -> [(path: String, range: NSRange)] {
         let string = text as NSString
-        var result: [NSRange] = []
+        var result: [(path: String, range: NSRange)] = []
         for path in Set(chosen) {
             let token = "@" + path
             var search = NSRange(location: 0, length: string.length)
@@ -113,17 +116,22 @@ nonisolated enum AgentChatMentions {
                 let found = string.range(of: token, options: [], range: search)
                 guard found.location != NSNotFound else { break }
                 if isBoundary(string, before: found.location), isBoundary(string, after: NSMaxRange(found)) {
-                    result.append(found)
+                    result.append((path, found))
                 }
                 let next = NSMaxRange(found)
                 search = NSRange(location: next, length: string.length - next)
             }
         }
-        return result.sorted { $0.location < $1.location }
-    }
-
-    private static func contains(_ text: String, token: String) -> Bool {
-        !ranges(in: text, chosen: [String(token.dropFirst())]).isEmpty
+        result.sort { lhs, rhs in
+            if lhs.range.location == rhs.range.location { return lhs.range.length > rhs.range.length }
+            return lhs.range.location < rhs.range.location
+        }
+        var previousEnd = 0
+        return result.filter { match in
+            guard match.range.location >= previousEnd else { return false }
+            previousEnd = NSMaxRange(match.range)
+            return true
+        }
     }
 
     private static func isBoundary(_ string: NSString, before index: Int) -> Bool {
@@ -179,9 +187,9 @@ nonisolated struct AgentChatComposerGating: Equatable, Sendable {
 nonisolated enum AgentChatTrailingButton: Equatable, Sendable { case send, stop }
 
 nonisolated enum AgentChatSendRule {
-    /// Sendable: text or an attachment, and no upload still running (REQ-CHATUI-039).
-    static func canSend(text: String, attachmentCount: Int, uploading: Bool) -> Bool {
-        guard !uploading else { return false }
+    /// Sendable: text or an attachment, with all selected attachments uploaded (REQ-CHATUI-039).
+    static func canSend(text: String, attachmentCount: Int, hasUnreadyAttachments: Bool) -> Bool {
+        guard !hasUnreadyAttachments else { return false }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachmentCount > 0
     }
 

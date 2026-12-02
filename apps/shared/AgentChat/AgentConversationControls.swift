@@ -64,7 +64,7 @@ protocol AgentConversationControls: AnyObject {
     /// Requests being answered, so their buttons disable until the agent confirms.
     var answering: Set<String> { get }
     /// False when this device may only read the conversation (an iPhone with View only):
-    /// the composer and approval buttons are disabled.
+    /// the composer and approval buttons are hidden.
     var canAct: Bool { get }
 
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention])

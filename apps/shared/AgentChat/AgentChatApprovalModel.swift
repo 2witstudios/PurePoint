@@ -39,7 +39,7 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
 
     init(request: ConversationRequest, items: [ConversationItem] = []) {
         switch request.kind {
-        case "question" where !request.questions.isEmpty:
+        case "question":
             let questions = request.questions
             title = questions.count == 1 ? questions[0].question : request.title
             body = .questions(questions)
@@ -77,7 +77,7 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         for option in options where option.id != denyId {
             if option.kind == "deny" || option.kind == "cancel" { continue }
             let role: Role = option.id == primaryId ? .primary : .secondary
-            result.append(Button(optionId: option.id, label: label(for: option, requestKind: kind, isPrimary: role == .primary), role: role))
+            result.append(Button(optionId: option.id, label: label(for: option, requestKind: kind), role: role))
         }
         if let denyId, let option = options.first(where: { $0.id == denyId }) {
             result.append(Button(optionId: option.id, label: kind == "plan" ? "Keep planning" : "Deny", role: .deny))
@@ -85,18 +85,17 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
         return result
     }
 
-    static func label(for option: ConversationRequestOption, requestKind: String, isPrimary: Bool) -> String {
-        if isPrimary {
+    static func label(for option: ConversationRequestOption, requestKind: String) -> String {
+        switch (option.kind, requestKind) {
+        case ("allow_session", "file_change"): return "Apply all edits this session"
+        case ("allow_always", _): return isSpecific(option.label) ? option.label : "Always allow"
+        case ("allow_session", _): return isSpecific(option.label) ? option.label : "Allow this session"
+        case ("allow_once", _):
             switch requestKind {
             case "file_change": return "Apply"
             case "plan": return "Start building"
             default: return isSpecific(option.label) ? option.label : "Allow"
             }
-        }
-        switch (option.kind, requestKind) {
-        case ("allow_session", "file_change"): return "Apply all edits this session"
-        case ("allow_always", _): return isSpecific(option.label) ? option.label : "Always allow"
-        case ("allow_session", _): return isSpecific(option.label) ? option.label : "Allow this session"
         default: return option.label
         }
     }
@@ -142,6 +141,7 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
     static func answers(
         for questions: [ConversationQuestion], picked: [String: Set<String>], typed: [String: String]
     ) -> [String: [String]]? {
+        guard !questions.isEmpty else { return nil }
         var result: [String: [String]] = [:]
         for question in questions {
             let chosen = picked[question.id, default: []]
@@ -190,25 +190,51 @@ nonisolated struct AgentChatApprovalDiffLine: Equatable, Sendable {
                 case "-":
                     result.append(.init(kind: .removed, number: old, text: text))
                     old += 1
-                default:
+                case " ":
                     result.append(.init(kind: .context, number: new, text: text))
                     old += 1
                     new += 1
+                default:
+                    continue
                 }
             }
         }
         return result
     }
 
-    /// Lines of a plain `+`/`-` diff, without numbers; file headers and `@@` lines are skipped.
+    /// Unified diffs carry line offsets in their hunk headers. Bare edit previews have no numbers.
     static func lines(diff: String) -> [AgentChatApprovalDiffLine] {
-        diff.split(separator: "\n", omittingEmptySubsequences: false).compactMap { line in
-            if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("@@") { return nil }
+        var old: Int?
+        var new: Int?
+        return diff.split(whereSeparator: \.isNewline).compactMap { line in
+            if line.hasPrefix("@@ ") {
+                let coordinates = line.split(separator: " ").dropFirst().prefix(2)
+                let offsets = coordinates.map { Int($0.dropFirst().prefix { $0 != "," }) }
+                old = offsets.first ?? nil
+                new = offsets.last ?? nil
+                return nil
+            }
+            if line.hasPrefix("diff --git ") {
+                old = nil
+                new = nil
+                return nil
+            }
+            if old == nil, new == nil, line.hasPrefix("+++ ") || line.hasPrefix("--- ") { return nil }
+            let text = String(line.dropFirst())
             switch line.first {
-            case "+": return .init(kind: .added, number: nil, text: String(line.dropFirst()))
-            case "-": return .init(kind: .removed, number: nil, text: String(line.dropFirst()))
-            case " ": return .init(kind: .context, number: nil, text: String(line.dropFirst()))
-            default: return line.isEmpty ? nil : .init(kind: .context, number: nil, text: String(line))
+            case "+":
+                defer { new = new.map { $0 + 1 } }
+                return .init(kind: .added, number: new, text: text)
+            case "-":
+                defer { old = old.map { $0 + 1 } }
+                return .init(kind: .removed, number: old, text: text)
+            case " ":
+                defer {
+                    old = old.map { $0 + 1 }
+                    new = new.map { $0 + 1 }
+                }
+                return .init(kind: .context, number: new, text: text)
+            default: return nil
             }
         }
     }

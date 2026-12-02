@@ -66,8 +66,7 @@ struct AgentChatActions {
     }
 }
 
-/// The chat screen for any `AgentConversationControls` (macOS and iPad `AgentConversation`,
-/// the iPhone's bridge client). The host fills the transcript; the request cards follow it.
+/// The chat screen for any `AgentConversationControls`. The host supplies transcript content.
 struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: View {
     let controls: Controls
     let agentName: String
@@ -166,11 +165,11 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
             }
-            AgentChatComposerBox(
-                snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions, canAct: canAct,
-                isFocused: isFocused,
-                // The text grows up to a third of the window (REQ-CHATUI-037).
-                maxTextHeight: max(120, size.height / 3))
+            if canAct {
+                AgentChatComposerBox(
+                    snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions,
+                    isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
+            }
         }
     }
 }

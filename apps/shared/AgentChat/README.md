@@ -46,7 +46,7 @@ the builds fails in CI.
   order), shared by `CommandPalettePanel` and the composer menus.
 - `AgentConversationControls.swift`: what the shared views drive (CHAT-2.5's action names plus
   upload, `@` files and saved prompts): `AgentConversation` on macOS and iPad, `PhoneConversation`
-  on iPhone. `canAct` false (iPhone View only) disables the composer and approval buttons.
+  on iPhone. `canAct` false (iPhone View only) hides the composer and approval controls.
 - `ChatComposerInput.swift`: pure rules: Return sends, Shift/Option-Return breaks the line, an
   open `/` or `@` menu takes Return/Tab/arrows/Escape, an input method's composition owns every
   key; where a `/` (message start) or `@` (word start) completion begins and what choosing a row
