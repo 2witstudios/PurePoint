@@ -61,6 +61,7 @@ const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
 
 enum Call {
     Initialize,
+    ProbeSandbox,
     OpenThread,
     /// A turn (`turn/start` or `review/start`), with the held settings it
     /// carries.
@@ -151,6 +152,13 @@ impl Mode {
             .into_iter()
             .find(|m| m.approval_policy() == approval)
     }
+}
+
+fn reported_sandbox(result: &Value) -> Option<Value> {
+    result
+        .get("sandbox")
+        .filter(|policy| policy.is_object())
+        .cloned()
 }
 
 struct ModelInfo {
@@ -822,26 +830,31 @@ impl CodexDriver {
                     return;
                 }
                 out.push(Effect::Write(json!({"method": "initialized"})));
-                let mut params = json!({"cwd": self.options.cwd});
-                let mode = Mode::from_permission(self.options.permission);
-                if let Some(mode) = mode {
-                    params["approvalPolicy"] = mode.approval_policy().into();
-                }
-                if let Some(sandbox) = self.sandbox_for(mode) {
-                    params["sandbox"] = sandbox.thread_value().into();
-                }
-                if let Some(model) = &self.options.model {
-                    params["model"] = model.clone().into();
-                }
-                let effect = match self.options.resume.clone() {
-                    Some(thread_id) => {
-                        params["threadId"] = thread_id.into();
-                        params["excludeTurns"] = true.into();
-                        self.call(Call::OpenThread, "thread/resume", params)
+                if self.options.permission == PermissionMode::Plan {
+                    // The active Plan thread opens read-only, so ask Codex for
+                    // the underlying policy using an ephemeral, turnless thread.
+                    let mut params = json!({"cwd": self.options.cwd, "ephemeral": true});
+                    if let Some(sandbox) = self.options.codex_sandbox {
+                        params["sandbox"] = sandbox.thread_value().into();
                     }
-                    None => self.call(Call::OpenThread, "thread/start", params),
-                };
-                out.push(effect);
+                    out.push(self.call(Call::ProbeSandbox, "thread/start", params));
+                } else {
+                    out.push(self.open_thread());
+                }
+            }
+            Call::ProbeSandbox => {
+                if error.is_none() {
+                    self.thread_sandbox = reported_sandbox(result);
+                    let thread_id = str_at(&result["thread"], "id");
+                    if !thread_id.is_empty() {
+                        out.push(self.call(
+                            Call::Other,
+                            "thread/unsubscribe",
+                            json!({"threadId": thread_id}),
+                        ));
+                    }
+                }
+                out.push(self.open_thread());
             }
             Call::OpenThread => {
                 if let Some(error) = error {
@@ -910,11 +923,30 @@ impl CodexDriver {
         }
     }
 
-    fn sandbox_for(&self, mode: Option<Mode>) -> Option<CodexSandbox> {
-        if mode == Some(Mode::Plan) {
+    fn open_thread(&mut self) -> Effect {
+        let mut params = json!({"cwd": self.options.cwd});
+        let mode = Mode::from_permission(self.options.permission);
+        if let Some(mode) = mode {
+            params["approvalPolicy"] = mode.approval_policy().into();
+        }
+        let sandbox = if mode == Some(Mode::Plan) {
             Some(CodexSandbox::ReadOnly)
         } else {
             self.options.codex_sandbox
+        };
+        if let Some(sandbox) = sandbox {
+            params["sandbox"] = sandbox.thread_value().into();
+        }
+        if let Some(model) = &self.options.model {
+            params["model"] = model.clone().into();
+        }
+        match &self.options.resume {
+            Some(thread_id) => {
+                params["threadId"] = thread_id.clone().into();
+                params["excludeTurns"] = true.into();
+                self.call(Call::OpenThread, "thread/resume", params)
+            }
+            None => self.call(Call::OpenThread, "thread/start", params),
         }
     }
 
@@ -962,11 +994,8 @@ impl CodexDriver {
             out.push(Effect::event(Event::Thread { thread }));
         }
         let approval = result["approvalPolicy"].as_str().unwrap_or("");
-        self.thread_sandbox = result
-            .get("sandbox")
-            .filter(|sandbox| sandbox.is_object())
-            .cloned();
         if self.options.permission != PermissionMode::Plan {
+            self.thread_sandbox = reported_sandbox(result);
             if let Some(mode) = Mode::from_policy(approval) {
                 self.current_mode = Some(mode);
             } else if !approval.is_empty() {

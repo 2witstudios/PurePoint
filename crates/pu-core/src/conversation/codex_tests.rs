@@ -802,3 +802,54 @@ fn given_configured_sandboxes_should_keep_the_outbound_policy_after_mode_changes
         }
     }
 }
+
+#[test]
+fn given_an_initial_plan_should_restore_codexs_native_sandbox_when_leaving_plan() {
+    for (resume, native_policy) in [
+        (
+            None,
+            json!({"type": "workspaceWrite", "excludeSlashTmp": true}),
+        ),
+        (
+            Some("saved".to_owned()),
+            json!({"type": "readOnly", "networkAccess": false}),
+        ),
+    ] {
+        let mut replay = Replay::new(PermissionMode::Plan, resume.clone());
+        replay.writes.clear();
+        replay.incoming(json!({"id": 1, "result": {}}));
+        replay.assert_write(json!({"method": "initialized"}));
+        let probe = replay.writes.pop_front().unwrap();
+        assert_eq!(probe["method"], "thread/start");
+        assert_eq!(probe["params"], json!({"cwd": "/work", "ephemeral": true}));
+        replay.feed(json!({"id": probe["id"], "result": {
+            "thread": {"id": "probe"}, "sandbox": native_policy,
+        }}));
+
+        replay.assert_write(json!({
+            "id": 3, "method": "thread/unsubscribe", "params": {"threadId": "probe"},
+        }));
+        let open = replay.writes.pop_front().unwrap();
+        assert_eq!(
+            open["method"],
+            if resume.is_some() {
+                "thread/resume"
+            } else {
+                "thread/start"
+            }
+        );
+        assert_eq!(open["params"]["sandbox"], "read-only");
+        assert_eq!(open["params"]["approvalPolicy"], "never");
+        replay.feed(json!({"id": open["id"], "result": {
+            "thread": {"id": "saved"}, "approvalPolicy": "never", "sandbox": {"type": "readOnly"},
+        }}));
+        replay.writes.clear();
+
+        replay.driver.set_mode("accept_edits").unwrap();
+        replay.text("Edit if the native sandbox allows it");
+        let turn = replay.writes.pop_front().unwrap();
+        assert_eq!(turn["method"], "turn/start");
+        assert_eq!(turn["params"]["sandboxPolicy"], native_policy);
+        assert_eq!(turn["params"]["approvalPolicy"], "on-request");
+    }
+}
