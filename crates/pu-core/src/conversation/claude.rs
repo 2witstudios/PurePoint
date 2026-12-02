@@ -1428,11 +1428,7 @@ impl Driver for ClaudeDriver {
             })),
         ];
         if self.options.permission == PermissionMode::Plan {
-            effects.push(Effect::Write(json!({
-                "type": "control_request",
-                "request_id": "pu-plan",
-                "request": {"subtype": "set_permission_mode", "mode": "plan"},
-            })));
+            effects.push(self.control("set_permission_mode", json!({"mode": "plan"})));
         }
         effects
     }

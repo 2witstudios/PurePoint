@@ -3,25 +3,174 @@
 //! The app-server is the interface OpenAI's own clients use, and it runs on
 //! the login `codex` already has (ChatGPT plan or API key). Message shapes
 //! follow the schema `codex app-server generate-json-schema` prints for
-//! codex-cli 0.172.
+//! codex-cli 0.172, and the live captures in
+//! `tests/fixtures/conversation/live/codex-*.ndjson` (codex-cli 0.171,
+//! `docs/research/chat-parity-findings.md`).
+//!
+//! Once the thread is open the driver reads what Codex knows about the
+//! session ([`SESSION_READS`]) and keeps it current from Codex's own
+//! notifications. Those reads carry string IDs (`session-N`) so they never
+//! share an ID with a turn, whose calls are numbered.
+//!
+//! Controls:
+//! - model and mode are held and sent on the next `turn/start` (`model` +
+//!   `effort`, `approvalPolicy` + `sandboxPolicy`); the snapshot shows them
+//!   as current once Codex has started a turn with them (REQ-CONV-025). Codex
+//!   keeps a turn's settings for the turns after it, so each is sent once.
+//! - modes are PurePoint's own three, the values `permission:` takes in the
+//!   agent config, mapped as `thread/start` maps them: `ask` →
+//!   `untrusted`, `accept_edits` → `on-request`, `auto` → `never`, each with
+//!   a workspace-write sandbox.
+//! - send now is `turn/steer {expectedTurnId}`: the message joins the
+//!   running turn and is shown there.
+//! - compact is `thread/compact/start`; Codex runs it as a turn of its own,
+//!   and nothing else is sent until it ends.
+//! - `/review [instructions]` is `review/start`, `/compact` is a compaction,
+//!   and `/name` or `$name` for a listed skill sends a `skill` input item.
+//! - images are `localImage {path}` items, when the current model takes
+//!   images (`model/list` `inputModalities`); mentions are `mention {name,
+//!   path}` items.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde_json::{Value, json};
 
 use super::driver::{Turns, content_text, pretty, scoped, str_at};
 use super::{
-    Capabilities, Decision, Driver, DriverError, DriverKind, Effect, Event, FailureKind,
-    FileChange, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, OpenOptions, OptionKind,
-    PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RequestKind, RequestOption,
-    RequestStatus, RuntimeRequest, SendIds, Thread, ToolCategory, TurnStatus,
+    Account, Capabilities, CommandKind, Decision, Driver, DriverError, DriverKind, Effect, Event,
+    FailureKind, FileChange, FileChangeKind, Hunk, Item, ItemBody, ItemStatus, McpServer,
+    McpServerStatus, ModeOption, ModelOption, NoticeLevel, OpenOptions, OptionKind, PermissionMode,
+    PlanEntry, PlanStatus, Question, QuestionOption, RateLimit, RateLimitStatus, RequestKind,
+    RequestOption, RequestStatus, RuntimeRequest, SendIds, SessionCommand, SessionInfoUpdate,
+    Thread, TokenCounts, ToolCategory, TurnStatus, Usage, UserMessage, WebResult,
 };
+
+/// What the driver asks Codex about the session once its thread is open,
+/// in the order it asks.
+const SESSION_READS: [&str; 5] = [
+    "model/list",
+    "skills/list",
+    "account/read",
+    "account/rateLimits/read",
+    "mcpServerStatus/list",
+];
+
+/// The share of a usage limit past which it is shown as close.
+const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
 
 enum Call {
     Initialize,
     OpenThread,
-    StartTurn,
+    /// A turn (`turn/start` or `review/start`), with the held settings it
+    /// carries.
+    StartTurn(Settings),
+    /// A held message given to the running turn; put back if Codex refuses.
+    Steer {
+        waiting: Box<Waiting>,
+        turn_id: String,
+    },
+    Compact,
+    Read(Read),
     Other,
+}
+
+#[derive(Clone, Copy)]
+enum Read {
+    Models,
+    Skills,
+    Account,
+    RateLimits,
+    Mcp,
+}
+
+/// Model and mode changes waiting for the next turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Settings {
+    model: Option<String>,
+    mode: Option<Mode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Ask,
+    AcceptEdits,
+    Auto,
+    Plan,
+}
+
+impl Mode {
+    const ALL: [Mode; 3] = [Mode::Ask, Mode::AcceptEdits, Mode::Auto];
+
+    fn id(self) -> &'static str {
+        match self {
+            Mode::Ask => "ask",
+            Mode::AcceptEdits => "accept_edits",
+            Mode::Auto => "auto",
+            Mode::Plan => "plan",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Ask => "Ask",
+            Mode::AcceptEdits => "Accept edits",
+            Mode::Auto => "Auto",
+            Mode::Plan => "Plan",
+        }
+    }
+
+    fn approval_policy(self) -> &'static str {
+        match self {
+            Mode::Ask => "untrusted",
+            Mode::AcceptEdits => "on-request",
+            Mode::Auto | Mode::Plan => "never",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .chain([Self::Plan])
+            .find(|m| m.id() == id)
+    }
+
+    fn from_permission(permission: PermissionMode) -> Option<Self> {
+        match permission {
+            PermissionMode::AgentDefault => None,
+            PermissionMode::Ask => Some(Mode::Ask),
+            PermissionMode::AcceptEdits => Some(Mode::AcceptEdits),
+            PermissionMode::Auto => Some(Mode::Auto),
+            PermissionMode::Plan => Some(Mode::Plan),
+        }
+    }
+
+    /// The mode a thread's own policy amounts to, if it is one of ours.
+    fn from_policy(approval: &str, sandbox: &str) -> Option<Self> {
+        if sandbox != "workspaceWrite" {
+            return None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|m| m.approval_policy() == approval)
+    }
+}
+
+struct ModelInfo {
+    id: String,
+    images: bool,
+    selectable: bool,
+    efforts: Vec<String>,
+    default_effort: Option<String>,
+}
+
+enum Work {
+    Message(UserMessage),
+    Review(Option<String>),
+}
+
+struct Waiting {
+    ids: SendIds,
+    work: Work,
 }
 
 struct Pending {
@@ -29,6 +178,15 @@ struct Pending {
     method: String,
     params: Value,
     request: RuntimeRequest,
+}
+
+/// Where a notification came from.
+enum Origin {
+    /// This conversation's own thread.
+    Main,
+    /// A sub-agent's thread, shown under its subagent item.
+    Child(String),
+    Foreign,
 }
 
 pub struct CodexDriver {
@@ -39,14 +197,36 @@ pub struct CodexDriver {
     /// Why the thread could not be opened; every message then fails with it.
     open_error: Option<String>,
     native_turn: Option<String>,
-    /// The current turn's message, held until the thread is open.
-    unsent: Option<String>,
+    /// Messages not yet sent, oldest first. Shown when they are sent.
+    waiting: VecDeque<Waiting>,
+    /// The current turn's work, held until the thread is open.
+    unsent: Option<Work>,
     interrupt_sent: bool,
     /// Why the turn that is ending failed, from Codex's own error kind.
     failure: Option<FailureKind>,
+    limit_reset_at_ms: Option<i64>,
     next_id: u64,
-    calls: HashMap<u64, Call>,
+    next_read: u64,
+    calls: HashMap<String, Call>,
     pending: HashMap<String, Pending>,
+    models: Vec<ModelInfo>,
+    current_model: Option<String>,
+    /// The thread's reasoning effort, kept across a model change.
+    effort: Option<String>,
+    current_mode: Option<Mode>,
+    held: Settings,
+    /// Enabled skills by name, with the path a `skill` item names.
+    skills: Vec<(String, String)>,
+    skill_descriptions: HashMap<String, String>,
+    mcp: Vec<McpServer>,
+    /// Sub-agent thread ID to its subagent item.
+    children: HashMap<String, Item>,
+    /// A compaction asked for while Codex was busy.
+    compact_held: bool,
+    /// A compaction sent and not yet finished: nothing else is sent.
+    compacting: bool,
+    own_sends: u64,
+    warnings: u64,
 }
 
 impl CodexDriver {
@@ -58,89 +238,462 @@ impl CodexDriver {
             model: options.model.clone(),
         };
         Self {
+            current_model: options.model.clone(),
+            current_mode: Mode::from_permission(options.permission),
             options,
             turns: Turns::default(),
             thread,
             thread_id: None,
             open_error: None,
             native_turn: None,
+            waiting: VecDeque::new(),
             unsent: None,
             interrupt_sent: false,
             failure: None,
+            limit_reset_at_ms: None,
             next_id: 0,
+            next_read: 0,
             calls: HashMap::new(),
             pending: HashMap::new(),
+            models: Vec::new(),
+            effort: None,
+            held: Settings::default(),
+            skills: Vec::new(),
+            skill_descriptions: HashMap::new(),
+            mcp: Vec::new(),
+            children: HashMap::new(),
+            compact_held: false,
+            compacting: false,
+            own_sends: 0,
+            warnings: 0,
         }
     }
 
+    // ---- controls -------------------------------------------------------
+
+    /// Hold a model for the next turn. Refused for a model Codex did not list.
+    pub fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        if !self.models.iter().any(|m| m.id == model && m.selectable) {
+            return Err(DriverError::InvalidDecision(format!(
+                "Codex does not offer the model {model}"
+            )));
+        }
+        let next_model = self
+            .in_flight_settings()
+            .and_then(|settings| settings.model.as_deref())
+            .or(self.current_model.as_deref());
+        self.held.model = (next_model != Some(model)).then(|| model.to_owned());
+        Ok(Vec::new())
+    }
+
+    /// Hold a mode (`ask`, `accept_edits` or `auto`) for the next turn.
+    pub fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
+        let mode = Mode::from_id(mode)
+            .ok_or_else(|| DriverError::InvalidDecision(format!("no mode {mode}")))?;
+        let next_mode = self
+            .in_flight_settings()
+            .and_then(|settings| settings.mode)
+            .or(self.current_mode);
+        self.held.mode = (next_mode != Some(mode)).then_some(mode);
+        Ok(Vec::new())
+    }
+
+    fn in_flight_settings(&self) -> Option<&Settings> {
+        self.calls.values().find_map(|call| match call {
+            Call::StartTurn(settings) => Some(settings),
+            _ => None,
+        })
+    }
+
+    fn steering(&self) -> bool {
+        self.calls
+            .values()
+            .any(|call| matches!(call, Call::Steer { .. }))
+    }
+
+    /// Give a message this driver still holds to the running turn
+    /// (`turn/steer`), or send it next when no turn is running. Refused
+    /// while the running turn cannot take it yet; the message stays held.
+    pub fn send_now(&mut self, queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        let at = self
+            .waiting
+            .iter()
+            .position(|w| w.ids.message_id == queued_id)
+            .ok_or_else(|| DriverError::UnknownRequest(queued_id.to_owned()))?;
+        let mut out = Vec::new();
+        let Some(turn_id) = self.turn() else {
+            let waiting = self.waiting.remove(at).expect("found above");
+            self.waiting.push_front(waiting);
+            self.pump(&mut out);
+            return Ok(out);
+        };
+        let steerable = matches!(self.waiting[at].work, Work::Message(_))
+            && self.turns.acknowledged()
+            && !self.turns.interrupting
+            && !self.compacting
+            && !self.steering();
+        let (Some(thread_id), Some(native), true) =
+            (self.thread_id.clone(), self.native_turn.clone(), steerable)
+        else {
+            return Err(DriverError::InvalidDecision(
+                "the running turn cannot take a message now".into(),
+            ));
+        };
+        let waiting = self.waiting.remove(at).expect("found above");
+        let Work::Message(message) = &waiting.work else {
+            unreachable!("checked above")
+        };
+        let input = self.input(message);
+        let params = json!({"threadId": thread_id, "expectedTurnId": native, "input": input});
+        out.push(self.call(
+            Call::Steer {
+                waiting: Box::new(waiting),
+                turn_id,
+            },
+            "turn/steer",
+            params,
+        ));
+        Ok(out)
+    }
+
+    /// Drop a message this driver still holds, so it is never sent.
+    pub fn cancel_queued(&mut self, queued_id: &str) -> Result<Vec<Effect>, DriverError> {
+        let at = self
+            .waiting
+            .iter()
+            .position(|w| w.ids.message_id == queued_id)
+            .ok_or_else(|| DriverError::UnknownRequest(queued_id.to_owned()))?;
+        self.waiting.remove(at);
+        Ok(Vec::new())
+    }
+
+    /// Compact the conversation (`thread/compact/start`). Held while a turn
+    /// runs or before the thread is open, and sent when Codex is free.
+    pub fn compact(&mut self) -> Vec<Effect> {
+        if self.open_error.is_some() {
+            return Vec::new();
+        }
+        self.compact_held = true;
+        let mut out = Vec::new();
+        self.pump(&mut out);
+        out
+    }
+
+    /// Run a skill Codex listed, with no further text.
+    pub fn run_skill(&mut self, name: &str) -> Result<Vec<Effect>, DriverError> {
+        if !self.skills.iter().any(|(n, _)| n == name) {
+            return Err(DriverError::InvalidDecision(format!("no skill {name}")));
+        }
+        self.send_message(&UserMessage {
+            text: format!("${name}"),
+            ..Default::default()
+        })
+    }
+
+    /// Submit a message, numbering it and its turn here.
+    pub fn send_message(&mut self, msg: &UserMessage) -> Result<Vec<Effect>, DriverError> {
+        self.own_sends += 1;
+        let n = self.own_sends;
+        let ids = SendIds {
+            message_id: scoped(&self.options.id_scope, &format!("user-{n}")),
+            turn_id: scoped(&self.options.id_scope, &format!("turn-{n}")),
+        };
+        self.send_with_ids(ids, msg)
+    }
+
+    /// Submit a message under IDs the host chose. It runs as the next turn;
+    /// until then it is held here and shown only once sent.
+    pub fn send_with_ids(
+        &mut self,
+        ids: SendIds,
+        msg: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        if msg.text.trim().is_empty() && msg.attachments.is_empty() {
+            return Err(DriverError::EmptyMessage);
+        }
+        if !msg.attachments.is_empty() && !self.takes_images() {
+            return Err(DriverError::InvalidDecision(format!(
+                "{} does not take images",
+                self.current_model.as_deref().unwrap_or("this model")
+            )));
+        }
+        let text = msg.text.trim();
+        let (command, rest) = match text.strip_prefix('/') {
+            Some(after) => match after.split_once(char::is_whitespace) {
+                Some((name, rest)) => (Some(name), rest.trim()),
+                None => (Some(after), ""),
+            },
+            None => (None, ""),
+        };
+        let work = match command {
+            Some("compact")
+                if msg.attachments.is_empty() && msg.mentions.is_empty() && rest.is_empty() =>
+            {
+                return Ok(self.compact());
+            }
+            Some("review") if msg.attachments.is_empty() && msg.mentions.is_empty() => {
+                Work::Review((!rest.is_empty()).then(|| rest.to_owned()))
+            }
+            Some(name) if self.skills.iter().any(|(n, _)| n == name) => {
+                let mut msg = msg.clone();
+                msg.text = if rest.is_empty() {
+                    format!("${name}")
+                } else {
+                    format!("${name} {rest}")
+                };
+                Work::Message(msg)
+            }
+            _ => Work::Message(msg.clone()),
+        };
+        self.waiting.push_back(Waiting { ids, work });
+        let mut out = Vec::new();
+        self.pump(&mut out);
+        Ok(out)
+    }
+
+    // ---- plumbing -------------------------------------------------------
+
     fn call(&mut self, kind: Call, method: &str, params: Value) -> Effect {
         self.next_id += 1;
-        self.calls.insert(self.next_id, kind);
+        self.calls.insert(self.next_id.to_string(), kind);
         Effect::Write(json!({"id": self.next_id, "method": method, "params": params}))
+    }
+
+    fn read(&mut self, kind: Read, method: &str, params: Value) -> Effect {
+        self.next_read += 1;
+        let id = format!("session-{}", self.next_read);
+        self.calls.insert(id.clone(), Call::Read(kind));
+        Effect::Write(json!({"id": id, "method": method, "params": params}))
     }
 
     fn turn(&self) -> Option<String> {
         self.turns.current().map(str::to_owned)
     }
 
+    fn takes_images(&self) -> bool {
+        self.current_model
+            .as_deref()
+            .and_then(|id| self.models.iter().find(|m| m.id == id))
+            .is_some_and(|m| m.images)
+    }
+
+    fn session(&self, update: SessionInfoUpdate) -> Effect {
+        Effect::Event(Event::SessionInfo {
+            session: Box::new(update),
+        })
+    }
+
+    fn capabilities_event(&self, before: bool, out: &mut Vec<Effect>) {
+        if self.takes_images() != before {
+            out.push(Effect::Event(Event::Capabilities {
+                capabilities: self.capabilities(),
+            }));
+        }
+    }
+
+    /// The current model, after a change; tells clients and the thread.
+    fn model_changed(&mut self, model: String, out: &mut Vec<Effect>) {
+        if self.current_model.as_deref() == Some(model.as_str()) {
+            return;
+        }
+        let images = self.takes_images();
+        self.current_model = Some(model.clone());
+        out.push(self.session(SessionInfoUpdate {
+            current_model: Some(model.clone()),
+            ..Default::default()
+        }));
+        if self.thread.model.as_deref() != Some(model.as_str()) {
+            self.thread.model = Some(model);
+            out.push(Effect::Event(Event::Thread {
+                thread: self.thread.clone(),
+            }));
+        }
+        self.capabilities_event(images, out);
+    }
+
+    /// Codex's input items for a message: the text, each image as a
+    /// `localImage`, each mention as a `mention`, a listed skill as `skill`.
+    fn input(&self, msg: &UserMessage) -> Vec<Value> {
+        let mut input = Vec::new();
+        if !msg.text.is_empty() {
+            input.push(json!({"type": "text", "text": msg.text, "text_elements": []}));
+        }
+        for attachment in &msg.attachments {
+            input.push(json!({"type": "localImage", "path": self.absolute(&attachment.path)}));
+        }
+        for mention in &msg.mentions {
+            let path = self.absolute(&mention.path);
+            let name = mention
+                .path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(&mention.path);
+            input.push(json!({"type": "mention", "name": name, "path": path}));
+        }
+        if let Some(name) = msg
+            .text
+            .strip_prefix('$')
+            .map(|s| s.split(char::is_whitespace).next().unwrap_or(""))
+            && let Some((name, path)) = self.skills.iter().find(|(n, _)| n == name)
+        {
+            input.push(json!({"type": "skill", "name": name, "path": path}));
+        }
+        input
+    }
+
+    fn absolute(&self, path: &str) -> String {
+        if path.starts_with('/') || self.options.cwd.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{}/{}", self.options.cwd.trim_end_matches('/'), path)
+        }
+    }
+
     fn pump(&mut self, out: &mut Vec<Effect>) {
         if let Some(error) = self.open_error.clone() {
             self.unsent = None;
+            self.compact_held = false;
+            self.compacting = false;
             if let Some(turn_id) = self.turns.finish() {
-                out.push(Effect::Event(Event::TurnEnded {
-                    failure: Default::default(),
-                    retry_at_ms: Default::default(),
-                    turn_id,
-                    status: TurnStatus::Failed,
-                    error: Some(error.clone()),
-                    usage: None,
-                }));
+                out.push(failed(turn_id, &error));
             }
-            while let Some((turn_id, _)) = self.turns.next() {
+            while let Some(waiting) = self.waiting.pop_front() {
+                let turn_id = waiting.ids.turn_id.clone();
+                out.push(Effect::Event(Event::Item {
+                    item: waiting.item(),
+                }));
                 out.push(Effect::Event(Event::TurnStarted {
                     turn_id: turn_id.clone(),
                 }));
-                self.turns.finish();
-                out.push(Effect::Event(Event::TurnEnded {
-                    failure: Default::default(),
-                    retry_at_ms: Default::default(),
-                    turn_id,
-                    status: TurnStatus::Failed,
-                    error: Some(error.clone()),
-                    usage: None,
-                }));
+                out.push(failed(turn_id, &error));
             }
             return;
         }
-        if self.unsent.is_none()
-            && let Some((turn_id, text)) = self.turns.next()
-        {
-            out.push(Effect::Event(Event::TurnStarted { turn_id }));
-            self.unsent = Some(text);
-        }
         let Some(thread_id) = self.thread_id.clone() else {
+            // Nothing can be sent yet; a message waits as the turn to come.
+            self.begin_next(out);
             return;
         };
+        if self.steering() || self.in_flight_settings().is_some() {
+            return;
+        }
+        if self.turns.current().is_none() && !self.compacting && self.compact_held {
+            self.compact_held = false;
+            self.compacting = true;
+            out.push(self.call(
+                Call::Compact,
+                "thread/compact/start",
+                json!({"threadId": thread_id}),
+            ));
+            return;
+        }
+        if self.compacting {
+            return;
+        }
+        self.begin_next(out);
         // Stopped before it was ever sent: end it here.
         if self.unsent.is_some() && self.turns.interrupting {
             self.unsent = None;
             self.end_turn(TurnStatus::Interrupted, None, out);
             return;
         }
-        if let Some(text) = self.unsent.take() {
-            let mut params = json!({
-                "threadId": thread_id,
-                "input": [{"type": "text", "text": text, "text_elements": []}],
-            });
-            if self.options.permission == PermissionMode::Plan
-                && let Some(model) = &self.thread.model
-            {
-                params["collaborationMode"] = json!({
-                    "mode": "plan",
-                    "settings": {"model": model},
-                });
+        match self.unsent.take() {
+            Some(Work::Message(msg)) => {
+                let models_allow_images = self.held.model.as_deref().map_or_else(
+                    || self.takes_images(),
+                    |id| {
+                        self.models
+                            .iter()
+                            .any(|model| model.id == id && model.images)
+                    },
+                );
+                if !msg.attachments.is_empty() && !models_allow_images {
+                    self.end_turn(
+                        TurnStatus::Failed,
+                        Some("The model for this turn does not take images.".into()),
+                        out,
+                    );
+                    return;
+                }
+                let mut params = json!({"threadId": thread_id, "input": self.input(&msg)});
+                let settings = std::mem::take(&mut self.held);
+                if let Some(model) = &settings.model {
+                    params["model"] = model.clone().into();
+                    if let Some(effort) = self.effort_for(model) {
+                        params["effort"] = effort.into();
+                    }
+                }
+                if let Some(mode) = settings.mode {
+                    params["approvalPolicy"] = mode.approval_policy().into();
+                    let sandbox = if mode == Mode::Plan {
+                        "readOnly"
+                    } else {
+                        "workspaceWrite"
+                    };
+                    params["sandboxPolicy"] = json!({"type": sandbox});
+                }
+                let mode = settings.mode.or(self.current_mode);
+                if mode == Some(Mode::Plan) || self.current_mode == Some(Mode::Plan) {
+                    if let Some(model) = settings.model.as_ref().or(self.current_model.as_ref()) {
+                        let collaboration = if mode == Some(Mode::Plan) {
+                            "plan"
+                        } else {
+                            "default"
+                        };
+                        params["collaborationMode"] = json!({
+                            "mode": collaboration,
+                            "settings": {
+                                "model": model,
+                                "reasoning_effort": self.effort_for(model),
+                            },
+                        });
+                    }
+                }
+                out.push(self.call(Call::StartTurn(settings), "turn/start", params));
             }
-            out.push(self.call(Call::StartTurn, "turn/start", params));
+            Some(Work::Review(instructions)) => {
+                let target = match instructions {
+                    Some(instructions) => json!({"type": "custom", "instructions": instructions}),
+                    None => json!({"type": "uncommittedChanges"}),
+                };
+                let params = json!({"threadId": thread_id, "target": target});
+                out.push(self.call(Call::StartTurn(Settings::default()), "review/start", params));
+            }
+            None => {}
+        }
+    }
+
+    /// Open the next waiting message's turn, if Codex is free.
+    fn begin_next(&mut self, out: &mut Vec<Effect>) {
+        if self.unsent.is_some() || self.turns.current().is_some() || self.compacting {
+            return;
+        }
+        let Some(waiting) = self.waiting.pop_front() else {
+            return;
+        };
+        let item = waiting.item();
+        let text = match &item.body {
+            ItemBody::UserMessage { text } => text.clone(),
+            _ => unreachable!("a user message"),
+        };
+        // Shown here, so the submission itself is not shown again.
+        let _ = self.turns.submit(waiting.ids.clone(), &text);
+        let (turn_id, _) = self.turns.next().expect("just submitted");
+        out.push(Effect::Event(Event::Item { item }));
+        out.push(Effect::Event(Event::TurnStarted { turn_id }));
+        self.unsent = Some(waiting.work);
+    }
+
+    /// The effort to send with a new model: the thread's own when the model
+    /// takes it, else the model's default.
+    fn effort_for(&self, model: &str) -> Option<String> {
+        let info = self.models.iter().find(|m| m.id == model);
+        match (&self.effort, info) {
+            (Some(effort), Some(info)) if info.efforts.contains(effort) => Some(effort.clone()),
+            (Some(effort), None) => Some(effort.clone()),
+            (_, Some(info)) => info.default_effort.clone(),
+            (None, None) => None,
         }
     }
 
@@ -148,6 +701,7 @@ impl CodexDriver {
         let interrupted = self.turns.interrupting;
         self.interrupt_sent = false;
         self.native_turn = None;
+        self.compacting = false;
         self.pending.clear();
         if let Some(turn_id) = self.turns.finish() {
             let status = if interrupted && status != TurnStatus::Completed {
@@ -165,7 +719,9 @@ impl CodexDriver {
             self.failure = None;
             out.push(Effect::Event(Event::TurnEnded {
                 failure,
-                retry_at_ms: None,
+                retry_at_ms: (failure == Some(FailureKind::UsageLimit))
+                    .then_some(self.limit_reset_at_ms)
+                    .flatten(),
                 turn_id,
                 status,
                 error,
@@ -176,7 +732,7 @@ impl CodexDriver {
     }
 
     fn response(&mut self, frame: &Value, out: &mut Vec<Effect>) {
-        let Some(call) = frame["id"].as_u64().and_then(|id| self.calls.remove(&id)) else {
+        let Some(call) = id_key(&frame["id"]).and_then(|id| self.calls.remove(&id)) else {
             return;
         };
         let error = frame
@@ -189,6 +745,7 @@ impl CodexDriver {
                     m
                 }
             });
+        let result = &frame["result"];
         match call {
             Call::Initialize => {
                 if let Some(error) = error {
@@ -197,24 +754,14 @@ impl CodexDriver {
                 }
                 out.push(Effect::Write(json!({"method": "initialized"})));
                 let mut params = json!({"cwd": self.options.cwd});
-                match self.options.permission {
-                    PermissionMode::AgentDefault => {}
-                    PermissionMode::Ask => {
-                        params["approvalPolicy"] = "untrusted".into();
-                        params["sandbox"] = "workspace-write".into();
+                if let Some(mode) = Mode::from_permission(self.options.permission) {
+                    params["approvalPolicy"] = mode.approval_policy().into();
+                    params["sandbox"] = if mode == Mode::Plan {
+                        "read-only"
+                    } else {
+                        "workspace-write"
                     }
-                    PermissionMode::AcceptEdits => {
-                        params["approvalPolicy"] = "on-request".into();
-                        params["sandbox"] = "workspace-write".into();
-                    }
-                    PermissionMode::Plan => {
-                        params["approvalPolicy"] = "never".into();
-                        params["sandbox"] = "read-only".into();
-                    }
-                    PermissionMode::Auto => {
-                        params["approvalPolicy"] = "never".into();
-                        params["sandbox"] = "workspace-write".into();
-                    }
+                    .into();
                 }
                 if let Some(model) = &self.options.model {
                     params["model"] = model.clone().into();
@@ -234,73 +781,445 @@ impl CodexDriver {
                     self.open_failed(format!("Codex could not open the session: {error}"), out);
                     return;
                 }
-                let result = &frame["result"];
                 let id = str_at(&result["thread"], "id").to_owned();
                 if id.is_empty() {
                     self.open_failed("Codex returned no session id".into(), out);
                     return;
                 }
-                self.thread_id = Some(id.clone());
-                let model = str_at(result, "model");
-                let thread = Thread {
-                    agent_version: self.options.agent_version.clone(),
-                    driver: DriverKind::Codex,
-                    native_session_id: Some(id),
-                    model: (!model.is_empty())
-                        .then(|| model.to_owned())
-                        .or(self.thread.model.clone()),
-                };
-                if thread != self.thread {
-                    self.thread = thread.clone();
-                    out.push(Effect::Event(Event::Thread { thread }));
-                }
-                self.pump(out);
+                self.opened(id, result, out);
             }
-            Call::StartTurn => match error {
-                Some(error) => self.end_turn(TurnStatus::Failed, Some(error), out),
+            Call::StartTurn(settings) => match error {
+                Some(error) => {
+                    if settings != Settings::default() {
+                        let id =
+                            scoped(&self.options.id_scope, &format!("settings-{}", frame["id"]));
+                        out.push(self.notice(id, NoticeLevel::Error, &error, None));
+                    }
+                    self.end_turn(TurnStatus::Failed, Some(error), out);
+                }
                 None => {
-                    let id = str_at(&frame["result"]["turn"], "id");
-                    if !id.is_empty() {
+                    let id = str_at(&result["turn"], "id");
+                    if self.turns.current().is_some()
+                        && self.native_turn.is_none()
+                        && !id.is_empty()
+                    {
                         self.native_turn = Some(id.to_owned());
                     }
+                    self.settings_applied(settings, out);
                     // A stop that arrived before the turn had an ID.
                     if self.turns.interrupting && !self.interrupt_sent {
                         out.extend(self.interrupt());
                     }
+                    self.pump(out);
                 }
             },
+            Call::Steer { waiting, turn_id } => {
+                if error.is_some() {
+                    // The turn could not take it: it runs as the next turn.
+                    self.waiting.push_front(*waiting);
+                } else {
+                    let mut item = waiting.item();
+                    item.turn_id = Some(turn_id);
+                    out.push(Effect::Event(Event::Item { item }));
+                }
+                self.pump(out);
+            }
+            Call::Compact => {
+                if let Some(error) = error {
+                    self.compacting = false;
+                    let id = scoped(&self.options.id_scope, &format!("compact-{}", frame["id"]));
+                    out.push(self.notice(id, NoticeLevel::Error, &error, None));
+                    self.pump(out);
+                }
+            }
+            Call::Read(read) => {
+                if error.is_none() {
+                    self.read_result(read, result, out);
+                }
+            }
             Call::Other => {}
+        }
+    }
+
+    /// The thread is open: record what Codex says it runs with, read the
+    /// rest of the session, and send what is waiting.
+    fn opened(&mut self, id: String, result: &Value, out: &mut Vec<Effect>) {
+        self.thread_id = Some(id.clone());
+        let model = str_at(result, "model");
+        let effort = str_at(result, "reasoningEffort");
+        if !effort.is_empty() {
+            self.effort = Some(effort.to_owned());
+        }
+        if !model.is_empty() {
+            self.current_model = Some(model.to_owned());
+        }
+        let thread = Thread {
+            agent_version: self.options.agent_version.clone(),
+            driver: DriverKind::Codex,
+            native_session_id: Some(id),
+            model: self.current_model.clone().or(self.thread.model.clone()),
+        };
+        if thread != self.thread {
+            self.thread = thread.clone();
+            out.push(Effect::Event(Event::Thread { thread }));
+        }
+        let approval = result["approvalPolicy"].as_str().unwrap_or("");
+        let sandbox = str_at(&result["sandbox"], "type");
+        if self.options.permission != PermissionMode::Plan {
+            if let Some(mode) = Mode::from_policy(approval, sandbox) {
+                self.current_mode = Some(mode);
+            } else if !approval.is_empty() {
+                self.current_mode = None;
+            }
+        }
+        out.push(
+            self.session(SessionInfoUpdate {
+                current_model: self.current_model.clone(),
+                modes: Some(
+                    Mode::ALL
+                        .into_iter()
+                        .chain(
+                            (self.options.permission == PermissionMode::Plan).then_some(Mode::Plan),
+                        )
+                        .map(|m| ModeOption {
+                            id: m.id().to_owned(),
+                            label: m.label().to_owned(),
+                            description: None,
+                        })
+                        .collect(),
+                ),
+                current_mode: self.current_mode.map(|m| m.id().to_owned()),
+                commands: Some(self.commands()),
+                ..Default::default()
+            }),
+        );
+        let cwd = self.options.cwd.clone();
+        out.push(self.read(Read::Models, SESSION_READS[0], json!({})));
+        out.push(self.read(Read::Skills, SESSION_READS[1], json!({"cwds": [cwd]})));
+        out.push(self.read(Read::Account, SESSION_READS[2], json!({})));
+        out.push(self.read(Read::RateLimits, SESSION_READS[3], Value::Null));
+        out.push(self.read(Read::Mcp, SESSION_READS[4], json!({})));
+        self.pump(out);
+    }
+
+    /// Codex started a turn with held settings: they are now current.
+    fn settings_applied(&mut self, settings: Settings, out: &mut Vec<Effect>) {
+        if let Some(model) = settings.model {
+            if let Some(effort) = self.effort_for(&model) {
+                self.effort = Some(effort);
+            }
+            self.model_changed(model, out);
+        }
+        if let Some(mode) = settings.mode
+            && self.current_mode != Some(mode)
+        {
+            self.current_mode = Some(mode);
+            out.push(self.session(SessionInfoUpdate {
+                current_mode: Some(mode.id().to_owned()),
+                ..Default::default()
+            }));
+        }
+    }
+
+    fn commands(&self) -> Vec<SessionCommand> {
+        let mut commands = vec![
+            SessionCommand {
+                name: "compact".into(),
+                description: "Summarize the conversation to free context".into(),
+                argument_hint: None,
+                kind: CommandKind::Command,
+            },
+            SessionCommand {
+                name: "review".into(),
+                description: "Review the current changes".into(),
+                argument_hint: Some("[instructions]".into()),
+                kind: CommandKind::Command,
+            },
+        ];
+        for (name, _) in &self.skills {
+            if commands.iter().all(|c| c.name != *name) {
+                let description = self
+                    .skill_descriptions
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_default();
+                commands.push(SessionCommand {
+                    name: name.clone(),
+                    description,
+                    argument_hint: None,
+                    kind: CommandKind::Skill,
+                });
+            }
+        }
+        commands
+    }
+
+    fn read_result(&mut self, read: Read, result: &Value, out: &mut Vec<Effect>) {
+        match read {
+            Read::Models => {
+                let images = self.takes_images();
+                let list = result["data"].as_array().cloned().unwrap_or_default();
+                let shown: Vec<&Value> = list
+                    .iter()
+                    .filter(|m| !m["hidden"].as_bool().unwrap_or(false))
+                    .collect();
+                self.models = list
+                    .iter()
+                    .map(|m| ModelInfo {
+                        id: str_at(m, "id").to_owned(),
+                        images: m["inputModalities"]
+                            .as_array()
+                            .is_some_and(|kinds| kinds.iter().any(|k| k == "image")),
+                        selectable: m["hidden"] != true,
+                        efforts: m["supportedReasoningEfforts"]
+                            .as_array()
+                            .map(|efforts| {
+                                efforts
+                                    .iter()
+                                    .map(|e| str_at(e, "reasoningEffort").to_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        default_effort: m["defaultReasoningEffort"].as_str().map(str::to_owned),
+                    })
+                    .collect();
+                let models = shown
+                    .iter()
+                    .map(|m| {
+                        let id = str_at(m, "id");
+                        let label = str_at(m, "displayName");
+                        let description = str_at(m, "description");
+                        ModelOption {
+                            id: id.to_owned(),
+                            label: if label.is_empty() { id } else { label }.to_owned(),
+                            description: (!description.is_empty()).then(|| description.to_owned()),
+                        }
+                    })
+                    .collect();
+                if self.current_model.is_none() {
+                    self.current_model = list
+                        .iter()
+                        .find(|m| m["isDefault"].as_bool().unwrap_or(false))
+                        .map(|m| str_at(m, "id").to_owned());
+                }
+                out.push(self.session(SessionInfoUpdate {
+                    models: Some(models),
+                    current_model: self.current_model.clone(),
+                    ..Default::default()
+                }));
+                self.capabilities_event(images, out);
+            }
+            Read::Skills => {
+                self.skills.clear();
+                self.skill_descriptions.clear();
+                for group in result["data"].as_array().into_iter().flatten() {
+                    for skill in group["skills"].as_array().into_iter().flatten() {
+                        let name = str_at(skill, "name");
+                        let enabled = skill["enabled"].as_bool().unwrap_or(true);
+                        if name.is_empty() || !enabled || self.skills.iter().any(|(n, _)| n == name)
+                        {
+                            continue;
+                        }
+                        self.skills
+                            .push((name.to_owned(), str_at(skill, "path").to_owned()));
+                        self.skill_descriptions
+                            .insert(name.to_owned(), str_at(skill, "description").to_owned());
+                    }
+                }
+                out.push(self.session(SessionInfoUpdate {
+                    commands: Some(self.commands()),
+                    ..Default::default()
+                }));
+            }
+            Read::Account => {
+                let account = &result["account"];
+                if account.is_object() {
+                    out.push(self.session(SessionInfoUpdate {
+                        account: Some(Account {
+                            label: account_label(str_at(account, "type")),
+                            plan: plan(str_at(account, "planType")),
+                        }),
+                        ..Default::default()
+                    }));
+                }
+            }
+            Read::RateLimits => {
+                if let Some(limit) = rate_limit(&result["rateLimits"]) {
+                    self.limit_reset_at_ms = limit.resets_at_ms;
+                    out.push(self.session(SessionInfoUpdate {
+                        rate_limit: Some(limit),
+                        ..Default::default()
+                    }));
+                }
+            }
+            Read::Mcp => {
+                for server in result["data"].as_array().into_iter().flatten() {
+                    let name = str_at(server, "name");
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let status = if str_at(server, "authStatus") == "notLoggedIn" {
+                        McpServerStatus::NeedsAuth
+                    } else if !server["toolsError"].is_null() {
+                        McpServerStatus::Failed
+                    } else if let Some(known) = self.mcp.iter().find(|s| s.name == name) {
+                        known.status
+                    } else {
+                        McpServerStatus::Connected
+                    };
+                    self.set_mcp(name, status);
+                }
+                out.push(self.session(SessionInfoUpdate {
+                    mcp_servers: Some(self.mcp.clone()),
+                    ..Default::default()
+                }));
+            }
+        }
+    }
+
+    fn set_mcp(&mut self, name: &str, status: McpServerStatus) {
+        match self.mcp.iter_mut().find(|s| s.name == name) {
+            Some(server) => server.status = status,
+            None => self.mcp.push(McpServer {
+                name: name.to_owned(),
+                status,
+            }),
         }
     }
 
     fn open_failed(&mut self, error: String, out: &mut Vec<Effect>) {
         out.push(Effect::Event(Event::Item {
-            item: Item {
-                id: scoped(&self.options.id_scope, "open-error"),
-                turn_id: None,
-                status: ItemStatus::Completed,
-                body: ItemBody::Notice {
+            item: Item::new(
+                scoped(&self.options.id_scope, "open-error"),
+                None,
+                ItemStatus::Completed,
+                ItemBody::Notice {
                     level: NoticeLevel::Error,
                     text: error.clone(),
                 },
-                parent_item_id: None,
-                started_at_ms: None,
-                ended_at_ms: None,
-            },
+            ),
         }));
         self.open_error = Some(error);
         self.pump(out);
     }
 
-    fn ours(&self, params: &Value) -> bool {
+    fn origin(&self, params: &Value) -> Origin {
         let thread = str_at(params, "threadId");
-        thread.is_empty() || self.thread_id.as_deref() == Some(thread)
+        if thread.is_empty() || self.thread_id.as_deref() == Some(thread) {
+            Origin::Main
+        } else if let Some(item) = self.children.get(thread) {
+            Origin::Child(item.id.clone())
+        } else {
+            Origin::Foreign
+        }
+    }
+
+    /// A sub-agent thread seen before its start was reported: shown under a
+    /// subagent item of its own.
+    fn adopt(&mut self, thread: &str, out: &mut Vec<Effect>) {
+        let mut item = Item::new(
+            scoped(&self.options.id_scope, &format!("subagent-{thread}")),
+            self.turn(),
+            ItemStatus::Running,
+            ItemBody::Subagent {
+                title: "Subagent".into(),
+                agent: None,
+            },
+        );
+        item.started_at_ms = None;
+        self.children.insert(thread.to_owned(), item.clone());
+        out.push(Effect::Event(Event::Item { item }));
+    }
+
+    fn subagent_activity(&mut self, native: &Value, parent: Option<String>, out: &mut Vec<Effect>) {
+        let child = str_at(native, "agentThreadId").to_owned();
+        if child.is_empty() {
+            return;
+        }
+        let at = native["startedAtMs"].as_i64();
+        let ended = native["completedAtMs"].as_i64().or(at);
+        match str_at(native, "kind") {
+            "started" => {
+                if self.children.contains_key(&child) {
+                    return;
+                }
+                let path = str_at(native, "agentPath");
+                let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                let mut item = Item::new(
+                    scoped(&self.options.id_scope, str_at(native, "id")),
+                    self.turn(),
+                    ItemStatus::Running,
+                    ItemBody::Subagent {
+                        title: if name.is_empty() { "Subagent" } else { name }.to_owned(),
+                        agent: None,
+                    },
+                );
+                item.started_at_ms = at;
+                item.parent_item_id = parent;
+                self.children.insert(child, item.clone());
+                out.push(Effect::Event(Event::Item { item }));
+            }
+            "completed" => self.close_child(&child, ItemStatus::Completed, ended, out),
+            "failed" | "errored" => self.close_child(&child, ItemStatus::Failed, ended, out),
+            "interrupted" | "cancelled" => {
+                self.close_child(&child, ItemStatus::Cancelled, ended, out)
+            }
+            _ => {}
+        }
+    }
+
+    fn close_child(
+        &mut self,
+        child: &str,
+        status: ItemStatus,
+        at: Option<i64>,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(item) = self.children.get_mut(child) else {
+            return;
+        };
+        if item.status != ItemStatus::Running && item.status != status {
+            return;
+        }
+        item.status = status;
+        item.ended_at_ms = at.or(item.ended_at_ms);
+        out.push(Effect::Event(Event::Item { item: item.clone() }));
+    }
+
+    fn notice(
+        &mut self,
+        id: String,
+        level: NoticeLevel,
+        text: &str,
+        parent: Option<String>,
+    ) -> Effect {
+        let mut item = Item::new(
+            id,
+            self.turn(),
+            ItemStatus::Completed,
+            ItemBody::Notice {
+                level,
+                text: text.to_owned(),
+            },
+        );
+        item.parent_item_id = parent;
+        Effect::Event(Event::Item { item })
     }
 
     fn notification(&mut self, method: &str, params: &Value, out: &mut Vec<Effect>) {
-        if !self.ours(params) {
-            return;
+        let mut origin = self.origin(params);
+        if matches!(origin, Origin::Foreign) && method == "turn/started" {
+            let root = str_at(&params["turn"], "rootTurnId");
+            if !root.is_empty() && self.native_turn.as_deref() == Some(root) {
+                self.adopt(str_at(params, "threadId"), out);
+                origin = self.origin(params);
+            }
         }
+        let parent = match origin {
+            Origin::Foreign => return,
+            Origin::Main => None,
+            Origin::Child(item) => Some(item),
+        };
         let scope = self.options.id_scope.clone();
         let scope = scope.as_str();
         let delta = |out: &mut Vec<Effect>| {
@@ -313,13 +1232,83 @@ impl CodexDriver {
             }
         };
         match method {
+            "item/started" | "item/completed" => {
+                let native = &params["item"];
+                if str_at(native, "type") == "subAgentActivity" {
+                    self.subagent_activity(native, parent, out);
+                    return;
+                }
+                if let Some(mut item) = item(scope, native, method == "item/completed", self.turn())
+                {
+                    item.parent_item_id = parent;
+                    out.push(Effect::Event(Event::Item { item }));
+                }
+            }
+            "item/agentMessage/delta"
+            | "item/plan/delta"
+            | "item/reasoning/summaryTextDelta"
+            | "item/reasoning/textDelta"
+            | "item/commandExecution/outputDelta" => delta(out),
+            "serverRequest/resolved" => {
+                let id = scoped(scope, &request_key(&params["requestId"]));
+                if let Some(mut pending) = self.pending.remove(&id) {
+                    pending.request.status = RequestStatus::Resolved;
+                    out.push(Effect::Event(Event::Request {
+                        request: pending.request,
+                    }));
+                }
+            }
+            "warning" => {
+                let text = str_at(params, "message");
+                if !text.is_empty() {
+                    self.warnings += 1;
+                    let id = scoped(scope, &format!("warning-{}", self.warnings));
+                    out.push(self.notice(id, NoticeLevel::Warning, text, parent));
+                }
+            }
+            "error" => {
+                let text = str_at(&params["error"], "message");
+                let retrying = params["willRetry"].as_bool().unwrap_or(false);
+                if text.is_empty() {
+                    return;
+                }
+                match self.turn() {
+                    // One notice per turn, showing the latest attempt.
+                    Some(turn) if retrying => {
+                        let id = scoped(scope, &format!("retry-{turn}"));
+                        out.push(self.notice(id, NoticeLevel::Warning, text, parent));
+                    }
+                    _ => {
+                        self.warnings += 1;
+                        let id = scoped(scope, &format!("error-{}", self.warnings));
+                        out.push(self.notice(id, NoticeLevel::Error, text, parent));
+                    }
+                }
+            }
+            _ if parent.is_some() => {
+                if method == "turn/completed" {
+                    let turn = &params["turn"];
+                    let status = match str_at(turn, "status") {
+                        "completed" => ItemStatus::Completed,
+                        "interrupted" => ItemStatus::Cancelled,
+                        _ => ItemStatus::Failed,
+                    };
+                    let at = params["emittedAtMs"].as_i64().or_else(|| {
+                        turn["completedAt"]
+                            .as_i64()
+                            .and_then(|s| s.checked_mul(1000))
+                    });
+                    self.close_child(str_at(params, "threadId"), status, at, out);
+                }
+                // A sub-agent's own turn start, usage and plan belong to it.
+            }
             "turn/started" => {
                 let id = str_at(&params["turn"], "id");
                 if !id.is_empty() {
                     self.native_turn = Some(id.to_owned());
                 }
-                // A turn Codex opened by itself (a continuation after
-                // background work) is still work to show.
+                // A turn Codex opened by itself (a compaction, or a
+                // continuation after background work) is still work to show.
                 out.extend(self.turns.begin_unsolicited(scope));
                 // Codex has registered the turn: a stop can now take effect.
                 if let Some((event, _)) = self.turns.acknowledge() {
@@ -329,21 +1318,6 @@ impl CodexDriver {
                     out.extend(self.interrupt());
                 }
             }
-            "item/started" | "item/completed" => {
-                if let Some(item) = item(
-                    scope,
-                    &params["item"],
-                    method == "item/completed",
-                    self.turn(),
-                ) {
-                    out.push(Effect::Event(Event::Item { item }));
-                }
-            }
-            "item/agentMessage/delta"
-            | "item/plan/delta"
-            | "item/reasoning/summaryTextDelta"
-            | "item/reasoning/textDelta"
-            | "item/commandExecution/outputDelta" => delta(out),
             "turn/plan/updated" => {
                 let Some(turn_id) = self.turn() else { return };
                 let entries = params["plan"]
@@ -363,24 +1337,78 @@ impl CodexDriver {
                     })
                     .unwrap_or_default();
                 out.push(Effect::Event(Event::Item {
-                    item: Item {
-                        id: format!("plan:{turn_id}"),
-                        turn_id: Some(turn_id),
-                        status: ItemStatus::Completed,
-                        body: ItemBody::Plan { entries },
-                        parent_item_id: None,
-                        started_at_ms: None,
-                        ended_at_ms: None,
-                    },
+                    item: Item::new(
+                        format!("plan:{turn_id}"),
+                        Some(turn_id),
+                        ItemStatus::Completed,
+                        ItemBody::Plan { entries },
+                    ),
                 }));
             }
-            "serverRequest/resolved" => {
-                let id = scoped(scope, &request_key(&params["requestId"]));
-                if let Some(mut pending) = self.pending.remove(&id) {
-                    pending.request.status = RequestStatus::Resolved;
-                    out.push(Effect::Event(Event::Request {
-                        request: pending.request,
+            "thread/tokenUsage/updated" => {
+                out.push(self.session(SessionInfoUpdate {
+                    usage: Some(usage(&params["tokenUsage"])),
+                    ..Default::default()
+                }));
+            }
+            "account/rateLimits/updated" => {
+                if let Some(limit) = rate_limit(&params["rateLimits"]) {
+                    self.limit_reset_at_ms = limit.resets_at_ms;
+                    out.push(self.session(SessionInfoUpdate {
+                        rate_limit: Some(limit),
+                        ..Default::default()
                     }));
+                }
+            }
+            "account/updated" => {
+                let mode = str_at(params, "authMode");
+                if !mode.is_empty() {
+                    out.push(self.session(SessionInfoUpdate {
+                        account: Some(Account {
+                            label: account_label(mode),
+                            plan: plan(str_at(params, "planType")),
+                        }),
+                        ..Default::default()
+                    }));
+                }
+            }
+            "thread/name/updated" => {
+                let name = params["threadName"]
+                    .as_str()
+                    .or_else(|| params["name"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                if !name.is_empty() {
+                    out.push(self.session(SessionInfoUpdate {
+                        title: Some(name.to_owned()),
+                        ..Default::default()
+                    }));
+                }
+            }
+            "mcpServer/startupStatus/updated" => {
+                let name = str_at(params, "name");
+                if name.is_empty() {
+                    return;
+                }
+                let reason = str_at(params, "failureReason").to_ascii_lowercase();
+                let status = match str_at(params, "status") {
+                    "starting" => McpServerStatus::Pending,
+                    "ready" => McpServerStatus::Connected,
+                    "failed" if reason.contains("auth") => McpServerStatus::NeedsAuth,
+                    "failed" => McpServerStatus::Failed,
+                    "cancelled" | "disabled" => McpServerStatus::Disabled,
+                    _ => McpServerStatus::Other,
+                };
+                self.set_mcp(name, status);
+                out.push(self.session(SessionInfoUpdate {
+                    mcp_servers: Some(self.mcp.clone()),
+                    ..Default::default()
+                }));
+            }
+            "model/rerouted" => {
+                let to = str_at(params, "toModel");
+                if !to.is_empty() {
+                    self.model_changed(to.to_owned(), out);
                 }
             }
             "turn/completed" => {
@@ -409,6 +1437,22 @@ impl CodexDriver {
                         )
                     }
                 };
+                // Sub-agents still running end with the turn that started them.
+                let open: Vec<String> = self
+                    .children
+                    .iter()
+                    .filter(|(_, item)| item.status == ItemStatus::Running)
+                    .map(|(thread, _)| thread.clone())
+                    .collect();
+                let closed = if status == TurnStatus::Completed {
+                    ItemStatus::Completed
+                } else {
+                    ItemStatus::Cancelled
+                };
+                let at = turn["completedAt"].as_i64().map(|s| s * 1000);
+                for thread in open {
+                    self.close_child(&thread, closed, at, out);
+                }
                 self.end_turn(status, error, out);
             }
             _ => {}
@@ -561,6 +1605,57 @@ impl CodexDriver {
     }
 }
 
+impl Waiting {
+    fn item(&self) -> Item {
+        match &self.work {
+            Work::Message(msg) => {
+                user_item(&self.ids.message_id, Some(self.ids.turn_id.clone()), msg)
+            }
+            Work::Review(instructions) => Item::new(
+                self.ids.message_id.clone(),
+                Some(self.ids.turn_id.clone()),
+                ItemStatus::Completed,
+                ItemBody::UserMessage {
+                    text: match instructions {
+                        Some(text) => format!("/review {text}"),
+                        None => "/review".to_owned(),
+                    },
+                },
+            ),
+        }
+    }
+}
+
+/// The person's message as shown. An image sent alone shows its file name.
+fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
+    let text = if msg.text.trim().is_empty() {
+        msg.attachments
+            .iter()
+            .map(|a| a.path.rsplit('/').next().unwrap_or(&a.path))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        msg.text.clone()
+    };
+    Item::new(
+        id,
+        turn_id,
+        ItemStatus::Completed,
+        ItemBody::UserMessage { text },
+    )
+}
+
+fn failed(turn_id: String, error: &str) -> Effect {
+    Effect::Event(Event::TurnEnded {
+        failure: None,
+        retry_at_ms: None,
+        turn_id,
+        status: TurnStatus::Failed,
+        error: Some(error.to_owned()),
+        usage: None,
+    })
+}
+
 impl Driver for CodexDriver {
     fn kind(&self) -> DriverKind {
         DriverKind::Codex
@@ -573,11 +1668,11 @@ impl Driver for CodexDriver {
             approvals: true,
             questions: true,
             resume: true,
-            set_model: false,
-            set_mode: false,
-            attachments: false,
-            steer: false,
-            compact: false,
+            set_model: true,
+            set_mode: true,
+            attachments: self.takes_images(),
+            steer: true,
+            compact: true,
             cost: false,
         }
     }
@@ -617,9 +1712,13 @@ impl Driver for CodexDriver {
     }
 
     fn send(&mut self, ids: SendIds, text: &str) -> Result<Vec<Effect>, DriverError> {
-        let mut out = vec![self.turns.submit(ids, text)?];
-        self.pump(&mut out);
-        Ok(out)
+        self.send_with_ids(
+            ids,
+            &UserMessage {
+                text: text.to_owned(),
+                ..Default::default()
+            },
+        )
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {
@@ -712,11 +1811,15 @@ impl Driver for CodexDriver {
             Some(code) => format!("Codex exited with code {code}"),
             None => "Codex exited".into(),
         };
+        self.open_error = Some(error.clone());
+        for (_, call) in self.calls.drain() {
+            if let Call::Steer { waiting, .. } = call {
+                self.waiting.push_front(*waiting);
+            }
+        }
         if self.turns.current().is_some() {
-            self.open_error = Some(error.clone());
             self.end_turn(TurnStatus::Failed, Some(error), &mut out);
         } else {
-            self.open_error = Some(error);
             self.pump(&mut out);
         }
         out
@@ -724,11 +1827,94 @@ impl Driver for CodexDriver {
 
     fn busy(&self) -> bool {
         self.turns.busy()
+            || !self.waiting.is_empty()
+            || self.unsent.is_some()
+            || self.compact_held
+            || self.compacting
+            || self.steering()
+            || self.in_flight_settings().is_some()
     }
 
     fn broken(&self) -> bool {
         self.open_error.is_some()
     }
+}
+
+fn id_key(id: &Value) -> Option<String> {
+    match id {
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// What to call the sign-in: never the email.
+fn account_label(kind: &str) -> String {
+    match kind {
+        "chatgpt" => "ChatGPT".into(),
+        "apiKey" | "apikey" => "API key".into(),
+        "" => "Codex".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn plan(plan: &str) -> Option<String> {
+    (!plan.is_empty()).then(|| plan.to_owned())
+}
+
+/// Codex's token breakdown. Its input count includes cached input, which is
+/// counted apart here.
+fn token_counts(value: &Value) -> TokenCounts {
+    let n = |key: &str| value[key].as_u64().unwrap_or(0);
+    TokenCounts {
+        input_tokens: n("inputTokens").saturating_sub(n("cachedInputTokens")),
+        output_tokens: n("outputTokens"),
+        cache_read_tokens: n("cachedInputTokens"),
+        cache_write_tokens: n("cacheWriteInputTokens"),
+        reasoning_tokens: n("reasoningOutputTokens"),
+    }
+}
+
+fn usage(token_usage: &Value) -> Usage {
+    let last = &token_usage["last"];
+    let context_used = last["totalTokens"].as_u64().unwrap_or_else(|| {
+        last["inputTokens"].as_u64().unwrap_or(0) + last["outputTokens"].as_u64().unwrap_or(0)
+    });
+    Usage {
+        total: token_usage["total"]
+            .is_object()
+            .then(|| token_counts(&token_usage["total"])),
+        last: last.is_object().then(|| token_counts(last)),
+        context_used,
+        context_window: token_usage["modelContextWindow"].as_u64(),
+        cost: None,
+    }
+}
+
+/// Codex reports the primary window for the active account limit.
+fn rate_limit(limits: &Value) -> Option<RateLimit> {
+    if !limits.is_object() {
+        return None;
+    }
+    let primary = &limits["primary"];
+    let reached = !limits["rateLimitReachedType"].is_null();
+    let used = primary["usedPercent"].as_f64();
+    if used.is_none() && !reached {
+        return None;
+    }
+    let status = match used {
+        _ if reached => RateLimitStatus::Limited,
+        Some(used) if used >= 100.0 => RateLimitStatus::Limited,
+        Some(used) if used >= RATE_LIMIT_WARNING_PERCENT => RateLimitStatus::Warning,
+        _ => RateLimitStatus::Ok,
+    };
+    Some(RateLimit {
+        status,
+        utilization: used.map(|u| (u / 100.0).clamp(0.0, 1.0)),
+        resets_at_ms: primary["resetsAt"]
+            .as_i64()
+            .and_then(|s| s.checked_mul(1000)),
+    })
 }
 
 /// Codex's error kind is a bare name, or an object keyed by the name.
@@ -821,6 +2007,105 @@ fn lines(value: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// One change of a `fileChange` item. A new or deleted file carries its
+/// content; a modified one a unified diff with `@@` hunk headers.
+fn file_change(change: &Value) -> FileChange {
+    let kind = match str_at(&change["kind"], "type") {
+        "add" => FileChangeKind::Add,
+        "delete" => FileChangeKind::Delete,
+        _ => FileChangeKind::Modify,
+    };
+    let raw = str_at(change, "diff");
+    let hunks = match kind {
+        FileChangeKind::Modify => parse_hunks(raw),
+        FileChangeKind::Add | FileChangeKind::Delete
+            if raw.contains("\n@@ ") || raw.starts_with("@@ ") =>
+        {
+            parse_hunks(raw)
+        }
+        FileChangeKind::Add => whole_file(raw, '+'),
+        FileChangeKind::Delete => whole_file(raw, '-'),
+    };
+    let diff = if hunks.is_empty() {
+        raw.to_owned()
+    } else {
+        hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    FileChange {
+        path: str_at(change, "path").to_owned(),
+        kind,
+        diff,
+        hunks,
+    }
+}
+
+/// A whole file added (`+`) or removed (`-`) as one hunk.
+fn whole_file(content: &str, mark: char) -> Vec<Hunk> {
+    let lines: Vec<String> = content.lines().map(|l| format!("{mark}{l}")).collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let n = lines.len() as u32;
+    let (old, new) = if mark == '+' {
+        ((0, 0), (1, n))
+    } else {
+        ((1, n), (0, 0))
+    };
+    vec![Hunk {
+        old_start: old.0,
+        old_lines: old.1,
+        new_start: new.0,
+        new_lines: new.1,
+        lines,
+    }]
+}
+
+/// The hunks of a unified diff, from each `@@ -a,b +c,d @@` header.
+fn parse_hunks(diff: &str) -> Vec<Hunk> {
+    let mut hunks: Vec<Hunk> = Vec::new();
+    for line in diff.lines() {
+        if let Some(header) = line.strip_prefix("@@ ") {
+            let Some((ranges, _)) = header.split_once(" @@") else {
+                continue;
+            };
+            let mut parts = ranges.split_whitespace();
+            let range = |part: Option<&str>, sign: char| -> Option<(u32, u32)> {
+                let part = part?.strip_prefix(sign)?;
+                let (start, count) = match part.split_once(',') {
+                    Some((s, c)) => (s.parse().ok()?, c.parse().ok()?),
+                    None => (part.parse().ok()?, 1),
+                };
+                Some((start, count))
+            };
+            let (Some(old), Some(new)) = (range(parts.next(), '-'), range(parts.next(), '+'))
+            else {
+                continue;
+            };
+            hunks.push(Hunk {
+                old_start: old.0,
+                old_lines: old.1,
+                new_start: new.0,
+                new_lines: new.1,
+                lines: Vec::new(),
+            });
+        } else if let Some(hunk) = hunks.last_mut()
+            && (line.starts_with('+') || line.starts_with('-') || line.starts_with(' '))
+        {
+            hunk.lines.push(line.to_owned());
+        } else if let Some(hunk) = hunks.last_mut()
+            && line.is_empty()
+        {
+            // An empty context line whose leading space was trimmed.
+            hunk.lines.push(" ".to_owned());
+        }
+    }
+    hunks
+}
+
 /// Map one Codex thread item. `None` for items the conversation does not show.
 fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -> Option<Item> {
     let id = str_at(native, "id");
@@ -848,9 +2133,11 @@ fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -
     };
     let kind = str_at(native, "type");
     let body = match kind {
+        // The person's own message is shown when sent, steered input too.
         "userMessage" | "hookPrompt" | "functionCallOutput" | "subAgentActivity" | "sleep" => {
             return None;
         }
+        // A plan Codex writes as prose is kept as its reply text.
         "agentMessage" | "plan" => ItemBody::AssistantMessage {
             text: str_at(native, "text").to_owned(),
         },
@@ -872,21 +2159,7 @@ fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -
         "fileChange" => ItemBody::FileChange {
             changes: native["changes"]
                 .as_array()
-                .map(|changes| {
-                    changes
-                        .iter()
-                        .map(|c| FileChange {
-                            path: str_at(c, "path").to_owned(),
-                            kind: match str_at(&c["kind"], "type") {
-                                "add" => FileChangeKind::Add,
-                                "delete" => FileChangeKind::Delete,
-                                _ => FileChangeKind::Modify,
-                            },
-                            diff: str_at(c, "diff").to_owned(),
-                            hunks: Vec::new(),
-                        })
-                        .collect()
-                })
+                .map(|changes| changes.iter().map(file_change).collect())
                 .unwrap_or_default(),
         },
         "mcpToolCall" => {
@@ -910,13 +2183,30 @@ fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -
             pretty(&native["arguments"]),
             content_text(&native["contentItems"]),
         ),
-        "webSearch" => tool(
-            "web_search",
-            ToolCategory::Fetch,
-            str_at(native, "query"),
-            String::new(),
-            String::new(),
-        ),
+        "webSearch" => {
+            let action = &native["action"];
+            let query = [
+                str_at(native, "query"),
+                str_at(action, "query"),
+                str_at(action, "url"),
+            ]
+            .into_iter()
+            .find(|q| !q.is_empty())
+            .unwrap_or("")
+            .to_owned();
+            let url = str_at(action, "url");
+            ItemBody::WebSearch {
+                query,
+                results: if url.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![WebResult {
+                        title: url.to_owned(),
+                        url: url.to_owned(),
+                    }]
+                },
+            }
+        }
         "imageView" => tool(
             "view_image",
             ToolCategory::Read,
@@ -924,30 +2214,36 @@ fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -
             String::new(),
             String::new(),
         ),
-        "collabAgentToolCall" => tool(
-            "agent",
-            ToolCategory::Agent,
-            str_at(native, "prompt"),
-            String::new(),
-            String::new(),
-        ),
-        "contextCompaction" => ItemBody::Notice {
-            level: NoticeLevel::Info,
-            text: "Earlier conversation was compacted.".into(),
-        },
+        "collabAgentToolCall" => {
+            let prompt = str_at(native, "prompt");
+            tool(
+                "agent",
+                ToolCategory::Agent,
+                if prompt.is_empty() {
+                    str_at(native, "tool")
+                } else {
+                    prompt
+                },
+                String::new(),
+                String::new(),
+            )
+        }
+        "contextCompaction" => ItemBody::Compaction { summary: None },
         "enteredReviewMode" | "exitedReviewMode" => ItemBody::Notice {
             level: NoticeLevel::Info,
             text: str_at(native, "review").to_owned(),
         },
         other => tool(other, ToolCategory::Other, "", String::new(), String::new()),
     };
-    Some(Item {
-        id: scoped(scope, id),
-        turn_id,
-        status: own_status.unwrap_or(lifecycle),
-        body,
-        parent_item_id: None,
-        started_at_ms: None,
-        ended_at_ms: None,
-    })
+    let status = own_status.unwrap_or(lifecycle);
+    let mut item = Item::new(scoped(scope, id), turn_id, status, body);
+    item.started_at_ms = native["startedAtMs"].as_i64();
+    if status != ItemStatus::Running {
+        item.ended_at_ms = native["completedAtMs"].as_i64();
+    }
+    Some(item)
 }
+
+#[cfg(test)]
+#[path = "codex_tests.rs"]
+mod tests;

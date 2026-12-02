@@ -431,7 +431,7 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::Write(frame)
             if frame["method"] == "turn/start" && frame["params"]["collaborationMode"]
-                == json!({"mode":"plan","settings":{"model":"configured-model"}})))
+                == json!({"mode":"plan","settings":{"model":"configured-model","reasoning_effort":null}})))
         );
     }
 
