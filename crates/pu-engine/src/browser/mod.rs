@@ -130,6 +130,28 @@ impl Instance {
         }
     }
 
+    /// Preserve handles before closing a tab can make Chromium exit on its own.
+    async fn close_target(&self, target_id: &str) -> Result<()> {
+        #[cfg(windows)]
+        if let Some(child) = self
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            child.remember_processes().map_err(|error| {
+                BrowserError::new(
+                    "BROWSER_ERROR",
+                    format!("could not track browser shutdown: {error}"),
+                )
+            })?;
+        }
+        self.cdp
+            .call(None, "Target.closeTarget", json!({ "targetId": target_id }))
+            .await?;
+        Ok(())
+    }
+
     fn touch(&self) {
         *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
     }
@@ -874,14 +896,7 @@ impl BrowserManager {
                     // a retry would open another beside it. Forgotten only once
                     // Chromium closed it; a close that did not get through leaves it
                     // listed (closable, and stopped with its browser when idle).
-                    let closed = instance
-                        .cdp
-                        .call(
-                            None,
-                            "Target.closeTarget",
-                            json!({ "targetId": tab.target_id }),
-                        )
-                        .await;
+                    let closed = instance.close_target(&tab.target_id).await;
                     if closed.is_ok() {
                         instance.remove_tab(&tab.target_id);
                     }
@@ -901,14 +916,7 @@ impl BrowserManager {
                 let tab = instance.resolve(tab_id.as_deref())?;
                 // The tab is forgotten only once Chromium has closed it: a close that
                 // did not get through leaves it listed, so it can be closed again.
-                instance
-                    .cdp
-                    .call(
-                        None,
-                        "Target.closeTarget",
-                        json!({ "targetId": tab.target_id }),
-                    )
-                    .await?;
+                instance.close_target(&tab.target_id).await?;
                 instance.remove_tab(&tab.target_id);
                 self.retire_if_unused(root, &instance).await;
                 return Ok(Response::Ok);

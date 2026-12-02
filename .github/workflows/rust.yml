@@ -88,6 +88,11 @@ jobs:
           key: windows
       - run: cargo clippy --all-targets $WINDOWS_CRATES
       - run: cargo test --all-targets $WINDOWS_CRATES
+      - name: Repeat Windows browser shutdown and disconnect regressions
+        run: >-
+          cargo test -p pu-engine --test browser --
+          given_shutdown_while_the_last_tab_closes
+          given_take_control_then_an_immediate_disconnect
       # Repeat the real CDP suite with Windows 11's inbox browser, independent of
       # the default browser discovery used by the workspace run above.
       - name: Browser integration tests against Microsoft Edge

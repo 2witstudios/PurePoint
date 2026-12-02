@@ -1,32 +1,40 @@
 //! Windows DevTools launch. The daemon uses overlapped I/O and Chromium gets
 //! synchronous pipe handles, matching ChromeDriver's Windows wire contract.
 
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use pu_core::win_security::private_descriptor;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING,
-    ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE,
+    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::JobObjects::{
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
-    QueryInformationJobObject, TerminateJobObject,
+    IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
-    GetCurrentProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_INFORMATION, STARTUPINFOEXW, TerminateProcess,
+    GetCurrentProcess, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use crate::win_proc::{AttributeList, create_kill_on_close_job};
@@ -40,6 +48,13 @@ pub struct Launched {
 pub struct Child {
     pid: u32,
     job: OwnedHandle,
+    members: Mutex<JobMembers>,
+}
+
+struct JobMembers {
+    handles: HashMap<u32, OwnedHandle>,
+    stopping: bool,
+    confirmation_possible: bool,
 }
 
 impl Child {
@@ -47,8 +62,29 @@ impl Child {
         Some(self.pid)
     }
 
+    /// Chromium can start exiting on its own when CDP closes its last tab.
+    pub fn remember_processes(&self) -> io::Result<()> {
+        let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+        if !members.stopping {
+            collect_process_handles(&self.job, &mut members.handles)?;
+        }
+        Ok(())
+    }
+
     pub fn stop_tree(&self) {
-        // The job also kills the tree on drop, including on daemon crash.
+        let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+        if !members.stopping {
+            members.stopping = true;
+            // Forbid new members while we retain handles to the current job tree.
+            // Once termination starts Windows can clear its accounting before the
+            // process handles signal, so the count alone cannot confirm exit.
+            if let Err(error) = stop_new_processes(&self.job)
+                .and_then(|()| collect_process_handles(&self.job, &mut members.handles))
+            {
+                members.confirmation_possible = false;
+                tracing::warn!(%error, pid = self.pid, "could not retain browser job members");
+            }
+        }
         if unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0 {
             tracing::debug!(error = %io::Error::last_os_error(), pid = self.pid, "browser job termination failed");
         }
@@ -59,27 +95,133 @@ impl Child {
     }
 
     pub async fn wait(&mut self) -> io::Result<()> {
+        let members = self.members.get_mut().unwrap_or_else(|e| e.into_inner());
+        if !members.confirmation_possible {
+            return Err(io::Error::other(
+                "could not confirm the browser job's members",
+            ));
+        }
         loop {
-            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            // Wait for the whole tree, including renderers that still have profile files open.
-            if unsafe {
-                QueryInformationJobObject(
-                    self.job.as_raw_handle(),
-                    JobObjectBasicAccountingInformation,
-                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                    std::mem::size_of_val(&info) as u32,
-                    null_mut(),
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if info.ActiveProcesses == 0 {
+            if active_processes(&self.job)? == 0 && processes_exited(&members.handles)? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     }
+}
+
+fn stop_new_processes(job: &OwnedHandle) -> io::Result<()> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    limits.BasicLimitInformation.ActiveProcessLimit = 0;
+    if unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn active_processes(job: &OwnedHandle) -> io::Result<u32> {
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    if unsafe {
+        QueryInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicAccountingInformation,
+            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&info) as u32,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.ActiveProcesses)
+}
+
+fn collect_process_handles(
+    job: &OwnedHandle,
+    handles: &mut HashMap<u32, OwnedHandle>,
+) -> io::Result<()> {
+    handles.retain(|_, handle| {
+        (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) != WAIT_OBJECT_0
+    });
+    // The Win32 struct has two DWORD counts followed by a variable-length array.
+    // Use aligned storage for both the header and the pointer-sized PID entries.
+    const HEADER: usize =
+        std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / size_of::<usize>();
+    let mut entries = vec![0usize; HEADER + 32];
+    let count = loop {
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                entries.as_mut_ptr().cast(),
+                std::mem::size_of_val(entries.as_slice()) as u32,
+                null_mut(),
+            )
+        };
+        if ok != 0 {
+            // SAFETY: the header fits in the aligned buffer, including the
+            // first entry declared by windows-sys.
+            let list = unsafe { &*entries.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            break list.NumberOfProcessIdsInList as usize;
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+            return Err(error);
+        }
+        entries.resize(entries.len() * 2, 0);
+    };
+    for &pid in &entries[HEADER..HEADER + count] {
+        let pid = pid as u32;
+        let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(pid) else {
+            continue;
+        };
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                continue; // The PID was destroyed after the snapshot.
+            }
+            return Err(error);
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut contained = 0;
+        if unsafe { IsProcessInJob(handle.as_raw_handle(), job.as_raw_handle(), &mut contained) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if contained != 0 {
+            entry.insert(handle);
+        }
+    }
+    Ok(())
+}
+
+fn processes_exited(handles: &HashMap<u32, OwnedHandle>) -> io::Result<bool> {
+    for handle in handles.values() {
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Ok(false),
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    Ok(true)
 }
 
 pub fn as_root() -> bool {
@@ -201,6 +343,11 @@ pub async fn spawn(
         child: Child {
             pid: browser.pid,
             job,
+            members: Mutex::new(JobMembers {
+                handles: HashMap::from([(browser.pid, browser.handle)]),
+                stopping: false,
+                confirmation_possible: true,
+            }),
         },
         reader,
         writer,
@@ -354,7 +501,6 @@ fn command_line(executable: &OsStr, args: &[OsString]) -> io::Result<Vec<u16>> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::CompareObjectHandles;
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 
     /// Check kernel object identity because an unrelated process can use the same
     /// numeric handle value for a completely different object.

@@ -708,9 +708,8 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
         .await
         .expect("the tab is open");
 
-    // A pane takes control and its connection ends right after. Even rounds close
-    // only the pane's sending side, so the daemon's Control reply can still be read
-    // (it proves the Control ran); odd rounds drop the whole connection at once.
+    // A pane takes control and its connection ends right after. Even rounds
+    // verify the Control ran. Odd rounds close immediately after sending it.
     // Either way the Control must never land after the viewer is gone.
     for round in 0..10 {
         let mut viewer = Client::connect(&sock).await;
@@ -742,31 +741,42 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
             ))
             .await;
         if round % 2 == 0 {
-            viewer.writer.shutdown().await.unwrap();
-            // Read until the daemon closes the stream: the Control's reply comes
-            // first, since the stream reads the Control before the end of input.
-            let mut took = false;
-            let mut line = String::new();
-            loop {
-                line.clear();
-                let n = tokio::time::timeout(
+            #[cfg(unix)]
+            {
+                // A Unix socket can send EOF and still read the Control reply.
+                viewer.writer.shutdown().await.unwrap();
+                let reply = loop {
+                    match viewer.read().await {
+                        Response::BrowserFrame { .. } | Response::BrowserTabState { .. } => {}
+                        reply => break reply,
+                    }
+                };
+                assert!(
+                    matches!(reply, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+                    "round {round}: Control was not processed"
+                );
+                let mut rest = Vec::new();
+                use tokio::io::AsyncReadExt;
+                tokio::time::timeout(
                     Duration::from_secs(10),
-                    viewer.reader.read_line(&mut line),
+                    viewer.reader.read_to_end(&mut rest),
                 )
                 .await
-                .expect("the daemon ends the stream")
+                .expect("the daemon ends the half-closed stream")
                 .unwrap();
-                if n == 0 {
-                    break;
-                }
-                if let Ok(Response::BrowserTab { tab }) = serde_json::from_str(line.trim()) {
-                    took = tab.driver == BrowserDriver::Human;
-                }
             }
-            assert!(took, "round {round}: the Control was never processed");
-        } else {
-            drop(viewer);
+            #[cfg(windows)]
+            {
+                // Named pipes have no half-close. Observe the reply first, then
+                // closing both halves below delivers EOF to the daemon.
+                let reply = viewer.browser_reply(&root).await;
+                assert!(
+                    matches!(reply, Response::BrowserTab { tab } if tab.driver == BrowserDriver::Human),
+                    "round {round}: Control was not processed"
+                );
+            }
         }
+        drop(viewer);
         // The viewer's teardown has run...
         let detached = tokio::time::timeout(Duration::from_secs(10), async {
             while handle.has_viewers() {
