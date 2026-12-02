@@ -30,7 +30,11 @@ struct AgentChatPane: View {
             codeHighlighter: .treeSitter, isFocused: isFocused,
             welcomeBanner: banner, onSignIn: signIn
         ) {
-            AgentChatTranscript(followKey: conversation.snapshot?.revision ?? 0) {
+            AgentChatTranscript(
+                followKey: conversation.snapshot?.revision ?? 0,
+                historyCursor: conversation.snapshot?.historyCursor,
+                loadOlder: conversation.loadOlder
+            ) {
                 transcriptContent(conversation, workspace: place.workspace)
                 if let banner {
                     AgentChatBannerView(
@@ -81,6 +85,7 @@ struct AgentChatPane: View {
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
                 showsLocalAttachments: workspace?.host.isLocal == true,
+                fetchAttachment: conversation.fetchAttachment,
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
                 }))

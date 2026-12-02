@@ -17,6 +17,7 @@ import { relayAttachmentChunk } from "./attachments.js";
 export const conversationReadOperations = Object.freeze([
   "conversation_get",
   "conversation_poll",
+  "conversation_attachment_read",
   // The chat agent's files for the composer's `@` menu (bridge-side, daemon `fs_list`).
   "conversation_files",
 ]);
@@ -204,9 +205,22 @@ export async function relayConversation(r, { daemons, signal, check }) {
   if (typeof payload.agent_id !== "string" || !agentPattern.test(payload.agent_id))
     throw new Error("Conversation requires machine and agent_id");
   const reads = conversationReadOperations.includes(r.op);
-  if (reads && payload.limit === undefined)
+  const readsAttachment = r.op === "conversation_attachment_read";
+  if (reads && !readsAttachment && payload.limit === undefined)
     payload.limit = conversationPolling.itemLimit;
-  const request = { ...payload, type: r.op };
+  let request;
+  if (readsAttachment) {
+    const { agent_id, item_id, attachment_index, offset } = payload;
+    if (typeof item_id !== "string" || item_id.length === 0 || item_id.length > 512)
+      throw new Error("Conversation attachment requires an item id");
+    if (!Number.isSafeInteger(attachment_index) || attachment_index < 0)
+      throw new Error("Invalid conversation attachment index");
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 64 * 1024 * 1024)
+      throw new Error("Invalid conversation attachment offset");
+    request = { type: r.op, agent_id, item_id, attachment_index, offset };
+  } else {
+    request = { ...payload, type: r.op };
+  }
   if (bytes(request) > conversationRequestBytes)
     throw new Error(
       `Conversation requests are at most ${conversationRequestBytes} bytes; attach files instead`,
@@ -223,6 +237,14 @@ export async function relayConversation(r, { daemons, signal, check }) {
     return reply;
   };
   if (!reads) return ask(request);
+  if (readsAttachment) {
+    const reply = await ask(request);
+    if (reply.type === "error") return reply;
+    if (reply.type !== "conversation_attachment_data" || typeof reply.done !== "boolean" ||
+        typeof reply.data_base64 !== "string" || bytes(reply) > conversationReplyBytes)
+      throw new Error("Invalid conversation attachment reply");
+    return reply;
+  }
   let reply;
   try {
     reply = await ask(request);
@@ -243,7 +265,9 @@ export async function relayConversation(r, { daemons, signal, check }) {
     }
     for (;;) {
       try {
-        reply = await ask({ type: "conversation_get", agent_id: payload.agent_id, limit });
+        const get = { type: "conversation_get", agent_id: payload.agent_id, limit };
+        if (typeof payload.before_item_id === "string") get.before_item_id = payload.before_item_id;
+        reply = await ask(get);
         break;
       } catch (error) {
         if (!error.frameTooLarge || limit === 1) throw error;

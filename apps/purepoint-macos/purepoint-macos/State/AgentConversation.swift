@@ -49,6 +49,8 @@ final class AgentConversation {
         task = Task { [weak self] in
             await subscription.start(
                 onSnapshot: { snapshot in
+                    var snapshot = snapshot
+                    snapshot.retainHistory(from: self?.snapshot)
                     self?.snapshot = snapshot
                     self?.error = nil
                 },
@@ -74,6 +76,30 @@ final class AgentConversation {
             Task { await subscription.stop() }
         }
         subscription = nil
+    }
+
+    func loadOlder(before cursor: String) async -> Bool {
+        guard snapshot?.historyCursor == cursor, let client,
+            case .conversation(let page)? = try? await client.send(
+                .conversationGet(agentId: agentId, limit: Self.itemLimit, beforeItemId: cursor)),
+            !Task.isCancelled, self.client?.socketPath == client.socketPath,
+            var current = snapshot
+        else { return false }
+        let count = current.items.count
+        guard current.prependHistory(page, before: cursor) else { return false }
+        snapshot = current
+        return current.items.count > count
+    }
+
+    func fetchAttachment(itemId: String, index: Int) async -> Data? {
+        guard let client else { return nil }
+        return await AgentChatAttachmentPreview.download { offset in
+            guard self.client?.socketPath == client.socketPath,
+                case .conversationAttachmentData(let chunk)? = try? await client.send(
+                    .conversationAttachmentRead(agentId: agentId, itemId: itemId, attachmentIndex: index, offset: offset))
+            else { return nil }
+            return chunk
+        }
     }
 
     func send() {

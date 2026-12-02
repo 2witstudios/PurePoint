@@ -93,3 +93,71 @@ protocol AgentConversationControls: AnyObject {
     /// Saved prompts for the `/` menu; empty when the host has none.
     func listSavedPrompts() async -> [ConversationSavedPrompt]
 }
+
+extension ConversationSnapshot {
+    nonisolated var historyCursor: String? { omittedItems > 0 ? items.first?.id : nil }
+
+    /// Update history only. State such as the revision and pending requests belongs to the live feed.
+    @discardableResult
+    nonisolated mutating func prependHistory(_ page: ConversationSnapshot, before cursor: String) -> Bool {
+        guard page.agentId == agentId, historyCursor == cursor, page.omittedItems <= omittedItems else { return false }
+        let currentIDs = Set(items.map(\.id))
+        var inserted = Set<String>()
+        let older = page.items.prefix { !currentIDs.contains($0.id) }.filter { inserted.insert($0.id).inserted }
+        guard !older.isEmpty || page.omittedItems < omittedItems else { return false }
+        items.insert(contentsOf: older, at: 0)
+        omittedItems = page.omittedItems
+        return true
+    }
+
+    /// Keep the loaded prefix when a reconnect sends a new window with a shared boundary.
+    nonisolated mutating func retainHistory(from previous: ConversationSnapshot?) {
+        guard let previous, previous.agentId == agentId, omittedItems > 0, let first = items.first,
+            let boundary = previous.items.firstIndex(where: { $0.id == first.id })
+        else { return }
+        let currentIDs = Set(items.map(\.id))
+        let prefix = previous.items[..<boundary].filter { !currentIDs.contains($0.id) }
+        items.insert(contentsOf: prefix, at: 0)
+        omittedItems = max(0, omittedItems - prefix.count)
+    }
+}
+
+nonisolated struct AgentChatAttachmentChunk: Decodable, Sendable {
+    let data: Data
+    let done: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case data = "data_base64"
+        case done
+    }
+}
+
+/// The attachment path belongs to the agent's host. Fetch remote images by conversation item.
+nonisolated enum AgentChatAttachmentPreview {
+    static let chunkSize = 512 * 1024
+    static let byteLimit = 64 * 1024 * 1024
+
+    @MainActor
+    static func load(
+        item: ConversationItem, index: Int, fetch: (String, Int) async -> Data?
+    ) async -> Data? {
+        guard case .userMessage = item.body, item.attachments.indices.contains(index),
+            item.attachments[index].mime.hasPrefix("image/")
+        else { return nil }
+        return await fetch(item.id, index)
+    }
+
+    @MainActor
+    static func download(next: (Int) async -> AgentChatAttachmentChunk?) async -> Data? {
+        var data = Data()
+        while !Task.isCancelled {
+            guard let chunk = await next(data.count), !Task.isCancelled,
+                chunk.data.count <= min(chunkSize, byteLimit - data.count)
+            else { return nil }
+            data.append(chunk.data)
+            if chunk.done { return data.isEmpty ? nil : data }
+            guard !chunk.data.isEmpty else { return nil }
+        }
+        return nil
+    }
+}

@@ -61,8 +61,10 @@ enum PhoneConversationRules {
         nowMs: Int64 = ConversationSnapshot.nowMs()
     ) -> ConversationSnapshot? {
         switch reply {
-        case .snapshot(let snapshot):
-            return snapshot.agentId == agentId ? snapshot : held
+        case .snapshot(var snapshot):
+            guard snapshot.agentId == agentId else { return held }
+            snapshot.retainHistory(from: held)
+            return snapshot
         case .updates(let id, let revision, let events):
             guard id == agentId, var snapshot = held else { return held }
             for event in events { snapshot.apply(event, nowMs: nowMs) }
@@ -244,6 +246,36 @@ final class PhoneConversation: AgentConversationControls {
         } catch {
             guard token == pollToken else { return }
             readFailure = error.localizedDescription
+        }
+    }
+
+    func loadOlder(before cursor: String) async -> Bool {
+        guard access != .off, snapshot?.historyCursor == cursor else { return false }
+        let token = pollToken
+        let fields: [String: Any] = [
+            "machine": scope.machine, "agent_id": scope.agent,
+            "limit": 200, "before_item_id": cursor,
+        ]
+        guard let reply = try? PhoneConversationRules.reply(await request("conversation_get", fields)),
+            case .snapshot(let page) = reply, token == pollToken, access != .off, !Task.isCancelled,
+            var current = snapshot
+        else { return false }
+        let count = current.items.count
+        guard current.prependHistory(page, before: cursor) else { return false }
+        snapshot = current
+        return current.items.count > count
+    }
+
+    func fetchAttachment(itemId: String, index: Int) async -> Data? {
+        await AgentChatAttachmentPreview.download { offset in
+            guard access != .off,
+                let reply = try? await request("conversation_attachment_read", [
+                    "machine": scope.machine, "agent_id": scope.agent,
+                    "item_id": itemId, "attachment_index": index, "offset": offset,
+                ]),
+                access != .off, reply["type"].text == "conversation_attachment_data"
+            else { return nil }
+            return try? reply.decode(AgentChatAttachmentChunk.self)
         }
     }
 

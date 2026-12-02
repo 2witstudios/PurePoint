@@ -349,7 +349,8 @@ nonisolated enum DaemonRequest: Encodable {
         mode: String? = nil,
         /// Legacy hint for older daemons that required clients to ask for the chat default.
         preferChat: Bool = false)
-    case conversationGet(agentId: String)
+    case conversationGet(agentId: String, limit: Int? = nil, beforeItemId: String? = nil)
+    case conversationAttachmentRead(agentId: String, itemId: String, attachmentIndex: Int, offset: Int)
     /// `limit`: only the newest this many items in the first snapshot.
     case conversationSubscribe(agentId: String, limit: Int? = nil)
     /// Whether each configured agent is installed, signed in and usable as a chat.
@@ -528,9 +529,17 @@ nonisolated enum DaemonRequest: Encodable {
             if let placement { try container.encode(placement, forKey: .key("placement")) }
             if let mode { try container.encode(mode, forKey: .key("mode")) }
             if preferChat { try container.encode(true, forKey: .key("prefer_chat")) }
-        case .conversationGet(let agentId):
+        case .conversationGet(let agentId, let limit, let beforeItemId):
             try container.encode("conversation_get", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encodeIfPresent(limit, forKey: .key("limit"))
+            try container.encodeIfPresent(beforeItemId, forKey: .key("before_item_id"))
+        case .conversationAttachmentRead(let agentId, let itemId, let attachmentIndex, let offset):
+            try container.encode("conversation_attachment_read", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(itemId, forKey: .key("item_id"))
+            try container.encode(attachmentIndex, forKey: .key("attachment_index"))
+            try container.encode(offset, forKey: .key("offset"))
         case .conversationSubscribe(let agentId, let limit):
             try container.encode("conversation_subscribe", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -870,6 +879,7 @@ nonisolated enum DaemonResponse: Decodable {
     case attachFileResult(received: UInt64, path: String?)
     /// A chat agent's whole conversation.
     case conversation(ConversationSnapshot)
+    case conversationAttachmentData(AgentChatAttachmentChunk)
     /// First frame of a conversation stream; sent again if this client fell behind.
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
@@ -1036,6 +1046,8 @@ nonisolated enum DaemonResponse: Decodable {
         case "attach_file_result":
             let p = try AttachFileResultPayload(from: decoder)
             self = .attachFileResult(received: p.received, path: p.path)
+        case "conversation_attachment_data":
+            self = .conversationAttachmentData(try AgentChatAttachmentChunk(from: decoder))
         case "conversation":
             self = .conversation(try ConversationSnapshotPayload(from: decoder).snapshot)
         case "conversation_subscribed":
