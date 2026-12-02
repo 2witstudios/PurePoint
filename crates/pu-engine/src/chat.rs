@@ -74,6 +74,7 @@ pub struct Launch {
     /// Shown once in the conversation: the installed agent is older than
     /// the one this chat mode was tested with.
     pub version_note: Option<String>,
+    pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -1374,10 +1375,30 @@ impl ChatSession {
             ),
         };
         let scope = process_scope();
+        let workspace_note = match &self.launch.workspace_context {
+            Some(context) => context.refresh().await,
+            None => None,
+        };
+        let claude_flags = if self.launch.kind == DriverKind::Claude {
+            self.launch
+                .workspace_context
+                .as_ref()
+                .filter(|_| workspace_note.is_some())
+                .map(|context| {
+                    context.claude_args(
+                        &self.launch.args,
+                        resume.as_ref().and(self.launch.version.as_deref()),
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
                 cwd: self.launch.cwd.clone(),
+                workspace_instructions: workspace_note,
                 session_id,
                 resume,
                 permission: self.launch.permission,
@@ -1392,6 +1413,7 @@ impl ChatSession {
             },
         );
         let mut args = self.launch.args.clone();
+        args.extend(claude_flags);
         args.extend(driver.launch_args());
 
         let mut command = agent_command(
@@ -2242,6 +2264,7 @@ mod tests {
             cwd: dir.display().to_string(),
             env: std::env::vars().collect(),
             env_remove: vec![],
+            workspace_context: None,
             permission: PermissionMode::AgentDefault,
             codex_sandbox: None,
             model: None,
@@ -3742,6 +3765,7 @@ rl.on('line', (line) => {
             session_id: None,
             version: None,
             version_note: None,
+            workspace_context: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
         (chat, pid_file)

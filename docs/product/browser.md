@@ -103,6 +103,8 @@ remote terminal link ∧ loopback(link) → open in browser pane of project
 - Files on the daemon's machine: `~/.pu/browser/profiles/`, `~/.pu/browser/screenshots/`, `~/.pu/browser/chromium.log`.
 - Code: `crates/pu-engine/src/browser/` (manager, DevTools client, launcher, snapshot outline, keys), `crates/pu-engine/src/ipc_server/streams.rs` (`handle_browser_stream`), `crates/pu-cli/src/commands/browser.rs`; macOS/iPad `State/BrowserSession.swift`, `Views/Browser/`; Windows `apps/purepoint-windows`.
 
+Managed agents' [workspace context](configuration.md#inspecting-managed-workspace-context) includes basic `pu browser` commands when the daemon can locate a supported browser executable and has a profile directory. This check does not launch Chromium. Agents use the project browser through the CLI on their daemon host. ACP sessions continue to use the same CLI path.
+
 ## Edge Cases
 
 - **Stale profile lock.** On Unix a daemon killed with `SIGKILL` can leave `SingletonLock` and companion files. The next daemon takes the PurePoint profile lock before removing them. On Windows Chromium opens `lockfile` with delete-on-close. PurePoint holds its own exclusive lock on `.pu-daemon.lock`, leaves Chromium’s file alone and allows Windows time to release it after a crash. Profiles, screenshots and browser logs inherit the private DACL on `%USERPROFILE%\.pu\browser`. [Chromium’s Windows singleton](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/process_singleton_win.cc)

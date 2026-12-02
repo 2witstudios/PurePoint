@@ -114,6 +114,7 @@ pub struct AcpDriver {
     /// The agent takes image prompt parts.
     prompt_image: bool,
     prompt_embedded: bool,
+    assistant_workspace_context: bool,
     model_control: Option<Control>,
     mode_control: Option<Control>,
     models: Vec<ModelOption>,
@@ -155,6 +156,7 @@ impl AcpDriver {
             own_sends: 0,
             prompt_image: false,
             prompt_embedded: false,
+            assistant_workspace_context: false,
             model_control: None,
             mode_control: None,
             models: Vec::new(),
@@ -272,7 +274,22 @@ impl AcpDriver {
             return;
         }
         if let Some((message, attachments)) = self.unsent.take() {
-            let prompt = self.prompt(&message, &attachments, out);
+            let mut prompt = self.prompt(&message, &attachments, out);
+            let command = message
+                .text
+                .strip_prefix('/')
+                .and_then(|slash| slash.split_whitespace().next())
+                .is_some_and(|name| self.commands.iter().any(|command| command.name == name));
+            if self.assistant_workspace_context
+                && !command
+                && let Some(note) = self.options.workspace_instructions.take()
+            {
+                prompt.push(json!({
+                    "type": "text",
+                    "text": note,
+                    "annotations": {"audience": ["assistant"]},
+                }));
+            }
             let params = json!({"sessionId": session_id, "prompt": prompt});
             out.push(self.call(Call::Prompt, "session/prompt", params));
         }
@@ -953,6 +970,17 @@ impl AcpDriver {
                 self.prompt_embedded = agent["promptCapabilities"]["embeddedContext"]
                     .as_bool()
                     .unwrap_or(false);
+                // ACP's embeddedContext alone says nothing about audience
+                // handling. OpenCode documents an assistant-only text part.
+                let info = &result["agentInfo"];
+                self.assistant_workspace_context = self.prompt_embedded
+                    && info["name"].as_str() == Some("OpenCode")
+                    && info["version"]
+                        .as_str()
+                        .and_then(super::version_parts)
+                        .is_some_and(|version| {
+                            version.first() == Some(&2) && version.as_slice() >= &[2, 1, 3]
+                        });
                 // Only now is it known what this agent can do.
                 self.report_capabilities(out);
                 self.auth_hint = result["authMethods"]

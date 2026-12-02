@@ -13,6 +13,40 @@ fn frames(recording: &str) -> impl Iterator<Item = Value> + '_ {
         .map(|line| serde_json::from_str(line).unwrap())
 }
 
+#[test]
+fn given_workspace_guidance_should_send_developer_instructions_when_starting_or_resuming() {
+    let note = "You are Guard (ag-example).";
+    for (resume, method) in [(None, "thread/start"), (Some("thread-id"), "thread/resume")] {
+        let mut driver = CodexDriver::new(OpenOptions {
+            cwd: "/work".into(),
+            workspace_instructions: Some(note.into()),
+            resume: resume.map(str::to_owned),
+            ..Default::default()
+        });
+        let init = driver
+            .start()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Write(frame) if frame["method"] == "initialize" => Some(frame),
+                _ => None,
+            })
+            .unwrap();
+        let writes = driver.handle(&json!({"id": init["id"], "result": {}}));
+        let open = writes
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Write(frame) if frame["method"] == method => Some(frame),
+                _ => None,
+            })
+            .expect("native thread open");
+        assert_eq!(open["params"]["developerInstructions"], note);
+        assert_eq!(open["params"]["threadId"].as_str(), resume);
+        assert!(writes.iter().all(|effect| !matches!(
+            effect, Effect::Write(frame) if frame["method"] == "turn/start"
+        )));
+    }
+}
+
 struct Replay {
     driver: CodexDriver,
     conversation: Conversation,

@@ -186,6 +186,18 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `hunks` | Edit `tool_use_result.structuredPatch` | parsed from `fileChange.changes[].diff` | — (old/new text only) |
 | item times | daemon-stamped | `startedAtMs`/`completedAtMs`, else daemon-stamped | daemon-stamped |
 
+### Managed workspace context
+
+PurePoint supplies the note through the adapter's instruction channel when available. The note is inspectable at `.pu/agent-context/<agent-id>.md` on the daemon host. Opening a session for this purpose never submits a prompt. The note does not create a human turn.
+
+| Backend | Automatic exposure |
+|---|---|
+| Claude chat and direct Claude terminal | Native [`--append-system-prompt-file`](https://code.claude.com/docs/en/cli-reference). On supported versions (2.1.257+) whose version PurePoint can identify, resumed processes rebuild the system prompt unless launch arguments already select snapshot behavior. Older or unprobed versions may retain their recorded prompt until compaction. An explicit append-prompt option keeps that option and uses the note as a fallback. |
+| Codex chat | [`developerInstructions`](https://github.com/openai/codex/blob/main/sdk/python/docs/api-reference.md) on `thread/start` and `thread/resume`. |
+| Direct Codex terminal | Process-local [`-c developer_instructions=…`](https://learn.chatgpt.com/docs/config-file/config-reference). An explicit launch override for that key takes precedence. |
+| OpenCode ACP 2.x starting at 2.1.3 | [Assistant-only context](https://opencode.ai/docs/cli/acp#prompt-content) on the first eligible user turn per process, after the handshake identifies OpenCode and advertises embedded context. A caller can use the note again if model context is lost. |
+| Generic ACP, older OpenCode ACP, OpenCode terminal, custom terminal commands and wrappers | File fallback via `PU_AGENT_CONTEXT`. Generic ACP's embedded-context capability alone provides no guarantee that the provider keeps the note out of the user's message. |
+
 ### CLI
 
 | Command | Does |

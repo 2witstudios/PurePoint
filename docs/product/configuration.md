@@ -74,6 +74,12 @@ Config domains:
   Tracking works with any version of Claude Code, Codex, OpenCode or Pi;
   adapters record the observed version but never gate on it.
 
+## Inspecting managed workspace context
+
+PurePoint writes the per-agent note to `.pu/agent-context/<agent-id>.md` in the primary project on the daemon's host. Agent processes get the absolute path in `PU_AGENT_CONTEXT`, alongside `PU_AGENT_ID` and `PU_PROJECT_ROOT`. Open the note directly to inspect it or point an adapter at it when automatic exposure is unavailable. A worktree reads the note from the primary project, including when both are hosted on another machine.
+
+`pu init` can also create `.pu/agent-context.md`, a shared CLI reference. The per-agent note is generated separately and requires no change to project instructions, provider configuration files, or the existing shared reference.
+
 ## Research Notes
 
 ### [CFG-001] Storage and cross-project agent permissions

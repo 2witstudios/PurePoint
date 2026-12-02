@@ -215,7 +215,7 @@ impl Engine {
         agent_cfg: &AgentConfig,
         entry: &AgentEntry,
         cwd: &str,
-        in_worktree: bool,
+        worktree_id: Option<&str>,
         extra_args: &[String],
     ) -> Result<Launch, Response> {
         let agent_type = entry.agent_type.as_str();
@@ -234,9 +234,11 @@ impl Engine {
             self.agent_health(agent_type, agent_cfg, cwd).await
         };
         let mut env = self.agent_env().await;
-        env.push(("PU_AGENT_ID".into(), entry.id.clone()));
-        env.push(("PU_PROJECT_ROOT".into(), project_root.to_owned()));
-        crate::build_cache::apply_cargo_target_env(&mut env, in_worktree.then(|| Path::new(cwd)));
+        let context =
+            self.workspace_context(project_root, &entry.id, &entry.name, worktree_id, cwd);
+        context.set_env(&mut env);
+        context.write().await;
+        crate::build_cache::apply_cargo_target_env(&mut env, worktree_id.map(|_| Path::new(cwd)));
         crate::signals::strip_inherited(&mut env);
         Ok(Launch {
             version: health.version.clone(),
@@ -256,6 +258,7 @@ impl Engine {
             codex_sandbox: session.sandbox,
             model: session.model,
             session_id: entry.session_id.clone(),
+            workspace_context: Some(context),
         })
     }
 
@@ -410,7 +413,10 @@ impl Engine {
     }
 
     /// Find a chat agent's manifest entry in any registered project.
-    async fn find_chat_entry(&self, agent_id: &str) -> Option<(String, AgentEntry, String, bool)> {
+    async fn find_chat_entry(
+        &self,
+        agent_id: &str,
+    ) -> Option<(String, AgentEntry, String, Option<String>)> {
         let roots = self.registered_projects();
         let agent_id = agent_id.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -418,11 +424,14 @@ impl Engine {
                 let manifest = pu_core::manifest::read_manifest(Path::new(&root)).ok()?;
                 match manifest.find_agent(&agent_id)? {
                     AgentLocation::Root(agent) => {
-                        Some((root.clone(), agent.clone(), root.clone(), false))
+                        Some((root.clone(), agent.clone(), root.clone(), None))
                     }
-                    AgentLocation::Worktree { worktree, agent } => {
-                        Some((root.clone(), agent.clone(), worktree.path.clone(), true))
-                    }
+                    AgentLocation::Worktree { worktree, agent } => Some((
+                        root.clone(),
+                        agent.clone(),
+                        worktree.path.clone(),
+                        Some(worktree.id.clone()),
+                    )),
                 }
             })
         })
@@ -438,7 +447,7 @@ impl Engine {
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
         }
-        let Some((project_root, entry, cwd, in_worktree)) = self.find_chat_entry(agent_id).await
+        let Some((project_root, entry, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
         else {
             return Err(Self::agent_not_found(agent_id));
         };
@@ -473,7 +482,14 @@ impl Engine {
             Vec::new()
         };
         let launch = self
-            .chat_launch(&project_root, agent_cfg, &entry, &cwd, in_worktree, &args)
+            .chat_launch(
+                &project_root,
+                agent_cfg,
+                &entry,
+                &cwd,
+                worktree_id.as_deref(),
+                &args,
+            )
             .await?;
         let store = Self::chat_store(Path::new(&project_root), agent_id);
         let stored = tokio::task::spawn_blocking(move || {
@@ -2107,6 +2123,115 @@ done
             !marked.exists(),
             "the project's program ran to reopen a transcript"
         );
+    }
+
+    #[tokio::test]
+    async fn given_renamed_chat_should_open_with_current_identity_and_leave_user_turns_intact() {
+        let (engine, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        let config = root.join(".pu/config.yaml");
+        let codex = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("driver: acp", "driver: codex");
+        std::fs::write(config, codex).unwrap();
+        std::fs::write(tmp.path().join("agent.sh"), r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"thread/start"'* | *'"thread/resume"'*)
+      printf '%s\n' "$line" >> "$PU_PROJECT_ROOT/$PU_AGENT_ID.open"
+      printf '{"id":%s,"result":{"thread":{"id":"thread"},"model":"fixture"}}\n' "$id" ;;
+    *'"turn/start"'*)
+      printf '%s\n' "$line" >> "$PU_PROJECT_ROOT/$PU_AGENT_ID.turns"
+      printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
+      printf '{"method":"item/completed","params":{"threadId":"thread","turnId":"turn-%s","item":{"type":"agentMessage","id":"reply-%s","text":"fixture reply"}}}\n' "$id" "$id"
+      printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$id" ;;
+    *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#).unwrap();
+        let agent = spawned(&engine, &pr, "First human message").await;
+        let other = spawned(&engine, &pr, "").await;
+        let done = until(&engine, &agent, finished).await;
+        saved(&engine, &agent, &done).await;
+        assert!(!root.join(format!("{other}.turns")).exists());
+        let note = root.join(format!(".pu/agent-context/{agent}.md"));
+        let launch_context = std::fs::read_to_string(&note).unwrap();
+        let open = root.join(format!("{agent}.open"));
+        let read_opens = || {
+            std::fs::read_to_string(&open)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let frames = read_opens();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["method"], "thread/start");
+        assert_eq!(frames[0]["params"]["developerInstructions"], launch_context);
+
+        let renamed = engine
+            .handle_request(Request::Rename {
+                project_root: pr.clone(),
+                agent_id: agent.clone(),
+                name: "Renamed".into(),
+            })
+            .await;
+        assert!(
+            matches!(renamed, Response::RenameResult { .. }),
+            "{renamed:?}"
+        );
+        let current_context = std::fs::read_to_string(note).unwrap();
+        assert!(current_context.contains(&format!("You are \"Renamed\" (\"{agent}\")")));
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
+        drop(engine);
+
+        let restarted = Engine::new();
+        restarted
+            .handle_request(Request::Init {
+                project_root: pr.clone(),
+            })
+            .await;
+        let s = conversation(&restarted, &agent).await;
+        assert!(finished(&s));
+        let turn_log = root.join(format!("{agent}.turns"));
+        assert_eq!(
+            std::fs::read_to_string(turn_log).unwrap().lines().count(),
+            1,
+            "reading did not start a model turn"
+        );
+        restarted
+            .handle_conversation_send(&agent, "Second human message")
+            .await;
+        let snapshot = until(&restarted, &agent, |s| {
+            finished(s)
+                && s.items.iter().any(|item| {
+                    matches!(&item.body,
+                ItemBody::UserMessage { text, .. } if text == "Second human message")
+                })
+        })
+        .await;
+        let frames = read_opens();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1]["method"], "thread/resume");
+        assert_eq!(
+            frames[1]["params"]["developerInstructions"],
+            current_context
+        );
+        let user_items = snapshot
+            .items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(user_items, ["First human message", "Second human message"]);
+        restarted
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
     }
 
     #[tokio::test]

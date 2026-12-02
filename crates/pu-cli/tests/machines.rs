@@ -285,6 +285,53 @@ async fn given_running_remote_daemon_should_serve_commands_over_a_private_forwar
         ])
         .await;
     assert!(status.is_object(), "{status}");
+    let agent = env
+        .ok_json(&[
+            "--machine",
+            "studio",
+            "--project",
+            &project_s,
+            "spawn",
+            "--root",
+            "--agent",
+            "terminal",
+            "--command",
+            "/bin/cat",
+            "--name",
+            "Remote Agent",
+            "--json",
+        ])
+        .await;
+    let agent_id = agent["agent_id"].as_str().unwrap();
+    let note = Path::new(&project_s).join(format!(".pu/agent-context/{agent_id}.md"));
+    let note = std::fs::read_to_string(note).unwrap();
+    assert!(note.contains(&format!("You are \"Remote Agent\" (\"{agent_id}\")")));
+    assert!(note.contains(&format!("Project on this host: {project_s:?}")));
+    assert!(!note.contains(&env.local_home.display().to_string()));
+    let exact = env
+        .ok_json(&[
+            "--machine",
+            "studio",
+            "--project",
+            &project_s,
+            "status",
+            "--agent",
+            agent_id,
+            "--json",
+        ])
+        .await;
+    assert_eq!(exact["id"], agent_id);
+    env.ok_json(&[
+        "--machine",
+        "studio",
+        "--project",
+        &project_s,
+        "kill",
+        "--agent",
+        agent_id,
+        "--json",
+    ])
+    .await;
     let log = env.ssh_log();
     assert!(
         log.contains(
