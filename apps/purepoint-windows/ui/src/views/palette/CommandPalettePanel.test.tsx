@@ -278,7 +278,13 @@ describe('CommandPalettePanel keyboard', () => {
   });
 
   it('lists Browser beside Files and opens it immediately as the top match for browser', () => {
-    const items = buildItems({ builtInVariants: [], agents: [], swarms: [], includeFiles: true });
+    const items = buildItems({
+      builtInVariants: [],
+      agents: [],
+      swarms: [],
+      includeFiles: true,
+      includeBrowser: true,
+    });
     const { onSelect } = setup({ items, usePointGuardNames: false });
     expect(rowNames()).toEqual(['Files', 'Browser']);
     expect(

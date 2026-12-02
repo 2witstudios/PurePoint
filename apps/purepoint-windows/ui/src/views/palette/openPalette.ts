@@ -21,6 +21,7 @@ import {
 } from '../../model/commandPalette.ts';
 import { TERMINAL, allVariants, variantsWithWorktree } from '../../model/agentVariant.ts';
 import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
+import { canOpenProjectBrowser } from '../../model/browser.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import { isPointGuard, leafIdOfSurface } from '../../model/workspace.ts';
 import type { AgentDefInfo, SwarmDefInfo } from '../../protocol';
@@ -277,6 +278,7 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
         agents: hub.agents.map(agentDefInfo),
         swarms: [],
         includeFiles: true,
+        includeBrowser: canOpenProjectBrowser(project),
         files,
         preferredOrder: palettePreferences().commandPaletteOrder,
       }),

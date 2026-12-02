@@ -15,6 +15,11 @@
 
 import type { BrowserInputEvent, BrowserMouseButton, BrowserTabInfo } from '../protocol';
 
+/** The Windows daemon cannot host a browser (BROWSER-012). */
+export function canOpenProjectBrowser(project: { readonly isRemote: boolean } | null): boolean {
+  return project?.isRemote === true;
+}
+
 // MARK: - Addresses
 
 /** A pane tab's title: the page's host (and port), or "Browser" before a page loads. */

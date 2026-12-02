@@ -61,7 +61,7 @@ Windows has no `launchd` or `systemd`. Autostart uses your user's Run key, and a
 
 If a machine goes offline more often than your network does, run `pu doctor --machine <name>`. It checks the machine's SSH server for login limits (`MaxStartups`, fail2ban, `ufw limit`) and sleep settings that drop connections, and names the fix for each. See [Reliable machine connections](reliable-machine-connections.md), which also covers a Tailscale or WireGuard address for machines you reach from changing networks.
 
-The pane's create dialog offers **Files** and **Browser** from an empty pane, **New Tab** or a split. Browser opens immediately in that tab and runs on the project's macOS or Linux host. The Windows daemon does not yet run a browser.
+For remote projects, choose **Browser** beside **Files** in the create dialog or **Open Browser** in an empty pane. The browser runs on the project's macOS or Linux host. Local projects omit both controls because the Windows daemon does not yet host a browser.
 
 ## Phone pairing
 

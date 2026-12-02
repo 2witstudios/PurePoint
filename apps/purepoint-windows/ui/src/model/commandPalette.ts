@@ -234,20 +234,23 @@ export interface BuildItemsInput {
   readonly agents: readonly AgentDefInfo[];
   readonly swarms: readonly SwarmDefInfo[];
   readonly includeFiles?: boolean;
+  readonly includeBrowser?: boolean;
   readonly files?: readonly PaletteFileEntry[];
   /** Item ids in the user's order; unknown and repeated ids are ignored. */
   readonly preferredOrder?: readonly string[];
 }
 
 /**
- * Built-ins, then Files and Browser in pane palettes, then agents shown in the dialog, then swarms,
+ * Built-ins, then Files and Browser when offered, then agents shown in the dialog, then swarms,
  * stably re-sorted so ids in `preferredOrder` come first in that order.
  */
 export function buildItems(input: BuildItemsInput): CommandPaletteItem[] {
-  const { includeFiles = false, files = [], preferredOrder = [] } = input;
+  const { includeFiles = false, includeBrowser = false, files = [], preferredOrder = [] } = input;
   const items: CommandPaletteItem[] = [
     ...input.builtInVariants.map(builtInItem),
-    ...(includeFiles ? [FILES_ITEM, BROWSER_ITEM, ...files.map(fileItem)] : []),
+    ...(includeFiles ? [FILES_ITEM] : []),
+    ...(includeBrowser ? [BROWSER_ITEM] : []),
+    ...(includeFiles ? files.map(fileItem) : []),
     ...input.agents.filter((d) => d.available_in_command_dialog).map(agentDefItem),
     ...input.swarms.map(swarmItem),
   ];

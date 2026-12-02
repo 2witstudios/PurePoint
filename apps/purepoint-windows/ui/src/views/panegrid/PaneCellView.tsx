@@ -16,6 +16,7 @@
 //   to this pane, an edge splits it off on that side (tabDrag.ts).
 import { type DragEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from 'zustand';
+import { canOpenProjectBrowser } from '../../model/browser.ts';
 import { paneActiveTab } from '../../model/workspace.ts';
 import type { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
 import { projectFileHost } from '../../services/fileHost.ts';
@@ -268,6 +269,9 @@ function EmptyTabView({
 }) {
   const app = useAppState();
   const pending = useStore(registry.store, (state) => state.pendingPaletteSurfaceId);
+  const supportsBrowser = useStore(app.store, () =>
+    canOpenProjectBrowser(app.projectStateForWorkspace(workspaceId)),
+  );
   // A split or New Tab marks the tab it created; that tab opens the palette once it is on screen.
   useEffect(() => {
     if (pending !== surfaceId) return;
@@ -280,7 +284,9 @@ function EmptyTabView({
       <Icon name="rectangle.dashed" size={32} className="pane-empty-tab-icon" />
       <span className="pane-empty-tab-title">Empty Tab</span>
       <span className="pane-empty-tab-caption">
-        Spawn a new agent, open files, or open a browser
+        {supportsBrowser
+          ? 'Spawn a new agent, open files, or open a browser'
+          : 'Spawn a new agent or open files'}
       </span>
       <div className="pane-empty-tab-buttons">
         <button
@@ -292,15 +298,17 @@ function EmptyTabView({
         >
           New Agent{'…'}
         </button>
-        <button
-          type="button"
-          className="pane-empty-tab-button"
-          onClick={() => {
-            registry.openBrowser(workspaceId, surfaceId);
-          }}
-        >
-          Open Browser
-        </button>
+        {supportsBrowser && (
+          <button
+            type="button"
+            className="pane-empty-tab-button"
+            onClick={() => {
+              registry.openBrowser(workspaceId, surfaceId);
+            }}
+          >
+            Open Browser
+          </button>
+        )}
       </div>
     </div>
   );

@@ -11,7 +11,7 @@ Maps every macOS app source file to its planned counterpart in the Windows app (
 
 Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of this file so parallel leaves don't conflict).
 
-The Windows pane create dialog offers **Browser** beside **Files**. Browser panes connect to the project's daemon on macOS or Linux. The Windows daemon does not yet host a browser.
+The Windows pane create dialog offers **Browser** beside **Files** for remote projects, and their empty panes offer **Open Browser**. Local projects omit both controls because the Windows daemon does not yet host a browser. Saved browser panes still open and connect to the project's daemon.
 
 ## Source files
 
