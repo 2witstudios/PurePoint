@@ -130,7 +130,7 @@ impl Instance {
         }
     }
 
-    /// Closing Chromium's last tab can make its browser exit on its own.
+    /// Preserve handles before closing a tab can make Chromium exit on its own.
     async fn close_target(&self, target_id: &str) -> Result<()> {
         #[cfg(windows)]
         if let Some(child) = self
@@ -139,7 +139,12 @@ impl Instance {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            child.remember_processes();
+            child.remember_processes().map_err(|error| {
+                BrowserError::new(
+                    "BROWSER_ERROR",
+                    format!("could not track browser shutdown: {error}"),
+                )
+            })?;
         }
         self.cdp
             .call(None, "Target.closeTarget", json!({ "targetId": target_id }))
@@ -429,20 +434,13 @@ async fn stop_child(
         return Ok(()); // already reaped
     };
     child.stop();
-    let error = if wait.is_zero() {
-        "exit wait disabled".to_string()
-    } else {
-        match tokio::time::timeout(wait, child.wait()).await {
-            Ok(Ok(_)) => return Ok(()),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => format!("exit wait timed out after {wait:?}"),
-        }
-    };
-    #[cfg(windows)]
-    child.log_unconfirmed_exit(&error);
-    #[cfg(unix)]
-    tracing::warn!(pid = child.id(), %error, "browser exit unconfirmed");
-    Err(child)
+    if wait.is_zero() {
+        return Err(child);
+    }
+    match tokio::time::timeout(wait, child.wait()).await {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(child),
+    }
 }
 
 /// The browser's first exchange: target discovery on, and its starting tabs.
@@ -544,9 +542,8 @@ impl BrowserManager {
     ///
     /// Startups in flight are waited for (each holds its project's startup lock) and
     /// may not publish once this has begun; every browser, including one an op still
-    /// holds, is stopped and waited for rather than just forgotten. Returns true
-    /// when all exits were confirmed.
-    pub async fn shutdown(&self) -> bool {
+    /// holds, is stopped and waited for rather than just forgotten.
+    pub async fn shutdown(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         // Every project's startup lock is held until the end: a launch or a retirement
@@ -582,7 +579,6 @@ impl BrowserManager {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|root, _| unconfirmed.contains(root));
         drop(held);
-        unconfirmed.is_empty()
     }
 
     fn closing_error() -> BrowserError {
@@ -1134,15 +1130,6 @@ async fn stop_when_idle(instance: Weak<Instance>, idle: Duration) {
         };
         if !instance.cdp.is_alive() {
             return;
-        }
-        #[cfg(windows)]
-        if let Some(child) = instance
-            .child
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            child.remember_processes();
         }
         if instance.is_idle(idle) {
             tracing::info!(pid = instance.pid, "stopping idle browser");

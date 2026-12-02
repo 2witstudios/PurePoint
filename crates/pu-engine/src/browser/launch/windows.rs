@@ -15,27 +15,26 @@ use pu_core::win_security::private_descriptor;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_DELETE_PENDING,
-    ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE,
+    HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
-use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
 use windows_sys::Win32::System::JobObjects::{
-    JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectAssociateCompletionPortInformation,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    SetInformationJobObject, TerminateJobObject,
 };
-use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_NEW_PROCESS;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTUPINFOEXW, TerminateProcess, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOEXW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 use crate::win_proc::{AttributeList, create_kill_on_close_job};
@@ -53,130 +52,9 @@ pub struct Child {
 }
 
 struct JobMembers {
-    port: OwnedHandle,
-    processes: HashMap<u32, ProcessExit>,
-    sealed: bool,
-}
-
-enum ProcessExit {
-    Handle(OwnedHandle),
-    Gone,
-    Unknown,
-}
-
-fn open_member(pid: u32) -> ProcessExit {
-    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if !raw.is_null() {
-        // An open handle pins the process identity. If the PID was already reused,
-        // waiting on its new owner is conservative: the original process is gone.
-        ProcessExit::Handle(unsafe { OwnedHandle::from_raw_handle(raw) })
-    } else if io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-        // A PID cannot disappear or be reused while its process object is alive.
-        ProcessExit::Gone
-    } else {
-        ProcessExit::Unknown
-    }
-}
-
-impl JobMembers {
-    fn new(job: &OwnedHandle) -> io::Result<Self> {
-        let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 0) };
-        if raw.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let port = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let association = JOBOBJECT_ASSOCIATE_COMPLETION_PORT {
-            CompletionKey: null_mut(),
-            CompletionPort: port.as_raw_handle(),
-        };
-        if unsafe {
-            SetInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectAssociateCompletionPortInformation,
-                (&association as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(),
-                size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Self {
-            port,
-            processes: HashMap::new(),
-            sealed: false,
-        })
-    }
-
-    fn remember(&mut self, process: Process) {
-        self.processes
-            .insert(process.pid, ProcessExit::Handle(process.handle));
-    }
-
-    fn record_notifications(&mut self) -> io::Result<()> {
-        // Bound each batch so a busy job cannot keep shutdown in a synchronous loop.
-        for _ in 0..64 {
-            let mut message = 0;
-            let mut key = 0;
-            let mut value = null_mut();
-            let ok = unsafe {
-                GetQueuedCompletionStatus(
-                    self.port.as_raw_handle(),
-                    &mut message,
-                    &mut key,
-                    &mut value,
-                    0,
-                )
-            };
-            if ok == 0 {
-                let error = io::Error::last_os_error();
-                return if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
-                    Ok(())
-                } else {
-                    Err(error)
-                };
-            }
-            // For job notifications this field carries a PID, not an OVERLAPPED pointer.
-            let pid = value as usize as u32;
-            if message == JOB_OBJECT_MSG_NEW_PROCESS && pid != 0 {
-                self.processes
-                    .entry(pid)
-                    .or_insert_with(|| open_member(pid));
-            }
-        }
-        Ok(())
-    }
-
-    fn exits_confirmed(&mut self, job: &OwnedHandle) -> io::Result<bool> {
-        self.record_notifications()?;
-        let accounting = job_accounting(job)?;
-        // The PID list and active count can forget a process before its handle
-        // signals. Job notifications can also be lost. The lifetime count proves
-        // coverage only when every distinct recorded PID accounts for a member.
-        // Duplicate notifications or a recycled PID can only reduce that coverage.
-        if accounting.ActiveProcesses != 0
-            || accounting.TotalProcesses as usize != self.processes.len()
-        {
-            return Ok(false);
-        }
-        let mut exited = true;
-        for (&pid, process) in &mut self.processes {
-            if matches!(process, ProcessExit::Unknown) {
-                *process = open_member(pid);
-            }
-            match process {
-                ProcessExit::Gone => {}
-                ProcessExit::Unknown => exited = false,
-                ProcessExit::Handle(handle) => {
-                    match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
-                        WAIT_OBJECT_0 => {}
-                        WAIT_TIMEOUT => exited = false,
-                        _ => return Err(io::Error::last_os_error()),
-                    }
-                }
-            }
-        }
-        Ok(exited)
-    }
+    handles: HashMap<u32, OwnedHandle>,
+    stopping: bool,
+    confirmation_possible: bool,
 }
 
 impl Child {
@@ -184,53 +62,32 @@ impl Child {
         Some(self.pid)
     }
 
-    pub fn remember_processes(&self) {
+    /// Chromium can start exiting on its own when CDP closes its last tab.
+    pub fn remember_processes(&self) -> io::Result<()> {
         let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(error) = members.record_notifications() {
-            tracing::debug!(%error, pid = self.pid, "could not read browser job notifications");
+        if !members.stopping {
+            collect_process_handles(&self.job, &mut members.handles)?;
         }
+        Ok(())
     }
 
     pub fn stop_tree(&self) {
         let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
-        if !members.sealed {
-            // Forbid new members before relying on lifetime accounting.
-            match stop_new_processes(&self.job) {
-                Ok(()) => members.sealed = true,
-                Err(error) => tracing::warn!(%error, pid = self.pid, "could not seal browser job"),
+        if !members.stopping {
+            members.stopping = true;
+            // Forbid new members while we retain handles to the current job tree.
+            // Once termination starts Windows can clear its accounting before the
+            // process handles signal, so the count alone cannot confirm exit.
+            if let Err(error) = stop_new_processes(&self.job)
+                .and_then(|()| collect_process_handles(&self.job, &mut members.handles))
+            {
+                members.confirmation_possible = false;
+                tracing::warn!(%error, pid = self.pid, "could not retain browser job members");
             }
         }
         if unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0 {
             tracing::debug!(error = %io::Error::last_os_error(), pid = self.pid, "browser job termination failed");
         }
-    }
-
-    pub fn log_unconfirmed_exit(&self, error: &str) {
-        let members = self.members.lock().unwrap_or_else(|e| e.into_inner());
-        let accounting = job_accounting(&self.job).ok();
-        let unconfirmed_pids: Vec<_> = members
-            .processes
-            .iter()
-            .filter_map(|(&pid, process)| match process {
-                ProcessExit::Gone => None,
-                ProcessExit::Handle(handle)
-                    if (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) })
-                        == WAIT_OBJECT_0 =>
-                {
-                    None
-                }
-                _ => Some(pid),
-            })
-            .collect();
-        tracing::warn!(
-            pid = self.pid,
-            tracked_pids = ?members.processes.keys(),
-            ?unconfirmed_pids,
-            active_processes = accounting.map(|info| info.ActiveProcesses),
-            total_processes = accounting.map(|info| info.TotalProcesses),
-            error,
-            "browser exit unconfirmed",
-        );
     }
 
     pub fn stop(&mut self) {
@@ -239,11 +96,13 @@ impl Child {
 
     pub async fn wait(&mut self) -> io::Result<()> {
         let members = self.members.get_mut().unwrap_or_else(|e| e.into_inner());
-        if !members.sealed {
-            return Err(io::Error::other("could not seal the browser job"));
+        if !members.confirmation_possible {
+            return Err(io::Error::other(
+                "could not confirm the browser job's members",
+            ));
         }
         loop {
-            if members.exits_confirmed(&self.job)? {
+            if active_processes(&self.job)? == 0 && processes_exited(&members.handles)? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
@@ -270,7 +129,7 @@ fn stop_new_processes(job: &OwnedHandle) -> io::Result<()> {
     Ok(())
 }
 
-fn job_accounting(job: &OwnedHandle) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
+fn active_processes(job: &OwnedHandle) -> io::Result<u32> {
     let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     if unsafe {
         QueryInformationJobObject(
@@ -284,7 +143,85 @@ fn job_accounting(job: &OwnedHandle) -> io::Result<JOBOBJECT_BASIC_ACCOUNTING_IN
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(info)
+    Ok(info.ActiveProcesses)
+}
+
+fn collect_process_handles(
+    job: &OwnedHandle,
+    handles: &mut HashMap<u32, OwnedHandle>,
+) -> io::Result<()> {
+    handles.retain(|_, handle| {
+        (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) }) != WAIT_OBJECT_0
+    });
+    // The Win32 struct has two DWORD counts followed by a variable-length array.
+    // Use aligned storage for both the header and the pointer-sized PID entries.
+    const HEADER: usize =
+        std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / size_of::<usize>();
+    let mut entries = vec![0usize; HEADER + 32];
+    let count = loop {
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectBasicProcessIdList,
+                entries.as_mut_ptr().cast(),
+                std::mem::size_of_val(entries.as_slice()) as u32,
+                null_mut(),
+            )
+        };
+        if ok != 0 {
+            // SAFETY: the header fits in the aligned buffer, including the
+            // first entry declared by windows-sys.
+            let list = unsafe { &*entries.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+            break list.NumberOfProcessIdsInList as usize;
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+            return Err(error);
+        }
+        entries.resize(entries.len() * 2, 0);
+    };
+    for &pid in &entries[HEADER..HEADER + count] {
+        let pid = pid as u32;
+        let std::collections::hash_map::Entry::Vacant(entry) = handles.entry(pid) else {
+            continue;
+        };
+        let raw = unsafe {
+            OpenProcess(
+                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if raw.is_null() {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+                continue; // The PID was destroyed after the snapshot.
+            }
+            return Err(error);
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut contained = 0;
+        if unsafe { IsProcessInJob(handle.as_raw_handle(), job.as_raw_handle(), &mut contained) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if contained != 0 {
+            entry.insert(handle);
+        }
+    }
+    Ok(())
+}
+
+fn processes_exited(handles: &HashMap<u32, OwnedHandle>) -> io::Result<bool> {
+    for handle in handles.values() {
+        match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Ok(false),
+            _ => return Err(io::Error::last_os_error()),
+        }
+    }
+    Ok(true)
 }
 
 pub fn as_root() -> bool {
@@ -369,8 +306,6 @@ pub async fn spawn(
     let (reader, browser_output) = pipe_pair(GENERIC_WRITE).await?;
 
     let job = create_kill_on_close_job()?;
-    // Associate the port before any process can join, including the staging parent.
-    let mut members = JobMembers::new(&job)?;
     let host = stage_parent(&job)?;
     let host_handle = host.handle.as_raw_handle();
     let handles = [
@@ -404,14 +339,15 @@ pub async fn spawn(
     if unsafe { TerminateProcess(host_handle, 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let pid = browser.pid;
-    members.remember(host);
-    members.remember(browser);
     Ok(Launched {
         child: Child {
-            pid,
+            pid: browser.pid,
             job,
-            members: Mutex::new(members),
+            members: Mutex::new(JobMembers {
+                handles: HashMap::from([(browser.pid, browser.handle)]),
+                stopping: false,
+                confirmation_possible: true,
+            }),
         },
         reader,
         writer,
@@ -565,49 +501,6 @@ fn command_line(executable: &OsStr, args: &[OsString]) -> io::Result<Vec<u16>> {
 mod tests {
     use super::*;
     use windows_sys::Win32::Foundation::CompareObjectHandles;
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
-
-    fn finish_stage_process(process: &Process) {
-        assert_ne!(
-            unsafe { TerminateProcess(process.handle.as_raw_handle(), 0) },
-            0
-        );
-        assert_eq!(
-            unsafe { WaitForSingleObject(process.handle.as_raw_handle(), 5_000) },
-            WAIT_OBJECT_0,
-        );
-    }
-
-    #[test]
-    fn given_a_member_that_exited_before_shutdown_should_still_account_for_it() {
-        let job = create_kill_on_close_job().unwrap();
-        let mut members = JobMembers::new(&job).unwrap();
-        let process = stage_parent(&job).unwrap();
-        finish_stage_process(&process);
-
-        assert_eq!(job_accounting(&job).unwrap().ActiveProcesses, 0);
-        assert!(members.exits_confirmed(&job).unwrap());
-        let Some(ProcessExit::Handle(handle)) = members.processes.get(&process.pid) else {
-            panic!("the job must track the exited process even after it leaves the active count");
-        };
-        assert_ne!(
-            unsafe { CompareObjectHandles(handle.as_raw_handle(), process.handle.as_raw_handle()) },
-            0,
-        );
-    }
-
-    #[test]
-    fn given_incomplete_job_membership_should_leave_exit_unconfirmed() {
-        let job = create_kill_on_close_job().unwrap();
-        let process = stage_parent(&job).unwrap();
-        finish_stage_process(&process);
-        drop(process);
-        // No notification was recorded for this former member.
-        let mut members = JobMembers::new(&job).unwrap();
-
-        assert_eq!(job_accounting(&job).unwrap().ActiveProcesses, 0);
-        assert!(!members.exits_confirmed(&job).unwrap());
-    }
 
     /// Check kernel object identity because an unrelated process can use the same
     /// numeric handle value for a completely different object.
