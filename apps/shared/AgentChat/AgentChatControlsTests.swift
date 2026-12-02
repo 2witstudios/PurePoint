@@ -544,3 +544,11 @@ final class AgentChatComposerRuleTests: XCTestCase {
         XCTAssertEqual(AgentChatSendRule.mime(forFileName: "a.jpeg"), "image/jpeg")
     }
 }
+
+final class ChatComposerFocusTests: XCTestCase {
+    func testGivenAnAlreadyFocusedPaneShouldLeaveFocusWithTheCustomAnswer() {
+        XCTAssertTrue(ChatComposerFocus.shouldRequest(previousPaneFocus: false, paneFocused: true))
+        XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: true))
+        XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: false))
+    }
+}
