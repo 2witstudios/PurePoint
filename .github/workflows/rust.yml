@@ -16,6 +16,7 @@ on:
       - "docs/reference/cli-commands-map.csv"
   pull_request:
     paths: *rust-paths
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

@@ -80,7 +80,7 @@ fn open_member(pid: u32) -> ProcessExit {
 
 impl JobMembers {
     fn new(job: &OwnedHandle) -> io::Result<Self> {
-        let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 1) };
+        let raw = unsafe { CreateIoCompletionPort(INVALID_HANDLE_VALUE, null_mut(), 0, 0) };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
         }
