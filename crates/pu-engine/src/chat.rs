@@ -199,6 +199,7 @@ struct Inner {
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
+type NotifyTurnEnded = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The few facts status reports need, readable without awaiting.
 #[derive(Debug, Clone, Default)]
@@ -299,7 +300,7 @@ pub struct ChatSession {
     updates: broadcast::Sender<Update>,
     /// Called when the turn state or pending requests change.
     on_change: Notify,
-    on_turn_end: std::sync::OnceLock<Notify>,
+    on_turn_end: std::sync::OnceLock<NotifyTurnEnded>,
 }
 
 impl ChatSession {
@@ -563,7 +564,7 @@ impl ChatSession {
         }
     }
 
-    pub(crate) fn on_turn_end(&self, notify: Notify) -> bool {
+    pub(crate) fn on_turn_end(&self, notify: NotifyTurnEnded) -> bool {
         self.on_turn_end.set(notify).is_ok()
     }
 
@@ -1426,10 +1427,10 @@ impl ChatSession {
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
-                    if matches!(event, Event::TurnEnded { .. }) {
+                    if let Event::TurnEnded { turn_id, .. } = &event {
                         ended = true;
                         if let Some(on_turn_end) = self.on_turn_end.get() {
-                            on_turn_end();
+                            on_turn_end(turn_id);
                         }
                     }
                     match &event {
