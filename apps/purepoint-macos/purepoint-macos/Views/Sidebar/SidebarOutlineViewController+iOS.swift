@@ -14,6 +14,7 @@ class SidebarOutlineViewController: UIViewController {
 
     var projectNodes: [SidebarNode] = []
     private var lastRenderState: SidebarRenderState?
+    private var pointerLocationInWindow: CGPoint?
 
     /// Callback when user clicks a row — maps to SidebarSelection.
     var onSelectionChanged: ((SidebarSelection?) -> Void)?
@@ -92,7 +93,7 @@ class SidebarOutlineViewController: UIViewController {
         view = outlineView
     }
 
-    /// Fixed 24pt rows, as the Mac outline's `heightOfRowByItem`.
+    /// Uses the same fixed row height as the Mac outline.
     private static func makeLayout() -> UICollectionViewLayout {
         let size = NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1), heightDimension: .absolute(PurePointTheme.sidebarRowHeight))
@@ -125,6 +126,8 @@ class SidebarOutlineViewController: UIViewController {
         backgroundTap.cancelsTouchesInView = false
         backgroundTap.delegate = self
         outlineView.addGestureRecognizer(backgroundTap)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(pointerMoved(_:)))
+        outlineView.addGestureRecognizer(hover)
     }
 
     // MARK: - Data Rebuild
@@ -138,15 +141,17 @@ class SidebarOutlineViewController: UIViewController {
             deferredRebuild = (projects, machines)
             return
         }
+        let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId)
+            activeWorkspaceId: activeWorkspaceId, now: now)
         guard nextRenderState != lastRenderState else { return }
 
         let oldSelectedId = selectedNodeId()
         let scrollOffset = outlineView.contentOffset
 
-        projectNodes = SidebarTree.build(projects: projects, machines: machines, workspacesByProject: workspacesByProject)
+        projectNodes = SidebarTree.build(
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
         lastRenderState = nextRenderState
         applyTree(animated: false)
         restoreExpansionState()
@@ -161,6 +166,7 @@ class SidebarOutlineViewController: UIViewController {
             -outlineView.adjustedContentInset.top,
             outlineView.contentSize.height - outlineView.bounds.height + outlineView.adjustedContentInset.bottom)
         outlineView.contentOffset = CGPoint(x: scrollOffset.x, y: min(scrollOffset.y, maxOffsetY))
+        updateHover()
     }
 
     /// Feeds the tree to the collection view. Every expandable row the user has not closed is
@@ -292,6 +298,7 @@ class SidebarOutlineViewController: UIViewController {
         }
         dataSource.apply(section, to: 0, animatingDifferences: animated)
         reconfigureVisibleRows([key])
+        updateHover()
 
         // A selected row that closed out of sight is no longer selected, as in the Mac outline.
         if wasSelected != nil, selectedIndexPath == nil {
@@ -303,12 +310,8 @@ class SidebarOutlineViewController: UIViewController {
         section.isExpanded(key)
     }
 
-    /// Whether the row reads as open: the Mac outline never opens a row with no children, so
-    /// an empty project or worktree shows a right-pointing chevron even though the snapshot
-    /// keeps it expanded for when its first child arrives.
     private func showsExpanded(_ key: String) -> Bool {
-        let section = self.section
-        return section.contains(key) && section.isExpanded(key) && nodesByKey[key]?.children.isEmpty == false
+        nodesByKey[key]?.hasDisclosure == true && section.contains(key) && section.isExpanded(key)
     }
 
     private func toggleExpansion(_ key: String) {
@@ -326,7 +329,7 @@ class SidebarOutlineViewController: UIViewController {
             let node = nodesByKey[key]
             return SidebarKeyNavigation.Row(
                 parent: section.parent(of: key).flatMap { index[$0] },
-                isExpandable: node?.isExpandable ?? false,
+                isExpandable: node?.hasDisclosure ?? false,
                 isExpanded: showsExpanded(key),
                 isSelectable: node.map(SidebarTree.isSelectable) ?? false)
         }
@@ -382,161 +385,72 @@ class SidebarOutlineViewController: UIViewController {
         userSelected(nil)
     }
 
+    @objc private func pointerMoved(_ hover: UIHoverGestureRecognizer) {
+        if hover.state == .began || hover.state == .changed {
+            pointerLocationInWindow = hover.location(in: outlineView.window)
+        } else {
+            pointerLocationInWindow = nil
+        }
+        updateHover()
+    }
+
+    private func updateHover() {
+        let hovered = pointerLocationInWindow.flatMap { location in
+            outlineView.indexPathForItem(at: outlineView.convert(location, from: nil))
+        }
+        for path in outlineView.indexPathsForVisibleItems {
+            (outlineView.cellForItem(at: path) as? SidebarRowCell)?.isHovered = path == hovered
+        }
+    }
+
     // MARK: - Cells
 
     private func configure(_ cell: SidebarRowCell, key: String) {
         guard let node = nodesByKey[key] else { return }
         let section = self.section
+        let expanded = showsExpanded(key)
         cell.isEmphasized = outlineView.isFirstResponder
-        cell.onToggleExpansion = { [weak self] in self?.toggleExpansion(key) }
-        cell.fillContent = { [weak self] cell in self?.fillContent(cell, node: node) }
-        cell.configure(
-            level: section.contains(key) ? section.level(of: key) : 0, isExpandable: node.isExpandable,
-            isExpanded: showsExpanded(key))
-    }
 
-    private func fillContent(_ cell: SidebarRowCell, node: SidebarNode) {
-        let content = SidebarRowContent(emphasized: cell.showsEmphasizedSelection)
-        cell.toolTip = nil
-        cell.accessibilityLabel = nil
-        cell.accessibilityCustomActions = nil
+        var machineColor: UIColor?
+        var addButton: UIButton?
+        var actions: [UIAccessibilityCustomAction] = []
         switch node.kind {
-        case .project(let project): fillProjectRow(cell, project: project, content: content)
-        case .worktree(let worktree): fillWorktreeRow(cell, worktree: worktree, node: node, content: content)
-        case .workspace(let workspace): fillWorkspaceRow(cell, workspace: workspace, content: content)
-        case .sectionHeader(let title): fillSectionHeaderRow(cell, title: title, content: content)
-        case .machine(let machine): fillMachineRow(cell, machine: machine, node: node, content: content)
-        }
-    }
-
-    private func fillProjectRow(_ cell: SidebarRowCell, project: ProjectState, content: SidebarRowContent) {
-        let stack = cell.resetStack(spacing: 6)
-
-        let icon = content.symbolIcon("folder.fill", description: "Project", pointSize: 11)
-        let name = content.label(project.projectName, font: .systemFont(ofSize: 12, weight: .semibold))
-
-        let projectId = project.projectId
-        let addBtn = content.inlineAddButton(
-            action: UIAction { [weak self] _ in
-                guard let self, let project = self.findProject(byRoot: projectId) else { return }
-                self.onShowCommandPalette?(project, nil, true)
+        case .project(let project):
+            let projectId = project.projectId
+            addButton = SidebarRowContent.inlineAddButton(action: UIAction { [weak self] _ in
+                guard let self, let project = findProject(byRoot: projectId) else { return }
+                onShowCommandPalette?(project, nil, true)
             })
+        case .worktree:
+            addButton = SidebarRowContent.inlineAddButton(menu: makeMenu(SidebarMenus.worktreeAddMenu, key: key))
+        case .machine(let machine):
+            machineColor = machine.state.sidebarStatusColor
+            actions = machineAccessibilityActions(machine, key: key)
+        case .workspace, .sectionHeader: break
+        }
 
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(content.spacer())
-        if project.isUnavailable {
-            // Kept only for its unsaved file tabs while the machine's daemon is unreachable.
-            name.textColor = content.tone(.secondaryLabelColor)
-            let status = content.label("Unavailable", font: .systemFont(ofSize: 10), color: .secondaryLabelColor)
-            stack.addArrangedSubview(status)
-            cell.toolTip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
-            cell.accessibilityLabel = "\(project.projectName), unavailable"
-        } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
-            let warning = content.symbolIcon("exclamationmark.triangle.fill", description: "Layout error", pointSize: 10)
-            warning.tintColor = .systemOrange
-            stack.addArrangedSubview(warning)
-            cell.toolTip = error + " Retrying; choose Retry Layout to try now."
-            cell.accessibilityLabel = "\(project.projectName), \(error)"
+        cell.onToggleExpansion = { [weak self] in self?.toggleExpansion(key) }
+        if node.hasDisclosure {
+            actions.append(UIAccessibilityCustomAction(name: expanded ? "Collapse" : "Expand") { [weak self] _ in
+                guard let self else { return false }
+                toggleExpansion(key)
+                return true
+            })
         }
-        if project.channel.unreadCount > 0 {
-            let badge = content.badge(count: project.channel.unreadCount)
-            badge.accessibilityIdentifier = "channelUnreadCount"
-            badge.textColor = content.tone(.controlAccentColor)
-            badge.accessibilityLabel = "\(project.channel.unreadCount) unread channel messages"
-            stack.addArrangedSubview(badge)
+        if let addButton {
+            actions.append(UIAccessibilityCustomAction(name: "Add") { [weak addButton] _ in
+                guard let addButton else { return false }
+                addButton.performPrimaryAction()
+                return true
+            })
         }
-        stack.addArrangedSubview(addBtn)
+
+        cell.configure(
+            node.presentation(isExpanded: expanded), key: key, level: section.contains(key) ? section.level(of: key) : 0,
+            canDisclose: node.hasDisclosure, expanded: expanded, machineColor: machineColor,
+            addButton: addButton, actions: actions, isWorkspace: node.workspaceState != nil)
     }
 
-    private func fillSectionHeaderRow(_ cell: SidebarRowCell, title: String, content: SidebarRowContent) {
-        let stack = cell.resetStack(spacing: 6)
-        let label = content.label(title, font: .systemFont(ofSize: 10, weight: .semibold), color: .secondaryLabelColor)
-        stack.addArrangedSubview(label)
-        stack.addArrangedSubview(content.spacer())
-        cell.accessibilityLabel = "Machines"
-    }
-
-    private func fillMachineRow(
-        _ cell: SidebarRowCell, machine: MachineState, node: SidebarNode, content: SidebarRowContent
-    ) {
-        let stack = cell.resetStack(spacing: 6)
-
-        stack.addArrangedSubview(content.statusDot(color: machine.state.sidebarStatusColor))
-        let icon = content.symbolIcon("desktopcomputer", description: "Machine", pointSize: 11)
-        let name = content.label(machine.machine.name, font: .systemFont(ofSize: 12, weight: .semibold))
-        let status = content.label(machine.statusText, font: .systemFont(ofSize: 10), color: .secondaryLabelColor)
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(content.spacer())
-        stack.addArrangedSubview(status)
-        var tooltip = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
-        if let reason = machine.state.offlineDescription { tooltip += " — " + reason }
-        if let error = machine.actionError {
-            let warning = content.symbolIcon("exclamationmark.triangle.fill", description: "Error", pointSize: 10)
-            warning.tintColor = .systemOrange
-            stack.addArrangedSubview(warning)
-            tooltip += "\n" + error
-        }
-        cell.toolTip = tooltip
-        cell.accessibilityLabel = tooltip
-        cell.accessibilityCustomActions = machineAccessibilityActions(machine, key: node.rowKey)
-    }
-
-    private func fillWorktreeRow(
-        _ cell: SidebarRowCell, worktree: WorktreeModel, node: SidebarNode, content: SidebarRowContent
-    ) {
-        let stack = cell.resetStack(spacing: 6)
-
-        let icon = content.symbolIcon("arrow.triangle.branch", description: "Worktree", pointSize: 10)
-        let name = content.label(worktree.branch, font: .systemFont(ofSize: 12))
-
-        let addBtn = content.inlineAddButton(menu: makeMenu(SidebarMenus.worktreeAddMenu, key: node.rowKey))
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(content.spacer())
-        stack.addArrangedSubview(addBtn)
-
-        if worktree.agents.count > 0 {
-            stack.addArrangedSubview(content.badge(count: worktree.agents.count))
-        }
-    }
-
-    /// One row per workspace. A multi-pane workspace shows a pane count instead of
-    /// expanding into child rows — its panes are only ever reachable inside its grid.
-    private func fillWorkspaceRow(_ cell: SidebarRowCell, workspace: Workspace, content: SidebarRowContent) {
-        let stack = cell.resetStack(spacing: 5)
-
-        guard let project = findProject(forWorkspaceId: workspace.id) else { return }
-        let state = SidebarRenderState.workspace(workspace, in: project)
-
-        stack.addArrangedSubview(content.statusDot(color: state.status?.nsColor ?? .tertiaryLabelColor))
-
-        let label = content.label(state.title, font: .systemFont(ofSize: 11))
-        label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        stack.addArrangedSubview(label)
-        cell.nameLabel = label
-        if let signal = state.signal {
-            stack.addArrangedSubview(content.pill(signal))
-        }
-
-        stack.addArrangedSubview(content.spacer())
-        if state.paneCount > 1 {
-            stack.addArrangedSubview(content.countIcon("rectangle.split.2x2", description: "Panes", count: state.paneCount))
-        }
-        if state.tabCount > state.paneCount {
-            stack.addArrangedSubview(content.countIcon("square.stack", description: "Tabs", count: state.tabCount))
-        }
-
-        let paneNote = state.paneCount > 1 ? ", \(state.paneCount) panes" : ""
-        let tabNote = state.tabCount > state.paneCount ? ", \(state.tabCount) tabs" : ""
-        cell.accessibilityLabel =
-            "\(state.title), \(state.signal?.accessibilityDescription ?? state.status?.rawValue ?? "files")\(paneNote)\(tabNote)"
-    }
 }
 
 /// Set while a sidebar row is being renamed so terminals don't take first responder
@@ -571,9 +485,21 @@ extension SidebarOutlineViewController: UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        (cell as? SidebarRowCell)?.isEmphasized = outlineView.isFirstResponder
+        if let cell = cell as? SidebarRowCell {
+            cell.isEmphasized = outlineView.isFirstResponder
+            cell.isRowVisible = true
+        }
+        updateHover()
     }
 
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? SidebarRowCell)?.isRowVisible = false
+        (cell as? SidebarRowCell)?.isHovered = false
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateHover()
+    }
 }
 
 // MARK: - Background clicks

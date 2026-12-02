@@ -1,25 +1,12 @@
 #if os(iOS)
 import UIKit
 
-// MARK: - Row cell
-
-/// One sidebar row, laid out like a row of the Mac's source-list `NSOutlineView`: inset from
-/// the sidebar edges, a disclosure chevron in the indentation, and the row's own content in a
-/// horizontal stack built by the controller's row factories.
 final class SidebarRowCell: UICollectionViewCell {
-    /// The Mac outline's `indentationPerLevel`.
-    static let indentationPerLevel: CGFloat = 12
-    /// The source-list style insets each row this far from both sidebar edges.
-    static let rowInset: CGFloat = 10
-    /// The disclosure column in front of a row's content.
-    static let disclosureWidth: CGFloat = 16
-
     /// The row's frame within the cell: what the selection fills and context menus lift.
     let rowView = UIView()
     let disclosureButton = UIButton(type: .custom)
-    /// The Mac cell view: the row's content, placed after the indentation.
-    let cellView = UIView()
-    private(set) var stack = UIStackView()
+    let chevron = SidebarRowContent.icon("chevron.right", size: 9, color: Theme.sidebarIcon)
+    private let stack = UIStackView()
     private var indentConstraint: NSLayoutConstraint!
     private let toolTipInteraction = UIToolTipInteraction()
 
@@ -28,25 +15,18 @@ final class SidebarRowCell: UICollectionViewCell {
     private(set) weak var renameField: SidebarRenameField?
     var isRenaming: Bool { renameField != nil }
 
-    /// Rebuilds the content for the current selection emphasis.
-    var fillContent: ((SidebarRowCell) -> Void)?
     var onToggleExpansion: (() -> Void)?
+    private weak var arc: SidebarUIKitArcView?
+    private var key: String?
+    private var expanded = false
+    private(set) var canDisclose = false
 
-    /// Whether the outline has keyboard focus, so a selected row shows the accent selection.
-    var isEmphasized = false {
-        didSet { if oldValue != isEmphasized { refresh() } }
-    }
+    var isRowVisible = false { didSet { arc?.isRowVisible = isRowVisible } }
+    var isEmphasized = false { didSet { updateSelectionBackground() } }
+    var isHovered = false { didSet { updateSelectionBackground() } }
 
-    /// Selected and focused: the Mac draws this row with the accent fill and white content.
-    var showsEmphasizedSelection: Bool { isSelected && isEmphasized }
-
-    override var isSelected: Bool {
-        didSet { if oldValue != isSelected { refresh() } }
-    }
-
-    override var isHighlighted: Bool {
-        didSet { updateSelectionBackground() }
-    }
+    override var isSelected: Bool { didSet { updateSelectionBackground() } }
+    override var isHighlighted: Bool { didSet { updateSelectionBackground() } }
 
     var toolTip: String? {
         get { toolTipInteraction.defaultToolTip }
@@ -56,107 +36,176 @@ final class SidebarRowCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         rowView.translatesAutoresizingMaskIntoConstraints = false
-        rowView.layer.cornerRadius = 5
-        rowView.layer.cornerCurve = .continuous
+        rowView.layer.cornerRadius = SidebarRowLayout.radius
         contentView.addSubview(rowView)
+        rowView.addInteraction(toolTipInteraction)
 
-        var chevron = UIButton.Configuration.plain()
-        chevron.contentInsets = .zero
-        chevron.image = UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
-        disclosureButton.configuration = chevron
-        disclosureButton.tintColor = .tertiaryLabelColor
         disclosureButton.isPointerInteractionEnabled = true
         disclosureButton.translatesAutoresizingMaskIntoConstraints = false
         disclosureButton.addAction(UIAction { [weak self] _ in self?.onToggleExpansion?() }, for: .primaryActionTriggered)
-        disclosureButton.accessibilityLabel = "Disclosure"
-        rowView.addSubview(disclosureButton)
 
-        cellView.translatesAutoresizingMaskIntoConstraints = false
-        rowView.addSubview(cellView)
-        cellView.addInteraction(toolTipInteraction)
-
-        indentConstraint = disclosureButton.leadingAnchor.constraint(equalTo: rowView.leadingAnchor)
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = SidebarRowLayout.spacing
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        rowView.addSubview(stack)
+        indentConstraint = stack.leadingAnchor.constraint(equalTo: rowView.leadingAnchor)
         NSLayoutConstraint.activate([
             rowView.topAnchor.constraint(equalTo: contentView.topAnchor),
             rowView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            rowView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Self.rowInset),
-            rowView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Self.rowInset),
+            rowView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: SidebarRowLayout.inset),
+            rowView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -SidebarRowLayout.inset),
             indentConstraint,
-            disclosureButton.widthAnchor.constraint(equalToConstant: Self.disclosureWidth - 2),
-            disclosureButton.topAnchor.constraint(equalTo: rowView.topAnchor),
-            disclosureButton.bottomAnchor.constraint(equalTo: rowView.bottomAnchor),
-            cellView.leadingAnchor.constraint(equalTo: disclosureButton.leadingAnchor, constant: Self.disclosureWidth),
-            cellView.trailingAnchor.constraint(equalTo: rowView.trailingAnchor),
-            cellView.topAnchor.constraint(equalTo: rowView.topAnchor),
-            cellView.bottomAnchor.constraint(equalTo: rowView.bottomAnchor),
+            stack.trailingAnchor.constraint(equalTo: rowView.trailingAnchor, constant: -6),
+            stack.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
         ])
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: SidebarRowCell, _) in
+            cell.updateSelectionBackground()
+        }
         isAccessibilityElement = true
     }
 
     required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported: sidebar rows are built in code")
+        fatalError("Sidebar rows are built in code")
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         renameField?.removeFromSuperview()
-        fillContent = nil
+        key = nil
+        isRowVisible = false
+        isHovered = false
         onToggleExpansion = nil
         toolTip = nil
         accessibilityLabel = nil
         accessibilityCustomActions = nil
+        chevron.layer.removeAllAnimations()
     }
 
-    /// Places the row at its outline level and shows its disclosure state.
-    func configure(level: Int, isExpandable: Bool, isExpanded: Bool) {
-        indentConstraint.constant = CGFloat(level) * Self.indentationPerLevel
-        disclosureButton.isHidden = !isExpandable
-        disclosureButton.transform = isExpanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
-        if isExpandable {
-            accessibilityValue = isExpanded ? "Expanded" : "Collapsed"
-        } else {
-            accessibilityValue = nil
-        }
-        refresh()
-    }
-
-    /// A fresh content stack, as the Mac builds a new cell view for each row it shows.
-    func resetStack(spacing: CGFloat) -> UIStackView {
-        stack.removeFromSuperview()
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = spacing
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        cellView.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: cellView.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: cellView.trailingAnchor, constant: -4),
-            stack.centerYAnchor.constraint(equalTo: cellView.centerYAnchor),
-        ])
-        self.stack = stack
-        nameLabel = nil
-        return stack
-    }
-
-    func refresh() {
-        updateSelectionBackground()
-        disclosureButton.tintColor = showsEmphasizedSelection ? .white : .tertiaryLabelColor
-        // A row being renamed keeps its field; rebuilding would drop the edit.
+    func configure(
+        _ row: SidebarRowPresentation, key: String, level: Int, canDisclose: Bool, expanded: Bool,
+        machineColor: UIColor?, addButton: UIButton?, actions: [UIAccessibilityCustomAction], isWorkspace: Bool
+    ) {
+        // A row being renamed keeps its editor during changes in selection or focus.
         guard !isRenaming else { return }
-        fillContent?(self)
+        let animate = self.key == key && self.expanded != expanded && !UIAccessibility.isReduceMotionEnabled
+        self.key = key
+        self.expanded = expanded
+        self.canDisclose = canDisclose
+        indentConstraint.constant = CGFloat(level) * SidebarRowLayout.indent
+        disclosureButton.isHidden = !canDisclose
+        disclosureButton.accessibilityLabel = expanded ? "Collapse" : "Expand"
+        accessibilityValue = canDisclose ? (expanded ? "Expanded" : "Collapsed") : nil
+        accessibilityLabel = row.accessibilityLabel
+        accessibilityCustomActions = actions
+        toolTip = row.tooltip
+
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        disclosureButton.removeFromSuperview()
+        chevron.removeFromSuperview()
+        if let glyph = row.glyph {
+            stack.addArrangedSubview(makeSlot(glyph, machineColor: machineColor))
+        }
+        let name = SidebarRowContent.label(
+            row.title, font: .systemFont(ofSize: row.nameSize, weight: row.nameIsMedium ? .medium : .regular),
+            color: row.nameTone.color)
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        nameLabel = isWorkspace ? name : nil
+        stack.addArrangedSubview(name)
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        stack.addArrangedSubview(spacer)
+        if let warning = row.warning {
+            let icon = SidebarRowContent.icon("exclamationmark.triangle.fill", size: 10, color: .systemOrange)
+            icon.accessibilityLabel = warning
+            stack.addArrangedSubview(icon)
+        }
+        for count in row.counts {
+            stack.addArrangedSubview(SidebarRowContent.countIcon(count))
+        }
+        for note in row.notes {
+            let label = SidebarRowContent.note(note)
+            if machineColor != nil && note.tone == .quiet {
+                label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            }
+            stack.addArrangedSubview(label)
+        }
+        if row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
+        if let addButton { stack.addArrangedSubview(addButton) }
+
+        let transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
+        if animate {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.chevron.transform = transform
+            }
+        } else {
+            chevron.transform = transform
+        }
+        updateSelectionBackground()
+    }
+
+    private func makeSlot(_ glyph: SidebarGlyph, machineColor: UIColor?) -> UIView {
+        let slot = UIView()
+        slot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            slot.widthAnchor.constraint(equalToConstant: SidebarRowLayout.slotWidth),
+            slot.heightAnchor.constraint(equalToConstant: PurePointTheme.sidebarRowHeight),
+        ])
+
+        if let machineColor, let symbol = glyph.symbol {
+            let icon = SidebarRowContent.icon(symbol, size: canDisclose ? 10 : glyph.pointSize, color: glyph.tone.color)
+            place(icon, in: slot, offset: canDisclose ? 3 : 0)
+            let badge = UIView()
+            badge.backgroundColor = machineColor
+            badge.layer.cornerRadius = 3
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            slot.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.widthAnchor.constraint(equalToConstant: 6),
+                badge.heightAnchor.constraint(equalToConstant: 6),
+                badge.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 2),
+                badge.bottomAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
+            ])
+        } else if !canDisclose {
+            if let symbol = glyph.symbol {
+                place(SidebarRowContent.icon(symbol, size: glyph.pointSize, color: glyph.tone.color), in: slot)
+            } else {
+                let view = SidebarUIKitArcView(frame: CGRect(x: 0, y: 0, width: 16, height: 16))
+                place(view, in: slot)
+                view.widthAnchor.constraint(equalToConstant: 16).isActive = true
+                view.heightAnchor.constraint(equalToConstant: 16).isActive = true
+                view.isRowVisible = isRowVisible
+                arc = view
+            }
+        }
+
+        if canDisclose {
+            chevron.preferredSymbolConfiguration = .init(pointSize: machineColor == nil ? 9 : 6, weight: .medium)
+            place(chevron, in: slot, offset: machineColor == nil ? 0 : -5)
+            place(disclosureButton, in: slot)
+            NSLayoutConstraint.activate([
+                disclosureButton.widthAnchor.constraint(equalTo: slot.widthAnchor),
+                disclosureButton.heightAnchor.constraint(equalTo: slot.heightAnchor),
+            ])
+        }
+        return slot
+    }
+
+    private func place(_ view: UIView, in slot: UIView, offset: CGFloat = 0) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        slot.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.centerXAnchor.constraint(equalTo: slot.centerXAnchor, constant: offset),
+            view.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
+        ])
     }
 
     private func updateSelectionBackground() {
-        if isSelected {
-            rowView.backgroundColor = isEmphasized ? .controlAccentColor : .unemphasizedSelectedContentBackgroundColor
-        } else if isHighlighted {
-            rowView.backgroundColor = .unemphasizedSelectedContentBackgroundColor
-        } else {
-            rowView.backgroundColor = .clear
-        }
+        rowView.backgroundColor = isSelected ? Theme.sidebarSelection : (isHighlighted || isHovered ? Theme.sidebarHover : .clear)
+        rowView.layer.borderWidth = isSelected && isEmphasized ? 1 : 0
+        rowView.layer.borderColor = Theme.sidebarIcon.resolvedColor(with: traitCollection).cgColor
     }
 
     // MARK: Inline rename
@@ -206,119 +255,64 @@ final class SidebarRenameField: UITextField {
     }
 }
 
-// MARK: - Row factories
-
-/// The Mac cell factories, building into a `SidebarRowCell`'s stack with the same views,
-/// fonts, colors and spacing.
 @MainActor
-struct SidebarRowContent {
-    /// Under the accent selection, content the Mac colors through the cell's background style
-    /// turns white.
-    let emphasized: Bool
-
-    func tone(_ color: UIColor) -> UIColor { emphasized ? .white : color }
-
-    func label(_ text: String, font: UIFont, color: UIColor = .labelColor) -> UILabel {
+enum SidebarRowContent {
+    static func label(_ text: String, font: UIFont, color: UIColor) -> UILabel {
         let label = UILabel()
         label.text = text
         label.font = font
-        label.textColor = tone(color)
+        label.textColor = color
         label.lineBreakMode = .byTruncatingTail
         return label
     }
 
-    func symbolIcon(_ name: String, description: String, pointSize: CGFloat) -> UIImageView {
+    static func icon(_ symbol: String, size: CGFloat, color: UIColor) -> UIImageView {
         let icon = UIImageView(
-            image: UIImage(
-                systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)))
-        icon.tintColor = tone(.secondaryLabelColor)
+            image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .regular)))
+        icon.tintColor = color
         icon.contentMode = .center
-        icon.accessibilityLabel = description
-        icon.setContentHuggingPriority(.required, for: .horizontal)
         icon.setContentCompressionResistancePriority(.required, for: .horizontal)
         return icon
     }
 
-    func statusDot(color: UIColor) -> UIView {
-        let dot = UIView()
-        dot.backgroundColor = color
-        dot.layer.cornerRadius = PurePointTheme.statusDotSize / 2
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        dot.widthAnchor.constraint(equalToConstant: PurePointTheme.statusDotSize).isActive = true
-        dot.heightAnchor.constraint(equalToConstant: PurePointTheme.statusDotSize).isActive = true
-        dot.setContentHuggingPriority(.required, for: .horizontal)
-        return dot
-    }
-
-    func badge(count: Int) -> UILabel {
-        let badge = SidebarPaddedLabel()
-        badge.text = "\(count)"
-        badge.font = .systemFont(ofSize: 10)
-        badge.textColor = tone(.secondaryLabelColor)
+    static func badge(count: Int) -> UILabel {
+        let badge = label(String(count), font: .monospacedDigitSystemFont(ofSize: 11, weight: .medium), color: Theme.sidebarText)
         badge.textAlignment = .center
-        badge.backgroundColor = .quaternaryLabelColor
-        badge.layer.cornerRadius = 6
+        badge.backgroundColor = Theme.sidebarChip
+        badge.layer.cornerRadius = 8
         badge.clipsToBounds = true
-        badge.setContentHuggingPriority(.required, for: .horizontal)
-        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let width = max(18, badge.intrinsicContentSize.width + 8)
+        badge.accessibilityIdentifier = "channelUnreadCount"
+        badge.accessibilityLabel = "\(count) unread channel messages"
         badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.widthAnchor.constraint(equalToConstant: width).isActive = true
+        badge.widthAnchor.constraint(equalToConstant: badge.intrinsicContentSize.width + 12).isActive = true
+        badge.heightAnchor.constraint(equalToConstant: 16).isActive = true
         return badge
     }
 
-    /// The signal pill after a workspace name.
-    func pill(_ signal: AgentSignalPresentation) -> UILabel {
-        let pill = SidebarPaddedLabel()
-        pill.text = " \(signal.label) "
-        pill.font = .systemFont(ofSize: 9, weight: .medium)
-        pill.textColor = tone(signal.needsAttention ? .labelColor : .secondaryLabelColor)
-        pill.backgroundColor = .quaternaryLabelColor
-        pill.layer.cornerRadius = 4
-        pill.clipsToBounds = true
-        pill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        pill.setContentHuggingPriority(.required, for: .horizontal)
-        return pill
+    static func note(_ note: SidebarRowPresentation.Note) -> UILabel {
+        let label = label(
+            note.text, font: .monospacedDigitSystemFont(ofSize: 11, weight: note.tone == .quiet ? .regular : .medium),
+            color: note.tone.color)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return label
     }
 
-    func countIcon(_ symbol: String, description: String, count: Int) -> UIStackView {
-        let icon = UIImageView(
-            image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .regular)))
-        icon.tintColor = tone(.tertiaryLabelColor)
-        icon.contentMode = .center
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-
-        let label = UILabel()
-        label.text = "\(count)"
-        label.font = .systemFont(ofSize: 10)
-        label.textColor = tone(.tertiaryLabelColor)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-
-        let stack = UIStackView(arrangedSubviews: [icon, label])
-        stack.axis = .horizontal
-        stack.alignment = .center
-        stack.spacing = 2
-        stack.accessibilityLabel = "\(count) \(description)"
-        stack.setContentHuggingPriority(.required, for: .horizontal)
-        stack.setContentCompressionResistancePriority(.required, for: .horizontal)
-        return stack
+    static func countIcon(_ count: SidebarRowPresentation.Count) -> UIStackView {
+        let icon = icon(count.symbol, size: 9, color: Theme.sidebarIcon)
+        let group = UIStackView(arrangedSubviews: [icon, note(.init(text: String(count.value), tone: .quiet))])
+        group.alignment = .center
+        group.spacing = 2
+        group.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return group
     }
 
-    func spacer() -> UIView {
-        let view = UIView()
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return view
-    }
-
-    /// The row's `+` button: an action, or a menu shown on press.
-    func inlineAddButton(action: UIAction? = nil, menu: UIMenu? = nil) -> UIButton {
+    static func inlineAddButton(action: UIAction? = nil, menu: UIMenu? = nil) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.contentInsets = .zero
-        config.image = UIImage(systemName: "plus.circle")
-        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        config.image = UIImage(systemName: "plus")
+        config.preferredSymbolConfigurationForImage = .init(pointSize: 11, weight: .regular)
         let button = UIButton(configuration: config)
-        button.tintColor = tone(.secondaryLabelColor)
+        button.tintColor = Theme.sidebarSecondaryText
         button.accessibilityLabel = "Add"
         button.isPointerInteractionEnabled = true
         if let action { button.addAction(action, for: .primaryActionTriggered) }
@@ -326,19 +320,38 @@ struct SidebarRowContent {
             button.menu = menu
             button.showsMenuAsPrimaryAction = true
         }
-        button.setContentHuggingPriority(.required, for: .horizontal)
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 24).isActive = true
         return button
     }
 }
 
-/// A label whose intrinsic width matches AppKit's label, which pads its text by 2pt a side.
-final class SidebarPaddedLabel: UILabel {
-    override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 4, height: size.height)
+private final class SidebarUIKitArcView: UIView {
+    private var arc: SidebarWorkingArc?
+    var isRowVisible = false { didSet { updateArc() } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        arc = SidebarWorkingArc(in: layer)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateArc), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: SidebarUIKitArcView, _) in
+            view.updateArc()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Sidebar glyphs are built in code") }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateArc()
+    }
+
+    @objc private func updateArc() {
+        arc?.update(
+            color: Theme.pointGuardAccent.resolvedColor(with: traitCollection).cgColor,
+            animating: isRowVisible && window != nil && !UIAccessibility.isReduceMotionEnabled)
     }
 }
 #endif

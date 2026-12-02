@@ -97,7 +97,14 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         outlineView.delegate = self
         outlineView.rowSizeStyle = .custom
         outlineView.style = .sourceList
-        outlineView.indentationPerLevel = 12
+        outlineView.selectionHighlightStyle = .none
+        outlineView.indentationPerLevel = SidebarRowLayout.indent
+        outlineView.intercellSpacing = .zero
+        outlineView.onPointerOrViewportChange = { [weak self] in self?.updateVisibleRowAppearance() }
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateVisibleRowAppearance), name: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView)
         outlineView.backgroundColor = .clear
 
         let contextMenu = NSMenu()
@@ -127,15 +134,17 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
         // `lastRenderState` is untouched, so the next update after the edit rebuilds.
         guard editingTextField == nil else { return }
+        let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId)
+            activeWorkspaceId: activeWorkspaceId, now: now)
         guard nextRenderState != lastRenderState else { return }
 
         let oldSelectedId = selectedNodeId()
         let scrollOrigin = scrollView.contentView.bounds.origin
 
-        projectNodes = SidebarTree.build(projects: projects, machines: machines, workspacesByProject: workspacesByProject)
+        projectNodes = SidebarTree.build(
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
         lastRenderState = nextRenderState
         // Reloading drops every expansion AppKit knows about, and it may announce that as it
         // does. Neither that nor the replay below is the user opening or closing a row.
@@ -150,6 +159,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         scrollView.contentView.scroll(to: scrollOrigin)
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateVisibleRowAppearance()
     }
 
     /// Close the rows the user closed and leave the rest open. `reloadData()` above leaves
@@ -235,13 +245,23 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     // MARK: - Row Expansion
 
     func outlineViewItemDidExpand(_ notification: Notification) {
-        // While the recorded state is replayed the walk opens what it needs itself; the
-        // cascade below would only open the same rows twice.
-        guard !isRestoringExpansion,
-            let node = notification.userInfo?["NSObject"] as? SidebarNode
-        else { return }
+        guard let node = notification.userInfo?["NSObject"] as? SidebarNode else { return }
+        if !isRestoringExpansion { openRows(under: node) }
+        refreshDisclosure(of: node)
+    }
 
-        openRows(under: node)
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard let node = notification.userInfo?["NSObject"] as? SidebarNode else { return }
+        refreshDisclosure(of: node)
+    }
+
+    private func refreshDisclosure(of node: SidebarNode) {
+        let row = outlineView.row(forItem: node)
+        guard row >= 0, let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarMacCell else {
+            return
+        }
+        configure(cell, node: node, animateDisclosure: !isRestoringExpansion)
+        updateVisibleRowAppearance()
     }
 
     func outlineViewItemWillCollapse(_ notification: Notification) {
@@ -297,7 +317,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let node = item as? SidebarNode else { return false }
-        return node.isExpandable
+        return node.hasDisclosure
     }
 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
@@ -309,12 +329,32 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? SidebarNode else { return nil }
-        switch node.kind {
-        case .project(let project): return makeProjectCell(project)
-        case .worktree(let worktree): return makeWorktreeCell(worktree, node: node)
-        case .workspace(let workspace): return makeWorkspaceCell(workspace, node: node)
-        case .sectionHeader(let title): return makeSectionHeaderCell(title)
-        case .machine(let machine): return makeMachineCell(machine)
+        let cell = SidebarMacCell()
+        configure(cell, node: node, animateDisclosure: false)
+        return cell
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        SidebarMacRowView()
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        updateVisibleRowAppearance()
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        (rowView as? SidebarMacRowView)?.cell?.setVisible(false, hovered: false)
+    }
+
+    @objc private func updateVisibleRowAppearance() {
+        let hoveredRow = outlineView.hoveredRow
+        let visibleRect = outlineView.visibleRect
+        outlineView.enumerateAvailableRowViews { view, row in
+            guard let view = view as? SidebarMacRowView, row >= 0, row < self.outlineView.numberOfRows else { return }
+            let visible = self.outlineView.rect(ofRow: row).intersects(visibleRect)
+            view.isHovered = visible && row == hoveredRow
+            view.cell?.isRowSelected = view.isSelected
+            view.cell?.setVisible(visible, hovered: view.isHovered)
         }
     }
 
@@ -335,272 +375,49 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         onSelectionChanged?(selection)
     }
 
-    // MARK: - Cell Factories
+    // MARK: - Cells
 
-    private func makeProjectCell(_ project: ProjectState) -> NSView {
-        let (cell, stack) = makeCellWithStack(spacing: 6)
-
-        let icon = makeSymbolIcon("folder.fill", description: "Project", pointSize: 11)
-        let name = NSTextField(labelWithString: project.projectName)
-        name.font = .systemFont(ofSize: 12, weight: .semibold)
-        name.lineBreakMode = .byTruncatingTail
-
-        let addBtn = makeInlineAddButton(action: #selector(projectAddClicked(_:)))
-        addBtn.identifier = NSUserInterfaceItemIdentifier(project.projectId)
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(spacerView())
-        if project.isUnavailable {
-            // Kept only for its unsaved file tabs while the machine's daemon is unreachable.
-            name.textColor = .secondaryLabelColor
-            let status = NSTextField(labelWithString: "Unavailable")
-            status.font = .systemFont(ofSize: 10)
-            status.textColor = .secondaryLabelColor
-            stack.addArrangedSubview(status)
-            cell.toolTip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
-            cell.setAccessibilityLabel("\(project.projectName), unavailable")
-        } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
-            let warning = makeSymbolIcon("exclamationmark.triangle.fill", description: "Layout error", pointSize: 10)
-            warning.contentTintColor = .systemOrange
-            stack.addArrangedSubview(warning)
-            cell.toolTip = error + " Retrying; choose Retry Layout to try now."
-            cell.setAccessibilityLabel("\(project.projectName), \(error)")
-        }
-        if project.channel.unreadCount > 0 {
-            let badge = makeBadge(count: project.channel.unreadCount)
-            badge.identifier = NSUserInterfaceItemIdentifier("channelUnreadCount")
-            badge.textColor = .controlAccentColor
-            badge.setAccessibilityLabel("\(project.channel.unreadCount) unread channel messages")
-            stack.addArrangedSubview(badge)
-        }
-        stack.addArrangedSubview(addBtn)
-        return cell
-    }
-
-    private func makeSectionHeaderCell(_ title: String) -> NSView {
-        let (cell, stack) = makeCellWithStack(spacing: 6)
-        let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 10, weight: .semibold)
-        label.textColor = .secondaryLabelColor
-        stack.addArrangedSubview(label)
-        stack.addArrangedSubview(spacerView())
-        cell.setAccessibilityLabel("Machines")
-        return cell
-    }
-
-    private func makeMachineCell(_ machine: MachineState) -> NSView {
-        let (cell, stack) = makeCellWithStack(spacing: 6)
-
-        stack.addArrangedSubview(makeStatusDot(color: machine.state.sidebarStatusColor))
-        let icon = makeSymbolIcon("desktopcomputer", description: "Machine", pointSize: 11)
-        let name = NSTextField(labelWithString: machine.machine.name)
-        name.font = .systemFont(ofSize: 12, weight: .semibold)
-        name.lineBreakMode = .byTruncatingTail
-        let status = NSTextField(labelWithString: machine.statusText)
-        status.font = .systemFont(ofSize: 10)
-        status.textColor = .secondaryLabelColor
-        status.lineBreakMode = .byTruncatingTail
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(spacerView())
-        stack.addArrangedSubview(status)
-        var tooltip = "\(machine.machine.name) (\(machine.machine.sshHost)): \(machine.statusText)"
-        if let reason = machine.state.offlineDescription { tooltip += " — " + reason }
-        if let error = machine.actionError {
-            let warning = makeSymbolIcon("exclamationmark.triangle.fill", description: "Error", pointSize: 10)
-            warning.contentTintColor = .systemOrange
-            stack.addArrangedSubview(warning)
-            tooltip += "\n" + error
-        }
-        cell.toolTip = tooltip
-        cell.setAccessibilityLabel(tooltip)
-        cell.setAccessibilityCustomActions(machineAccessibilityActions(machine))
-        return cell
-    }
-
-    /// The machine's menu actions, reachable from VoiceOver's actions rotor.
-    private func machineAccessibilityActions(_ machine: MachineState) -> [NSAccessibilityCustomAction] {
-        SidebarMenus.machineAccessibilityActions(machine).map { entry in
-            NSAccessibilityCustomAction(name: entry.name) { [weak self, weak machine] in
-                guard let self, let machine,
-                    let node = self.machineNode(machine)
-                else { return false }
-                self.perform(entry.action, on: node)
-                return true
+    private func configure(_ cell: SidebarMacCell, node: SidebarNode, animateDisclosure: Bool) {
+        let expanded = outlineView.isItemExpanded(node)
+        cell.onToggle = { [weak self, weak node] in
+            guard let self, let node else { return }
+            if outlineView.isItemExpanded(node) {
+                outlineView.collapseItem(node)
+            } else {
+                outlineView.expandItem(node)
             }
         }
-    }
 
-    /// The row currently showing this machine.
-    private func machineNode(_ machine: MachineState) -> SidebarNode? {
-        projectNodes.first { if case .machine(let m) = $0.kind { m === machine } else { false } }
-    }
-
-    private func makeWorktreeCell(_ worktree: WorktreeModel, node: SidebarNode) -> NSView {
-        let (cell, stack) = makeCellWithStack(spacing: 6)
-
-        let icon = makeSymbolIcon("arrow.triangle.branch", description: "Worktree", pointSize: 10)
-        let name = NSTextField(labelWithString: worktree.branch)
-        name.font = .systemFont(ofSize: 12)
-        name.lineBreakMode = .byTruncatingTail
-
-        let addBtn = makeInlineAddButton(action: #selector(worktreeAddClicked(_:)))
-        addBtn.identifier = NSUserInterfaceItemIdentifier(worktree.id)
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(spacerView())
-        stack.addArrangedSubview(addBtn)
-
-        if worktree.agents.count > 0 {
-            stack.addArrangedSubview(makeBadge(count: worktree.agents.count))
+        var machineColor: NSColor?
+        var actions: [NSAccessibilityCustomAction] = []
+        switch node.kind {
+        case .project(let project):
+            cell.onAdd = { [weak self, weak project] _ in
+                guard let self, let project else { return }
+                onShowCommandPalette?(project, nil, true)
+            }
+        case .worktree:
+            cell.onAdd = { [weak self, weak node] anchor in
+                guard let self, let node else { return }
+                let menu = NSMenu()
+                addItems(SidebarMenus.worktreeAddMenu, for: node, to: menu)
+                menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.maxX, y: anchor.bounds.maxY), in: anchor)
+            }
+        case .machine(let machine):
+            machineColor = machine.state.sidebarStatusColor
+            actions = SidebarMenus.machineAccessibilityActions(machine).map { entry in
+                NSAccessibilityCustomAction(name: entry.name) { [weak self, weak node] in
+                    guard let self, let node else { return false }
+                    perform(entry.action, on: node)
+                    return true
+                }
+            }
+        case .workspace, .sectionHeader: break
         }
-        return cell
-    }
-
-    /// One row per workspace. A multi-pane workspace shows a pane count instead of
-    /// expanding into child rows — its panes are only ever reachable inside its grid.
-    private func makeWorkspaceCell(_ workspace: Workspace, node: SidebarNode) -> NSView {
-        let (cell, stack) = makeCellWithStack(spacing: 5)
-
-        guard let project = findProject(forWorkspaceId: workspace.id) else { return cell }
-        let state = SidebarRenderState.workspace(workspace, in: project)
-
-        stack.addArrangedSubview(makeStatusDot(color: state.status?.nsColor ?? .tertiaryLabelColor))
-
-        let label = NSTextField(labelWithString: state.title)
-        label.font = .systemFont(ofSize: 11)
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        label.identifier = Self.workspaceNameLabelId
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        stack.addArrangedSubview(label)
-        if let signal = state.signal {
-            let pill = NSTextField(labelWithString: " \(signal.label) ")
-            pill.font = .systemFont(ofSize: 9, weight: .medium)
-            pill.textColor = signal.needsAttention ? .labelColor : .secondaryLabelColor
-            pill.wantsLayer = true
-            pill.layer?.cornerRadius = 4
-            pill.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-            pill.setContentCompressionResistancePriority(.required, for: .horizontal)
-            pill.setContentHuggingPriority(.required, for: .horizontal)
-            stack.addArrangedSubview(pill)
-        }
-
-        stack.addArrangedSubview(spacerView())
-        if state.paneCount > 1 {
-            stack.addArrangedSubview(makeCountIcon("rectangle.split.2x2", description: "Panes", count: state.paneCount))
-        }
-        if state.tabCount > state.paneCount {
-            stack.addArrangedSubview(makeCountIcon("square.stack", description: "Tabs", count: state.tabCount))
-        }
-
-        let paneNote = state.paneCount > 1 ? ", \(state.paneCount) panes" : ""
-        let tabNote = state.tabCount > state.paneCount ? ", \(state.tabCount) tabs" : ""
-        cell.setAccessibilityLabel("\(state.title), \(state.signal?.accessibilityDescription ?? state.status?.rawValue ?? "files")\(paneNote)\(tabNote)")
-        return cell
-    }
-
-    // MARK: - Cell Component Helpers
-
-    private func makeCellWithStack(spacing: CGFloat) -> (NSTableCellView, NSStackView) {
-        let cell = NSTableCellView()
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = spacing
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        return (cell, stack)
-    }
-
-    private func makeSymbolIcon(_ name: String, description: String, pointSize: CGFloat) -> NSImageView {
-        let icon = NSImageView(image: NSImage(systemSymbolName: name, accessibilityDescription: description)!)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        return icon
-    }
-
-    private func makeStatusDot(color: NSColor) -> NSView {
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.backgroundColor = color.cgColor
-        dot.layer?.cornerRadius = CGFloat(PurePointTheme.statusDotSize) / 2
-        dot.translatesAutoresizingMaskIntoConstraints = false
-        let dotSize = CGFloat(PurePointTheme.statusDotSize)
-        dot.widthAnchor.constraint(equalToConstant: dotSize).isActive = true
-        dot.heightAnchor.constraint(equalToConstant: dotSize).isActive = true
-        dot.setContentHuggingPriority(.required, for: .horizontal)
-        return dot
-    }
-
-    private func makeBadge(count: Int) -> NSTextField {
-        let badge = NSTextField(labelWithString: "\(count)")
-        badge.font = .systemFont(ofSize: 10)
-        badge.textColor = .secondaryLabelColor
-        badge.alignment = .center
-        badge.wantsLayer = true
-        badge.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-        badge.layer?.cornerRadius = 6
-        badge.setContentHuggingPriority(.required, for: .horizontal)
-        let badgeWidth = max(18, badge.intrinsicContentSize.width + 8)
-        badge.widthAnchor.constraint(equalToConstant: badgeWidth).isActive = true
-        return badge
-    }
-
-    private func makeCountIcon(_ symbol: String, description: String, count: Int) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 2
-
-        let icon = NSImageView(
-            image: NSImage(systemSymbolName: symbol, accessibilityDescription: description)!)
-        icon.contentTintColor = .tertiaryLabelColor
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-
-        let label = NSTextField(labelWithString: "\(count)")
-        label.font = .systemFont(ofSize: 10)
-        label.textColor = .tertiaryLabelColor
-        label.setContentHuggingPriority(.required, for: .horizontal)
-
-        stack.addArrangedSubview(icon)
-        stack.addArrangedSubview(label)
-        stack.setContentHuggingPriority(.required, for: .horizontal)
-        return stack
-    }
-
-    // MARK: - Helpers
-
-    private func spacerView() -> NSView {
-        let v = NSView()
-        v.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return v
-    }
-
-    private func makeInlineAddButton(action: Selector) -> NSButton {
-        let button = NSButton()
-        button.setButtonType(.momentaryPushIn)
-        button.isBordered = false
-        button.image = NSImage(systemSymbolName: "plus.circle", accessibilityDescription: "Add")
-        button.imageScaling = .scaleProportionallyDown
-        button.contentTintColor = .secondaryLabelColor
-        button.target = self
-        button.action = action
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        return button
+        cell.configure(
+            node.presentation(isExpanded: expanded), canDisclose: node.hasDisclosure, expanded: expanded,
+            animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
+            isWorkspace: node.workspaceState != nil)
     }
 
     /// Fills a menu from the shared entries; choosing an item performs its action on `node`.
@@ -622,28 +439,6 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     @objc private func menuItemChosen(_ sender: NSMenuItem) {
         guard let ctx = sender.representedObject as? SidebarMenuItemContext else { return }
         perform(ctx.action, on: ctx.node)
-    }
-
-    // MARK: - Button Actions
-
-    @objc private func projectAddClicked(_ sender: NSButton) {
-        guard let projectRoot = sender.identifier?.rawValue,
-            let project = findProject(byRoot: projectRoot)
-        else { return }
-        onShowCommandPalette?(project, nil, true)
-    }
-
-    @objc private func worktreeAddClicked(_ sender: NSButton) {
-        guard let worktreeId = sender.identifier?.rawValue,
-            findProject(forWorktreeId: worktreeId) != nil,
-            let node = SidebarTree.worktreeNode(id: worktreeId, in: projectNodes)
-        else { return }
-
-        let menu = NSMenu()
-        addItems(SidebarMenus.worktreeAddMenu, for: node, to: menu)
-
-        let point = NSPoint(x: 0, y: sender.bounds.height)
-        menu.popUp(positioning: nil, at: point, in: sender)
     }
 
     // MARK: - Inline Rename State
@@ -678,7 +473,7 @@ extension SidebarOutlineViewController: NSMenuDelegate {
         return true
     }
 
-    private static let workspaceNameLabelId = NSUserInterfaceItemIdentifier("workspaceNameLabel")
+    static let workspaceNameLabelId = NSUserInterfaceItemIdentifier("workspaceNameLabel")
 
     /// Turns a workspace row's name into an inline rename field.
     func beginRename(_ node: SidebarNode) {
@@ -827,15 +622,71 @@ final class SidebarKeyOutlineView: NSOutlineView {
     /// Called once this view has joined a window, so a focus request made before that can land.
     var onWindowAttached: ((NSOutlineView) -> Void)?
 
+    var onPointerOrViewportChange: (() -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }
+
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        var frame = rect(ofRow: row)
+        let leading = SidebarRowLayout.inset + CGFloat(max(0, level(forRow: row))) * SidebarRowLayout.indent
+        frame.origin.x += leading
+        frame.size.width = max(0, frame.width - leading - SidebarRowLayout.inset - 6)
+        return frame
+    }
+
+    var hoveredRow: Int {
+        guard let window, window.isKeyWindow else { return -1 }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return visibleRect.contains(point) ? row(at: point) : -1
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.inVisibleRect, .activeInKeyWindow, .mouseEnteredAndExited, .mouseMoved],
+            owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+        onPointerOrViewportChange?()
+    }
+
+    override func mouseEntered(with event: NSEvent) { onPointerOrViewportChange?() }
+    override func mouseMoved(with event: NSEvent) { onPointerOrViewportChange?() }
+    override func mouseExited(with event: NSEvent) { onPointerOrViewportChange?() }
+
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76, onReturn?() == true { return }
+        // Keep native parent/child navigation while the custom slot owns disclosure.
+        if (event.keyCode == 123 || event.keyCode == 124),
+            event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+            selectedRow >= 0, let node = item(atRow: selectedRow) as? SidebarNode {
+            if event.keyCode == 123, isItemExpanded(node) {
+                collapseItem(node)
+                return
+            }
+            if event.keyCode == 124, node.hasDisclosure, !isItemExpanded(node) {
+                expandItem(node)
+                return
+            }
+        }
         super.keyDown(with: event)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil else { return }
-        onWindowAttached?(self)
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            if let window {
+                center.addObserver(self, selector: #selector(windowKeyStatusChanged), name: name, object: window)
+            }
+        }
+        onPointerOrViewportChange?()
+        if window != nil { onWindowAttached?(self) }
     }
+
+    @objc private func windowKeyStatusChanged() { onPointerOrViewportChange?() }
 }
 #endif

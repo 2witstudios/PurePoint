@@ -100,3 +100,122 @@ struct SidebarOutlineModelTests {
         #expect(SidebarTree.worktreeNode(id: "wt-0", in: nodes) === worktree)
     }
 }
+
+extension SidebarOutlineModelTests {
+    @Test(arguments: [
+        ("Working", AgentStatus.running, SidebarGlyph.working, nil, "Working"),
+        ("Permission", .running, .attention, "Permission", "Permission"),
+        ("Question", .running, .attention, "Question", "Question"),
+        ("Error", .running, .error, "Error", "Error"),
+        ("Finished", .running, .finished, nil, "Finished"),
+        ("Idle", .running, .idle, nil, "Idle"),
+        ("Suspended", .running, .suspended, nil, "Suspended"),
+        ("Stopped", .running, .stopped, nil, "Stopped"),
+        ("Unknown", .running, .running, nil, "Running"),
+        ("Unknown", .broken, .error, nil, "Broken"),
+        ("Unknown", nil, .document, nil, "Files"),
+    ] as [(String, AgentStatus?, SidebarGlyph, String?, String)])
+    func givenWorkspaceStatesShouldChooseOneGlyphAndReserveWordsForAttention(
+        signal: String, status: AgentStatus?, glyph: SidebarGlyph, note: String?, spoken: String
+    ) {
+        let state = SidebarRenderState.WorkspaceRenderState(
+            id: "sample", title: "Sample", paneCount: 1, tabCount: 1, status: status,
+            signal: status.map { _ in
+                .init(label: signal, eventID: nil, needsAttention: note != nil, detail: "Details")
+            })
+        #expect(state.glyph == glyph)
+        #expect(state.attentionNote?.text == note)
+        #expect(state.description == (status == nil ? "Sample, Files" : "Sample, \(spoken), Details"))
+    }
+
+    @Test func givenMultiplePanesShouldShowTheHighestPriorityAttentionAndKeepTheFirstNameAndCounts() throws {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sample", worktreeCount: 1)
+        var workspace = Workspace.adopting(agentId: "primary", container: .worktree("wt-0"))
+        let newLeaf = workspace.split(leafId: 0, axis: .horizontal, content: .agent("secondary"))
+        let leaf = try #require(newLeaf)
+        _ = workspace.newTab(leafId: leaf, content: .file(path: "/tmp/example.txt"))
+        for (first, second, expected) in [
+            ("working", "question", "Question"),
+            ("question", "permission", "Permission"),
+            ("error", "question", "Question"),
+            ("broken", "error", "Error"),
+            ("working", "broken", "Broken"),
+            ("working", "working", "Working"),
+        ] {
+            project.worktrees[0].agents = [
+                sidebarSignalAgent("primary", state: first, now: now),
+                sidebarSignalAgent("secondary", state: second, now: now),
+            ]
+            let row = SidebarRenderState.workspace(workspace, in: project, now: now)
+            #expect(row.title == "primary")
+            #expect(row.paneCount == 2)
+            #expect(row.tabCount == 3)
+            #expect(row.description.hasPrefix("primary, \(expected)"))
+            if second == "permission" || second == "question" {
+                #expect(row.description.contains("\(second) secondary-request"))
+            }
+        }
+    }
+
+    @Test func givenProjectsAndBranchesShouldKeepFullBranchAndUsePrimaryProjectTypeOnlyWhenPopulated() {
+        #expect(!SidebarRowPresentation.projectIsProminent(hasChildren: false, unread: 0))
+        #expect(SidebarRowPresentation.projectIsProminent(hasChildren: true, unread: 0))
+        #expect(SidebarRowPresentation.projectIsProminent(hasChildren: false, unread: 1))
+        #expect(SidebarRowPresentation.displayBranch("pu/sample") == "sample")
+        #expect(SidebarRowPresentation.displayBranch("release/1.4") == "release/1.4")
+        #expect(SidebarRowPresentation.displayBranch("topic/pu/sample") == "topic/pu/sample")
+
+        let quiet = SidebarNode.projectNode(makeProject(root: "/tmp/quiet", worktreeCount: 0), workspaces: [])
+        let populated = SidebarNode.projectNode(makeProject(root: "/tmp/populated", worktreeCount: 1), workspaces: [])
+        #expect(quiet.presentation(isExpanded: false).nameTone == .quiet)
+        #expect(!quiet.presentation(isExpanded: false).nameIsMedium)
+        #expect(populated.presentation(isExpanded: true).nameTone == .primary)
+        #expect(populated.presentation(isExpanded: true).nameIsMedium)
+
+        let worktree = WorktreeModel(id: "wt-1", name: "sample", path: "/tmp/sample", branch: "pu/sample",
+                                     status: "active", agents: [])
+        let worktreeNode = SidebarNode(kind: .worktree(worktree), rowKey: "sample")
+        let row = worktreeNode.presentation(isExpanded: false)
+        #expect(row.title == "sample")
+        #expect(row.tooltip == "pu/sample")
+        #expect(row.accessibilityLabel == "pu/sample")
+    }
+
+    @Test func givenAttentionUnderAMachineShouldShowItOnlyOnTheVisibleClosedAncestor() throws {
+        let now = Date()
+        let project = makeProject(root: "/tmp/sample", worktreeCount: 1)
+        let workspace = Workspace.adopting(agentId: "primary", container: .worktree("wt-0"))
+        let machine = MachineState(machine: Machine(name: "Sample", sshHost: "sample"), appState: nil, registry: nil)
+        for state in ["permission", "working"] {
+            project.worktrees[0].agents = [sidebarSignalAgent("primary", state: state, now: now)]
+            let parent = SidebarNode.projectNode(project, workspaces: [workspace], now: now)
+            let root = SidebarNode(kind: .machine(machine), rowKey: "sample", children: [parent])
+            let worktree = try #require(parent.children.first)
+            for node in [root, parent, worktree] {
+                let collapsed = node.presentation(isExpanded: false)
+                #expect(collapsed.notes.contains(.needsYou) == (state == "permission"))
+                #expect(collapsed.accessibilityLabel.contains("Needs you") == (state == "permission"))
+                #expect(!node.presentation(isExpanded: true).notes.contains(.needsYou))
+            }
+            #expect(worktree.presentation(isExpanded: false).notes.contains(.init(text: "1", tone: .quiet)))
+            #expect(worktree.presentation(isExpanded: true).notes.isEmpty)
+        }
+    }
+}
+
+func sidebarSignalAgent(_ id: String, state: String, now: Date) -> AgentModel {
+    let ms = Int64(now.timeIntervalSince1970 * 1000)
+    let pending: [AgentSignalSnapshot.Attention] =
+        state == "permission" || state == "question"
+        ? [.init(request_id: id + "-request", kind: state, event_id: "request", turn_id: nil,
+                 confidence: "authoritative", actionability: nil)] : []
+    let signal = AgentSignalSnapshot(
+        schema_version: 1,
+        identity: .init(agent_id: id, worktree_id: nil, launch_id: "sample-launch", generation: 0, native_session_id: "sample-session"),
+        activity: state == "working" ? state : "idle", pending_attention: pending,
+        outcome: state == "error" ? .init(kind: "errored", event_id: "error", turn_id: nil, confidence: "authoritative") : nil,
+        observation: .init(state: "current", last_received_at_ms: ms - 1_000, expires_at_ms: ms + 60_000), evidence: nil)
+    return AgentModel(
+        id: id, name: id, agentType: "claude", status: state == "broken" ? .broken : .running, prompt: "", startedAt: "", signal: signal)
+}

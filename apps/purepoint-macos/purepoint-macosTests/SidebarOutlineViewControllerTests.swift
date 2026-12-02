@@ -353,3 +353,42 @@ struct SidebarOutlineViewControllerTests {
         #expect(rowKeys(first).count == 2)
     }
 }
+
+extension SidebarOutlineViewControllerTests {
+    @Test func givenAttentionShouldRefreshCollapsedRowsWithoutRebuildingOnDisclosure() throws {
+        let (controller, suite) = try makeSidebarController()
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        controller.view.frame = CGRect(x: 0, y: 0, width: 240, height: 300)
+        controller.view.layoutSubtreeIfNeeded()
+        let project = makeSidebarProject(root: "/tmp/example", worktreeCount: 1)
+        project.worktrees[0].agents = [sidebarSignalAgent("primary", state: "question", now: Date())]
+        controller.workspacesByProject[project.projectId] = [
+            Workspace.adopting(agentId: "primary", container: .worktree("wt-0"))
+        ]
+        controller.rebuildNodes(projects: [project])
+        let outline = controller.outlineView
+        let projectNode = try #require(controller.projectNodes.first)
+        let worktreeNode = try #require(projectNode.children.first)
+        func cell(_ node: SidebarNode) throws -> NSView {
+            let row = outline.row(forItem: node)
+            #expect(row >= 0)
+            return try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true))
+        }
+        let projectCell = try cell(projectNode)
+        let worktreeCell = try cell(worktreeNode)
+        #expect(projectCell.accessibilityLabel()?.contains("Needs you") == false)
+        outline.collapseItem(worktreeNode)
+        #expect(worktreeCell.accessibilityLabel()?.contains("Needs you") == true)
+        outline.collapseItem(projectNode)
+        #expect(projectCell.accessibilityLabel()?.contains("Needs you") == true)
+        #expect(outline.row(forItem: worktreeNode) == -1)
+        outline.expandItem(projectNode)
+        #expect(projectCell.accessibilityLabel()?.contains("Needs you") == false)
+        #expect(try cell(worktreeNode).accessibilityLabel()?.contains("Needs you") == true)
+        #expect(controller.projectNodes.first === projectNode)
+        project.worktrees[0].agents = [sidebarSignalAgent("primary", state: "working", now: Date())]
+        controller.rebuildNodes(projects: [project])
+        let updated = try #require(controller.projectNodes.first?.children.first)
+        #expect(try cell(updated).accessibilityLabel()?.contains("Needs you") == false)
+    }
+}

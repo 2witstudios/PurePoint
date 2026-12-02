@@ -31,7 +31,15 @@ nonisolated enum Theme {
 
     // MARK: - App Sidebar
     /// The project sidebar is a flush column beside the detail, not a floating panel.
-    static let sidebarBackground = darkOnly((0.12, 0.12, 0.13), light: .windowBackgroundColor)
+    static let sidebarBackground = adaptive(dark: (0.122, 0.122, 0.129, 1), light: (0.925, 0.925, 0.925, 1))
+    static let sidebarText = adaptive(dark: (0.871, 0.871, 0.890, 1), light: (0.102, 0.102, 0.122, 1))
+    static let sidebarSecondaryText = adaptive(dark: (0.651, 0.651, 0.682, 1), light: (0.353, 0.353, 0.384, 1))
+    static let sidebarIcon = adaptive(dark: (0.557, 0.557, 0.592, 1), light: (0.455, 0.455, 0.486, 1))
+    static let sidebarHover = adaptive(dark: (1, 1, 1, 0.045), light: (0, 0, 0, 0.04))
+    static let sidebarSelection = adaptive(dark: (1, 1, 1, 0.095), light: (0, 0, 0, 0.085))
+    static let sidebarChip = adaptive(dark: (1, 1, 1, 0.085), light: (0, 0, 0, 0.07))
+    static let sidebarSuccess = adaptive(dark: (0.455, 0.741, 0.561, 1), light: (0.184, 0.490, 0.306, 1))
+    static let sidebarError = adaptive(dark: (0.941, 0.514, 0.482, 1), light: (0.725, 0.196, 0.161, 1))
 
     // MARK: - Cards
     static let cardBackground = adaptive(dark: (0.14, 0.14, 0.15, 1.0), light: (1.0, 1.0, 1.0, 1.0))
