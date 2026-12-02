@@ -267,14 +267,7 @@
 }
 
 .agent-chat-header-title {
-  display: flex;
   flex: 1 1 auto;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.agent-chat-header-text {
   min-width: 0;
 }
 

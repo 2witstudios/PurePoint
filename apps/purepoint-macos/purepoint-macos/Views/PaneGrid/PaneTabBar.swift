@@ -207,7 +207,11 @@ private struct PaneTab: View {
             } else if let agent, !agent.status.isAlive {
                 Image(systemName: "xmark.circle").foregroundStyle(Color(nsColor: .systemRed))
             } else {
-                Image(systemName: "sparkle").foregroundStyle(Color(nsColor: .systemGreen))
+                Image("PurePointLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 11, height: 11)
+                    .accessibilityHidden(true)
             }
         case .pointGuard:
             Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(.secondary)

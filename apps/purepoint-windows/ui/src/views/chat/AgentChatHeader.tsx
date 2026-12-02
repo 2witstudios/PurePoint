@@ -1,5 +1,5 @@
 // The agent chat header and usage popover (Conversation.dc.html, States.dc.html; CHAT-4.2): the
-// logo, title and "Claude · project · branch", the status pill ("Ready" / "Working · 0:48"), the
+// title and "Claude · project · branch", the status pill ("Ready" / "Working · 0:48"), the
 // usage button with context ring and the cost. Each appears only with its
 // data and capability (model/agentChatSession).
 import { useEffect, useRef, useState } from 'react';
@@ -9,7 +9,6 @@ import type {
   UsageRow,
   UsageSummary,
 } from '../../model/agentChatSession.ts';
-import { ChatLogo } from './agentChatParts.tsx';
 
 /** The ring of a share of the context, `size` across. */
 function ContextRing({
@@ -212,11 +211,8 @@ export function AgentChatHeader({
   return (
     <header className="agent-chat-header">
       <div className="agent-chat-header-title">
-        <ChatLogo size={28} />
-        <div className="agent-chat-header-text">
-          <div className="agent-chat-title">{title}</div>
-          {subtitle !== '' && <div className="agent-chat-subtitle">{subtitle}</div>}
-        </div>
+        <div className="agent-chat-title">{title}</div>
+        {subtitle !== '' && <div className="agent-chat-subtitle">{subtitle}</div>}
       </div>
       <div className="agent-chat-header-controls">
         <StatusPill status={status} />

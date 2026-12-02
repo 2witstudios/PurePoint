@@ -169,8 +169,12 @@ describe('AgentChatView: transcript', () => {
 
     renderChat(client, { projectName: 'purepoint', branch: 'pu/daemon-update-race' });
 
-    expect(await screen.findByText('Fix stale daemon after update')).toBeInTheDocument();
-    expect(screen.getByText('Claude · purepoint · pu/daemon-update-race')).toBeInTheDocument();
+    const header = screen.getByRole('banner');
+    expect(await within(header).findByText('Fix stale daemon after update')).toBeInTheDocument();
+    expect(
+      within(header).getByText('Claude · purepoint · pu/daemon-update-race'),
+    ).toBeInTheDocument();
+    expect(header.querySelector('img')).toBeNull();
   });
 
   it('given reads, searches and a reasoning item should show "Thought · 12s" and the summary with meta', async () => {

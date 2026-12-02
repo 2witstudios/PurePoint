@@ -87,7 +87,7 @@ Snapshot (conversation.md)          Client
 
 ### Header and usage (Conversation.dc.html, States.dc.html)
 
-- REQ-CHATUI-029: Given a conversation, should show the logo, the session title or the agent's name, "{Agent} · {project} · {branch}" (branch omitted outside a worktree), the status pill, Usage and cost.
+- REQ-CHATUI-029: Given a conversation, should start the header at its leading padding with the session title or agent's name and the subtitle "{Agent} · {project} · {branch}" (branch omitted outside a worktree). The header also shows the status pill, Usage and cost.
 - REQ-CHATUI-030: Given the turn state, should show the pill as "Ready" (green dot) with no turn or a finished one, and "Working · m:ss" (accent, ticking from the turn's start) from the moment the message is sent until the turn ends, a pending request included (its card is the signal).
 - REQ-CHATUI-031: Given `usage.context_used` and `usage.context_window`, should show the ring with the percentage and the accessibility label "Context used: {n} percent of {window} tokens". With a token count alone, show the count. On desktop, show a plain "Usage" button when the agent has reported no usage and the user can compact the conversation.
 - REQ-CHATUI-032: Given `usage.cost_usd` and the `cost` capability, should show the cost to two decimals ("$0.42", "<$0.01" below a cent); otherwise nothing.

@@ -2,7 +2,7 @@ import SwiftUI
 
 // The header, usage popover and plan panel (CHAT-3.5, Conversation.dc.html and States.dc.html).
 
-/// The header strip: logo, title and subtitle, status pill, usage button, and cost.
+/// The header strip: title and subtitle, status pill, usage button, and cost.
 /// On iPhone and in compact width, usage and plan open in sheets (REQ-CHATUI-058).
 struct AgentChatHeaderBar: View {
     let title: String
@@ -35,17 +35,14 @@ struct AgentChatHeaderBar: View {
 
     private var headerRow: some View {
         HStack(alignment: .center, spacing: AgentChatTheme.space12) {
-            HStack(spacing: 10) {
-                AgentChatCardLogo(size: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(AgentChatTheme.titleFont).lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(AgentChatTheme.titleFont).lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.textTertiary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
-                .accessibilityElement(children: .combine)
             }
+            .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: AgentChatTheme.space8) {
                 AgentChatStatusPill(turn: snapshot?.turn, pendingRequests: snapshot?.requests.count ?? 0)

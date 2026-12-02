@@ -23,12 +23,32 @@ import logoLight from './assets/PurePointLogo.png';
 // MARK: - Logo
 
 /** The PurePoint logo: the white silhouette in dark appearance, the dark one in light. */
-export function ChatLogo({ size, label }: { size: number; label?: string }) {
+export function ChatLogo({
+  size,
+  label,
+  appearance,
+}: {
+  size: number;
+  label?: string;
+  appearance?: 'light' | 'dark';
+}) {
   const a11y = label === undefined ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label };
   return (
     <span className="agent-chat-logo" style={{ width: size, height: size }} {...a11y}>
-      <img className="agent-chat-logo-dark" src={logoDark} width={size} height={size} alt="" />
-      <img className="agent-chat-logo-light" src={logoLight} width={size} height={size} alt="" />
+      {appearance === undefined ? (
+        <>
+          <img className="agent-chat-logo-dark" src={logoDark} width={size} height={size} alt="" />
+          <img
+            className="agent-chat-logo-light"
+            src={logoLight}
+            width={size}
+            height={size}
+            alt=""
+          />
+        </>
+      ) : (
+        <img src={appearance === 'dark' ? logoDark : logoLight} width={size} height={size} alt="" />
+      )}
     </span>
   );
 }
