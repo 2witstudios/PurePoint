@@ -19,6 +19,7 @@ export type CommandPaletteItem =
   | { readonly kind: 'swarm'; readonly swarm: SwarmDefInfo }
   /** Opens the file navigator in a pane. */
   | { readonly kind: 'files' }
+  | { readonly kind: 'browser' }
   /** Opens a specific file in a pane. Only offered once the user types a query. */
   | { readonly kind: 'file'; readonly file: PaletteFileEntry };
 
@@ -38,7 +39,8 @@ export type CommandPaletteResult =
   | { readonly kind: 'runSwarm'; readonly def: SwarmDefInfo }
   | { readonly kind: 'createWorktree'; readonly name: string | null }
   /** Show the file navigator in the pane, optionally opened on `path`. */
-  | { readonly kind: 'openFilePane'; readonly path: string | null };
+  | { readonly kind: 'openFilePane'; readonly path: string | null }
+  | { readonly kind: 'openBrowserPane' };
 
 export const builtInItem = (variant: AgentVariant): CommandPaletteItem => ({
   kind: 'builtIn',
@@ -47,6 +49,7 @@ export const builtInItem = (variant: AgentVariant): CommandPaletteItem => ({
 export const agentDefItem = (def: AgentDefInfo): CommandPaletteItem => ({ kind: 'agentDef', def });
 export const swarmItem = (swarm: SwarmDefInfo): CommandPaletteItem => ({ kind: 'swarm', swarm });
 export const FILES_ITEM: CommandPaletteItem = { kind: 'files' };
+export const BROWSER_ITEM: CommandPaletteItem = { kind: 'browser' };
 export const fileItem = (file: PaletteFileEntry): CommandPaletteItem => ({ kind: 'file', file });
 
 /** `AgentDefinition.id` / `SwarmDefinition.id` on the Mac. */
@@ -73,6 +76,8 @@ export function itemId(item: CommandPaletteItem): string {
       return `swarm:${definitionId(item.swarm)}`;
     case 'files':
       return 'files';
+    case 'browser':
+      return 'browser';
     case 'file':
       return `file:${item.file.absolutePath}`;
   }
@@ -88,6 +93,8 @@ export function displayName(item: CommandPaletteItem): string {
       return item.swarm.name;
     case 'files':
       return 'Files';
+    case 'browser':
+      return 'Browser';
     case 'file':
       return lastPathComponent(item.file.relativePath);
   }
@@ -110,6 +117,8 @@ export function itemIcon(
       return 'person.3';
     case 'files':
       return 'folder';
+    case 'browser':
+      return 'globe';
     case 'file':
       return fileIcon(lastPathComponent(item.file.relativePath));
   }
@@ -129,6 +138,8 @@ export function subtitle(item: CommandPaletteItem): string {
       return `${plural(swarmTotalAgents(item.swarm), 'agent')} across ${plural(item.swarm.worktree_count, 'worktree')}`;
     case 'files':
       return 'Browse and edit files';
+    case 'browser':
+      return 'Browse the web';
     case 'file':
       return item.file.relativePath;
   }
@@ -169,6 +180,8 @@ export function searchableText(item: CommandPaletteItem): string {
       return item.swarm.name;
     case 'files':
       return 'files file browser explorer navigator editor markdown';
+    case 'browser':
+      return 'browser web url page site';
     case 'file':
       return item.file.relativePath;
   }
@@ -227,14 +240,14 @@ export interface BuildItemsInput {
 }
 
 /**
- * Built-ins, then Files (when included), then agents shown in the command dialog, then swarms,
+ * Built-ins, then Files and Browser in pane palettes, then agents shown in the dialog, then swarms,
  * stably re-sorted so ids in `preferredOrder` come first in that order.
  */
 export function buildItems(input: BuildItemsInput): CommandPaletteItem[] {
   const { includeFiles = false, files = [], preferredOrder = [] } = input;
   const items: CommandPaletteItem[] = [
     ...input.builtInVariants.map(builtInItem),
-    ...(includeFiles ? [FILES_ITEM, ...files.map(fileItem)] : []),
+    ...(includeFiles ? [FILES_ITEM, BROWSER_ITEM, ...files.map(fileItem)] : []),
     ...input.agents.filter((d) => d.available_in_command_dialog).map(agentDefItem),
     ...input.swarms.map(swarmItem),
   ];

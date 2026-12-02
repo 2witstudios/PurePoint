@@ -31,6 +31,32 @@ import UIKit
         #expect(filtered.first?.displayName == "Terminal")
     }
 
+    @Test func browserIsVisibleByDefaultAndRanksAboveFiles() {
+        let paneItems = CommandPaletteItem.buildItems(
+            builtInVariants: [], agents: [], swarms: [], includeFiles: true)
+        #expect(CommandPaletteViewController.filter(paneItems, query: "").map(\.id) == ["files", "browser"])
+        #expect(CommandPaletteViewController.filter(paneItems, query: "browser").map(\.id) == ["browser", "files"])
+        for query in ["web", "url", "page", "site"] {
+            #expect(CommandPaletteViewController.filter(paneItems, query: query).first?.id == "browser")
+        }
+    }
+
+    @Test func browserSelectionOpensImmediatelyEvenWhenAutomaticNamingIsOff() throws {
+        let vc = CommandPaletteViewController()
+        vc.loadViewIfNeeded()
+        vc.usePointGuardNames = false
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+
+        vc.selectItem(.browser)
+
+        #expect(results.count == 1)
+        guard case .openBrowserPane = try #require(results.first) else {
+            Issue.record("Expected the Browser choice to open a browser immediately")
+            return
+        }
+    }
+
     @Test func filesMatchBySubsequence() {
         let file = CommandPaletteItem.file(PaletteFileEntry(relativePath: "Sources/EditorState.swift", absolutePath: "/r/Sources/EditorState.swift"))
         #expect(CommandPaletteViewController.filter(items + [file], query: "edst").map(\.id) == [file.id])

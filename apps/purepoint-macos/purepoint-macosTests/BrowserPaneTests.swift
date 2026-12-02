@@ -7,6 +7,43 @@ import Testing
 /// and which terminal links open in one.
 struct BrowserPaneTests {
 
+    @Test @MainActor func paletteFillsTheTargetSurfaceOfARemoteWorkspace() throws {
+        let registry = WorkspaceRegistry()
+        let appState = AppState(followsLocalDaemon: false)
+        let machineId = UUID()
+        let endpoint = DaemonEndpoint.machine(machineId)
+        let project = ProjectState(
+            projectRoot: "/srv/project", service: DaemonWorkspaceService(), registry: registry,
+            endpoint: endpoint, host: DaemonProjectHost(client: endpoint.makeClient(), machineId: machineId))
+        appState.projects = [project]
+        appState.activeProjectRoot = "/another/project"
+
+        var workspace = Workspace.adopting(agentId: "ag-terminal", container: .projectRoot)
+        let emptyPane = try #require(workspace.split(leafId: 0, axis: .vertical))
+        let emptySurface = try #require(workspace.focusedSurface?.id)
+        let id = workspace.id
+        registry.registerRemoteProject(project.projectId, restored: [workspace]) { _, _ in }
+        defer { registry.forgetProject(project.projectId) }
+
+        let newTab = try #require(registry.newTab(workspaceId: id, leafId: 0))
+        registry.split(workspaceId: id, leafId: 0, axis: .horizontal)
+        let splitSurface = try #require(registry.workspace(id: id)?.focusedSurface?.id)
+        let splitPane = try #require(registry.workspace(id: id)?.focusedLeafId)
+
+        for target in [emptySurface, newTab, splitSurface] {
+            PaneCellView.fillSurface(.openBrowserPane, workspaceId: id, surfaceId: target,
+                                     appState: appState, registry: registry)
+        }
+
+        let result = try #require(registry.workspace(id: id))
+        let browser = SurfaceContent.browser(tabId: nil, url: nil)
+        #expect(result.panes[emptyPane]?.activeTab == Surface(id: emptySurface, content: browser))
+        #expect(result.panes[0]?.tabs == [Surface(id: 0, content: .agent("ag-terminal")),
+                                          Surface(id: newTab, content: browser)])
+        #expect(result.panes[splitPane]?.activeTab == Surface(id: splitSurface, content: browser))
+        #expect(appState.projectState(forWorkspace: id, registry: registry)?.endpoint.machineId == machineId)
+    }
+
     private func json(_ value: some Encodable) throws -> [String: Any] {
         let data = try JSONEncoder().encode(value)
         return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])

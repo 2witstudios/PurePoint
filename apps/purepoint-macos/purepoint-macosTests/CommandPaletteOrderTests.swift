@@ -37,7 +37,7 @@ struct CommandPaletteOrderTests {
             builtInVariants: AgentVariant.allVariants, agents: [], swarms: [], includeFiles: true,
             preferredOrder: ["builtin:claude:worktree", "builtin:opencode:agent", "builtin:codex:agent"]
         )
-        #expect(palette.map(\.displayName) == ["OpenCode", "Codex", "Claude", "Terminal", "Files"])
+        #expect(palette.map(\.displayName) == ["OpenCode", "Codex", "Claude", "Terminal", "Files", "Browser"])
     }
 
     @Test func movingEntriesPersistsAcrossSettingsInstances() throws {

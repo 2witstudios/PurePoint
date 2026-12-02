@@ -94,6 +94,31 @@ struct CommandPaletteNamingTests {
         #expect(submittedName == "Review Auth")
     }
 
+    @Test func browserSearchOpensImmediatelyEvenWhenAutomaticNamingIsOff() throws {
+        let vc = CommandPaletteViewController()
+        let items = CommandPaletteItem.buildItems(
+            builtInVariants: [], agents: [], swarms: [], includeFiles: true)
+        let views = descendants(vc.view)
+        let search = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable && !$0.isBezeled })
+        let table = try #require(views.compactMap { $0 as? NSTableView }.first)
+        vc.setItems(items)
+        #expect(table.numberOfRows == 2)
+        vc.usePointGuardNames = false
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+
+        search.stringValue = "browser"
+        vc.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        #expect(table.numberOfRows == 2)
+        _ = vc.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+
+        #expect(results.count == 1)
+        guard case .openBrowserPane = try #require(results.first) else {
+            Issue.record("Expected the Browser choice to open a browser immediately")
+            return
+        }
+    }
+
     @Test func automaticNamingAndNonAgentActionsKeepExistingFlow() throws {
         let vc = CommandPaletteViewController()
         let (name, prompt) = try controls(vc)

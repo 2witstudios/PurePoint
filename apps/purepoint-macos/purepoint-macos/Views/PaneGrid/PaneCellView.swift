@@ -109,6 +109,29 @@ struct PaneCellView: View {
         registry.setFocus(workspaceId: workspaceId, leafId: leafId)
     }
 
+    /// Apply the palette result to the surface that opened it.
+    static func fillSurface(
+        _ result: CommandPaletteResult, workspaceId: String, surfaceId: Int,
+        appState: AppState, registry: WorkspaceRegistry
+    ) {
+        guard let project = appState.projectState(forWorkspace: workspaceId, registry: registry) else { return }
+        switch result {
+        case .spawnBuiltIn(let variant, let prompt, let name):
+            project.spawnAgentForSurface(
+                agent: variant.id, prompt: prompt ?? "", workspaceId: workspaceId, surfaceId: surfaceId, name: name)
+        case .spawnAgentDef(let def, let prompt, let name):
+            project.spawnAgentForSurface(
+                agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
+                workspaceId: workspaceId, surfaceId: surfaceId, name: name, command: def.command)
+        case .runSwarm, .createWorktree:
+            break
+        case .openFilePane(let path):
+            registry.openFile(workspaceId: workspaceId, surfaceId: surfaceId, path: path)
+        case .openBrowserPane:
+            registry.openBrowser(workspaceId: workspaceId, surfaceId: surfaceId)
+        }
+    }
+
     /// "Open" on a chat's diff card: the file in a new tab of this pane (macOS); iPad and iPhone
     /// have no editor beside the chat, so their cards show no "Open".
     private var openFile: ((String) -> Void)? {
@@ -122,7 +145,7 @@ struct PaneCellView: View {
     }
 }
 
-/// An empty tab — opens the command palette to spawn an agent or open files into it.
+/// An empty tab can be filled with an agent, files, or a browser from the command palette.
 private struct EmptyTabView: View {
     let workspaceId: String
     let surfaceId: Int
@@ -196,23 +219,7 @@ private struct EmptyTabView: View {
         CommandPalettePanel.show(
             relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
         ) { result in
-            guard let projectId = reg.projectRoot(forWorkspace: wsId),
-                let project = state.projectState(forId: projectId)
-            else { return }
-
-            switch result {
-            case .spawnBuiltIn(let variant, let prompt, let name):
-                project.spawnAgentForSurface(
-                    agent: variant.id, prompt: prompt ?? "", workspaceId: wsId, surfaceId: sid, name: name)
-            case .spawnAgentDef(let def, let prompt, let name):
-                project.spawnAgentForSurface(
-                    agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
-                    workspaceId: wsId, surfaceId: sid, name: name, command: def.command)
-            case .runSwarm, .createWorktree:
-                break
-            case .openFilePane(let path):
-                reg.openFile(workspaceId: wsId, surfaceId: sid, path: path)
-            }
+            PaneCellView.fillSurface(result, workspaceId: wsId, surfaceId: sid, appState: state, registry: reg)
         }
     }
 }

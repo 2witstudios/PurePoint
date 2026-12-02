@@ -623,6 +623,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: nil, name: nil)
             case .swarm(let s): result = .runSwarm(def: s)
             case .files: result = .openFilePane(path: nil)
+            case .browser: result = .openBrowserPane
             case .file(let f): result = .openFilePane(path: f.absolutePath)
             case .builtIn: return
             }
@@ -652,6 +653,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         case .agentDef(let d): result = .spawnAgentDef(def: d, prompt: promptOrNil, name: nameOrNil)
         case .swarm(let s): result = .runSwarm(def: s)
         case .files: result = .openFilePane(path: nil)
+        case .browser: result = .openBrowserPane
         case .file(let f): result = .openFilePane(path: f.absolutePath)
         }
         onSelect?(result)

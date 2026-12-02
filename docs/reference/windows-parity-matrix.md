@@ -11,6 +11,8 @@ Maps every macOS app source file to its planned counterpart in the Windows app (
 
 Summary: run `node scripts/check-parity-matrix.mjs` for live counts (kept out of this file so parallel leaves don't conflict).
 
+The Windows pane create dialog offers **Browser** beside **Files**. Browser panes connect to the project's daemon on macOS or Linux. The Windows daemon does not yet host a browser.
+
 ## Source files
 
 | Swift file | Lines | Windows location | Leaf | Status | Exclusion reason |
@@ -408,7 +410,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `gear` | `settings` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/SidebarFooter.swift` |
 | `gearshape` | `settings` | `Views/Chat/PiPointGuardChatView.swift` |
 | `gearshape.2` | `cog` | `Models/EditorTab.swift` |
-| `globe` | `globe` | `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
+| `globe` | `globe` | `Models/CommandPaletteItem.swift`, `Models/EditorTab.swift`, `Views/Agents/AgentsHubView.swift` |
 | `hand.thumbsup` | `thumbs-up` | `Views/Channel/ChannelHoverRow.swift` |
 | `info.circle` | `info` | `Views/Settings/SettingsSection.swift`, `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `ipad` | `tablet` | `Views/Chat/PointGuardSetupView.swift` |

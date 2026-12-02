@@ -14,7 +14,22 @@ import {
 } from '../../model/commandPalette.ts';
 import { agentDef, swarmDef } from '../../model/commandPaletteFixtures.ts';
 import { CLAUDE, TERMINAL, WORKTREE, variantsWithWorktree } from '../../model/agentVariant.ts';
+import {
+  PROJECT_ROOT,
+  adoptingWorkspace,
+  agentContent,
+  browserContent,
+  focusedSurface,
+} from '../../model/workspace.ts';
+import { AppState } from '../../state/appState.ts';
+import { ProjectState } from '../../state/projectState.ts';
+import { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
+import {
+  ManualScheduler,
+  MemoryWorkspacePersistence,
+} from '../../state/workspaceRegistry.fixtures.ts';
 import { CommandPaletteHost, CommandPalettePanel, PROMPT_HINT } from './CommandPalettePanel.tsx';
+import { fillSurface } from './openPalette.ts';
 import { MAX_FILE_RESULTS, filterPaletteItems, isSubsequence } from './paletteFilter.ts';
 import {
   dismissPalette,
@@ -260,6 +275,63 @@ describe('CommandPalettePanel keyboard', () => {
     fireEvent.change(search(), { target: { value: 'readme' } });
     key(search(), 'Enter');
     expect(onSelect).toHaveBeenCalledWith({ kind: 'openFilePane', path: '/p/README.md' });
+  });
+
+  it('lists Browser beside Files and opens it immediately as the top match for browser', () => {
+    const items = buildItems({ builtInVariants: [], agents: [], swarms: [], includeFiles: true });
+    const { onSelect } = setup({ items, usePointGuardNames: false });
+    expect(rowNames()).toEqual(['Files', 'Browser']);
+    expect(
+      screen.getAllByTestId('palette-row')[1]?.querySelector('[data-symbol="globe"]'),
+    ).not.toBeNull();
+    for (const query of ['web', 'url', 'page', 'site']) {
+      expect(filterPaletteItems(items, query).map((item) => item.kind)).toEqual(['browser']);
+    }
+
+    fireEvent.change(search(), { target: { value: 'browser' } });
+    expect(rowNames()).toEqual(['Browser', 'Files']);
+    key(search(), 'Enter');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({ kind: 'openBrowserPane' });
+  });
+
+  it('fills the chosen pane, new tab, or split in the remote workspace that opened the palette', () => {
+    const registry = new WorkspaceRegistry({
+      persistence: new MemoryWorkspacePersistence(),
+      scheduler: new ManualScheduler(),
+    });
+    const client = { send: () => Promise.resolve({ type: 'ok' } as const) };
+    const app = new AppState({ registry, client, storage: null });
+    const project = new ProjectState({ projectRoot: '/srv/project', machineId: 'studio', client });
+    app.store.setState({ projects: [project], activeProjectRoot: 'C:\\another\\project' });
+    const workspace = adoptingWorkspace('ag-terminal', PROJECT_ROOT);
+    const id = workspace.id;
+    registry.registerRemoteProject(project.projectId, [workspace], () => {});
+    const layout = () => {
+      const current = registry.workspace(id);
+      if (current === null) throw new Error('Expected a workspace');
+      return current;
+    };
+
+    registry.split(id, 0, 'vertical');
+    const emptyPane = layout().focusedLeafId;
+    const empty = focusedSurface(layout())?.id;
+    const newTab = registry.newTab(id, 0);
+    registry.split(id, 0, 'horizontal');
+    const splitPane = layout().focusedLeafId;
+    const split = focusedSurface(layout())?.id;
+    for (const target of [empty, newTab, split]) {
+      if (target == null) throw new Error('Expected an empty surface');
+      fillSurface(app, id, target, { kind: 'openBrowserPane' });
+    }
+
+    const browser = browserContent();
+    expect(layout().panes[emptyPane]?.tabs).toEqual([{ id: empty, content: browser }]);
+    expect(layout().panes[0]?.tabs).toEqual([
+      { id: 0, content: agentContent('ag-terminal') },
+      { id: newTab, content: browser },
+    ]);
+    expect(layout().panes[splitPane]?.tabs).toEqual([{ id: split, content: browser }]);
+    expect(app.projectStateForWorkspace(id)).toBe(project);
   });
 });
 
