@@ -2453,6 +2453,7 @@ while IFS= read -r line; do
     *'"turn/start"'*)
       printf '%s\n' "$line" >> "$PU_PROJECT_ROOT/$PU_AGENT_ID.turns"
       printf '{"id":%s,"result":{"turn":{"id":"turn-%s"}}}\n' "$id" "$id"
+      printf '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn-%s"}}}\n' "$id"
       printf '{"method":"item/completed","params":{"threadId":"thread","turnId":"turn-%s","item":{"type":"agentMessage","id":"reply-%s","text":"fixture reply"}}}\n' "$id" "$id"
       printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn-%s","status":"completed"}}}\n' "$id" ;;
     *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
@@ -2462,6 +2463,7 @@ done
         let agent = spawned(&engine, &pr, "First human message").await;
         let other = spawned(&engine, &pr, "").await;
         let done = until(&engine, &agent, finished).await;
+        assert!(done.turn.as_ref().is_some_and(|turn| turn.acknowledged));
         saved(&engine, &agent, &done).await;
         assert!(!root.join(format!("{other}.turns")).exists());
         let note = root.join(format!(".pu/agent-context/{agent}.md"));
