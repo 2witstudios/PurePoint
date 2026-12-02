@@ -99,6 +99,8 @@ enum FileIOService {
     func connect() {}
     func disconnect(remember: Bool = false, keepUnsaved: Bool = false) {}
     func disconnectForTermination(deadline: DispatchTime) {}
+    func networkChanged() {}
+    func moveProject(root: String, to index: Int) {}
     func update(from machine: Machine) {}
     func hideProject(root: String) {}
     func removeProject(root: String, suspendAgents: Bool) async throws {}
