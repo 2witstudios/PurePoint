@@ -329,7 +329,7 @@ class SidebarOutlineViewController: UIViewController {
             let node = nodesByKey[key]
             return SidebarKeyNavigation.Row(
                 parent: section.parent(of: key).flatMap { index[$0] },
-                isExpandable: node?.hasDisclosure ?? false,
+                isExpandable: node?.isExpandable ?? false,
                 isExpanded: showsExpanded(key),
                 isSelectable: node.map(SidebarTree.isSelectable) ?? false)
         }

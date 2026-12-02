@@ -317,7 +317,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         guard let node = item as? SidebarNode else { return false }
-        return node.hasDisclosure
+        // Keep AppKit's expansion state for empty containers so a recorded closure
+        // still applies when their first child arrives. The custom slot hides the chevron.
+        return node.isExpandable
     }
 
     func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
@@ -378,7 +380,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     // MARK: - Cells
 
     private func configure(_ cell: SidebarMacCell, node: SidebarNode, animateDisclosure: Bool) {
-        let expanded = outlineView.isItemExpanded(node)
+        let expanded = node.hasDisclosure && outlineView.isItemExpanded(node)
         cell.onToggle = { [weak self, weak node] in
             guard let self, let node else { return }
             if outlineView.isItemExpanded(node) {
