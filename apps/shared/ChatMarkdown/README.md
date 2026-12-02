@@ -21,6 +21,9 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -parse-as-
 
 These PNGs appear at `/tmp/pointguard-desktop-light.png`,
 `/tmp/pointguard-desktop-dark.png`, and `/tmp/pointguard-phone-width.png`.
+The preview checks that the long comparison rows expand and the wide table
+scrolls to the last column. The matching `-scrolled.png` images show the
+right-hand cells at each width.
 The narrow fixture uses macOS at phone width; it does not prove iOS runtime behavior.
 
 The renderer supports chat-oriented block Markdown and Foundation inline Markdown,
