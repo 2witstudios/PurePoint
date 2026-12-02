@@ -271,6 +271,18 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertTrue(files.isEmpty)
     }
 
+    func testGivenADowngradeBeforeDispatchShouldKeepTheDraftAndSkipTheAction() async {
+        let bridge = Bridge()
+        let conversation = conversation(bridge, draft: "Ship it")
+        conversation.send(text: "Ship it", attachments: [], mentions: [])
+        conversation.setAccess(.read)
+
+        await settle()
+
+        XCTAssertTrue(bridge.ops().isEmpty)
+        XCTAssertEqual(conversation.draft, "Ship it")
+    }
+
     func testGivenAPollThatOutlivesARestartShouldNotOverwriteNewerState() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))

@@ -77,6 +77,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var isFocused = false
     var headerActions: [AgentChatHeaderAction] = []
     var phoneLayout = false
+    var fallbackTitle: String?
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -88,7 +89,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
-            isFocused: isFocused, headerActions: headerActions, phoneLayout: phoneLayout, transcript: transcript)
+            isFocused: isFocused, headerActions: headerActions, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
+            transcript: transcript)
     }
 }
 
@@ -108,6 +110,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var isFocused = false
     var headerActions: [AgentChatHeaderAction] = []
     var phoneLayout = false
+    var fallbackTitle: String?
     @ViewBuilder var transcript: () -> Transcript
 
     @State private var size: CGSize = .zero
@@ -132,7 +135,8 @@ struct AgentChatScreenContent<Transcript: View>: View {
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
             AgentChatHeaderBar(
                 title: AgentChatHeaderText.title(
-                    sessionTitle: snapshot?.session.title, agentName: agentName, isEmpty: isEmpty),
+                    sessionTitle: snapshot?.session.title, agentName: agentName, isEmpty: isEmpty,
+                    fallbackTitle: fallbackTitle),
                 subtitle: AgentChatHeaderText.subtitle(agentName: agentName, project: project, branch: branch),
                 snapshot: snapshot,
                 plan: beside ? nil : plan,

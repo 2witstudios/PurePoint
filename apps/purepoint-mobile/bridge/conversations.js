@@ -152,12 +152,11 @@ async function relayFiles(r, { daemons, signal, check }) {
   if (agent.mode !== "chat") throw new Error("Agent is not a chat agent");
   if (typeof agent.cwd !== "string" || !agent.cwd)
     throw new Error("The agent's folder is unknown");
-  const root = agent.cwd.replace(/\/+$/, "") || "/";
   const listing = await daemonRequest(
     machine.socket,
     {
       type: "fs_list",
-      path: root,
+      path: agent.cwd,
       recursive: true,
       include_hidden: true,
       // Folders count too; ask for headroom so the file limit is still reached.
@@ -166,13 +165,22 @@ async function relayFiles(r, { daemons, signal, check }) {
     { signal, timeout: 30000, maxFrameBytes: conversationFrameBytes },
   );
   check();
-  if (listing.type !== "fs_list_result" || !Array.isArray(listing.entries))
+  if (
+    listing.type !== "fs_list_result" ||
+    typeof listing.path !== "string" ||
+    !Array.isArray(listing.entries)
+  )
     throw new Error("Invalid daemon file listing");
+  const root = listing.path;
+  const windowsPath = /^(?:[a-z]:[\\/]|\\\\)/i.test(root);
+  const normalize = (path) => (windowsPath ? path.replace(/\\/g, "/") : path);
+  const prefix = normalize(root).replace(/\/+$/, "") + "/";
   const files = [];
   let truncated = listing.truncated === true;
   for (const entry of listing.entries) {
     if (!entry || entry.is_dir || entry.ignored === true || typeof entry.path !== "string") continue;
-    const relative = entry.path.startsWith(`${root}/`) ? entry.path.slice(root.length + 1) : null;
+    const path = normalize(entry.path);
+    const relative = path.startsWith(prefix) ? path.slice(prefix.length) : null;
     if (!relative || relative.split("/").some((part) => skippedFolders.has(part))) continue;
     if (files.length === conversationFileLimit) {
       truncated = true;

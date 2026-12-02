@@ -17,7 +17,7 @@ struct AgentConversationView: View {
     var body: some View {
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
-            codeHighlighter: .regex, phoneLayout: true
+            codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName
         ) {
             AgentChatTranscript(followKey: conversation.snapshot?.revision ?? 0) {
                 transcript

@@ -271,6 +271,9 @@ final class AgentChatHeaderTests: XCTestCase {
     func testTitleAndSubtitle() {
         XCTAssertEqual(AgentChatHeaderText.title(sessionTitle: "Fix stale daemon", agentName: "Claude", isEmpty: false), "Fix stale daemon")
         XCTAssertEqual(AgentChatHeaderText.title(sessionTitle: nil, agentName: "Claude", isEmpty: false), "Claude")
+        XCTAssertEqual(
+            AgentChatHeaderText.title(sessionTitle: nil, agentName: "Claude", isEmpty: false, fallbackTitle: "Release reviewer"),
+            "Release reviewer")
         XCTAssertEqual(AgentChatHeaderText.title(sessionTitle: " ", agentName: "Codex", isEmpty: true), "New chat · Codex")
         XCTAssertEqual(
             AgentChatHeaderText.subtitle(agentName: "Claude", project: "purepoint", branch: "pu/x"),

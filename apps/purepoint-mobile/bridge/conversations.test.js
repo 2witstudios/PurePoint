@@ -76,7 +76,7 @@ async function daemon(t, socketPath, label) {
                 state: "running",
                 started_at: "2026-12-01T13:00:00Z",
                 mode: "chat",
-                cwd: "/work/app",
+                cwd: state.cwd ?? "/work/app",
               },
               {
                 id: "ag-term",
@@ -90,7 +90,7 @@ async function daemon(t, socketPath, label) {
         else if (r.type === "fs_list")
           send({
             type: "fs_list_result",
-            path: r.path,
+            path: state.listedRoot ?? r.path,
             truncated: state.filesTruncated === true,
             entries: (state.files ?? [
               ["src", true, false],
@@ -102,7 +102,7 @@ async function daemon(t, socketPath, label) {
               ["README.md", false, false],
             ]).map(([rel, dir, ignored]) => ({
               name: rel.split("/").at(-1),
-              path: `${r.path}/${rel}`,
+              path: `${state.listedRoot ?? r.path}${state.listedSeparator ?? "/"}${rel}`,
               is_dir: dir,
               is_symlink: false,
               size: 1,
@@ -725,4 +725,17 @@ test("the file index is bounded, reports truncation and refuses agents it cannot
     c.request({ op: "conversation_files", machine: "local", agent_id: "ag-chat" }),
     /View or Control/,
   );
+});
+
+test("the file index makes mentions relative to the daemon's canonical Windows folder", async (t) => {
+  const f = await fixture(t);
+  const c = client(f, "view");
+  t.after(c.connection.dispose);
+  f.studio.state.cwd = "C:/work/app-link";
+  f.studio.state.listedRoot = "C:\\work\\app";
+  f.studio.state.listedSeparator = "\\";
+  f.studio.state.files = [["src\\main.rs", false, false]];
+
+  const reply = await c.request({ ...sample("conversation_files"), machine: "studio" });
+  assert.deepEqual(reply.files, ["src/main.rs"]);
 });

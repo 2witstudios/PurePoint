@@ -221,6 +221,7 @@ final class PhoneConversation: AgentConversationControls {
     /// One get or poll, applied only if no restart or stop came in between.
     func pollOnce(token: Int? = nil) async {
         let token = token ?? pollToken
+        guard token == pollToken, access != .off else { return }
         var fields: [String: Any] = ["machine": scope.machine, "agent_id": scope.agent]
         let op: String
         if let snapshot {
@@ -307,6 +308,7 @@ final class PhoneConversation: AgentConversationControls {
                     "offset": chunk.offset, "data": chunk.data.base64EncodedString(), "done": chunk.done,
                 ]
             ).decode(AgentAttachReply.self)
+            guard canAct else { throw AgentControlFailure(message: "Chat agents are read-only on this iPhone.") }
             path = reply.path
         }
         guard let path else { throw AgentControlFailure(message: "The agent's machine did not accept \(name).") }
@@ -316,10 +318,11 @@ final class PhoneConversation: AgentConversationControls {
     /// The agent's files from the bridge's read-only index (`conversation_files`), loaded once.
     /// Empty when the bridge has none (an older bridge), which hides the `@` menu.
     func listFiles() async -> [ConversationFileEntry] {
-        if let files { return files }
         guard access != .off else { return [] }
+        if let files { return files }
         do {
             let reply = try await request("conversation_files", ["machine": scope.machine, "agent_id": scope.agent])
+            guard access != .off, reply["type"].text == "conversation_files" else { return [] }
             let loaded = reply["files"].strings.map { ConversationFileEntry(relativePath: $0) }
             files = loaded
             return loaded
@@ -342,6 +345,10 @@ final class PhoneConversation: AgentConversationControls {
         fields["agent_id"] = scope.agent
         Task { [weak self] in
             guard let self else { return }
+            guard self.canAct else {
+                onFailure?()
+                return
+            }
             do {
                 _ = try await self.request(op, fields)
                 self.actionFailure = nil

@@ -167,9 +167,11 @@ nonisolated struct AgentChatUsageSummary: Equatable, Sendable {
 /// The header's title and subtitle.
 nonisolated enum AgentChatHeaderText {
     /// The session title, else "New chat · {Agent}" before the first message, else the agent's name.
-    static func title(sessionTitle: String?, agentName: String, isEmpty: Bool) -> String {
+    static func title(
+        sessionTitle: String?, agentName: String, isEmpty: Bool, fallbackTitle: String? = nil
+    ) -> String {
         if let sessionTitle, !sessionTitle.trimmingCharacters(in: .whitespaces).isEmpty { return sessionTitle }
-        return isEmpty ? "New chat · \(agentName)" : agentName
+        return isEmpty ? "New chat · \(agentName)" : (fallbackTitle ?? agentName)
     }
 
     /// "{Agent} · {project} · {branch}", leaving out what is unknown.
