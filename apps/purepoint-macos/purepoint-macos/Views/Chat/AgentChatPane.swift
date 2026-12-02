@@ -84,7 +84,6 @@ struct AgentChatPane: View {
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
-                showsLocalAttachments: workspace?.host.isLocal == true,
                 fetchAttachment: conversation.fetchAttachment,
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }
