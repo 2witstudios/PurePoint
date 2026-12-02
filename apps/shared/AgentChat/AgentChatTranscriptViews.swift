@@ -1355,10 +1355,10 @@ struct AgentChatBannerView: View {
                         foreground: AgentChatTheme.warningText, fill: .clear,
                         stroke: AgentChatTheme.warning.opacity(0.4)))
                 }
-            case .lostConnection:
+            case .lostConnection, .retryAfterSignIn:
                 Image(systemName: "exclamationmark.circle").font(.system(size: 16)).foregroundStyle(AgentChatTheme.error)
                     .accessibilityHidden(true)
-                Text(AgentChatBanner.lostConnectionTitle(agentName: agentName))
+                Text(banner == .lostConnection ? AgentChatBanner.lostConnectionTitle(agentName: agentName) : "Message failed")
                     .foregroundStyle(AgentChatTheme.errorText)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let onRetry {
@@ -1406,7 +1406,7 @@ struct AgentChatBannerView: View {
     private var fill: Color {
         switch banner {
         case .usageLimit: return AgentChatTheme.warningBackground
-        case .lostConnection: return AgentChatTheme.errorBackground
+        case .lostConnection, .retryAfterSignIn: return AgentChatTheme.errorBackground
         case .signIn: return AgentChatTheme.surface
         }
     }
@@ -1414,7 +1414,7 @@ struct AgentChatBannerView: View {
     private var stroke: Color {
         switch banner {
         case .usageLimit: return AgentChatTheme.warning.opacity(0.28)
-        case .lostConnection: return AgentChatTheme.error.opacity(0.28)
+        case .lostConnection, .retryAfterSignIn: return AgentChatTheme.error.opacity(0.28)
         case .signIn: return AgentChatTheme.borderStrong
         }
     }

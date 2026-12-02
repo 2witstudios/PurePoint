@@ -1,6 +1,6 @@
 // The agent chat's banners (States.dc.html; CHAT-4.1): "Usage limit reached · resets at 4:00 PM"
-// with "Notify me", "Lost connection to Claude" with "Retry", and "Codex isn’t signed in" with
-// "Sign in". Which ones show is model/agentChatSession `chatBanners`.
+// with "Notify me", failed messages with "Retry", and "Codex isn’t signed in" with "Sign in".
+// Which ones show is model/agentChatSession `chatBanners`.
 import { useState } from 'react';
 import { formatResetTime } from '../../model/agentChatFormat.ts';
 import type { ChatBanner } from '../../model/agentChatSession.ts';
@@ -77,11 +77,16 @@ export function AgentChatBanners({
                 actions={actions}
               />
             );
+          case 'retryAfterSignIn':
           case 'lostConnection':
             return (
-              <div key="lost" className="agent-chat-banner" data-kind="lost" role="alert">
+              <div key={banner.kind} className="agent-chat-banner" data-kind="lost" role="alert">
                 <ChatIcon name="alert" size={18} />
-                <span className="agent-chat-banner-text">Lost connection to {agent}</span>
+                <span className="agent-chat-banner-text">
+                  {banner.kind === 'lostConnection'
+                    ? `Lost connection to ${agent}`
+                    : 'Message failed'}
+                </span>
                 {actions.retry !== undefined && (
                   <button
                     type="button"

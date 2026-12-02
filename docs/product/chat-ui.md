@@ -74,7 +74,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-019: Given "Notify me", should schedule a local notification at the reset time that names the agent, and hide the button.
 - REQ-CHATUI-020: Given a turn failed with `other` because the agent's process ended or the session could not open, should show the red banner "Lost connection to {Agent}" with "Retry", which sends `conversation_retry`.
 - REQ-CHATUI-021: Given a turn failed as `auth`, or `agent_health.signed_in` false, should show the banner "{Agent} isn’t signed in" with the logo and "Sign in", which opens a terminal running the agent's own login command.
-- REQ-CHATUI-022: Given the condition behind a banner clears (a turn completes, the agent signs in), should remove the banner.
+- REQ-CHATUI-022: Given the condition behind a banner clears, should remove the banner. When sign-in succeeds after an auth failure, show "Message failed" with "Retry" for the failed message.
 
 ### Approvals, questions and plan (Approvals.dc.html)
 
@@ -168,7 +168,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought · 12s" · "Read 3 files, searched 2, ran 1" · verbs "Read", "Searched", "Ran", "Searched web", "Used" · "Running `{command}` · 0:14" · "Copy" · "Edited", "Created", "Deleted", "Open", "38 more lines" · "{Type} agent · {title}" · "Earlier messages summarized" |
 | Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
-| Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
+| Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Message failed" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
 | Header | "Context used: 38 percent of 200k tokens" (label) · "Usage" · "$0.42" |
 | Usage popover | "76k of 200k" · "context used" · "Input" · "Cached" · "Output" · "Cost this chat" · "Model" · "MCP" · "3 connected" · "Account" · "Compact now" |
 | Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |

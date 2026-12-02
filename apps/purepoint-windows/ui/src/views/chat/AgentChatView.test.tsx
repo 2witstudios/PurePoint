@@ -810,8 +810,10 @@ describe('AgentChatView: banners', () => {
     });
     expect(sent.filter(({ type }) => type === 'agent_health')).toHaveLength(checksBeforeReturn + 1);
     expect(screen.queryByText('Lost connection to Claude')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
-    fireEvent.click(screen.getByText('Retry'));
+    expect(screen.queryByRole('button', { name: 'More options' })).not.toBeInTheDocument();
+    const banner = screen.getByRole('alert');
+    expect(banner).toHaveTextContent('Message failed');
+    fireEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
     expect(sent).toContainEqual({ type: 'conversation_retry', agent_id: 'ag-1' });
   });
 

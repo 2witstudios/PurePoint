@@ -203,13 +203,14 @@ export function accountPlan(snapshot: Snapshot | null): string | null {
 export type ChatBanner =
   | { readonly kind: 'usageLimit'; readonly resetsAtMs: number | null }
   | { readonly kind: 'lostConnection' }
+  | { readonly kind: 'retryAfterSignIn' }
   | { readonly kind: 'signIn' };
 
 /**
  * The banners to show. Usage limit: the turn failed as `usage_limit` or the rate limit is
  * reached (the reset time only while still ahead). Sign-in: an auth failure awaiting
- * signed-in health, or signed-out health before a successful turn. Lost connection: the turn
- * failed for any other reason.
+ * signed-in health, or signed-out health before a successful turn. Once health confirms sign-in,
+ * offer Retry for the failed message. Lost connection covers other turn failures.
  */
 export function chatBanners(
   snapshot: Snapshot | null,
@@ -235,7 +236,9 @@ export function chatBanners(
     (health?.signed_in === false && turn?.status !== 'completed')
   ) {
     banners.push({ kind: 'signIn' });
-  } else if (failed && !authFailure && turn.failure !== 'usage_limit') {
+  } else if (authFailure) {
+    banners.push({ kind: 'retryAfterSignIn' });
+  } else if (failed && turn.failure !== 'usage_limit') {
     banners.push({ kind: 'lostConnection' });
   }
   return banners;
