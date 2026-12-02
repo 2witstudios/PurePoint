@@ -36,6 +36,11 @@ struct WorkspaceFilesSidebar: View {
             .padding(.leading, 10)
             .padding(.trailing, 4)
             .frame(height: PaneTabBar.height)
+            #if os(macOS)
+                // A native scroll view can extend into the title-bar safe area.
+                // Keep the header in front of it so the buttons receive clicks.
+                .zIndex(1)
+            #endif
             Divider()
             if state.mode == .pointGuard {
                 PiPointGuardChatView(

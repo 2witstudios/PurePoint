@@ -356,6 +356,8 @@ struct PaneGridView: View {
         print("Production chat integration checks passed (local controls, two chats, focused terminal/file, hidden chat, no-project fallback)")
         print("Hidden-sidebar clearance checks passed (tab strip leftover, relocated and header toggles)")
         print("Compact sidebar checks passed (240/360/640pt, full-width history/chat and repeated presentation changes)")
+        window.orderOut(nil)
         window.contentView = nil
+        checkWorkspaceFilesHeader(appState: appState, defaults: defaults)
     }
 }

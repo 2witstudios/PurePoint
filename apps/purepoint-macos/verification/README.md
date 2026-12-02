@@ -44,7 +44,9 @@ with a placeholder navigation column. It clicks the real SwiftUI toggle at the h
 sidebar's top-right corner and on its collapsed rail, and measures history/transcript
 bounds across repeated open/close cycles, narrow widths and sibling splits. It briefly
 opens an isolated test window and uses no daemon or app build phases.
-It also compiles the production chat model, chat view, workspace view and pane controls
+It also checks AppKit hit-testing at each right-sidebar header button in every mode,
+using the production workspace sidebar and window chrome in a titled window.
+The check compiles the production chat model, chat view, workspace view and pane controls
 to verify local controls and shared-preference shortcuts with two visible chats, a
 focused terminal/file sibling, hidden chat tabs and the no-project fallback. The daemon
 environment/setup sheets are stubbed; Pi stays disconnected and storage is isolated.
