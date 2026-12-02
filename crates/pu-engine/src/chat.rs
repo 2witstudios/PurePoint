@@ -354,7 +354,10 @@ impl Recovery {
                 launch
                     .args
                     .iter()
-                    .filter_map(|arg| file_identity(&cwd.join(arg))),
+                    .map(|arg| cwd.join(arg))
+                    .filter(|path| path.is_file())
+                    .map(|path| file_identity(&path))
+                    .collect::<Option<Vec<_>>>()?,
             );
         }
         let bytes = serde_json::to_vec(&(
@@ -384,12 +387,25 @@ impl Recovery {
     }
 }
 
-fn file_identity(path: &Path) -> Option<(PathBuf, u64, std::time::SystemTime)> {
+fn file_identity(path: &Path) -> Option<(PathBuf, [u8; 32])> {
+    use std::io::{BufRead, BufReader};
+
     let path = pu_core::canon::canonicalize(path).ok()?;
-    let metadata = path.metadata().ok()?;
-    metadata
-        .is_file()
-        .then_some((path, metadata.len(), metadata.modified().ok()?))
+    let file = pu_core::private_fs::open_no_follow(&path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut reader = BufReader::new(file);
+    let mut digest = Sha256::new();
+    loop {
+        let bytes = reader.fill_buf().ok()?;
+        if bytes.is_empty() {
+            return Some((path, digest.finalize().into()));
+        }
+        digest.update(bytes);
+        let consumed = bytes.len();
+        reader.consume(consumed);
+    }
 }
 
 impl Launch {
@@ -2792,6 +2808,33 @@ mod tests {
             Some(dir.join("conversation.json")),
             Arc::new(|| {}),
         )
+    }
+
+    #[test]
+    fn given_a_changed_project_script_with_the_same_metadata_should_decline_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("agent.sh");
+        std::fs::write(&script, b"exit 0\n").unwrap();
+        let mut launch = fake_launch(dir.path(), "");
+        launch.command = "/bin/sh".into();
+        launch.args = vec!["agent.sh".into()];
+        launch.project_program = true;
+        let record = dir.path().join("conversation.running.json");
+        let recovery = Recovery::for_launch(&launch).unwrap();
+        pu_core::private_fs::write_private_file(&record, &serde_json::to_vec(&recovery).unwrap())
+            .unwrap();
+        assert!(launch.may_restore(&record, Restore::Queued));
+
+        let modified = script.metadata().unwrap().modified().unwrap();
+        std::fs::write(&script, b"exit 1\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&script)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(script.metadata().unwrap().modified().unwrap(), modified);
+        assert!(!launch.may_restore(&record, Restore::Queued));
     }
 
     fn reopen_test_launch(dir: &Path) -> Launch {
