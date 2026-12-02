@@ -73,6 +73,21 @@ function fresh(): Snapshot {
   return chat;
 }
 
+function submissionReceipt(agentId: string, requestId: string): Response {
+  return {
+    type: 'conversation_receipt',
+    agent_id: agentId,
+    delivery: {
+      request_id: requestId,
+      message_id: 'm2',
+      turn_id: 't2',
+      state: 'starting',
+      acknowledged: false,
+    },
+    requests: [],
+  };
+}
+
 function daemon(
   current: () => Snapshot,
   answer?: (request: Request) => Response | Promise<Response> | undefined,
@@ -95,18 +110,7 @@ function daemon(
         });
       }
       if (request.type === 'conversation_submit') {
-        return Promise.resolve({
-          type: 'conversation_receipt',
-          agent_id: request.agent_id,
-          delivery: {
-            request_id: request.request_id,
-            message_id: 'm2',
-            turn_id: 't2',
-            state: 'starting',
-            acknowledged: false,
-          },
-          requests: [],
-        });
+        return Promise.resolve(submissionReceipt(request.agent_id, request.request_id));
       }
       return Promise.resolve({ type: 'ok' });
     }),
@@ -1292,7 +1296,7 @@ describe('AgentChatView: composer', () => {
         if (request.type === 'list_templates')
           return { type: 'template_list', templates: [savedPrompt] };
         if (request.type === 'get_template') return template;
-        if (request.type === 'conversation_send')
+        if (request.type === 'conversation_submit')
           return { type: 'error', code: 'REFUSED', message: 'Try again' };
         return undefined;
       },
@@ -1304,6 +1308,10 @@ describe('AgentChatView: composer', () => {
     fireEvent.keyDown(box, { key: 'Tab' });
     expect(sent).toContainEqual(expect.objectContaining({ type: 'get_template' }));
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: 'conversation_submit', text: '/ref' }),
+    );
+    expect(await screen.findByText('Try again')).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
     });
@@ -1556,14 +1564,24 @@ describe('AgentChatView: composer', () => {
   );
 
   it('holds the exact draft until acknowledgement and leaves it in place on refusal', async () => {
-    const replies: ((response: Response) => void)[] = [];
+    const replies: { accept: () => void; refuse: () => void }[] = [];
     const { client, sent } = daemon(
       () => idle(),
       (request) =>
-        request.type === 'conversation_send'
-          ? new Promise((resolve) => replies.push(resolve))
+        request.type === 'conversation_submit'
+          ? new Promise<Response>((resolve) => {
+              replies.push({
+                accept: () => {
+                  resolve(submissionReceipt(request.agent_id, request.request_id));
+                },
+                refuse: () => {
+                  resolve({ type: 'error', code: 'REFUSED', message: 'Try again' });
+                },
+              });
+            })
           : undefined,
     );
+    const submissions = () => sent.filter((request) => request.type === 'conversation_submit');
     renderChat(client);
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
     await typeInto(box, '  keep this draft  ');
@@ -1572,23 +1590,23 @@ describe('AgentChatView: composer', () => {
     expect(box).toHaveValue('  keep this draft  ');
     expect(send).toBeDisabled();
     fireEvent.keyDown(box, { key: 'Enter' });
-    expect(sent.filter(({ type }) => type === 'conversation_send')).toHaveLength(1);
+    expect(submissions()).toHaveLength(1);
 
     await act(async () => {
-      replies[0]?.({ type: 'error', code: 'REFUSED', message: 'Try again' });
+      replies[0]?.refuse();
       await Promise.resolve();
     });
     expect(send).toBeEnabled();
     expect(box).toHaveValue('  keep this draft  ');
     fireEvent.click(send);
     await act(async () => {
-      replies[1]?.({ type: 'conversation_sent', agent_id: 'ag-1', turn_id: 't2' });
+      replies[1]?.accept();
       await Promise.resolve();
     });
     expect(box).toHaveValue('');
-    expect(sent.filter(({ type }) => type === 'conversation_send')).toEqual(
-      Array(2).fill(expect.objectContaining({ text: 'keep this draft' })),
-    );
+    expect(submissions().map(({ text }) => text)).toEqual(['keep this draft', 'keep this draft']);
+    const [first, retry] = submissions();
+    expect(retry?.request_id).toBe(first?.request_id);
   });
 
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
