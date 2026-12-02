@@ -442,6 +442,37 @@ describe('ProjectState', () => {
     await until(() => registry.workspaceIdForAgent('ag-2') === 'ws-ag-1');
   });
 
+  it.each(['closed', 'repurposed'])(
+    'cancels a workspace launch when its reserved tab is %s during the local layout flush',
+    async (change) => {
+      const initial = report('ag-1');
+      const { project, registry, layout, requests } = setup(() => ({ type: 'ok' }));
+      await layout.open(root);
+      const id = 'ws-ag-1';
+      project.applyStatusEvent([], [initial]);
+      await until(() => registry.workspace(id) !== null);
+      let finishFlush = () => {};
+      const flush = vi.spyOn(layout, 'flush').mockReturnValue(
+        new Promise<void>((resolve) => {
+          finishFlush = resolve;
+        }),
+      );
+      project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
+      expect(flush).toHaveBeenCalledOnce();
+      const surfaceId = registry.workspace(id)?.panes[0]?.activeTabId;
+      if (surfaceId == null || surfaceId === 0) throw new Error('Expected the reserved tab');
+
+      if (change === 'closed') registry.closeTab(id, surfaceId);
+      else registry.openFile(id, surfaceId, 'README.md');
+      finishFlush();
+      await tick();
+
+      expect(requests.filter((request) => request.type === 'spawn')).toEqual([]);
+      project.applyStatusEvent([], [initial, report('ag-2')]);
+      await until(() => registry.workspaceIdForAgent('ag-2') === 'ws-ag-2');
+    },
+  );
+
   it('stops watching: unwatches the manifest and stops the subscriptions', async () => {
     const { project, calls } = setup((request) =>
       request.type === 'status' ? status() : { type: 'init_result', created: false },

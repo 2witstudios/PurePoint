@@ -678,21 +678,18 @@ export class ProjectState {
     // nowhere to put it: write the layout first.
     registry.saveNow(root);
     const saver = this.remoteLayoutSaver;
-    if (saver === null) {
-      void (async () => {
-        await this.layout?.flush();
-        this.sendSurfaceSpawn(request, workspaceId, surfaceId);
-      })();
-      return;
-    }
     void (async () => {
-      // A save that met another machine's write merges and queues the merge; write that too.
-      for (let pass = 0; pass < 2; pass += 1) {
-        await saver.flush(5000);
-        if (!registry.hasPendingSave(root)) break;
-        registry.saveNow(root);
+      if (saver === null) {
+        await this.layout?.flush();
+      } else {
+        // A save that met another machine's write merges and queues the merge; write that too.
+        for (let pass = 0; pass < 2; pass += 1) {
+          await saver.flush(5000);
+          if (!registry.hasPendingSave(root)) break;
+          registry.saveNow(root);
+        }
       }
-      // The tab may have been closed, or the project closed, while the layout was written.
+      // The tab may have been closed or filled while the layout was written.
       const current = registry.workspace(workspaceId);
       const surface = current === null ? null : surfaceById(current, surfaceId);
       if (surface?.content.kind !== 'empty') {

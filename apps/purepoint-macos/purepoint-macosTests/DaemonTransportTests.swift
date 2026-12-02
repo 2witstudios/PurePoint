@@ -164,7 +164,9 @@ struct DaemonTransportTests {
             try await server.send(Data(reply.utf8) + [0x0A])
         }
         let project = DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
-            ProjectState(projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry)
+            ProjectState(
+                projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry,
+                endpoint: .local, host: LocalProjectHost.shared)
         }
         project.createAgent(agent: "claude", prompt: "", selection: .workspace(id))
 
