@@ -37,7 +37,7 @@ fn state(status: ItemStatus) -> &'static str {
 pub fn format_item(item: &Item) -> Option<String> {
     let status = state(item.status);
     Some(match &item.body {
-        ItemBody::UserMessage { text } => format!("You\n{}", indent(text, usize::MAX)),
+        ItemBody::UserMessage { text, .. } => format!("You\n{}", indent(text, usize::MAX)),
         ItemBody::AssistantMessage { text } => {
             if text.trim().is_empty() {
                 return None;

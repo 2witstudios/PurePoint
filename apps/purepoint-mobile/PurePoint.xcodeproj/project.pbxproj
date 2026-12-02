@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A0 /* AgentChatTheme.swift */; };
+		C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0A7C0A70000000000000001 /* AgentConversationControls.swift */; };
 		BB11223344556677889900A1 /* AgentChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A1 /* AgentChatView.swift */; };
 		BB11223344556677889900A2 /* AgentChatItemViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A2 /* AgentChatItemViews.swift */; };
 		BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11223344556677889900A3 /* ChatComposerInput.swift */; };
@@ -48,6 +49,7 @@
 
 /* Begin PBXFileReference section */
 		AA11223344556677889900A0 /* AgentChatTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatTheme.swift; path = ../shared/AgentChat/AgentChatTheme.swift; sourceTree = SOURCE_ROOT; };
+		C0A7C0A70000000000000001 /* AgentConversationControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentConversationControls.swift; path = ../shared/AgentChat/AgentConversationControls.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A1 /* AgentChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatView.swift; path = ../shared/AgentChat/AgentChatView.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A2 /* AgentChatItemViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AgentChatItemViews.swift; path = ../shared/AgentChat/AgentChatItemViews.swift; sourceTree = SOURCE_ROOT; };
 		AA11223344556677889900A3 /* ChatComposerInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ChatComposerInput.swift; path = ../shared/AgentChat/ChatComposerInput.swift; sourceTree = SOURCE_ROOT; };
@@ -101,6 +103,7 @@
 			isa = PBXGroup;
 			children = (
 				AA11223344556677889900A0 /* AgentChatTheme.swift */,
+				C0A7C0A70000000000000001 /* AgentConversationControls.swift */,
 				AA11223344556677889900A1 /* AgentChatView.swift */,
 				AA11223344556677889900A2 /* AgentChatItemViews.swift */,
 				AA11223344556677889900A3 /* ChatComposerInput.swift */,
@@ -269,6 +272,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BB11223344556677889900A0 /* AgentChatTheme.swift in Sources */,
+				C0A7C0A70000000000000002 /* AgentConversationControls.swift in Sources */,
 				BB11223344556677889900A1 /* AgentChatView.swift in Sources */,
 				BB11223344556677889900A2 /* AgentChatItemViews.swift in Sources */,
 				BB11223344556677889900A3 /* ChatComposerInput.swift in Sources */,

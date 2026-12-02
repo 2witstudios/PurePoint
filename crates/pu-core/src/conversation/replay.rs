@@ -1098,6 +1098,8 @@ fn protocol_17_turn() -> Vec<Event> {
             ItemStatus::Completed,
             ItemBody::UserMessage {
                 text: "Clean up the parser.".into(),
+                attachments: None,
+                mentions: None,
             },
         ),
         Event::TurnAcknowledged {

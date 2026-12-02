@@ -5,7 +5,7 @@
 // app uses on its stream, or a whole snapshot when the daemon no longer holds that far back.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { applyConversationEvent, isConversationRunning } from '../model/conversation.ts';
-import type { Decision, Request, Snapshot } from '../protocol';
+import type { Attachment, Decision, Mention, Request, Snapshot } from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection.ts';
 
 export const CONVERSATION_POLL_RUNNING_MS = 400;
@@ -19,10 +19,25 @@ export interface AgentConversation {
   error: string | null;
   /** Requests being answered, until the daemon confirms. */
   answering: ReadonlySet<string>;
-  /** Submit a message. Resolves false when nothing was sent. */
-  send: (text: string) => Promise<boolean>;
+  /**
+   * Submit a message, with files uploaded by `attach_file` and files named with `@`.
+   * It waits in `snapshot.queued` while a turn runs. Resolves false when nothing was sent.
+   */
+  send: (text: string, attachments?: Attachment[], mentions?: Mention[]) => Promise<boolean>;
   interrupt: () => void;
   respond: (requestId: string, decision: Decision) => void;
+  /** Change the model (`capabilities.set_model`); the snapshot shows it once the agent confirms. */
+  setModel: (model: string) => Promise<boolean>;
+  /** Change the mode (`capabilities.set_mode`). */
+  setMode: (mode: string) => Promise<boolean>;
+  /** Hand a queued message to the agent now (`capabilities.steer`). */
+  sendNow: (queuedId: string) => Promise<boolean>;
+  /** Remove a queued message so it is never sent. */
+  unqueue: (queuedId: string) => Promise<boolean>;
+  /** Compact the conversation (`capabilities.compact`). */
+  compact: () => Promise<boolean>;
+  /** Send the last failed or stopped turn's message again. */
+  retry: () => Promise<boolean>;
 }
 
 function message(error: unknown): string {
@@ -130,7 +145,41 @@ export function useAgentConversation(
   );
 
   const send = useCallback(
-    (text: string) => perform({ type: 'conversation_send', agent_id: agentId, text }),
+    (text: string, attachments: Attachment[] = [], mentions: Mention[] = []) =>
+      perform({
+        type: 'conversation_send',
+        agent_id: agentId,
+        text,
+        // Left out when empty, so a text-only message reads as it always has.
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(mentions.length > 0 ? { mentions } : {}),
+      }),
+    [agentId, perform],
+  );
+  const setModel = useCallback(
+    (model: string) => perform({ type: 'conversation_set_model', agent_id: agentId, model }),
+    [agentId, perform],
+  );
+  const setMode = useCallback(
+    (mode: string) => perform({ type: 'conversation_set_mode', agent_id: agentId, mode }),
+    [agentId, perform],
+  );
+  const sendNow = useCallback(
+    (queuedId: string) =>
+      perform({ type: 'conversation_steer', agent_id: agentId, queued_id: queuedId }),
+    [agentId, perform],
+  );
+  const unqueue = useCallback(
+    (queuedId: string) =>
+      perform({ type: 'conversation_unqueue', agent_id: agentId, queued_id: queuedId }),
+    [agentId, perform],
+  );
+  const compact = useCallback(
+    () => perform({ type: 'conversation_compact', agent_id: agentId }),
+    [agentId, perform],
+  );
+  const retry = useCallback(
+    () => perform({ type: 'conversation_retry', agent_id: agentId }),
     [agentId, perform],
   );
   const interrupt = useCallback(() => {
@@ -156,5 +205,18 @@ export function useAgentConversation(
     [agentId, perform],
   );
 
-  return { snapshot, error, answering, send, interrupt, respond };
+  return {
+    snapshot,
+    error,
+    answering,
+    send,
+    interrupt,
+    respond,
+    setModel,
+    setMode,
+    sendNow,
+    unqueue,
+    compact,
+    retry,
+  };
 }

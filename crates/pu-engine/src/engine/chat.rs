@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pu_core::conversation::{Decision, DriverKind, PermissionMode, Snapshot, TurnStatus};
+use pu_core::conversation::{
+    Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus, UserMessage,
+};
 use pu_core::protocol::Response;
 use pu_core::signals::{
     AttentionActionability, AttentionKind, ObservationState, OutcomeKind, PendingAttention,
@@ -21,7 +23,7 @@ use pu_core::types::{AgentConfig, AgentEntry, AgentLocation};
 use pu_core::{config, paths};
 
 use super::Engine;
-use crate::chat::{ChatError, ChatSession, Launch, Update};
+use crate::chat::{ChatError, ChatSession, Launch, StoredConversation, Update};
 
 /// Status reports carry a lease; this is how long one stays current.
 const SIGNAL_LEASE_MS: i64 = 30_000;
@@ -29,13 +31,38 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
-        ChatError::NotRunning | ChatError::NotDelivered => "INVALID_STATE",
-        ChatError::Driver(pu_core::conversation::DriverError::UnknownRequest(_)) => "NOT_FOUND",
+        ChatError::NotRunning | ChatError::NotDelivered | ChatError::InvalidState(_) => {
+            "INVALID_STATE"
+        }
+        ChatError::Unsupported(_) | ChatError::Driver(DriverError::Unsupported(_)) => {
+            "NOT_SUPPORTED"
+        }
+        ChatError::NotQueued(_)
+        | ChatError::Driver(DriverError::UnknownRequest(_) | DriverError::UnknownQueued(_)) => {
+            "NOT_FOUND"
+        }
         ChatError::Driver(_) => "INVALID_ARGUMENT",
     };
     Response::Error {
         code: code.into(),
         message: e.to_string(),
+    }
+}
+
+fn ok_or_error(result: Result<(), ChatError>) -> Response {
+    match result {
+        Ok(()) => Response::Ok,
+        Err(e) => chat_error(e),
+    }
+}
+
+fn sent_or_error(agent_id: &str, result: Result<String, ChatError>) -> Response {
+    match result {
+        Ok(turn_id) => Response::ConversationSent {
+            agent_id: agent_id.to_owned(),
+            turn_id,
+        },
+        Err(e) => chat_error(e),
     }
 }
 
@@ -110,11 +137,25 @@ impl Engine {
         // Claude's structured mode takes the same flags as its terminal UI,
         // so the user's configured launch args (model, permissions) carry over.
         // Codex and ACP servers take different flags and get none of them.
-        if kind == DriverKind::Claude {
-            let launch_args = Self::spawn_launch_args(agent_type, agent_cfg, entry.bare_launch);
-            Self::append_launch_args(&mut args, launch_args);
-        }
-        args.extend(extra_args.iter().cloned());
+        // The model and permission mode they set become the driver's, which
+        // passes them on in the agent's own way (CHAT-2.5).
+        let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, entry.bare_launch);
+        let (model, permission) = if kind == DriverKind::Claude {
+            configured.extend(extra_args.iter().cloned());
+            let session = configured_session(kind, configured);
+            Self::append_launch_args(&mut args, session.rest);
+            (session.model, session.permission)
+        } else {
+            let session = configured_session(kind, configured);
+            let extra = configured_session(kind, extra_args.to_vec());
+            args.extend(extra.rest);
+            let permission = if extra.permission == PermissionMode::AgentDefault {
+                session.permission
+            } else {
+                extra.permission
+            };
+            (extra.model.or(session.model), permission)
+        };
 
         // Also reached when a saved chat is only reopened: a program the
         // project chose is not run for it (a spawn has already asked).
@@ -142,8 +183,8 @@ impl Engine {
             cwd: cwd.to_owned(),
             env,
             env_remove: vec!["CLAUDECODE".into()],
-            permission: PermissionMode::AgentDefault,
-            model: None,
+            permission,
+            model,
             session_id: entry.session_id.clone(),
         })
     }
@@ -169,7 +210,7 @@ impl Engine {
         project_root: &str,
         agent_id: &str,
         launch: Launch,
-        stored: Option<Snapshot>,
+        stored: Option<StoredConversation>,
     ) -> Arc<ChatSession> {
         // Checked and inserted under one lock: two requests that both find no
         // session must end up sharing one.
@@ -178,7 +219,10 @@ impl Engine {
             if let Some(existing) = chats.get(agent_id) {
                 return existing.clone();
             }
-            let session = ChatSession::new(
+            let held = stored
+                .as_ref()
+                .is_some_and(|s| !s.snapshot.queued.is_empty());
+            let session = ChatSession::from_store(
                 agent_id,
                 project_root,
                 launch,
@@ -187,6 +231,11 @@ impl Engine {
                 self.status_notifier(project_root),
             );
             chats.insert(agent_id.to_owned(), session.clone());
+            if held {
+                // Messages saved while queued go on as the session reopens (CONV-008).
+                let session = session.clone();
+                tokio::spawn(async move { session.resume_queue().await });
+            }
             (session, !self.chat_heartbeat.swap(true, Ordering::SeqCst))
         };
         if first {
@@ -285,7 +334,7 @@ impl Engine {
         let store = Self::chat_store(Path::new(&project_root), agent_id);
         let stored = tokio::task::spawn_blocking(move || {
             let bytes = std::fs::read(store).ok()?;
-            serde_json::from_slice::<Snapshot>(&bytes).ok()
+            serde_json::from_slice::<StoredConversation>(&bytes).ok()
         })
         .await
         .ok()
@@ -477,18 +526,87 @@ impl Engine {
     }
 
     pub(super) async fn handle_conversation_send(&self, agent_id: &str, text: &str) -> Response {
+        let message = UserMessage {
+            text: text.to_owned(),
+            ..Default::default()
+        };
+        self.handle_conversation_message(agent_id, message).await
+    }
+
+    /// `conversation_send`: a message, with any attachments and mentions.
+    pub(super) async fn handle_conversation_message(
+        &self,
+        agent_id: &str,
+        message: UserMessage,
+    ) -> Response {
         let session = match self.chat(agent_id).await {
             Ok(session) => session,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
-        match session.send(text).await {
-            Ok(turn_id) => Response::ConversationSent {
-                agent_id: agent_id.to_owned(),
-                turn_id,
-            },
-            Err(e) => chat_error(e),
+        sent_or_error(agent_id, session.send_message(message).await)
+    }
+
+    pub(super) async fn handle_conversation_set_model(
+        &self,
+        agent_id: &str,
+        model: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_model(model).await),
+            Err(e) => e,
         }
+    }
+
+    pub(super) async fn handle_conversation_set_mode(
+        &self,
+        agent_id: &str,
+        mode: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.set_mode(mode).await),
+            Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_steer(
+        &self,
+        agent_id: &str,
+        queued_id: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.steer(queued_id).await),
+            Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_unqueue(
+        &self,
+        agent_id: &str,
+        queued_id: &str,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => ok_or_error(session.unqueue(queued_id).await),
+            Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_compact(&self, agent_id: &str) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(e) => return e,
+        };
+        self.wake_chat(&session).await;
+        sent_or_error(agent_id, session.compact().await)
+    }
+
+    pub(super) async fn handle_conversation_retry(&self, agent_id: &str) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(e) => return e,
+        };
+        self.wake_chat(&session).await;
+        sent_or_error(agent_id, session.retry().await)
     }
 
     /// A message to a benched chat agent puts it back in play.
@@ -580,6 +698,93 @@ impl Engine {
 /// The repository picked this agent's program: its config sets the command,
 /// or names an agent that is neither built in nor given a command on this
 /// machine, whose own key is then run as the command.
+/// What an agent's launch args say about its session.
+#[derive(Debug, PartialEq, Eq)]
+struct ConfiguredSession {
+    model: Option<String>,
+    permission: PermissionMode,
+    /// The args left once the model and permission flags are taken out.
+    rest: Vec<String>,
+}
+
+/// Read the model and permission mode from launch args, in each agent's own
+/// flags: Claude `--model`, `--permission-mode`, `--dangerously-skip-permissions`;
+/// Codex `-m`/`--model`, `-a`/`--ask-for-approval`, `--dangerously-bypass-approvals-and-sandbox`
+/// (`--yolo`); ACP agents `-m`/`--model`. A flag whose value has no
+/// [`PermissionMode`] (Claude's `plan`) is left in place.
+fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession {
+    let mut model = None;
+    let mut permission = PermissionMode::AgentDefault;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with("--") => {
+                (flag.to_owned(), Some(value.to_owned()))
+            }
+            _ => (arg.clone(), None),
+        };
+        let model_flag = flag == "--model" || (kind != DriverKind::Claude && flag == "-m");
+        let mode_flag = match kind {
+            DriverKind::Claude => flag == "--permission-mode",
+            DriverKind::Codex => flag == "-a" || flag == "--ask-for-approval",
+            DriverKind::Acp => false,
+        };
+        if model_flag || mode_flag {
+            let value = match inline {
+                Some(value) => Some(value),
+                None if args.peek().is_some_and(|next| !next.starts_with('-')) => args.next(),
+                None => None,
+            };
+            let Some(value) = value else {
+                rest.push(arg);
+                continue;
+            };
+            if model_flag {
+                model = Some(value);
+                continue;
+            }
+            let mode = match (kind, value.as_str()) {
+                (DriverKind::Claude, "default") | (DriverKind::Codex, "untrusted") => {
+                    Some(PermissionMode::Ask)
+                }
+                (DriverKind::Claude, "acceptEdits") | (DriverKind::Codex, "on-request") => {
+                    Some(PermissionMode::AcceptEdits)
+                }
+                (DriverKind::Claude, "bypassPermissions") | (DriverKind::Codex, "never") => {
+                    Some(PermissionMode::Auto)
+                }
+                _ => None,
+            };
+            match mode {
+                Some(mode) => permission = mode,
+                None => {
+                    rest.push(flag);
+                    rest.push(value);
+                }
+            }
+            continue;
+        }
+        let bypass = match kind {
+            DriverKind::Claude => arg == "--dangerously-skip-permissions",
+            DriverKind::Codex => {
+                arg == "--dangerously-bypass-approvals-and-sandbox" || arg == "--yolo"
+            }
+            DriverKind::Acp => false,
+        };
+        if bypass {
+            permission = PermissionMode::Auto;
+            continue;
+        }
+        rest.push(arg);
+    }
+    ConfiguredSession {
+        model,
+        permission,
+        rest,
+    }
+}
+
 fn command_chosen_by_project(agent_type: &str, agent_cfg: &AgentConfig) -> bool {
     agent_cfg.project_command.is_some()
         || (agent_cfg.machine_command.is_none()
@@ -830,7 +1035,9 @@ impl Engine {
 mod tests {
     use std::time::Duration;
 
-    use pu_core::conversation::{Decision, ItemBody, Snapshot, TurnStatus};
+    use pu_core::conversation::{
+        Decision, DriverKind, ItemBody, PermissionMode, Snapshot, TurnStatus,
+    };
     use pu_core::protocol::{KillTarget, Request, Response, SuspendTarget};
     use pu_core::signals::{AttentionKind, OutcomeKind, SignalActivity};
     use pu_core::types::AgentMode;
@@ -969,6 +1176,239 @@ mod tests {
         }
     }
 
+    fn code(response: &Response) -> &str {
+        match response {
+            Response::Error { code, .. } => code,
+            _ => "",
+        }
+    }
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn given_claude_launch_args_should_take_out_the_model_and_permission_mode() {
+        // when
+        let session = super::configured_session(
+            DriverKind::Claude,
+            strings(&[
+                "--model",
+                "opus",
+                "--permission-mode=acceptEdits",
+                "--verbose",
+            ]),
+        );
+        let skip = super::configured_session(
+            DriverKind::Claude,
+            strings(&["--dangerously-skip-permissions"]),
+        );
+        let plan =
+            super::configured_session(DriverKind::Claude, strings(&["--permission-mode", "plan"]));
+
+        // then
+        assert_eq!(session.model.as_deref(), Some("opus"));
+        assert_eq!(session.permission, PermissionMode::AcceptEdits);
+        assert_eq!(session.rest, ["--verbose"]);
+        assert_eq!(skip.permission, PermissionMode::Auto);
+        assert!(skip.rest.is_empty());
+        assert_eq!(plan.permission, PermissionMode::AgentDefault);
+        assert_eq!(plan.rest, ["--permission-mode", "plan"]);
+    }
+
+    #[test]
+    fn given_codex_launch_args_should_read_its_model_and_approval_policy() {
+        // when
+        let session = super::configured_session(
+            DriverKind::Codex,
+            strings(&[
+                "-m",
+                "gpt-5",
+                "--sandbox",
+                "workspace-write",
+                "-a",
+                "untrusted",
+            ]),
+        );
+        let yolo = super::configured_session(DriverKind::Codex, strings(&["--yolo"]));
+        let migrated = super::configured_session(
+            DriverKind::Codex,
+            pu_core::types::resolved_launch_args("codex", Some(&strings(&["--full-auto"]))),
+        );
+
+        // then
+        assert_eq!(session.model.as_deref(), Some("gpt-5"));
+        assert_eq!(session.permission, PermissionMode::Ask);
+        assert_eq!(yolo.permission, PermissionMode::Auto);
+        assert_eq!(migrated.permission, PermissionMode::AcceptEdits);
+    }
+
+    #[test]
+    fn given_no_model_or_permission_flags_should_leave_the_agent_its_defaults() {
+        // when
+        let session = super::configured_session(DriverKind::Acp, strings(&["--port", "0"]));
+
+        // then
+        assert_eq!(session.model, None);
+        assert_eq!(session.permission, PermissionMode::AgentDefault);
+        assert_eq!(session.rest, ["--port", "0"]);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_model_should_launch_its_chat_with_that_model() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let script = tmp.path().join("agent.sh");
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n    launchArgs: \"--model fast/model\"\n",
+            script.display()
+        );
+        std::fs::write(Path::new(&pr).join(".pu/config.yaml"), config).unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then
+        let chat = engine.chat(&agent_id).await.expect("a chat agent");
+        assert_eq!(chat.launch().model.as_deref(), Some("fast/model"));
+        assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
+    }
+
+    #[tokio::test]
+    async fn given_configured_codex_permissions_should_launch_chat_with_that_mode() {
+        let (engine, project, temp) = project().await;
+        let script = temp.path().join("agent.sh");
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: codex\n    mode: chat\n    launchArgs: \"--model test-model --ask-for-approval on-request\"\n",
+            script.display()
+        );
+        std::fs::write(Path::new(&project).join(".pu/config.yaml"), config).unwrap();
+
+        let agent_id = spawned(&engine, &project, "").await;
+
+        let chat = engine.chat(&agent_id).await.expect("a chat agent");
+        assert_eq!(chat.launch().model.as_deref(), Some("test-model"));
+        assert_eq!(chat.launch().permission, PermissionMode::AcceptEdits);
+    }
+
+    #[tokio::test]
+    async fn given_controls_the_agent_does_not_support_should_refuse_each_with_not_supported() {
+        // given: the stand-in ACP agent reports no steer, compaction or images
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "").await;
+        let image = Path::new(&pr).join("shot.png");
+        std::fs::write(&image, b"png").unwrap();
+
+        // when
+        let model = engine
+            .handle_request(Request::ConversationSetModel {
+                agent_id: agent_id.clone(),
+                model: "some-model".into(),
+            })
+            .await;
+        let mode = engine
+            .handle_request(Request::ConversationSetMode {
+                agent_id: agent_id.clone(),
+                mode: "some-mode".into(),
+            })
+            .await;
+        let steer = engine
+            .handle_request(Request::ConversationSteer {
+                agent_id: agent_id.clone(),
+                queued_id: "q1".into(),
+            })
+            .await;
+        let compact = engine
+            .handle_request(Request::ConversationCompact {
+                agent_id: agent_id.clone(),
+            })
+            .await;
+        let attach = engine
+            .handle_request(Request::ConversationSend {
+                agent_id: agent_id.clone(),
+                text: "look".into(),
+                attachments: vec![pu_core::conversation::Attachment {
+                    path: image.display().to_string(),
+                    mime: "image/png".into(),
+                }],
+                mentions: vec![],
+            })
+            .await;
+
+        // then
+        assert_eq!(code(&model), "NOT_SUPPORTED", "{model:?}");
+        assert_eq!(code(&mode), "NOT_SUPPORTED", "{mode:?}");
+        assert_eq!(code(&steer), "NOT_SUPPORTED", "{steer:?}");
+        assert_eq!(code(&compact), "NOT_SUPPORTED", "{compact:?}");
+        assert_eq!(code(&attach), "NOT_SUPPORTED", "{attach:?}");
+        assert!(conversation(&engine, &agent_id).await.items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_nothing_queued_or_failed_should_answer_unqueue_and_retry_with_their_codes() {
+        // given
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // when
+        let unqueue = engine
+            .handle_request(Request::ConversationUnqueue {
+                agent_id: agent_id.clone(),
+                queued_id: "user-gone".into(),
+            })
+            .await;
+        let retry = engine
+            .handle_request(Request::ConversationRetry {
+                agent_id: agent_id.clone(),
+            })
+            .await;
+        let terminal = engine
+            .handle_request(Request::ConversationRetry {
+                agent_id: "ag-nobody".into(),
+            })
+            .await;
+
+        // then
+        assert_eq!(code(&unqueue), "NOT_FOUND", "{unqueue:?}");
+        assert_eq!(code(&retry), "INVALID_STATE", "{retry:?}");
+        assert!(matches!(terminal, Response::Error { .. }), "{terminal:?}");
+    }
+
+    #[tokio::test]
+    async fn given_a_message_sent_while_a_turn_runs_should_show_it_queued_until_it_is_unqueued() {
+        // given: a turn waiting on an approval
+        let (engine, pr, _tmp) = project().await;
+        let agent_id = spawned(&engine, &pr, "list the files").await;
+        until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+
+        // when
+        let sent = engine
+            .handle_request(Request::ConversationSend {
+                agent_id: agent_id.clone(),
+                text: "and then this".into(),
+                attachments: vec![],
+                mentions: vec![],
+            })
+            .await;
+        let waiting = conversation(&engine, &agent_id).await;
+        let unqueue = engine
+            .handle_request(Request::ConversationUnqueue {
+                agent_id: agent_id.clone(),
+                queued_id: waiting.queued[0].id.clone(),
+            })
+            .await;
+
+        // then
+        assert!(
+            matches!(sent, Response::ConversationSent { .. }),
+            "{sent:?}"
+        );
+        assert_eq!(waiting.queued.len(), 1);
+        assert_eq!(waiting.queued[0].text, "and then this");
+        assert!(matches!(unqueue, Response::Ok), "{unqueue:?}");
+        assert!(conversation(&engine, &agent_id).await.queued.is_empty());
+    }
+
     #[tokio::test]
     async fn given_an_agent_configured_as_chat_should_run_its_prompt_and_report_what_it_waits_on() {
         // given
@@ -1041,7 +1481,7 @@ mod tests {
         let done = until(&engine, &agent_id, finished).await;
         assert!(matches!(
             &done.items[0].body,
-            ItemBody::UserMessage { text } if text == "list the files"
+            ItemBody::UserMessage { text, .. } if text == "list the files"
         ));
     }
 
@@ -1097,6 +1537,8 @@ mod tests {
             .handle_request(Request::ConversationSend {
                 agent_id: agent_id.clone(),
                 text: "again".into(),
+                attachments: vec![],
+                mentions: vec![],
             })
             .await;
 

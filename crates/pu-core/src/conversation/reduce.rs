@@ -58,6 +58,13 @@ impl Conversation {
         conversation
     }
 
+    /// Keep only the queued messages `keep` accepts. For a host restoring a
+    /// conversation whose agent process, and with it the agent's own queue,
+    /// is gone.
+    pub fn retain_queued(&mut self, keep: impl FnMut(&crate::conversation::QueuedMessage) -> bool) {
+        self.snapshot.queued.retain(keep);
+    }
+
     /// Follow a live conversation from a snapshot of it, changing nothing.
     pub fn mirror(snapshot: Snapshot) -> Self {
         let mut conversation = Self {
@@ -289,7 +296,7 @@ impl Conversation {
         let target = match &mut self.snapshot.items[i].body {
             ItemBody::AssistantMessage { text }
             | ItemBody::Reasoning { text }
-            | ItemBody::UserMessage { text }
+            | ItemBody::UserMessage { text, .. }
             | ItemBody::Notice { text, .. } => text,
             ItemBody::Command { output, .. } | ItemBody::Tool { output, .. } => output,
             ItemBody::FileChange { .. }
