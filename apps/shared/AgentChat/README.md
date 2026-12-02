@@ -1,11 +1,11 @@
-# Shared agent chat (CHAT-3.1, CHAT-3.2–3.6)
+# Shared agent chat (CHAT-3.1–3.6)
 
 The chat agent views for macOS, iPad and iPhone (plan DEC-1). Like `../ChatMarkdown/`, every
 file here is an explicit file reference in both Xcode projects:
 
 | Target | Project | App sources | Tests |
 |---|---|---|---|
-| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift` and `AgentChatTranscriptTests.swift` in `purepoint-macosTests` |
+| `purepoint-macos` | `apps/purepoint-macos/purepoint-macos.xcodeproj` | all but the `*Tests.swift` files | `AgentChatTests.swift`, `AgentChatControlsTests.swift`, and `AgentChatTranscriptTests.swift` in `purepoint-macosTests` |
 | `purepoint-ipad` | same project | same | all three test files in `purepoint-ipadTests` |
 | `PurePoint` (iPhone) | `apps/purepoint-mobile/PurePoint.xcodeproj` | same, plus `purepoint-macos/Models/Conversation.swift` in place | all three test files in `PurePointTests` |
 
@@ -20,13 +20,15 @@ the builds fails in CI.
 - `AgentChatView.swift`: the shell (header, transcript and composer slots on the chat
   background), the welcome state (logo, "What are we working on?", composer) and the transcript
   column.
-- `AgentChatScreen.swift`: the whole screen. `AgentChatScreen(controls:…)` takes any
-  `AgentConversationControls` (the iPhone); `AgentChatScreenContent` takes the snapshot and an
-  `AgentChatActions` (macOS and iPad: `purepoint-macos/Views/Chat/AgentChatPane.swift`). It lays
-  out the header, the host's transcript with the plan panel beside it when the window is at least
-  1040 wide (`AgentChatLayout`), and the composer. A nil action hides its control like a missing
-  capability.
-- `AgentChatTranscriptModel.swift` and `AgentChatTranscriptViews.swift`: follow-while-streaming, grouped activity, cards and banners.
+- `AgentChatScreen.swift`: the whole screen. The macOS, iPad and iPhone hosts supply
+  `AgentConversationControls` and their transcript content. The screen lays out the header,
+  transcript and composer. On iPhone, the plan opens from the header. On larger Apple hosts,
+  the plan can sit beside the transcript when the window is at least 1040 wide (`AgentChatLayout`).
+- `AgentChatTranscriptModel.swift` / `AgentChatTranscriptViews.swift` (CHAT-3.2–3.3):
+  user and agent messages, reasoning and activity groups, diffs, commands, subagents,
+  notices and compaction. The transcript follows live output and offers Jump to latest
+  when the reader scrolls away. Hosts supply the project context and macOS editor action.
+  The banner model handles usage limits, connection failures and sign-in.
 - `AgentChatApprovalModel.swift` / `AgentChatApprovalCards.swift` (CHAT-3.4): command, edit,
   question, plan and other approval cards. Labels come from the option kinds (`allow_once` →
   "Allow", "Apply" or "Start building"; `allow_session` on an edit → "Apply all edits this
@@ -66,12 +68,12 @@ the builds fails in CI.
 
 ## Tests
 
-Run the pure tests (composer keys, triggers, highlighter, tokens) and an iOS typecheck of the
-whole folder without any app build phase:
+Run the shared chat tests and typecheck the views for macOS and the iOS simulator without
+app build phases.
 
 ```sh
 python3 apps/shared/AgentChat/check-agent-chat.py
 ```
 
-CI runs this in the Mobile Swift job, and the same `AgentChatTests.swift` runs inside the
-macOS and iPhone test bundles (and compiles in the iPad bundle).
+CI runs this in the Mobile Swift job, and the three XCTest files are also registered in
+the macOS, iPad and iPhone test bundles.

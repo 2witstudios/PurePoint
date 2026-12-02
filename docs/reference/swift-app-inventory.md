@@ -146,7 +146,7 @@ Compiled into the macOS, iPad and iPhone targets as explicit file references.
 | ChatMarkdown/ChatMarkdown.swift, ChatMarkdownView.swift, ChatBubble.swift | Chat Markdown parsing and rendering; `ChatMarkdownCodeView` takes an injectable `ChatCodeHighlighter` |
 | AgentChat/AgentChatView.swift | Agent chat shell: header, transcript and composer slots, welcome state |
 | AgentChat/AgentChatScreen.swift | The whole chat screen from `AgentConversationControls` or a snapshot plus `AgentChatActions` |
-| AgentChat/AgentChatItemViews.swift | Transcript items for the conversation model |
+| AgentChat/AgentChatTranscriptModel.swift, AgentChatTranscriptViews.swift | Streaming transcript, grouped activity, diffs and banners |
 | AgentChat/AgentChatApprovalModel.swift | Approval, question and plan cards as values: titles, bodies, buttons from option kinds (pure) |
 | AgentChat/AgentChatApprovalCards.swift | Approval, question and plan cards |
 | AgentChat/AgentChatHeaderModel.swift | Status pill, usage and cost formatting, plan progress (pure) |

@@ -14,12 +14,20 @@ struct AgentConversationView: View {
     let onClose: () -> Void
 
     var body: some View {
+        let banner = AgentChatBanner.derive(
+            turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
+            nowMs: ConversationSnapshot.nowMs())
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
-            codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName
+            codeHighlighter: .regex, phoneLayout: true, fallbackTitle: agentName, welcomeBanner: banner
         ) {
             AgentChatTranscript(followKey: conversation.snapshot?.revision ?? 0) {
                 transcript
+                if let banner {
+                    AgentChatBannerView(
+                        banner: banner, agentName: agentLabel,
+                        onRetry: conversation.canAct ? conversation.retry : nil, canNotify: conversation.canAct)
+                }
             }
         }
         .onDisappear(perform: onClose)
@@ -33,7 +41,8 @@ struct AgentConversationView: View {
         }
         AgentChatTranscriptItems(
             items: conversation.items,
-            context: AgentChatTranscriptContext(agentName: agentLabel, projectRoot: projectRoot))
+            context: AgentChatTranscriptContext(agentName: agentLabel, projectRoot: projectRoot,
+                                                turn: conversation.snapshot?.turn))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
@@ -46,16 +55,6 @@ struct AgentConversationView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(agentLabel) is working")
-        } else if let banner = AgentChatBanner.derive(
-            turn: conversation.snapshot?.turn, rateLimit: conversation.snapshot?.session.rateLimit,
-            signedIn: nil, nowMs: ConversationSnapshot.nowMs())
-        {
-            AgentChatBannerView(
-                banner: banner, agentName: agentLabel,
-                onRetry: conversation.canAct ? { conversation.retry() } : nil)
-        } else if let failure = conversation.snapshot?.turn?.failureText(agentName: agentLabel) {
-            Label(failure, systemImage: "xmark.octagon")
-                .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
         }
     }
 

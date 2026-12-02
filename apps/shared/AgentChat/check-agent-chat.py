@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Run the shared agent chat's XCTests without any app or daemon build phases.
 
-The pure parts of apps/shared/AgentChat (composer keys and triggers, the regex highlighter and
-the token scale) are copied into a temporary Swift package whose module is named `PurePoint`, so
-AgentChatTests.swift's `@testable import PurePoint` resolves exactly as it does in the app test
-bundles. The same sources are then typechecked for the iOS simulator, as the iPhone compiles them.
+The shared chat logic and the conversation model are tested in a temporary Swift package named
+`PurePoint` so `@testable import PurePoint` resolves as it does in the app test bundles.
+The script also typechecks the views for macOS and the iOS simulator.
 """
 from pathlib import Path
 import os

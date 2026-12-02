@@ -246,7 +246,7 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
     case command(ConversationItem)
     case fileChange(ConversationItem)
     /// A subagent with the items done under it and its final reply.
-    case subagent(ConversationItem, children: [ConversationItem], reply: String?)
+    case subagent(ConversationItem, children: [ConversationItem], reply: String?, nested: [AgentChatBlock])
     case plan(ConversationItem)
     case notice(ConversationItem)
 
@@ -254,7 +254,7 @@ nonisolated enum AgentChatBlock: Equatable, Identifiable, Sendable {
         switch self {
         case .activity(let id, _): return "group-" + id
         case .text(let item), .thought(let item), .live(let item), .command(let item), .fileChange(let item),
-            .plan(let item), .notice(let item), .subagent(let item, _, _):
+            .plan(let item), .notice(let item), .subagent(let item, _, _, _):
             return item.id
         }
     }
@@ -361,8 +361,7 @@ nonisolated enum AgentChatTranscriptBuilder {
             case .fileChange(let changes):
                 if !changes.isEmpty { blocks.append(.fileChange(item)) }
             case .subagent:
-                let done = children[item.id] ?? []
-                blocks.append(.subagent(item, children: done, reply: reply(done)))
+                blocks.append(subagentBlock(item, children: children))
             case .plan(let entries):
                 if !entries.isEmpty { blocks.append(.plan(item)) }
             case .notice(_, let text):
@@ -373,6 +372,15 @@ nonisolated enum AgentChatTranscriptBuilder {
         }
         closeRun()
         return blocks
+    }
+
+    private static func subagentBlock(_ item: ConversationItem, children: [String: [ConversationItem]]) -> AgentChatBlock {
+        let directChildren = children[item.id] ?? []
+        let nested = directChildren.compactMap { child -> AgentChatBlock? in
+            guard case .subagent = child.body else { return nil }
+            return subagentBlock(child, children: children)
+        }
+        return .subagent(item, children: directChildren, reply: reply(directChildren), nested: nested)
     }
 
     /// A run of activity: running items at its end on their own lines (REQ-CHATUI-009), the rest
@@ -410,20 +418,6 @@ nonisolated enum AgentChatTranscriptBuilder {
         return nil
     }
 
-    /// Changes whenever what the transcript shows does, text growing in place included: the
-    /// transcript follows on it where it cannot watch its own size (before iOS 18).
-    static func followKey(items: [ConversationItem], requests: Int) -> Int {
-        var hasher = Hasher()
-        hasher.combine(items.count)
-        hasher.combine(requests)
-        if let last = items.last {
-            hasher.combine(last.id)
-            hasher.combine(last.status.rawValue)
-            hasher.combine(contentLength(last))
-        }
-        return hasher.finalize()
-    }
-
     /// Whether the newest item already shows the agent at work (a running line, "Thinking", a
     /// running subagent), so no separate working indicator is needed.
     static func showsLiveActivity(_ items: [ConversationItem]) -> Bool {
@@ -431,30 +425,17 @@ nonisolated enum AgentChatTranscriptBuilder {
         if last.status == .running { return true }
         return items.contains { $0.parentItemId != nil && $0.status == .running }
     }
-
-    private static func contentLength(_ item: ConversationItem) -> Int {
-        switch item.body {
-        case .userMessage(let text), .assistantMessage(let text), .reasoning(let text), .notice(_, let text):
-            return text.utf8.count
-        case .command(_, let output, _), .tool(_, _, _, _, let output):
-            return output.utf8.count
-        default:
-            return 0
-        }
-    }
-
-    /// The text "Copy" puts on the pasteboard for an agent section: what it said, in order.
-    static func copyText(_ blocks: [AgentChatBlock]) -> String {
-        blocks.compactMap { block -> String? in
-            if case .text(let item) = block, case .assistantMessage(let text) = item.body { return text }
-            return nil
-        }.joined(separator: "\n\n")
-    }
 }
 
 // MARK: - Subagents
 
 nonisolated enum AgentChatSubagent {
+    static func endedAtMs(_ item: ConversationItem, turn: ConversationTurn?) -> Int64? {
+        if let end = item.endedAtMs { return end }
+        guard let turn, item.turnId == turn.id else { return nil }
+        return turn.endedAtMs
+    }
+
     /// "Explore agent · Map the chat UI", or the title alone when the agent type is unknown.
     static func title(_ item: ConversationItem) -> String {
         guard case .subagent(let title, let agent) = item.body else { return "" }
@@ -464,18 +445,16 @@ nonisolated enum AgentChatSubagent {
         return title.isEmpty ? label : "\(label) · \(title)"
     }
 
-    /// The rows of a subagent card: its activity and file changes, as verb and target.
-    static func rows(_ children: [ConversationItem], projectRoot: String? = nil, nowMs: Int64) -> [AgentChatActivityRow] {
-        children.compactMap { item in
-            if let row = AgentChatActivity.row(item, projectRoot: projectRoot, nowMs: nowMs) { return row }
-            if case .fileChange(let changes) = item.body, let first = changes.first {
-                return AgentChatActivityRow(
-                    id: item.id, kind: .tool, verb: AgentChatDiff.verb(kind: first.kind),
-                    target: AgentChatActivity.target(item, projectRoot: projectRoot), meta: nil,
-                    failed: item.status == .failed)
-            }
-            return nil
+    /// A subagent's activity or file change as a compact verb-and-target row.
+    static func row(_ item: ConversationItem, projectRoot: String? = nil, nowMs: Int64) -> AgentChatActivityRow? {
+        if let row = AgentChatActivity.row(item, projectRoot: projectRoot, nowMs: nowMs) { return row }
+        if case .fileChange(let changes) = item.body, let first = changes.first {
+            return AgentChatActivityRow(
+                id: item.id, kind: .tool, verb: AgentChatDiff.verb(kind: first.kind),
+                target: AgentChatActivity.target(item, projectRoot: projectRoot), meta: nil,
+                failed: item.status == .failed)
         }
+        return nil
     }
 }
 
@@ -492,8 +471,8 @@ nonisolated struct AgentChatDiffLine: Equatable, Sendable {
 }
 
 nonisolated enum AgentChatDiff {
-    /// Changed lines shown before "N more lines" (REQ-CHATUI-012).
-    static let collapsedChangedLines = 3
+    /// Preview rows, including hunk headers and context, before "N more lines".
+    static let collapsedLineLimit = 24
     /// Lines an expanded card shows at most; past this the file opens in the editor.
     static let expandedLineLimit = 400
 
@@ -539,8 +518,13 @@ nonisolated enum AgentChatDiff {
         var result: [AgentChatDiffLine] = []
         var lines = change.diff.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         while lines.last == "" { lines.removeLast() }
+        // Without structured hunks, a unified patch may still carry its two file headers.
+        // Inside a hunk, the same prefixes can be actual changed text.
+        if lines.count >= 3, lines[0].hasPrefix("--- "), lines[1].hasPrefix("+++ "), lines[2].hasPrefix("@@") {
+            lines.removeFirst(2)
+        }
         for line in lines {
-            if line.hasPrefix("--- ") || line.hasPrefix("+++ ") || line.hasPrefix("\\") { continue }
+            if line.hasPrefix("\\ No newline at end of file") { continue }
             if line.hasPrefix("@@") {
                 result.append(AgentChatDiffLine(kind: .header, text: line, number: nil))
             } else if line.hasPrefix("+") {
@@ -559,19 +543,9 @@ nonisolated enum AgentChatDiff {
         (lines.filter { $0.kind == .added }.count, lines.filter { $0.kind == .removed }.count)
     }
 
-    /// How many rows a collapsed card shows: up to and including the third changed line.
-    static func collapsedCount(_ lines: [AgentChatDiffLine]) -> Int {
-        var changed = 0
-        for (index, line) in lines.enumerated() where line.kind == .added || line.kind == .removed {
-            changed += 1
-            if changed == collapsedChangedLines { return index + 1 }
-        }
-        return lines.count
-    }
-
     /// The rows to draw and how many more the expander names: "38 more lines".
     static func visible(_ lines: [AgentChatDiffLine], expanded: Bool) -> (shown: ArraySlice<AgentChatDiffLine>, more: Int) {
-        let count = expanded ? min(lines.count, expandedLineLimit) : collapsedCount(lines)
+        let count = min(lines.count, expanded ? expandedLineLimit : collapsedLineLimit)
         return (lines.prefix(count), expanded ? 0 : lines.count - count)
     }
 
@@ -625,7 +599,7 @@ nonisolated enum AgentChatBanner: Equatable, Sendable {
     static func usageLimitTitle(
         resetsAtMs: Int64?, nowMs: Int64, locale: Locale = .current, timeZone: TimeZone = .current
     ) -> String {
-        guard let resetsAtMs else { return "Usage limit reached" }
+        guard let resetsAtMs, resetsAtMs > nowMs else { return "Usage limit reached" }
         let reset = Date(timeIntervalSince1970: Double(resetsAtMs) / 1000)
         let now = Date(timeIntervalSince1970: Double(nowMs) / 1000)
         var calendar = Calendar(identifier: .gregorian)

@@ -77,6 +77,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var headerActions: [AgentChatHeaderAction] = []
     var phoneLayout = false
     var fallbackTitle: String?
+    var welcomeBanner: AgentChatBanner? = nil
+    var onSignIn: (() -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
 
     var body: some View {
@@ -89,7 +91,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             actions: AgentChatActions(controls: controls),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
             isFocused: isFocused, headerActions: headerActions, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
-            transcript: transcript)
+            welcomeBanner: welcomeBanner, onSignIn: onSignIn, transcript: transcript)
     }
 }
 
@@ -110,6 +112,8 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var headerActions: [AgentChatHeaderAction] = []
     var phoneLayout = false
     var fallbackTitle: String?
+    var welcomeBanner: AgentChatBanner? = nil
+    var onSignIn: (() -> Void)? = nil
     @ViewBuilder var transcript: () -> Transcript
 
     @State private var size: CGSize = .zero
@@ -120,11 +124,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     private let isCompact = false
     #endif
 
-    private var isEmpty: Bool {
-        (snapshot?.items.isEmpty ?? true) && (snapshot?.requests.isEmpty ?? true)
-            && AgentChatBanner.derive(
-                turn: snapshot?.turn, rateLimit: snapshot?.session.rateLimit, nowMs: ConversationSnapshot.nowMs()) == nil
-    }
+    private var isEmpty: Bool { (snapshot?.items.isEmpty ?? true) && (snapshot?.requests.isEmpty ?? true) }
     private var plan: AgentChatPlanProgress? { snapshot.flatMap { AgentChatPlanProgress(items: $0.items) } }
     private var showsPlanBeside: Bool { !phoneLayout && !isCompact && AgentChatLayout.showsPlanBeside(width: size.width) }
 
@@ -172,6 +172,11 @@ struct AgentChatScreenContent<Transcript: View>: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+            if isEmpty, let welcomeBanner {
+                AgentChatBannerView(
+                    banner: welcomeBanner, agentName: agentName,
+                    onRetry: canAct ? actions.retry : nil, onSignIn: canAct ? onSignIn : nil, canNotify: canAct)
+            }
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
