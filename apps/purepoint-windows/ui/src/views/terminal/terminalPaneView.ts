@@ -17,6 +17,15 @@ import {
   openAttach,
 } from '../../services/attach.ts';
 import {
+  droppedFiles,
+  pastedImageName,
+  typedLine,
+  uploadAttachment,
+  uploadEach,
+} from '../../services/attachmentUpload.ts';
+import { localDaemonClient, type DaemonRequester } from '../../services/daemonConnection.ts';
+import { machineDaemonClient } from '../../services/machines.ts';
+import {
   type GridSize,
   ScrollableTerminal,
   type ScrollableTerminalOptions,
@@ -68,6 +77,7 @@ export interface TerminalPaneOptions {
   /** The daemon confirmed the agent is gone. */
   onGone?: () => void;
   machineId?: string;
+  attachmentClient?: DaemonRequester;
   /** Opens a link the person Ctrl+clicked (the system browser when unset). */
   openLink?: (url: string) => void;
   fontSize?: number;
@@ -140,6 +150,13 @@ export class TerminalPaneController {
         for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xff;
         this.send(bytes);
       },
+      onPasteImage: (image) => {
+        if (!this.shown) return;
+        const file = new File([image], pastedImageName(undefined, image.type), {
+          type: image.type,
+        });
+        this.uploadAndType([{ file, isDirectory: false }]);
+      },
       onFocus: () => {
         void this.session?.claimSize();
       },
@@ -148,6 +165,48 @@ export class TerminalPaneController {
       },
     });
     this.element.appendChild(this.surface.element);
+    this.element.addEventListener('dragover', this.onFileDrag);
+    this.element.addEventListener('drop', this.onFileDrop);
+  }
+
+  private readonly onFileDrag = (event: DragEvent): void => {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+
+  private readonly onFileDrop = (event: DragEvent): void => {
+    const data = event.dataTransfer;
+    if (!data?.types.includes('Files')) return;
+    event.preventDefault();
+    const files = droppedFiles(data);
+    if (files.length > 0) this.uploadAndType(files);
+  };
+
+  private uploadAndType(files: Parameters<typeof uploadEach>[0]): void {
+    const session = this.session;
+    if (session === null || this.attachDone) return;
+    const client =
+      this.options.attachmentClient ??
+      (this.options.machineId === undefined
+        ? localDaemonClient
+        : machineDaemonClient(this.options.machineId));
+    void (async () => {
+      try {
+        const paths = await uploadEach(files, (data, name) =>
+          uploadAttachment(data, name, (request) => client.send(request)),
+        );
+        if (
+          this.session === session &&
+          !this.attachDone &&
+          !(await session.deliver(typedLine(paths)))
+        ) {
+          console.warn('PurePoint: the terminal could not receive the uploaded paths');
+        }
+      } catch (error) {
+        console.warn('PurePoint: terminal attachment failed', error);
+      }
+    })();
   }
 
   get isAgentGone(): boolean {
@@ -411,6 +470,8 @@ export class TerminalPaneController {
     const session = this.session;
     this.session = null;
     if (session !== null) void session.close();
+    this.element.removeEventListener('dragover', this.onFileDrag);
+    this.element.removeEventListener('drop', this.onFileDrop);
     this.surface.dispose();
     this.element.remove();
   }

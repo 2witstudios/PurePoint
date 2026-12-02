@@ -362,6 +362,10 @@ export function agentHealthSummary(health: AgentHealth): string {
   ];
   if (health.signed_in === true) parts.push('signed in');
   if (health.signed_in === false) parts.push('not signed in');
+  if (health.chat_fallback_reason !== undefined) {
+    parts.push(`opens in a terminal (${health.chat_fallback_reason})`);
+    return parts.join(' · ');
+  }
   switch (health.chat) {
     case 'supported':
       parts.push('opens as a chat');

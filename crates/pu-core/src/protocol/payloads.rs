@@ -357,4 +357,8 @@ pub struct AgentHealth {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub tested_version: Option<String>,
+    /// Why the default launch falls back to a terminal, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub chat_fallback_reason: Option<String>,
 }

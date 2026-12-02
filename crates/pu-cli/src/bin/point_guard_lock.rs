@@ -1,5 +1,8 @@
 //! Runtime-only holder of a lock shared with the owning Node file description.
 //! Never unlock explicitly: the parent's retained descriptor protects pending IO.
+#![cfg_attr(all(windows, not(test)), deny(clippy::disallowed_methods))]
+#![cfg_attr(any(not(windows), test), allow(clippy::disallowed_methods))]
+
 #[cfg(unix)]
 use clap::Parser;
 #[cfg(unix)]

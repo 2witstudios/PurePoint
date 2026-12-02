@@ -187,7 +187,7 @@ async fn run_start(name: &str) -> Result<(), CliError> {
     let args = machine_target::start_command_args(&machine).await?;
     let program = machine_target::ssh_program();
     // stderr is captured to classify a failure, and echoed either way.
-    let run = tokio::process::Command::new(&program)
+    let run = tokio::process::Command::from(pu_core::process::command(&program))
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::inherit())

@@ -15,6 +15,8 @@ import {
   pastedImageName,
   readDroppedFile,
   uploadAttachment,
+  uploadEach,
+  typedLine,
 } from './attachmentUpload';
 
 const keys = (patch: Partial<Record<'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey', boolean>>) => ({
@@ -97,6 +99,34 @@ describe('AttachmentUpload', () => {
     expect(error).toBeInstanceOf(AttachmentUploadError);
     expect(error).toMatchObject({ kind: 'daemon', code: 'io', message: 'disk full' });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads and uploads each file in order and preserves separation around typed paths', async () => {
+    const events: string[] = [];
+    const files = ['a b', "it's"].map((name) => ({
+      file: {
+        name,
+        size: 1,
+        arrayBuffer: () => {
+          events.push(`read ${name}`);
+          return Promise.resolve(new ArrayBuffer(1));
+        },
+      },
+      isDirectory: false,
+    }));
+    const paths = await uploadEach(files, (_data, name) => {
+      events.push(`send ${name}`);
+      return Promise.resolve(`/remote/${name}`);
+    });
+    expect(events).toEqual(['read a b', 'send a b', "read it's", "send it's"]);
+    expect(typedLine(paths)).toBe(" '/remote/a b' '/remote/it'\\''s' ");
+    expect(typedLine(["C:\\it's here"])).toBe(" 'C:\\it''s here' ");
+
+    events.length = 0;
+    await expect(uploadEach(files, () => Promise.reject(new Error('refused')))).rejects.toThrow(
+      'refused',
+    );
+    expect(events).toEqual(['read a b']);
   });
 
   it('given Ctrl+V with Caps Lock should still be a paste', () => {

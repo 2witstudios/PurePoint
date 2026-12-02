@@ -97,6 +97,7 @@ pub struct ClaudeDriver {
     control_seq: u64,
     /// Control requests this driver sent and is waiting on, by request ID.
     controls: HashMap<String, Value>,
+    initialized: bool,
     /// The last usage-limit notice: whether the request was refused, and when the limit resets.
     limit: Option<(bool, Option<i64>)>,
     /// The agent named a sign-in problem during this turn.
@@ -156,6 +157,7 @@ impl ClaudeDriver {
             pending: HashMap::new(),
             control_seq: 0,
             controls: HashMap::new(),
+            initialized: false,
             limit: None,
             auth_failed: false,
             held: VecDeque::new(),
@@ -382,7 +384,16 @@ impl ClaudeDriver {
     /// Give the agent the next held message, if it is free. Nothing goes
     /// while a message sent now waits to start: it is the next turn.
     fn pump(&mut self, out: &mut Vec<Effect>) {
-        if self.turns.current().is_some() || !self.handed.is_empty() {
+        if self.turns.current().is_some()
+            || !self.handed.is_empty()
+            || (self.initialized
+                && self.controls.values().any(|request| {
+                    matches!(
+                        str_at(request, "subtype"),
+                        "set_model" | "set_permission_mode"
+                    )
+                }))
+        {
             return;
         }
         let Some(message) = self.held.pop_front() else {
@@ -710,11 +721,14 @@ impl ClaudeDriver {
         let id = str_at(response, "request_id");
         let ours = self.controls.remove(id);
         if str_at(response, "subtype") != "success" {
+            self.pump(out);
             return;
         }
         let reply = &response["response"];
         if id == "pu-init" {
+            self.initialized = true;
             self.initialized(reply, out);
+            self.pump(out);
             return;
         }
         let Some(request) = ours else {
@@ -747,6 +761,7 @@ impl ClaudeDriver {
             }
             _ => {}
         }
+        self.pump(out);
     }
 
     /// Claude's report on a message sent with a `uuid` (`claude-controls:113`).
@@ -1510,6 +1525,10 @@ impl Driver for ClaudeDriver {
             effects.push(self.control("set_permission_mode", json!({"mode": "plan"})));
         }
         effects
+    }
+
+    fn starting(&self) -> bool {
+        !self.initialized
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {

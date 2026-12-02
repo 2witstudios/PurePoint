@@ -21,4 +21,8 @@ export type AgentHealth = {
    * installed one is older.
    */
   tested_version?: string;
+  /**
+   * Why the default launch falls back to a terminal, when known.
+   */
+  chat_fallback_reason?: string;
 };

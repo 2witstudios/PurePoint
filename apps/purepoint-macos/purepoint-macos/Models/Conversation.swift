@@ -940,6 +940,7 @@ nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
     let chat: String
     /// The version chats were tested with, when the installed one is older.
     let testedVersion: String?
+    let chatFallbackReason: String?
 
     var id: String { agent }
 
@@ -947,11 +948,12 @@ nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
         case agent, installed, version, chat
         case signedIn = "signed_in"
         case testedVersion = "tested_version"
+        case chatFallbackReason = "chat_fallback_reason"
     }
 
     init(
         agent: String, installed: Bool, version: String? = nil, signedIn: Bool? = nil, chat: String,
-        testedVersion: String? = nil
+        testedVersion: String? = nil, chatFallbackReason: String? = nil
     ) {
         self.agent = agent
         self.installed = installed
@@ -959,6 +961,7 @@ nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
         self.signedIn = signedIn
         self.chat = chat
         self.testedVersion = testedVersion
+        self.chatFallbackReason = chatFallbackReason
     }
 
     /// One line on whether this agent can be used as a chat on this machine.
@@ -967,6 +970,10 @@ nonisolated struct AgentHealth: Decodable, Equatable, Identifiable, Sendable {
         var parts = [version.map { "Version \($0)" } ?? "Installed"]
         if signedIn == true { parts.append("signed in") }
         if signedIn == false { parts.append("not signed in") }
+        if let chatFallbackReason {
+            parts.append("opens in a terminal (\(chatFallbackReason))")
+            return parts.joined(separator: " · ")
+        }
         switch chat {
         case "supported": parts.append("opens as a chat")
         case "unsupported": parts.append("too old to open as a chat, so it opens in a terminal")

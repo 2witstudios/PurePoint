@@ -232,6 +232,8 @@ async fn given_claude_asks_before_streaming_should_wait_for_the_receiving_turn_o
         r#"
 while IFS= read -r line; do
   case "$line" in
+    *'"request_id":"pu-init"'*)
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"pu-init","response":{}}}' ;;
     *'needs approval'*)
       echo '{"type":"control_request","request_id":"first-permission","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"pwd"}}}' ;;
     *'needs an answer'*)

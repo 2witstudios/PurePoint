@@ -183,6 +183,10 @@ nonisolated struct AgentChatComposerGating: Equatable, Sendable {
         guard let current, !current.isEmpty else { return nil }
         return options.first { $0.id == current }?.label ?? current
     }
+
+    static func modelLabel(current: String?, options: [ConversationOption]) -> String {
+        label(current: current, options: options) ?? "Model"
+    }
 }
 
 nonisolated enum AgentChatTrailingButton: Equatable, Sendable { case send, stop }

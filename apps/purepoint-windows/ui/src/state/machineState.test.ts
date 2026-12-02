@@ -99,7 +99,7 @@ function owner(): MachineStateOwner & { followed: Set<ProjectState>; active: str
     registry: null,
     followed,
     active: null as string | null,
-    setDaemonError: () => {},
+    showError: () => {},
     projectState: () => null,
     setActiveProjectRoot: () => {},
     setPendingSelectAgentId: () => {},

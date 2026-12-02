@@ -346,7 +346,7 @@ impl PointGuardService {
             cwd,
             tailnet,
         };
-        let mut command = tokio::process::Command::new(&runtime.node);
+        let mut command = tokio::process::Command::from(pu_core::process::command(&runtime.node));
         command
             .arg(&runtime.entry)
             .arg("--managed")
@@ -356,8 +356,6 @@ impl PointGuardService {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         let mut child = command
             .spawn()
             .map_err(|e| Some(format!("Point Guard could not start: {e}")))?;

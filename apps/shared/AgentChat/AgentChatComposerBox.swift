@@ -112,12 +112,16 @@ struct AgentChatComposerBox: View {
                 }
                 if gating.modeChip, let setMode = actions.setMode, let session = snapshot?.session {
                     optionMenu(
-                        options: session.modes, current: session.currentMode, systemImage: "shield", filled: true,
-                        choose: setMode)
+                        options: session.modes, current: session.currentMode,
+                        label: AgentChatComposerGating.label(current: session.currentMode, options: session.modes) ?? session.modes.first?.label ?? "",
+                        systemImage: "shield", filled: true, choose: setMode)
                 }
                 Spacer(minLength: 0)
                 if gating.modelChip, let setModel = actions.setModel, let session = snapshot?.session {
-                    optionMenu(options: session.models, current: session.currentModel, systemImage: nil, filled: false, choose: setModel)
+                    optionMenu(
+                        options: session.models, current: session.currentModel,
+                        label: AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models),
+                        systemImage: nil, filled: false, choose: setModel)
                 }
                 trailingButton
             }
@@ -172,7 +176,7 @@ struct AgentChatComposerBox: View {
     }
 
     private func optionMenu(
-        options: [ConversationOption], current: String?, systemImage: String?, filled: Bool,
+        options: [ConversationOption], current: String?, label: String, systemImage: String?, filled: Bool,
         choose: @escaping (String) -> Void
     ) -> some View {
         Menu {
@@ -190,7 +194,7 @@ struct AgentChatComposerBox: View {
         } label: {
             HStack(spacing: 6) {
                 if let systemImage { Image(systemName: systemImage).font(.system(size: 12, weight: .medium)) }
-                Text(AgentChatComposerGating.label(current: current, options: options) ?? options.first?.label ?? "")
+                Text(label)
                     .lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
             }

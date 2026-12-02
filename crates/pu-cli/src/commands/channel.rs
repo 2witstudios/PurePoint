@@ -57,7 +57,7 @@ fn resolve_root(
             .to_string_lossy()
             .into_owned());
     }
-    let git = std::process::Command::new("git")
+    let git = pu_core::process::command("git")
         .current_dir(cwd)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()?;
@@ -69,12 +69,12 @@ fn resolve_root(
     let common = PathBuf::from(String::from_utf8_lossy(&git.stdout).trim());
     // The primary checkout can use a separate metadata directory. Its own
     // gitdir equals common-dir, so show-toplevel is safe for that checkout.
-    let own = std::process::Command::new("git")
+    let own = pu_core::process::command("git")
         .current_dir(cwd)
         .args(["rev-parse", "--absolute-git-dir"])
         .output()?;
     if own.status.success() && Path::new(String::from_utf8_lossy(&own.stdout).trim()) == common {
-        let top = std::process::Command::new("git")
+        let top = pu_core::process::command("git")
             .current_dir(cwd)
             .args(["rev-parse", "--show-toplevel"])
             .output()?;
@@ -88,7 +88,7 @@ fn resolve_root(
     }
     // Separate git dirs have no predictable parent: ask Git for the primary
     // worktree instead of treating the metadata directory as the project.
-    let list = std::process::Command::new("git")
+    let list = pu_core::process::command("git")
         .current_dir(cwd)
         .args(["worktree", "list", "--porcelain", "-z"])
         .output()?;
