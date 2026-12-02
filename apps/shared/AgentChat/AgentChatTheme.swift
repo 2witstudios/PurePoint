@@ -93,8 +93,6 @@ nonisolated enum AgentChatTheme {
     static let radius18: CGFloat = 18
     /// The transcript column; the composer below it is `contentWidth`.
     static let transcriptWidth: CGFloat = 720
-    /// The avatar beside an agent's section.
-    static let avatarSize: CGFloat = 24
     /// Assistant text line height: 15pt at 1.65.
     static let assistantLineHeight: CGFloat = 24.75
     static let monoFont = Font.system(size: 12.5, design: .monospaced)

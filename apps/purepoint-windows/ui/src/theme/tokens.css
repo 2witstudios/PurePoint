@@ -232,7 +232,6 @@
   --pp-agent-chat-radius6: 6px; /* AgentChatTheme.radius6 */
   --pp-agent-chat-radius18: 18px; /* AgentChatTheme.radius18 */
   --pp-agent-chat-transcript-width: 720px; /* AgentChatTheme.transcriptWidth */
-  --pp-agent-chat-avatar-size: 24px; /* AgentChatTheme.avatarSize */
   --pp-agent-chat-assistant-line-height: 24.75px; /* AgentChatTheme.assistantLineHeight */
   --pp-agent-chat-mono-font-family: var(
     --pp-font-mono

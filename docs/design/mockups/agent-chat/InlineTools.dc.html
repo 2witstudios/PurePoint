@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tool calls as quiet lines</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#141416}
+a{color:#FFB07A}a:hover{color:#FFC89F}
+</style>
+</helmet>
+<main style="min-height: 760px; box-sizing: border-box; padding: 32px 24px; background: #141416; color: #EDEDEF; font-family: Inter, system-ui, sans-serif; display: flex; justify-content: center">
+  <div style="width: 100%; max-width: 712px; display: flex; flex-direction: column; gap: 28px">
+
+    <div style="display: flex; justify-content: flex-end">
+      <div style="max-width: 80%; background: #26262C; border-radius: 18px 18px 6px 18px; padding: 12px 16px; font-size: 15px; line-height: 1.55">The chat on Windows isn’t filling its pane. Can you find out why?</div>
+    </div>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">I’ll trace it from the pane down to the messages.</p>
+
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <button type="button" onClick="{{toggleRead}}" aria-expanded="{{readOpen}}" style="align-self: flex-start; max-width: 100%; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: #9A9AA3; font: inherit; font-size: 13px; text-align: left; cursor: pointer">
+          <span>Thought 8s, read 4 files, searched 2</span>
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true" style="transform: {{readTurn}}"><path d="M9 6l6 6-6 6"></path></svg>
+        </button>
+        <sc-if value="{{readOpen}}" hint-placeholder-val="{{ false }}">
+          <div style="display: flex; flex-direction: column; gap: 6px; padding: 2px 0 8px 16px">
+            <sc-for list="{{reads}}" as="r" hint-placeholder-count="6">
+              <div style="display: flex; gap: 10px; font-size: 13px; color: #9A9AA3">
+                <span style="width: 62px; flex: none">{{r.verb}}</span>
+                <span style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #B4B4BC">{{r.target}}</span>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+      </div>
+
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">The chat sets its height but not its width, so it shrinks to the widest message and the pane’s grey shows beside it. I’ll give it the pane’s full width and let it shrink in a split.</p>
+
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <button type="button" onClick="{{toggleEdit}}" aria-expanded="{{editOpen}}" style="align-self: flex-start; max-width: 100%; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: #9A9AA3; font: inherit; font-size: 13px; text-align: left; cursor: pointer">
+          <span>Edited agentChat.css <span style="color: #56D364">+2</span></span>
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true" style="transform: {{editTurn}}"><path d="M9 6l6 6-6 6"></path></svg>
+        </button>
+        <sc-if value="{{editOpen}}" hint-placeholder-val="{{ false }}">
+          <div style="padding: 2px 0 8px 16px; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 1.7">
+            <sc-for list="{{diff}}" as="d" hint-placeholder-count="5">
+              <div style="display: flex; gap: 12px; white-space: pre; background: {{d.bg}}; color: {{d.color}}"><span style="width: 22px; flex: none; text-align: right; color: #9A9AA3">{{d.line}}</span><span style="width: 8px; flex: none; color: {{d.signColor}}">{{d.sign}}</span><span><span style="color: #7CB7FF">{{d.name}}</span>{{d.value}}</span></div>
+            </sc-for>
+          </div>
+        </sc-if>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <button type="button" onClick="{{toggleRun}}" aria-expanded="{{runOpen}}" style="align-self: flex-start; max-width: 100%; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: #9A9AA3; font: inherit; font-size: 13px; text-align: left; cursor: pointer">
+          <span>Ran npm test</span>
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true" style="transform: {{runTurn}}"><path d="M9 6l6 6-6 6"></path></svg>
+        </button>
+        <sc-if value="{{runOpen}}" hint-placeholder-val="{{ false }}">
+          <div style="padding: 2px 0 8px 16px; overflow-x: auto; white-space: pre; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 1.7; color: #B4B4BC">All tests passed</div>
+        </sc-if>
+      </div>
+
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">Fixed. The header now spans the pane, and the conversation stays centred at its usual width.</p>
+    </section>
+
+    <div style="display: flex; justify-content: flex-end">
+      <div style="max-width: 80%; background: #26262C; border-radius: 18px 18px 6px 18px; padding: 12px 16px; font-size: 15px; line-height: 1.55">Does the Mac have the same problem?</div>
+    </div>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">No. The Mac view already fills its pane in both directions, so nothing changes there.</p>
+    </section>
+  </div>
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"startOpen":{"editor":"boolean","default":false},"$preview":{"width":760,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const s = this.state || {};
+    const start = this.props.startOpen ?? false;
+    const read = s.read ?? start;
+    const edit = s.edit ?? start;
+    const run = s.run ?? start;
+    const turn = (open) => (open ? 'rotate(90deg)' : 'none');
+    return {
+      readOpen: read, editOpen: edit, runOpen: run,
+      readTurn: turn(read), editTurn: turn(edit), runTurn: turn(run),
+      toggleRead: () => this.setState({ read: !read }),
+      toggleEdit: () => this.setState({ edit: !edit }),
+      toggleRun: () => this.setState({ run: !run }),
+      reads: [
+        { verb: 'Read', target: 'views/panegrid/PaneCellView.tsx' },
+        { verb: 'Read', target: 'views/chat/AgentChatView.tsx' },
+        { verb: 'Searched', target: 'agent-chat-column' },
+        { verb: 'Read', target: 'views/chat/agentChat.css' },
+        { verb: 'Searched', target: 'flex: 1 1 auto' },
+        { verb: 'Read', target: 'views/panegrid/panegrid.css' }
+      ],
+      diff: [
+        ['50', ' ', 'flex-direction', ': column;'],
+        ['51', '+', 'width', ': 100%;'],
+        ['52', ' ', 'height', ': 100%;'],
+        ['53', '+', 'min-width', ': 0;'],
+        ['54', ' ', 'min-height', ': 0;']
+      ].map(([line, sign, name, value]) => ({
+        line, sign, name, value,
+        bg: sign === '+' ? 'rgba(86,211,100,0.12)' : 'transparent',
+        signColor: sign === '+' ? '#56D364' : '#9A9AA3',
+        color: sign === '+' ? '#C9E8CC' : '#B4B4BC'
+      }))
+    };
+  }
+}
+</script>
+</body>
+</html>

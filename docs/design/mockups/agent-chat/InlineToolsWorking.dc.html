@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quiet lines while the agent works</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#141416}
+a{color:#FFB07A}a:hover{color:#FFC89F}
+</style>
+</helmet>
+<main style="min-height: 760px; box-sizing: border-box; padding: 32px 24px; background: #141416; color: #EDEDEF; font-family: Inter, system-ui, sans-serif; display: flex; justify-content: center">
+  <div style="width: 100%; max-width: 712px; display: flex; flex-direction: column; gap: 28px">
+
+    <div style="display: flex; justify-content: flex-end">
+      <div style="max-width: 80%; background: #26262C; border-radius: 18px 18px 6px 18px; padding: 12px 16px; font-size: 15px; line-height: 1.55">Let projects on my Windows PC open a browser too.</div>
+    </div>
+
+    <section style="display: flex; flex-direction: column; gap: 10px">
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">The missing piece is how the daemon connects to the browser on Windows. I’m checking how that works on the Mac first.</p>
+
+      <button type="button" style="align-self: flex-start; max-width: 100%; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: #9A9AA3; font: inherit; font-size: 13px; text-align: left">
+        <span>Explore agent, map the browser code, 2m 14s</span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+      </button>
+
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">On the Mac it’s a private pipe that only the daemon can use. Windows can do the same, so nothing needs to listen on the network.</p>
+
+      <button type="button" style="align-self: flex-start; max-width: 100%; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: #9A9AA3; font: inherit; font-size: 13px; text-align: left">
+        <span>Edited 3 files <span style="color: #56D364">+214</span> <span style="color: #F47067">−31</span>, ran 2, <span style="color: #F47067">1 failed</span></span>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+      </button>
+
+      <p style="margin: 0; font-size: 15px; line-height: 1.65; color: #E4E4E8">One test failed because the browser outlived the daemon. I’ve tied the two together, so I’m running the tests again.</p>
+
+      <button type="button" style="align-self: flex-start; max-width: 100%; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; color: #D4D4DA; font: inherit; font-size: 13px; text-align: left">
+        <span>Running cargo test</span>
+        <span style="color: #9A9AA3; font-variant-numeric: tabular-nums">0:14</span>
+      </button>
+    </section>
+
+    <div style="border-radius: 16px; background: #1B1B1F; border: 1px solid #34343C; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; align-items: center; gap: 10px">
+        <img src="./purepoint-logo.png" alt="" style="width: 22px; height: 22px; object-fit: contain">
+        <span style="font-size: 14px; font-weight: 600">Run this command?</span>
+      </div>
+      <pre style="margin: 0; padding: 12px 14px; border-radius: 10px; background: #101012; font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #D4D4DA; overflow-x: auto">git push -u origin pu/win-browser</pre>
+      <div style="display: flex; gap: 8px; flex-wrap: wrap">
+        <button type="button" style="height: 36px; padding: 0 16px; border-radius: 10px; border: 0; background: #FF7A1A; color: #1A0E05; font: inherit; font-size: 13.5px; font-weight: 600">Allow</button>
+        <span style="flex: 1 1 auto"></span>
+        <button type="button" style="height: 36px; padding: 0 14px; border-radius: 10px; border: 0; background: transparent; color: #B4B4BC; font: inherit; font-size: 13.5px">Deny</button>
+      </div>
+    </div>
+  </div>
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":760,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -3,6 +3,10 @@ import type { FileChange, Item } from '../protocol';
 import {
   activityRow,
   activitySummary,
+  activitySummaryParts,
+  diffPreview,
+  fileName,
+  lineCountLabels,
   diffRowCounts,
   diffRows,
   fileChangeVerb,
@@ -15,7 +19,6 @@ import {
   subagentTitle,
   thoughtLabel,
   transcriptSections,
-  visibleDiffRows,
 } from './agentChatTranscript.ts';
 
 const read = (id: string, path: string, output = '', extra: Partial<Item> = {}): Item =>
@@ -62,6 +65,50 @@ const thinking = (id: string, extra: Partial<Item> = {}): Item =>
   ({ id, status: 'completed', type: 'reasoning', text: '', ...extra }) as Item;
 
 describe('activitySummary', () => {
+  it('given a thought before completed tools should include its duration in order', () => {
+    expect(
+      activitySummary([
+        thinking('r', { started_at_ms: 1000, ended_at_ms: 9000 }),
+        read('1', 'a'),
+        read('2', 'b'),
+        read('3', 'c'),
+        read('4', 'd'),
+        search('5', 'q'),
+        search('6', 'q'),
+      ]),
+    ).toBe('Thought 8s, read 4 files, searched 2');
+  });
+
+  it('given edits and a failure should color only the line counts and failure count', () => {
+    const changes: Item = {
+      id: 'f',
+      type: 'file_change',
+      status: 'completed',
+      changes: [
+        { path: 'a', kind: 'modify', diff: '+one\n+two' },
+        { path: 'b', kind: 'modify', diff: '-three' },
+        { path: 'c', kind: 'modify', diff: '+four' },
+      ],
+    };
+    const items = [changes, command('1', 'npm test'), command('2', 'npm test', { exit_code: 1 })];
+    expect(activitySummary(items)).toBe('Edited 3 files +3 −1, ran 2, 1 failed');
+    expect(
+      activitySummaryParts(items)
+        .filter((part) => part.tone)
+        .map((part) => [part.text, part.tone]),
+    ).toEqual([
+      ['+3', 'add'],
+      ['−1', 'remove'],
+      ['1 failed', 'error'],
+    ]);
+    expect(
+      lineCountLabels(2, 0)
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(' +2');
+    expect(fileName('C:\\repo\\agentChat.css')).toBe('agentChat.css');
+  });
+
   it('given reads, searches and a command should count them in order of first appearance', () => {
     const items = [
       read('1', 'a.swift'),
@@ -145,7 +192,7 @@ describe('activityRow', () => {
       input: '',
       output: '',
     };
-    expect(activityRow(tool)).toMatchObject({ verb: 'Used', target: 'TodoWrite' });
+    expect(activityRow(tool)).toMatchObject({ verb: 'Used', target: 'Update plan' });
   });
 });
 
@@ -158,10 +205,10 @@ describe('relativeToRoot', () => {
 });
 
 describe('thoughtLabel', () => {
-  it('given reasoning should say Thinking while it runs and Thought · duration once ended', () => {
+  it('given reasoning should say Thinking while it runs and Thought with its duration once ended', () => {
     expect(thoughtLabel(thinking('r', { status: 'running', started_at_ms: 1 }))).toBe('Thinking');
     expect(thoughtLabel(thinking('r', { started_at_ms: 1_000, ended_at_ms: 13_000 }))).toBe(
-      'Thought · 12s',
+      'Thought 12s',
     );
     expect(thoughtLabel(thinking('r'))).toBe('Thought');
   });
@@ -177,10 +224,10 @@ describe('runningClock', () => {
 });
 
 describe('transcriptSections', () => {
-  it('given a turn should show the bubble, then one section with thought, group, text and live line', () => {
+  it('given a turn should show the bubble, then one section with grouped thought and tools, text and live line', () => {
     const items = [
       user('u', 'Fix it'),
-      thinking('r', { turn_id: 't' }),
+      thinking('r', { turn_id: 't', started_at_ms: 0 }),
       read('1', 'a', '', { turn_id: 't' }),
       search('2', 'b'),
       text('a', 'Found it.', { turn_id: 't' }),
@@ -190,31 +237,35 @@ describe('transcriptSections', () => {
     expect(sections.map((s) => s.kind)).toEqual(['user', 'agent']);
     const agent = sections[1];
     expect(agent?.kind === 'agent' && agent.blocks.map((b) => b.kind)).toEqual([
-      'reasoning',
       'activity',
       'text',
       'running',
     ]);
   });
 
-  it('given reasoning between tool calls should keep one group with the thought above it', () => {
+  it('given reasoning between tool calls should keep one group with the thought in transcript order', () => {
     const sections = transcriptSections([
       read('1', 'a'),
-      thinking('r'),
+      thinking('r', { started_at_ms: 0 }),
       read('2', 'b'),
+      thinking('s', { started_at_ms: 4 }),
       text('t', 'done'),
     ]);
     const agent = sections[0];
     expect(agent?.kind === 'agent' && agent.blocks.map((b) => b.kind)).toEqual([
-      'reasoning',
       'activity',
       'text',
     ]);
-    const group = agent?.kind === 'agent' ? agent.blocks[1] : undefined;
-    expect(group?.kind === 'activity' && group.items.map((i) => i.id)).toEqual(['1', '2']);
+    const group = agent?.kind === 'agent' ? agent.blocks[0] : undefined;
+    expect(group?.kind === 'activity' && group.items.map((i) => i.id)).toEqual([
+      '1',
+      'r',
+      '2',
+      's',
+    ]);
   });
 
-  it('given a file change between tools should split them into two groups', () => {
+  it('given a file change between tools should include it in the same group', () => {
     const change: Item = {
       id: 'f',
       status: 'completed',
@@ -223,11 +274,8 @@ describe('transcriptSections', () => {
     };
     const sections = transcriptSections([read('1', 'a'), change, command('2', 'ls')]);
     const agent = sections[0];
-    expect(agent?.kind === 'agent' && agent.blocks.map((b) => b.kind)).toEqual([
-      'activity',
-      'fileChange',
-      'activity',
-    ]);
+    const group = agent?.kind === 'agent' ? agent.blocks[0] : undefined;
+    expect(group?.kind === 'activity' && group.items.map((i) => i.id)).toEqual(['1', 'f', '2']);
   });
 
   it('given a running command that ended should fold into the group', () => {
@@ -305,9 +353,12 @@ describe('subagents', () => {
       ...extra,
     }) as Extract<Item, { type: 'subagent' }>;
 
-  it('given an agent type should title the card "{Type} agent · {title}"', () => {
-    expect(subagentTitle(sub({ agent: 'explore' }))).toBe('Explore agent · Map the chat UI');
+  it('given an agent type should title the line "{Type} agent, {title}"', () => {
+    expect(subagentTitle(sub({ agent: 'explore' }))).toBe('Explore agent, map the chat UI');
     expect(subagentTitle(sub())).toBe('Map the chat UI');
+    expect(subagentTitle(sub({ agent: 'Explore', title: 'HTTP routing' }))).toBe(
+      'Explore agent, HTTP routing',
+    );
   });
 
   it('given times should measure the subagent, freezing at the turn end if it never finished', () => {
@@ -321,9 +372,9 @@ describe('subagents', () => {
       started_at_ms: 0,
       ended_at_ms: 60_000,
     };
-    expect(subagentDuration(sub({ status: 'running', started_at_ms: 0 }), turn, 500_000)).toBe(
-      '1m 0s',
-    );
+    expect(
+      subagentDuration(sub({ status: 'running', started_at_ms: 0, turn_id: 't' }), turn, 500_000),
+    ).toBe('1m');
   });
 
   it('given children should reply with the last assistant message', () => {
@@ -368,15 +419,12 @@ describe('diffs', () => {
     ]);
   });
 
-  it('given a collapsed card should hide every diff line and hunk header', () => {
-    expect(visibleDiffRows(diffRows(hunked), false)).toEqual([]);
-  });
-
-  it('given an expanded card should show every line of a large diff', () => {
-    expect(visibleDiffRows(diffRows(hunked), true)).toEqual(diffRows(hunked));
+  it('given a large diff should bound the initial preview and expanded detail', () => {
+    expect(diffPreview(diffRows(hunked), false)).toEqual(diffRows(hunked));
     const lines = Array.from({ length: 450 }, (_, i) => `+${String(i)}`).join('\n');
-    const big = visibleDiffRows(diffRows({ path: 'a', kind: 'add', diff: lines }), true);
-    expect(big).toHaveLength(450);
+    const rows = diffRows({ path: 'a', kind: 'add', diff: lines });
+    expect(diffPreview(rows, false)).toHaveLength(24);
+    expect(diffPreview(rows, true)).toHaveLength(400);
   });
 
   it('given rows should count additions and removals', () => {

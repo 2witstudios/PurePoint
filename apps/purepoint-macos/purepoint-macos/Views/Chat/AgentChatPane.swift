@@ -109,12 +109,7 @@ struct AgentChatPane: View {
         if (conversation.isStarting || conversation.isRunning) && conversation.requests.isEmpty
             && !AgentChatTranscriptBuilder.showsLiveActivity(conversation.items)
         {
-            HStack(spacing: AgentChatTheme.space14) {
-                AgentChatAvatar(size: AgentChatTheme.avatarSize)
-                TypingDots()
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(agentLabel) is working")
+            AgentChatWorkingIndicator(agentName: agentLabel)
         }
     }
 

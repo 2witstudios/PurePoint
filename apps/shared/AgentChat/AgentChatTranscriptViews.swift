@@ -8,8 +8,8 @@ import UIKit
 #endif
 
 // The agent chat transcript and its cards (CHAT-3.2, CHAT-3.3), shared by macOS, iPad and
-// iPhone: user bubbles, agent sections beside the logo, the Thought line, activity groups, code
-// blocks, diff, command and subagent cards, the compaction divider, notices and the banners.
+// iPhone: user bubbles, full-width agent sections, inline tool disclosures, code
+// blocks, diffs, the compaction divider, notices and the banners.
 // What to draw comes from `AgentChatTranscriptModel.swift`; every color, size and radius from
 // `AgentChatTheme`.
 
@@ -468,7 +468,8 @@ struct AgentChatUserBubble: View {
                 .padding(.vertical, AgentChatTheme.space12)
                 .background(AgentChatTheme.chip, in: Self.shape)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("You")
     }
 
     /// 18 on every corner but the tail, bottom right, which is 6.
@@ -539,22 +540,33 @@ private struct AgentChatTrailingFraction: Layout {
     }
 }
 
-/// Everything the agent did in one stretch, beside the 24-point logo.
+/// Everything the agent did in one stretch, across the transcript column.
 struct AgentChatAgentSection: View {
     let blocks: [AgentChatBlock]
     let context: AgentChatTranscriptContext
+    @State private var disclosure = AgentChatToolDisclosure()
 
     var body: some View {
-        HStack(alignment: .top, spacing: AgentChatTheme.space14) {
-            AgentChatAvatar(size: AgentChatTheme.avatarSize)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: AgentChatTheme.space14) {
-                ForEach(blocks) { block in
-                    AgentChatBlockView(block: block, context: context)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(blocks) { block in
+                AgentChatBlockView(block: block, context: context)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.agentChatToolDisclosure, $disclosure)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: context.agentName))
+    }
+}
+
+struct AgentChatWorkingIndicator: View {
+    let agentName: String
+
+    var body: some View {
+        TypingDots()
+            .frame(height: AgentChatTheme.space24)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(agentName) is working")
     }
 }
 
@@ -617,19 +629,6 @@ private struct AgentChatMessageActions: ViewModifier {
     }
 }
 
-/// The plain logo used as the agent's avatar (the welcome state rings it: `AgentChatLogo`).
-struct AgentChatAvatar: View {
-    var size: CGFloat
-
-    var body: some View {
-        Image("PurePointLogo")
-            .resizable()
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
-    }
-}
-
 /// One block of an agent's section.
 struct AgentChatBlockView: View {
     let block: AgentChatBlock
@@ -641,29 +640,15 @@ struct AgentChatBlockView: View {
             if case .assistantMessage(let text) = item.body {
                 ChatMarkdownView(text: text).equatable()
                     .modifier(AgentChatMessageActions(text: text))
+                    .padding(.vertical, 7)
             }
-        case .thought(let item):
-            AgentChatThoughtLine(item: item)
-        case .activity(_, let items):
-            AgentChatActivityGroup(items: items, projectRoot: context.projectRoot)
+        case .activity(let id, let items):
+            AgentChatActivityGroup(id: id, items: items, context: context)
         case .live(let item):
-            AgentChatLiveLine(item: item, projectRoot: context.projectRoot)
-        case .command(let item):
-            AgentChatCommandCard(item: item)
-        case .fileChange(let item):
-            if case .fileChange(let changes) = item.body {
-                VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
-                    ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
-                        AgentChatDiffCard(change: change, status: item.status, context: context)
-                    }
-                }
-            }
+            AgentChatToolStep(item: item, context: context, nested: false)
         case .subagent(let item, let children, let reply, let nested):
-            AgentChatSubagentCard(
+            AgentChatSubagentTool(
                 item: item, children: children, reply: reply, nested: nested, context: context)
-        case .plan:
-            // The plan is drawn by the plan panel beside the transcript (CHAT-3.5).
-            EmptyView()
         case .notice(let item):
             if case .notice(let level, let text) = item.body {
                 Text(text)
@@ -676,58 +661,7 @@ struct AgentChatBlockView: View {
     }
 }
 
-// MARK: - Thought
-
-/// "Thought · 12s", expanding to the reasoning when the agent sent any (REQ-CHATUI-005, A7);
-/// "Thinking · 4s" while it runs, from the item's own start.
-struct AgentChatThoughtLine: View {
-    let item: ConversationItem
-    @State private var expanded = false
-
-    private var text: String {
-        if case .reasoning(let text) = item.body { return text }
-        return ""
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
-            if text.isEmpty {
-                label(showsChevron: false)
-            } else {
-                Button { expanded.toggle() } label: { label(showsChevron: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(expanded ? .isSelected : [])
-                    .accessibilityHint(expanded ? "" : "Shows the reasoning")
-            }
-            if expanded && !text.isEmpty {
-                Text(text)
-                    .font(AgentChatTheme.smallFont)
-                    .foregroundStyle(AgentChatTheme.textTertiary)
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 22)
-            }
-        }
-    }
-
-    private func label(showsChevron: Bool) -> some View {
-        HStack(spacing: AgentChatTheme.space8) {
-            Image(systemName: "lightbulb").font(.system(size: 12))
-            AgentChatTicking(running: item.status == .running) { nowMs in
-                Text(AgentChatDuration.thoughtTitle(item, nowMs: nowMs))
-            }
-            if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .rotationEffect(.degrees(expanded ? 90 : 0))
-            }
-        }
-        .font(AgentChatTheme.smallFont)
-        .foregroundStyle(AgentChatTheme.textTertiary)
-        .contentShape(Rectangle())
-    }
-}
+// MARK: - Inline tools
 
 /// Redraws its content every second while `running`, with the time now in milliseconds.
 struct AgentChatTicking<Content: View>: View {
@@ -745,107 +679,188 @@ struct AgentChatTicking<Content: View>: View {
     }
 }
 
-// MARK: - Activity
+private struct AgentChatToolDisclosureKey: EnvironmentKey {
+    static let defaultValue = Binding.constant(AgentChatToolDisclosure())
+}
 
-/// Consecutive activity as one summary line ("Read 3 files, searched 2, ran 1") that expands to
-/// one row per item; each row expands once more to its raw input and output (REQ-CHATUI-006 to 008).
-struct AgentChatActivityGroup: View {
-    let items: [ConversationItem]
-    var projectRoot: String?
-    @State private var opened: Set<String> = []
+extension EnvironmentValues {
+    fileprivate var agentChatToolDisclosure: Binding<AgentChatToolDisclosure> {
+        get { self[AgentChatToolDisclosureKey.self] }
+        set { self[AgentChatToolDisclosureKey.self] = newValue }
+    }
+}
 
-    private var summary: String { AgentChatActivity.summary(items) }
+private struct AgentChatInlineTool<Content: View>: View {
+    let id: String
+    let parts: [AgentChatActivityLabel]
+    var accessibleLabel: String? = nil
+    var help: String = ""
+    var running = false
+    var canExpand = true
+    var fallbackOpen = false
+    @ViewBuilder var content: () -> Content
 
-    private var icon: String {
-        switch items.lazy.compactMap({ AgentChatActivity.kind(of: $0) }).first {
-        case .read: return "doc.text"
-        case .command: return "terminal"
-        case .web: return "globe"
-        case .tool: return "wrench.and.screwdriver"
-        case .search, nil: return "magnifyingglass"
-        }
+    @Environment(\.agentChatToolDisclosure) private var disclosure
+    @FocusState private var focused: Bool
+    @State private var hovering = false
+
+    private var isOpen: Bool { disclosure.wrappedValue.isOpen(id, fallback: fallbackOpen) }
+
+    private var lineHeight: CGFloat {
+        #if os(iOS)
+        44
+        #else
+        28
+        #endif
     }
 
     var body: some View {
-        AgentChatToolCard {
-            HStack(spacing: AgentChatTheme.space10) {
-                Image(systemName: icon).font(.system(size: 13)).frame(width: 16)
-                    .accessibilityHidden(true)
-                Text(summary).frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 0) {
+            if canExpand {
+                Button { disclosure.wrappedValue.toggle(id, fallback: fallbackOpen) } label: { line }
+                    .buttonStyle(.plain)
+                    .focused($focused)
+                    .onHover { hovering = $0 }
+                    .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+            } else {
+                line
             }
-            .font(AgentChatTheme.smallFont)
-            .foregroundStyle(AgentChatTheme.textButton)
-        } content: {
-            AgentChatTicking(running: items.contains { $0.status == .running }) { nowMs in
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(items) { item in
-                        row(item, nowMs: nowMs)
-                    }
-                }
-                .padding(.vertical, AgentChatTheme.space6)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if canExpand && isOpen {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, AgentChatTheme.space16)
             }
         }
-        .help(summary)
+        .help(help)
     }
 
-    @ViewBuilder
-    private func row(_ item: ConversationItem, nowMs: Int64) -> some View {
-        let isOpen = opened.contains(item.id)
-        VStack(alignment: .leading, spacing: 0) {
-            if let row = AgentChatActivity.row(item, projectRoot: projectRoot, nowMs: nowMs) {
-                Button {
-                    if isOpen { opened.remove(item.id) } else { opened.insert(item.id) }
-                } label: {
-                    AgentChatActivityRowView(row: row)
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 40 - AgentChatTheme.space14)
-                if isOpen {
-                    AgentChatRawDetail(item: item)
-                        .padding(.leading, 40)
-                        .padding(.trailing, AgentChatTheme.space14)
-                        .padding(.bottom, AgentChatTheme.space8)
-                }
-            } else {
-                AgentChatThoughtLine(item: item)
-                    .padding(.leading, 40)
-                    .padding(.trailing, AgentChatTheme.space14)
+    private var line: some View {
+        HStack(spacing: AgentChatTheme.space6) {
+            Text(formattedLabel)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if canExpand {
+                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .accessibilityHidden(true)
             }
+        }
+        .font(AgentChatTheme.smallFont)
+        .foregroundStyle(focused || hovering ? AgentChatTheme.textSecondary
+            : running ? AgentChatTheme.textMono : AgentChatTheme.textTertiary)
+        .frame(maxWidth: .infinity, minHeight: lineHeight, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityLabel(Text(verbatim: accessibleLabel ?? parts.map(\.accessibilityText).joined()))
+    }
+
+    private var formattedLabel: AttributedString {
+        var label = AttributedString()
+        for part in parts {
+            var chunk = AttributedString(part.text)
+            switch part {
+            case .plain: break
+            case .monospace: chunk.font = AgentChatTheme.monoFont
+            case .added: chunk.foregroundColor = AgentChatTheme.addText
+            case .removed, .failure: chunk.foregroundColor = AgentChatTheme.removeText
+            }
+            label += chunk
+        }
+        return label
+    }
+}
+
+private struct AgentChatActivityGroup: View {
+    let id: String
+    let items: [ConversationItem]
+    let context: AgentChatTranscriptContext
+    @Environment(\.agentChatToolDisclosure) private var disclosure
+
+    var body: some View {
+        if items.count == 1, let first = items.first, isStandalone(first) {
+            if case .fileChange = first.body {
+                AgentChatFileTools(item: first, context: context)
+            } else {
+                AgentChatToolStep(item: first, context: context, nested: false)
+            }
+        } else {
+            AgentChatInlineTool(
+                id: "group:" + id, parts: AgentChatActivity.summaryParts(items),
+                fallbackOpen: disclosure.wrappedValue.hasOpenStep(in: items)
+            ) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { item in
+                        if case .fileChange = item.body {
+                            AgentChatFileTools(item: item, context: context)
+                        } else {
+                            AgentChatToolStep(item: item, context: context, nested: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func isStandalone(_ item: ConversationItem) -> Bool {
+        switch item.body {
+        case .reasoning: return true
+        case .fileChange(let changes): return changes.count == 1
+        default: return AgentChatActivity.kind(of: item) == .command
         }
     }
 }
 
-/// verb · target (monospace, truncated in the middle, full text on hover) · meta.
-struct AgentChatActivityRowView: View {
-    let row: AgentChatActivityRow
+private struct AgentChatToolStep: View {
+    let item: ConversationItem
+    let context: AgentChatTranscriptContext
+    let nested: Bool
 
     var body: some View {
-        HStack(spacing: AgentChatTheme.space10) {
-            Text(row.verb)
-                .foregroundStyle(AgentChatTheme.textMuted)
-                .frame(width: 88, alignment: .leading)
-                .lineLimit(1)
-            Text(row.target)
-                .font(AgentChatTheme.monoFont)
-                .foregroundStyle(AgentChatTheme.textMono)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(row.target)
-            if let meta = row.meta {
-                Text(meta)
-                    .font(AgentChatTheme.captionFont)
-                    .foregroundStyle(row.failed ? AgentChatTheme.error : AgentChatTheme.textMuted)
-                    .lineLimit(1)
-                    .monospacedDigit()
+        let running = item.status == .running
+        let target = AgentChatActivity.target(item, projectRoot: context.projectRoot)
+        let help = if case .command(let command, _, _) = item.body { command } else { target }
+        AgentChatTicking(running: running) { nowMs in
+            AgentChatInlineTool(
+                id: "item:" + item.id, parts: label(target: target, nowMs: nowMs),
+                help: help, running: running, canExpand: canExpand
+            ) {
+                if case .fileChange = item.body {
+                    AgentChatFileTools(item: item, context: context)
+                } else {
+                    AgentChatRawDetail(item: item)
+                }
             }
         }
-        .font(AgentChatTheme.smallFont)
-        .padding(.horizontal, AgentChatTheme.space14)
-        .padding(.vertical, AgentChatTheme.space6)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+    }
+
+    private var canExpand: Bool {
+        if case .reasoning(let text) = item.body {
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return true
+    }
+
+    private func label(target: String, nowMs: Int64) -> [AgentChatActivityLabel] {
+        let running = item.status == .running
+        let kind = AgentChatActivity.kind(of: item)
+        let failed = AgentChatActivity.failed(item)
+        var parts: [AgentChatActivityLabel]
+        if case .reasoning = item.body {
+            parts = [.plain(AgentChatDuration.thoughtTitle(item, nowMs: nowMs))]
+        } else {
+            let verb = running ? (kind?.runningVerb ?? "Editing") : (kind?.verb ?? "Used")
+            parts = [.plain(verb)]
+            if !target.isEmpty { parts += [.plain(" "), nested ? .monospace(target) : .plain(target)] }
+            if running,
+                let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, nowMs: nowMs)
+            {
+                parts.append(.plain(" " + AgentChatDuration.clock(ms: ms)))
+            }
+        }
+        let row = nested && !running ? AgentChatActivity.row(item, projectRoot: context.projectRoot, nowMs: nowMs) : nil
+        if let meta = row?.meta ?? (failed ? "1 failed" : nil) {
+            parts += [.plain(", "), failed ? .failure(meta) : .plain(meta)]
+        }
+        return parts
     }
 }
 
@@ -859,9 +874,14 @@ struct AgentChatRawDetail: View {
             case .tool(_, _, _, let input, let output):
                 block(input)
                 block(output)
-            case .command(let command, let output, _):
-                block(command)
+            case .command(let command, let output, let exitCode):
+                if command.contains("\n") { block(command) }
                 block(output)
+                if let exitCode {
+                    Text("exit \(exitCode)")
+                        .font(AgentChatTheme.captionFont)
+                        .foregroundStyle(exitCode == 0 ? AgentChatTheme.textTertiary : AgentChatTheme.removeText)
+                }
             case .reasoning(let text):
                 block(text)
             case .webSearch(let query, let results):
@@ -897,244 +917,84 @@ struct AgentChatRawDetail: View {
                     .foregroundStyle(AgentChatTheme.textTertiary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: true, vertical: true)
-                    .padding(AgentChatTheme.space10)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AgentChatTheme.codeBackground, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius8))
+            .padding(.bottom, AgentChatTheme.space8)
         }
-    }
-}
-
-/// A live tool header with its elapsed time and an on-demand view of input and output.
-struct AgentChatLiveLine: View {
-    let item: ConversationItem
-    var projectRoot: String?
-
-    var body: some View {
-        let kind = AgentChatActivity.kind(of: item) ?? .tool
-        let target = AgentChatActivity.target(item, projectRoot: projectRoot)
-        AgentChatToolCard {
-            HStack(spacing: AgentChatTheme.space10) {
-                ProgressView().controlSize(.small).tint(AgentChatTheme.accent)
-                    .frame(width: 16, height: 16)
-                    .accessibilityHidden(true)
-                Text(kind.runningVerb).foregroundStyle(AgentChatTheme.textButton)
-                Text(target)
-                    .font(AgentChatTheme.monoFont)
-                    .foregroundStyle(AgentChatTheme.textMono)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(target)
-                AgentChatTicking(running: item.status == .running) { nowMs in
-                    if let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, nowMs: nowMs) {
-                        Text("· \(AgentChatDuration.clock(ms: ms))")
-                            .foregroundStyle(AgentChatTheme.textMuted)
-                            .monospacedDigit()
-                    }
-                }
-            }
-            .font(AgentChatTheme.smallFont)
-        } content: {
-            AgentChatRawDetail(item: item)
-                .padding(.horizontal, AgentChatTheme.space14)
-        }
-    }
-}
-
-/// A command on its own: "Ran" and the command, its duration and exit, its last output lines,
-/// expandable to all of them.
-struct AgentChatCommandCard: View {
-    let item: ConversationItem
-    @State private var showsAllOutput = false
-
-    private static let previewLines = 6
-
-    var body: some View {
-        if case .command(let command, let output, let exitCode) = item.body {
-            let failed = AgentChatActivity.failed(item)
-            AgentChatToolCard {
-                HStack(spacing: AgentChatTheme.space10) {
-                    Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(AgentChatTheme.textButton)
-                        .accessibilityHidden(true)
-                    Text(item.status == .running ? "Running" : "Ran")
-                        .font(AgentChatTheme.smallFont.weight(.medium))
-                        .foregroundStyle(AgentChatTheme.textPrimary)
-                    Text(AgentChatActivity.firstLine(command))
-                        .font(AgentChatTheme.monoFont)
-                        .foregroundStyle(AgentChatTheme.textMono)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(command)
-                    AgentChatTicking(running: item.status == .running) { nowMs in
-                        if let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: item.endedAtMs, nowMs: nowMs) {
-                            Text("· \(AgentChatDuration.clock(ms: ms))")
-                                .font(AgentChatTheme.captionFont)
-                                .foregroundStyle(AgentChatTheme.textMuted)
-                                .monospacedDigit()
-                                .fixedSize()
-                        }
-                    }
-                    if let exitCode {
-                        Text("exit \(exitCode)")
-                            .font(AgentChatTheme.captionFont)
-                            .foregroundStyle(failed ? AgentChatTheme.error : AgentChatTheme.textMuted)
-                    } else if failed {
-                        Text("failed").font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error)
-                    }
-                }
-            } content: {
-                if !output.isEmpty {
-                    let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
-                    let preview = Self.lastLines(output, count: Self.previewLines)
-                    VStack(alignment: .leading, spacing: AgentChatTheme.space6) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(showsAllOutput ? output : preview)
-                                .font(AgentChatTheme.monoFont)
-                                .foregroundStyle(AgentChatTheme.textTertiary)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: true, vertical: true)
-                        }
-                        if lines.count > Self.previewLines {
-                            Button(showsAllOutput ? "Fewer lines" : "\(lines.count - Self.previewLines) more lines") {
-                                showsAllOutput.toggle()
-                            }
-                            .buttonStyle(.plain)
-                            .font(AgentChatTheme.captionFont)
-                            .foregroundStyle(AgentChatTheme.textMuted)
-                        }
-                    }
-                    .padding(.horizontal, AgentChatTheme.space14)
-                    .padding(.vertical, AgentChatTheme.space10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-    }
-
-    /// The last `count` lines of `output`, without a trailing empty line.
-    static func lastLines(_ output: String, count: Int) -> String {
-        var lines = output.split(separator: "\n", omittingEmptySubsequences: false)
-        while lines.last?.isEmpty == true { lines.removeLast() }
-        return lines.suffix(count).joined(separator: "\n")
-    }
-}
-
-/// A tool card shows its one-line header until the reader opens it.
-private struct AgentChatToolCard<Header: View, Content: View>: View {
-    @ViewBuilder var header: () -> Header
-    @ViewBuilder var content: () -> Content
-    @State private var disclosure = AgentChatToolDisclosure()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                disclosure.toggle()
-            } label: {
-                HStack(spacing: AgentChatTheme.space10) {
-                    header()
-                    Image(systemName: disclosure.isOpen ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AgentChatTheme.textTertiary)
-                        .accessibilityHidden(true)
-                }
-                .lineLimit(1)
-                .padding(.leading, AgentChatTheme.space14)
-                .padding(.trailing, AgentChatTheme.space12)
-                .padding(.vertical, AgentChatTheme.space10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AgentChatTheme.cardHeader)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(disclosure.isOpen ? "Expanded" : "Collapsed")
-            if disclosure.isOpen { content() }
-        }
-        .background(AgentChatTheme.cardBody)
-        .clipShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius14))
-        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius14).strokeBorder(AgentChatTheme.border))
     }
 }
 
 // MARK: - Diffs
 
-/// "Edited <path> +n −n" opens the diff preview and the editor action.
-struct AgentChatDiffCard: View {
-    let change: ConversationFileChange
-    let status: ConversationItemStatus
+private struct AgentChatFileTools: View {
+    let item: ConversationItem
     let context: AgentChatTranscriptContext
-    @State private var showsMoreLines = false
+
+    var body: some View {
+        if case .fileChange(let changes) = item.body {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
+                    AgentChatDiffTool(
+                        id: AgentChatDiff.disclosureID(itemID: item.id, path: change.path), change: change,
+                        failed: AgentChatActivity.failed(item), context: context)
+                }
+            }
+        }
+    }
+}
+
+/// The full path is available to assistive technology and on hover.
+private struct AgentChatDiffTool: View {
+    let id: String
+    let change: ConversationFileChange
+    let failed: Bool
+    let context: AgentChatTranscriptContext
+    @Environment(\.agentChatToolDisclosure) private var disclosure
+
+    private var moreID: String { "more:" + id }
 
     var body: some View {
         let lines = AgentChatDiff.lines(change)
         let counts = AgentChatDiff.counts(lines)
-        let path = AgentChatActivity.relativePath(change.path, to: context.projectRoot)
-        AgentChatToolCard {
-            HStack(spacing: AgentChatTheme.space10) {
-                Image(systemName: icon).font(.system(size: 13)).foregroundStyle(AgentChatTheme.textButton)
-                    .accessibilityHidden(true)
-                Text(AgentChatDiff.verb(kind: change.kind))
-                    .font(AgentChatTheme.smallFont.weight(.medium))
-                    .foregroundStyle(status == .failed ? AgentChatTheme.error : AgentChatTheme.textPrimary)
-                Text(path)
-                    .font(AgentChatTheme.monoFont)
-                    .foregroundStyle(AgentChatTheme.textMono)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(path)
-                Text("+\(counts.added)").font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.addText)
-                    .accessibilityLabel("\(counts.added) added")
-                Text("−\(counts.removed)").font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.removeText)
-                    .accessibilityLabel("\(counts.removed) removed")
-            }
-        } content: {
-            if let open = context.onOpenFile, change.kind != "delete" {
-                Button("Open") { open(change.path) }
-                    .buttonStyle(.plain)
-                    .font(AgentChatTheme.captionFont)
-                    .foregroundStyle(AgentChatTheme.textButton)
-                    .padding(.horizontal, AgentChatTheme.space10)
-                    .frame(minHeight: 28)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AgentChatTheme.radius8)
-                            .strokeBorder(AgentChatTheme.borderButton))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, AgentChatTheme.space14)
-                    .padding(.vertical, AgentChatTheme.space6)
-            }
-            if !lines.isEmpty {
+        let verb = AgentChatDiff.verb(kind: change.kind)
+        let details = AgentChatActivity.lineCounts(added: counts.added, removed: counts.removed)
+            + (failed ? [.plain(", "), .failure("1 failed")] : [])
+        AgentChatInlineTool(
+            id: id,
+            parts: [.plain(verb + " " + AgentChatDiff.fileName(change.path))] + details,
+            accessibleLabel: verb + " " + change.path + details.map(\.accessibilityText).joined(),
+            help: change.path
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                let showsMoreLines = disclosure.wrappedValue.isOpen(moreID)
                 let preview = AgentChatDiff.visible(lines, expanded: showsMoreLines)
                 let numbered = !change.hunks.isEmpty
                 let language = AgentChatDiff.language(forPath: change.path)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(preview.shown.enumerated()), id: \.offset) { _, line in
-                        AgentChatDiffRow(line: line, numbered: numbered, language: language)
-                    }
-                    if preview.more > 0 {
-                        Button("\(preview.more) more \(preview.more == 1 ? "line" : "lines")") {
-                            showsMoreLines = true
+                ForEach(Array(preview.shown.enumerated()), id: \.offset) { _, line in
+                    AgentChatDiffRow(line: line, numbered: numbered, language: language)
+                }
+                HStack(spacing: AgentChatTheme.space12) {
+                    if preview.more > 0 && !showsMoreLines {
+                        action("\(preview.more) more \(preview.more == 1 ? "line" : "lines")") {
+                            disclosure.wrappedValue.toggle(moreID)
                         }
-                            .buttonStyle(.plain)
-                            .font(AgentChatTheme.captionFont)
-                            .foregroundStyle(AgentChatTheme.textMuted)
-                            .padding(.leading, numbered ? 64 : 28)
-                            .padding(.top, AgentChatTheme.space6)
-                            .padding(.bottom, AgentChatTheme.space8)
+                    }
+                    if let open = context.onOpenFile, change.kind != "delete" {
+                        action("Open") { open(change.path) }
                     }
                 }
-                .font(AgentChatTheme.monoFont)
-                .textSelection(.enabled)
             }
+            .font(AgentChatTheme.monoFont)
+            .textSelection(.enabled)
         }
     }
 
-    private var icon: String {
-        switch change.kind {
-        case "add": return "plus.square"
-        case "delete": return "trash"
-        default: return "pencil"
-        }
+    private func action(_ title: String, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) { Text(title).underline() }
+            .buttonStyle(.plain)
+            .font(AgentChatTheme.smallFont)
+            .foregroundStyle(AgentChatTheme.textTertiary)
+            .frame(minHeight: 28)
     }
 }
 
@@ -1221,8 +1081,8 @@ struct AgentChatDiffRow: View {
 
 // MARK: - Subagents
 
-/// The title and duration remain visible in the closed header. Opening the card shows its work and final reply.
-struct AgentChatSubagentCard: View {
+/// The subagent's activity and final reply remain under its own line.
+private struct AgentChatSubagentTool: View {
     let item: ConversationItem
     let children: [ConversationItem]
     let reply: String?
@@ -1230,73 +1090,39 @@ struct AgentChatSubagentCard: View {
     let context: AgentChatTranscriptContext
 
     var body: some View {
-        let title = AgentChatSubagent.title(item)
         let end = AgentChatSubagent.endedAtMs(item, turn: context.turn)
         let ticking = item.status == .running && end == nil
-        AgentChatToolCard {
-            HStack(spacing: AgentChatTheme.space10) {
-                AgentChatAvatar(size: 20).opacity(0.85)
-                Text(title)
-                    .font(AgentChatTheme.cardTitleFont)
-                    .foregroundStyle(AgentChatTheme.textPrimary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                AgentChatTicking(running: ticking) { nowMs in
-                    if let ms = AgentChatDuration.elapsedMs(startedAtMs: item.startedAtMs, endedAtMs: end, nowMs: nowMs) {
-                        Text(AgentChatDuration.short(ms: ms))
-                            .font(AgentChatTheme.captionFont)
-                            .foregroundStyle(AgentChatTheme.textTertiary)
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
-                }
-            }
-        } content: {
-            let nestedByID = Dictionary(nested.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            AgentChatTicking(running: ticking) { nowMs in
-                VStack(alignment: .leading, spacing: AgentChatTheme.space6) {
+        let nestedByID = Dictionary(nested.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        AgentChatTicking(running: ticking) { nowMs in
+            AgentChatInlineTool(id: "item:" + item.id, parts: label(nowMs: nowMs), running: ticking) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(children) { child in
                         if case .subagent(let item, let children, let reply, let nested) = nestedByID[child.id] {
-                            AgentChatSubagentCard(
+                            AgentChatSubagentTool(
                                 item: item, children: children, reply: reply, nested: nested, context: context)
-                        } else if let row = AgentChatSubagent.row(child, projectRoot: context.projectRoot, nowMs: end ?? nowMs) {
-                            HStack(alignment: .firstTextBaseline, spacing: AgentChatTheme.space10) {
-                                Text(row.verb)
-                                    .foregroundStyle(AgentChatTheme.textMuted)
-                                    .frame(width: 64, alignment: .leading)
-                                    .lineLimit(1)
-                                Text(row.target)
-                                    .font(AgentChatTheme.monoFont)
-                                    .foregroundStyle(AgentChatTheme.textMono)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .help(row.target)
-                            }
-                            .font(AgentChatTheme.smallFont)
-                            .accessibilityElement(children: .combine)
+                        } else if case .fileChange = child.body {
+                            AgentChatFileTools(item: child, context: context)
+                        } else if AgentChatTranscriptBuilder.isInlineActivity(child) {
+                            AgentChatToolStep(item: child, context: context, nested: true)
                         }
                     }
                     if let reply {
                         Text(reply)
-                            .font(AgentChatTheme.cardTitleFont.weight(.regular))
+                            .font(AgentChatTheme.smallFont)
                             .foregroundStyle(AgentChatTheme.textSecondary)
-                            .lineSpacing(4)
                             .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, AgentChatTheme.space4)
+                            .padding(.bottom, AgentChatTheme.space8)
                     }
                 }
-                .padding(.leading, AgentChatTheme.space16)
-                .overlay(alignment: .leading) {
-                    Rectangle().fill(AgentChatTheme.borderStrong).frame(width: 2)
-                }
-                .padding(.leading, 23)
-                .padding(.trailing, AgentChatTheme.space14)
-                .padding(.top, AgentChatTheme.space10)
-                .padding(.bottom, AgentChatTheme.space12)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func label(nowMs: Int64) -> [AgentChatActivityLabel] {
+        let title = AgentChatSubagent.title(item)
+        let duration = AgentChatSubagent.duration(item, turn: context.turn, nowMs: nowMs)
+        let text = [title, duration].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        return AgentChatActivity.failed(item) ? [.plain(text + ", "), .failure("1 failed")] : [.plain(text)]
     }
 }
 
@@ -1367,7 +1193,7 @@ struct AgentChatBannerView: View {
                             foreground: AgentChatTheme.textPrimary, fill: AgentChatTheme.chip, stroke: .clear))
                 }
             case .signIn:
-                AgentChatAvatar(size: 22)
+                AgentChatCardLogo(size: 22)
                 Text(AgentChatBanner.signInTitle(agentName: agentName))
                     .foregroundStyle(AgentChatTheme.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
