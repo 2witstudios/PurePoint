@@ -821,7 +821,7 @@ impl AcpDriver {
         msg: &UserMessage,
     ) -> Result<Vec<Effect>, DriverError> {
         let turn_id = ids.turn_id.clone();
-        let mut out = vec![self.turns.submit(ids, &msg.text)?];
+        let mut out = vec![self.turns.submit_message(ids, msg)?];
         if !msg.attachments.is_empty() || !msg.mentions.is_empty() {
             self.extras.insert(turn_id, msg.clone());
         }
@@ -833,7 +833,10 @@ impl AcpDriver {
     /// part (when the agent takes images), each other file and each mention
     /// as a `resource_link`.
     fn prompt(&mut self, msg: &UserMessage, out: &mut Vec<Effect>) -> Vec<Value> {
-        let mut parts = vec![json!({"type": "text", "text": msg.text})];
+        let mut parts = Vec::new();
+        if !msg.text.is_empty() {
+            parts.push(json!({"type": "text", "text": msg.text}));
+        }
         for attachment in &msg.attachments {
             let path = self.absolute(&attachment.path);
             if !attachment.mime.starts_with("image/") {
@@ -1209,6 +1212,26 @@ impl Driver for AcpDriver {
                 ..Default::default()
             },
         )
+    }
+
+    fn send_message(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        self.send_with_ids(ids, message)
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
+        Ok(AcpDriver::set_model(self, model))
+    }
+
+    fn set_mode(&mut self, mode: &str) -> Result<Vec<Effect>, DriverError> {
+        Ok(AcpDriver::set_mode(self, mode))
+    }
+
+    fn compact(&mut self) -> Result<Vec<Effect>, DriverError> {
+        Ok(AcpDriver::compact(self))
     }
 
     fn interrupt(&mut self) -> Vec<Effect> {

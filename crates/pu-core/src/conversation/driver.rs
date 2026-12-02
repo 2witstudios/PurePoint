@@ -11,7 +11,10 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use super::{Capabilities, Decision, DriverKind, Event, Item, ItemBody, ItemStatus, UserMessage};
+use super::{
+    Attachment, Capabilities, Decision, DriverKind, Event, Item, ItemBody, ItemStatus, Mention,
+    UserMessage,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PermissionMode {
@@ -179,7 +182,30 @@ impl Turns {
 
     /// Record a submitted message; returns the event that shows it.
     pub fn submit(&mut self, ids: SendIds, text: &str) -> Result<Effect, DriverError> {
-        if text.trim().is_empty() {
+        self.submit_parts(ids, text, None, None)
+    }
+
+    pub fn submit_message(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Effect, DriverError> {
+        self.submit_parts(
+            ids,
+            &message.text,
+            (!message.attachments.is_empty()).then(|| message.attachments.clone()),
+            (!message.mentions.is_empty()).then(|| message.mentions.clone()),
+        )
+    }
+
+    fn submit_parts(
+        &mut self,
+        ids: SendIds,
+        text: &str,
+        attachments: Option<Vec<Attachment>>,
+        mentions: Option<Vec<Mention>>,
+    ) -> Result<Effect, DriverError> {
+        if text.trim().is_empty() && attachments.is_none() && mentions.is_none() {
             return Err(DriverError::EmptyMessage);
         }
         let item = Item {
@@ -188,8 +214,8 @@ impl Turns {
             status: ItemStatus::Completed,
             body: ItemBody::UserMessage {
                 text: text.to_owned(),
-                attachments: None,
-                mentions: None,
+                attachments,
+                mentions,
             },
             parent_item_id: None,
             started_at_ms: None,
