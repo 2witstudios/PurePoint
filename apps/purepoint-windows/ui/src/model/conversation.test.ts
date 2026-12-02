@@ -362,7 +362,7 @@ describe('diffCounts', () => {
 describe('spawnMode', () => {
   test('given a missing preference should leave the choice to the daemon', () => {
     const storage = { getItem: () => null };
-    expect(spawnMode(opensAgentsAsChat(storage))).toBeUndefined();
+    expect(spawnMode(opensAgentsAsChat(storage))).toBeNull();
   });
 
   test('given a stored opt-out should explicitly request terminal mode', () => {
@@ -374,7 +374,7 @@ describe('spawnMode', () => {
     setOpensAgentsAsChat(false, storage);
     expect(spawnMode(opensAgentsAsChat(storage))).toBe('terminal');
     setOpensAgentsAsChat(true, storage);
-    expect(spawnMode(opensAgentsAsChat(storage))).toBeUndefined();
+    expect(spawnMode(opensAgentsAsChat(storage))).toBeNull();
   });
 });
 

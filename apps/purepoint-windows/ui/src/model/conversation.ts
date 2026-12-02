@@ -28,8 +28,8 @@ export function setOpensAgentsAsChat(
 }
 
 /** Leave the mode to the daemon unless the person chose terminals. */
-export function spawnMode(enabled: boolean = opensAgentsAsChat()): 'terminal' | undefined {
-  return enabled ? undefined : 'terminal';
+export function spawnMode(enabled: boolean = opensAgentsAsChat()): 'terminal' | null {
+  return enabled ? null : 'terminal';
 }
 
 function appendText(item: Item, text: string): Item {

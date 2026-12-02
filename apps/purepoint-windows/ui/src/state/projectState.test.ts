@@ -364,7 +364,7 @@ describe('ProjectState', () => {
       root: false,
       worktree: 'wt-1',
       command: null,
-      mode: undefined,
+      mode: null,
     });
     expect(o.pendingAgent).toBe('ag-new');
     expect(o.active).toBe(root);

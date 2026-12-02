@@ -296,7 +296,7 @@ describe('AgentsHubState (daemon)', () => {
       agent: 'terminal',
       root: true,
       command: null,
-      mode: undefined,
+      mode: null,
     });
   });
 
