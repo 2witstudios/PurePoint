@@ -435,7 +435,7 @@ describe('SidebarOutlineViewController', () => {
     expect(worktreeRow).toHaveAttribute('title', 'pu/branch-0');
     expect(worktreeRow).toHaveAccessibleName('pu/branch-0');
     toggle(worktreeKey(project, 'wt-0'));
-    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, 1 agents');
+    expect(worktreeRow).toHaveAccessibleName('pu/branch-0, 1 agent');
 
     const workspaceRow = requireRow(rowKey('workspace', rootWorkspace.id, projectKey(project)));
     expect(workspaceRow).toHaveAccessibleName('root-agent, Running');

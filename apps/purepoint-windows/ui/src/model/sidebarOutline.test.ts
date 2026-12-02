@@ -242,6 +242,32 @@ describe('SidebarOutlineModelTests presentation', () => {
     });
   });
 
+  it.each([
+    [1, 'pu/sample, 1 agent'],
+    [2, 'pu/sample, 2 agents'],
+  ] as const)('includes the full branch and the count for %s collapsed agents', (count, label) => {
+    const project = makeProject('/tmp/sample', { worktreeCount: 1 });
+    const [worktree] = project.worktrees;
+    if (worktree === undefined) throw new Error('missing worktree');
+    const node = projectNode(
+      {
+        ...project,
+        worktrees: [
+          {
+            ...worktree,
+            branch: 'pu/sample',
+            agents: Array.from({ length: count }, (_, index) =>
+              makeAgent(`agent-${String(index)}`),
+            ),
+          },
+        ],
+      },
+      [],
+    ).children[0];
+    if (node === undefined) throw new Error('missing worktree row');
+    expect(sidebarRowPresentation(node, false).accessibilityLabel).toBe(label);
+  });
+
   it.each(['permission', 'working'] as const)('rolls up %s only to a closed ancestor', (signal) => {
     const now = 100_000;
     const workspace = adoptingWorkspace('primary', worktreeContainer('wt-0'));

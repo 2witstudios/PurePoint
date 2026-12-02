@@ -619,7 +619,8 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
         nameTone: 'quiet',
         tooltip: branch,
         notes: count > 0 ? [{ text: String(count), tone: 'quiet' }] : [],
-        accessibilityLabel: count > 0 ? `${branch}, ${String(count)} agents` : branch,
+        accessibilityLabel:
+          count > 0 ? `${branch}, ${String(count)} ${count === 1 ? 'agent' : 'agents'}` : branch,
       });
     }
     case 'workspace':

@@ -102,7 +102,7 @@ describe('Sidebar menus', () => {
     await expect(disclosure).toHaveAttribute('aria-label', 'Collapse');
     await disclosure.click();
     await expect(row).toHaveAttribute('aria-expanded', 'false');
-    await expect(row).toHaveAttribute('aria-label', 'pu/menus, 1 agents');
+    await expect(row).toHaveAttribute('aria-label', 'pu/menus, 1 agent');
     await expect($(agentRowSelector(first))).not.toBeExisting();
     await row.moveTo();
     await disclosure.click();
