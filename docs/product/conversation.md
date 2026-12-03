@@ -31,6 +31,8 @@ A tracked chat submission binds a client request ID, scoped to the receiving cha
 
 The daemon restores inputs it still held, in queue order. An in-flight submission with no recorded result becomes uncertain when the daemon restarts. An agent process exit before acknowledgement can also leave uncertain delivery. The daemon never replays these submissions. Exact wait reports related approval or question requests, withdrawal, interruption, native failure or completion. ACP stop reasons are kept verbatim. Token and request limits end the turn without claiming completion.
 
+Ordinary CLI text joins the same FIFO queue. The sender sees the receipt as observed when the daemon responds. A held message is queued, a dispatched message is awaiting agent acknowledgement, and an acknowledged message is accepted. Completion, failure, interruption, withdrawal and uncertainty are distinct outcomes. Older daemons can accept plain chat text through the legacy route, which gives the sender a turn ID without a tracked receipt.
+
 Sender attribution comes from the receiving project's channel author lookup for managed CLI agents. The message retains its original text independently of the sender record. Identified senders, CLI and desktop source labels, trigger provenance and unresolved identity are informational context. The native driver preserves command syntax and adds a separate context part where appropriate.
 
 ## Research Notes

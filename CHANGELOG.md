@@ -62,6 +62,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - **Breaking: Codex YOLO for all projects is removed** (Settings → Agents, `codexYolo` in `~/.pu/agent-settings.yaml`, `codex_yolo` in `update_global_agent_settings`). If you had it on, Codex now launches with its normal sandbox and approvals. To get the same behaviour, put the flags YOLO added, `--dangerously-bypass-approvals-and-sandbox --no-daemon`, in Codex's launch args for all projects or for one project. An existing `codexYolo` key is ignored and dropped the next time the file is saved, the daemon ignores `codex_yolo` from older clients, and `global_agent_settings_report` still sends `codex_yolo: false` so older apps can read it.
 
 ### Fixed
+- `pu send` reports whether a chat message is queued, awaiting acknowledgement, accepted, or has reached an outcome. Scripts can read the receipt's `state` alongside `status: "ok"`. Older daemons report legacy chat sends as untracked and refuse explicit tracked requests.
 - Chat agents in worktrees now show when they are working, waiting for input, or finished on connected clients.
 - Background Git refreshes avoid optional index locks on Windows, Mac and remote projects, so they no longer interrupt commits.
 - On Windows, agent checks run without console flashes, and npm-installed Codex, Claude and OpenCode can open as chats by default. Installing or repairing an agent takes effect on the next check.

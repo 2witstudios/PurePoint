@@ -1,3 +1,4 @@
+use super::conversation::{missing_receipt_route, unsupported_receipts};
 use crate::client;
 use crate::daemon_ctrl;
 use crate::error::CliError;
@@ -40,18 +41,19 @@ pub async fn run(
                 println!(
                     "{}",
                     serde_json::json!({
-                        "status": "unknown", "agent_id": agent_id, "request_id": request_id,
+                        "status": "unknown", "state": "uncertain",
+                        "agent_id": agent_id, "request_id": request_id,
                         "error": error,
                     })
                 );
             }
             CliError::Other(format!(
-                "{error}. Reconcile chat request {request_id} with `pu wait {agent_id} --request-id {request_id}`."
+                "Delivery to {agent_id} unknown: {error}. Reconcile chat request {request_id} with `pu wait {agent_id} --request-id {request_id}`."
             ))
         };
         let result = result.map_err(|error| reconciliation_error(&error.to_string()))?;
         match result {
-            Response::ConversationReceipt { delivery, .. } => {
+            Response::ConversationReceipt { delivery, .. } if delivery.request_id == request_id => {
                 if json {
                     let mut receipt = serde_json::to_value(&delivery)?;
                     receipt["status"] = serde_json::json!("ok");
@@ -59,25 +61,54 @@ pub async fn run(
                     println!("{receipt}");
                 } else {
                     println!(
-                        "Submitted to {agent_id} (turn {}, request {request_id})",
-                        delivery.turn_id
+                        "{}",
+                        output::conversation::format_delivery(agent_id, &delivery)
                     );
                 }
                 return Ok(());
             }
-            Response::Error {
-                ref code,
-                ref message,
-            } if !explicit_id
-                && (matches!(code.as_str(), "NOT_A_CHAT" | "AGENT_NOT_FOUND")
-                    || (code == "PARSE_ERROR"
-                        && message.contains("unknown variant `conversation_submit`"))) => {}
+            response if missing_receipt_route(&response, "conversation_submit") => {
+                if explicit_id {
+                    return output::check_response(unsupported_receipts(), json).map(|_| ());
+                }
+                // Legacy Input can return Ok for either chat or PTY. Use the
+                // legacy chat route first to identify an untracked chat send.
+                let request = input_request(agent_id, AgentMode::Chat, Some(text), no_enter, None)?;
+                match client::send_request(socket, &request).await? {
+                    Response::ConversationSent { turn_id, .. } => {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "status": "ok", "state": "untracked",
+                                    "agent_id": agent_id, "turn_id": turn_id,
+                                })
+                            );
+                        } else {
+                            println!(
+                                "Submitted to {agent_id} (untracked legacy chat delivery, turn {turn_id})"
+                            );
+                        }
+                        return Ok(());
+                    }
+                    response if not_chat(&response) => {}
+                    response => {
+                        output::check_response(response, json)?;
+                        return Err(CliError::Other(
+                            "unexpected legacy chat submission reply".into(),
+                        ));
+                    }
+                }
+            }
+            response if !explicit_id && not_chat(&response) => {}
             Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
                 return Err(reconciliation_error(&message));
             }
-            other => {
-                output::check_response(other, json)?;
-                return Err(CliError::Other("unexpected chat submission reply".into()));
+            response @ Response::Error { .. } => {
+                return output::check_response(response, json).map(|_| ());
+            }
+            _ => {
+                return Err(reconciliation_error("unexpected chat submission reply"));
             }
         }
     }
@@ -114,6 +145,11 @@ pub async fn run(
         println!("Sent to {agent_id}");
     }
     Ok(())
+}
+
+fn not_chat(response: &Response) -> bool {
+    matches!(response, Response::Error { code, .. }
+        if matches!(code.as_str(), "NOT_A_CHAT" | "AGENT_NOT_FOUND"))
 }
 
 fn input_request(

@@ -11,7 +11,9 @@ use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::error::CliError;
-use crate::output::conversation::{format_item, format_request, print_snapshot, turn_line};
+use crate::output::conversation::{
+    format_delivery, format_item, format_request, print_snapshot, turn_line,
+};
 use crate::{client, daemon_ctrl, output};
 
 /// Exit codes for `pu wait`, so a script can branch on how the turn ended.
@@ -240,6 +242,11 @@ pub async fn wait_delivery(
                     }
                 }
                 Ok(response) => {
+                    let response = if missing_receipt_route(&response, "conversation_delivery") {
+                        unsupported_receipts()
+                    } else {
+                        response
+                    };
                     output::check_response(response, json)?;
                     return Err(CliError::Other("unexpected chat delivery reply".into()));
                 }
@@ -287,14 +294,30 @@ pub async fn wait_delivery(
         );
     } else {
         println!("{state}");
-        if let Some(error) = last.as_ref().and_then(|delivery| delivery.error.as_deref()) {
-            println!("{}", pu_core::read::clean_text(error));
+        if let Some(delivery) = last.as_ref() {
+            println!("Last receipt: {}", format_delivery(agent_id, delivery));
         }
         for request in &requests {
             println!("{}", format_request(agent_id, request));
         }
     }
     Ok(code)
+}
+
+// Protocol 17 predates the receipt routes. Only a parser rejection for this
+// exact route proves that the daemon could not have processed the request.
+pub(super) fn missing_receipt_route(response: &Response, route: &str) -> bool {
+    matches!(response, Response::Error { code, message }
+        if code == "PARSE_ERROR"
+            && message.strip_prefix("unknown variant `").and_then(|text| text.split_once('`'))
+                .is_some_and(|(variant, _)| variant == route))
+}
+
+pub(super) fn unsupported_receipts() -> Response {
+    Response::Error {
+        code: "TRACKED_DELIVERY_UNSUPPORTED".into(),
+        message: "This daemon does not support tracked chat delivery. Use a matching, updated pu and pu-engine pair for receipts.".into(),
+    }
 }
 
 async fn request(socket: &Path, request: &Request, json: bool) -> Result<Response, CliError> {
