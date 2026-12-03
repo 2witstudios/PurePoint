@@ -333,7 +333,10 @@ export function terminalConnection({
                         signal,
                       },
                     );
-                    const metadata = await projectMetadata(machine, { signal });
+                    const metadata = await projectMetadata(machine, {
+                      signal,
+                      agentsInventory: inventory,
+                    });
                     return {
                       id: machine.id,
                       name: machine.name,

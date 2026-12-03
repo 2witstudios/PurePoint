@@ -51,9 +51,13 @@ const identifier = (value) =>
 const validOperation = (value) =>
   typeof value === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(value);
 
+// Daemon paths are inventory data and can contain characters mobile targets forbid.
+const inventoryPath = (value) =>
+  typeof value === "string" && value.length > 0 && !value.includes("\0");
+
 const projectEntry = (p) =>
   p != null &&
-  bounded(p.project_root, 4096) &&
+  inventoryPath(p.project_root) &&
   typeof p.name === "string" &&
   typeof p.available === "boolean" &&
   (p.error == null || typeof p.error === "string") &&
@@ -65,10 +69,10 @@ const entryValid = {
   projects: projectEntry,
   worktrees: (w) =>
     w != null &&
-    bounded(w.project_root, 4096) &&
+    inventoryPath(w.project_root) &&
     identifier(w.id) &&
     typeof w.name === "string" &&
-    bounded(w.path, 4096) &&
+    inventoryPath(w.path) &&
     typeof w.branch === "string" &&
     ["active", "merging", "merged", "failed", "cleaned"].includes(w.status) &&
     Array.isArray(w.agent_ids) &&
@@ -134,8 +138,11 @@ const inventoryWorktree = (w) => ({
 });
 
 /** Metadata failures preserve the independent agents projection. */
-export async function projectMetadata(machine, options = {}) {
-  const query = (kind) => readInventory(machine, kind, options);
+export async function projectMetadata(
+  machine,
+  { signal = undefined, agentsInventory = undefined } = {},
+) {
+  const query = (kind) => readInventory(machine, kind, { signal });
   const [projects, worktrees] = await Promise.allSettled([
     query("projects"),
     query("worktrees"),
@@ -145,19 +152,23 @@ export async function projectMetadata(machine, options = {}) {
   const availability = new Map(
     projectRows.map((p) => [p.project_root, p.available]),
   );
-  const worktreeProjects =
-    worktrees.status === "fulfilled" ? worktrees.value.projects : null;
-  // Both reports must account for the same registered roots and availability.
-  const projectsAgree =
-    projects.status === "fulfilled" &&
-    Array.isArray(worktreeProjects) &&
-    worktreeProjects.length === availability.size &&
-    worktreeProjects.every(
+  const projectsMatch = (rows) =>
+    Array.isArray(rows) &&
+    rows.length === availability.size &&
+    rows.every(
       (p) =>
         projectEntry(p) && availability.get(p.project_root) === p.available,
     ) &&
-    new Set(worktreeProjects.map((p) => p.project_root)).size ===
-      availability.size;
+    new Set(rows.map((p) => p.project_root)).size === availability.size;
+  // A registration change can leave individually complete reports out of sync.
+  const projectsAgree =
+    projects.status === "fulfilled" &&
+    worktrees.status === "fulfilled" &&
+    projectsMatch(worktrees.value.projects) &&
+    worktrees.value.worktrees.every(
+      (w) => availability.get(w.project_root) === true,
+    ) &&
+    (agentsInventory === undefined || projectsMatch(agentsInventory.projects));
   const complete =
     projectsAgree &&
     projects.value.complete &&

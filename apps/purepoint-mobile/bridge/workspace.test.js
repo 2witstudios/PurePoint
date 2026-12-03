@@ -321,6 +321,39 @@ test("global reports must agree on registration before metadata counts as comple
   }
 });
 
+test("a complete fleet review cannot combine inventories for different registrations", async (t) => {
+  const f = await fixture(t);
+  const connection = terminalConnection({
+    ws: { readyState: 1 },
+    identity: { deviceId: "phone" },
+    permission: () => "view",
+    send() {},
+    daemons: f.daemons,
+  });
+  t.after(connection.dispose);
+  f.inventory((request, reply) =>
+    request.kind === "agents" ? { ...reply, projects: [] } : reply,
+  );
+  const {
+    machines: [machine],
+  } = await connection.request({ op: "agents" });
+  assert.equal(machine.metadataStatus, "partial");
+  assert.equal(machine.projects[0].id, "/registered");
+
+  f.inventory((request, reply) =>
+    request.kind === "worktrees"
+      ? {
+          ...reply,
+          worktrees: [{ ...reply.worktrees[0], project_root: "/other" }],
+        }
+      : reply,
+  );
+  const {
+    machines: [wrongWorktree],
+  } = await connection.request({ op: "agents" });
+  assert.equal(wrongWorktree.metadataStatus, "partial");
+});
+
 const unavailableProject = {
   project_root: "/missing",
   name: "Missing project",
@@ -406,6 +439,32 @@ test("a registered healthy project supports launches, management and review on a
           r.project_root === "/registered",
       ),
     );
+});
+
+test("unrelated daemon paths can contain characters disallowed in mobile targets", async (t) => {
+  const f = await fixture(t);
+  const c = f.connect();
+  t.after(c.dispose);
+  const other = { ...unavailableProject, project_root: "/line\nbreak" };
+  f.inventory((request, reply) =>
+    request.project_root
+      ? reply
+      : { ...reply, complete: false, projects: [...reply.projects, other] },
+  );
+  const catalog = await c.request({
+    op: "workspace.catalog",
+    machine: "local",
+    projectId: "/registered",
+  });
+  assert.equal(catalog.terminalAvailable, true);
+  await assert.rejects(
+    c.request({
+      op: "workspace.catalog",
+      machine: "local",
+      projectId: other.project_root,
+    }),
+    /workspace_invalid/,
+  );
 });
 
 test("partial fleet never substitutes for exact registered and complete scoped metadata", async (t) => {
