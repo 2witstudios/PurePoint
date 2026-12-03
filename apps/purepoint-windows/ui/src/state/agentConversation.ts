@@ -316,6 +316,7 @@ export function useAgentConversation(
           response.type === 'conversation_receipt' &&
           (request.type === 'conversation_submit_steered' ||
             request.type === 'conversation_steer_tracked' ||
+            response.delivery.steer_outcome === 'joined_running_turn' ||
             steeringLabel(response.delivery) !== undefined)
         ) {
           setLastSteering({ agentId: response.agent_id, receipt: response.delivery });
