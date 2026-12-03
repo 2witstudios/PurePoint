@@ -525,11 +525,8 @@ async fn given_delete_nonexistent_worktree_should_return_error() {
 /// Minimal git repo setup, mirroring the private helper in `src/git.rs`'s test module
 /// (not reusable here since this is a separate test binary).
 fn init_git_repo(dir: &std::path::Path) {
-    std::process::Command::new("git")
-        .args(["init"])
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    fixture_git(dir, &["init", "-q"]);
+    isolate_fixture_hooks(dir);
     let output = std::process::Command::new("git")
         .args([
             "-c",
@@ -566,9 +563,26 @@ fn fixture_git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
+fn isolate_fixture_hooks(repo: &std::path::Path) {
+    // Pin this before the first commit or worktree creation. The hook installer
+    // honors a local hooks path, and Git uses it in place of inherited hooks.
+    let hooks = repo.join("fixture-hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    fixture_git(
+        repo,
+        &[
+            "config",
+            "--local",
+            "core.hooksPath",
+            hooks.to_str().unwrap(),
+        ],
+    );
+}
+
 fn bare_fixture_remote(root: &std::path::Path) -> TempDir {
     let remote = TempDir::new().unwrap();
     fixture_git(remote.path(), &["init", "--bare", "-q"]);
+    isolate_fixture_hooks(remote.path());
     fixture_git(root, &["config", "--local", "protocol.allow", "never"]);
     fixture_git(
         root,
