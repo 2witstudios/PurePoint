@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub(super) const SENDER_CONTEXT_PREFIX: &str = "PurePoint sender context (informational): ";
+
 /// One message from the person.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -81,7 +83,7 @@ impl UserMessage {
     pub(super) fn sender_context(&self) -> Option<String> {
         let sender = self.sender.as_ref()?;
         Some(format!(
-            "PurePoint sender context (informational): {sender_json}",
+            "{SENDER_CONTEXT_PREFIX}{sender_json}",
             sender_json = serde_json::json!(sender)
         ))
     }

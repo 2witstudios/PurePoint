@@ -398,6 +398,10 @@ For a client with no stream. Asks for what changed after the revision it holds.
 
 **Response**: `{"type": "conversation_sent", "agent_id": "ag-xyz", "turn_id": "turn-…"}`
 
+`conversation_send`, `conversation_submit` and `conversation_submit_steered` accept an optional `expected_session_id` from the composer snapshot. An empty string binds the submission to a snapshot without a native ID. A stale binding returns an error before queue admission. A successful session switch replaces the transcript and establishes a new snapshot window.
+
+Managed slash controls use the same submission routes. `/new` opens a fresh native session. `/resume <exact ID>` reopens a specific session. Bare `/resume` emits a question with the ID of the picker request and a `session` field. Answer with `conversation_respond` and the selected option label or `Cancel` in `decision.answers.session`. `/goal` reads the provider's objective or applies the provider-supported action supplied after the command. Goal state appears in the snapshot and session info updates as `goal.current`.
+
 Starts the agent's process if it is not running. A message sent during a turn is queued and runs as its own turn.
 
 ### ConversationInterrupt

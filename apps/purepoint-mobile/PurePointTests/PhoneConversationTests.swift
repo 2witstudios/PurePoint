@@ -227,7 +227,7 @@ final class PhoneConversationTests: XCTestCase {
         }
     }
 
-    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraft() async {
+    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraftAfterBootstrap() async throws {
         let bridge = Bridge()
         let chat = conversation(bridge, access: .read)
         let readOnly = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
@@ -235,15 +235,25 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertTrue(bridge.calls.isEmpty)
 
         chat.setAccess(.act)
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        await chat.pollOnce()
+        XCTAssertNil(chat.snapshot?.thread.nativeSessionId)
         bridge.fail("conversation_submit_steered", "Connection lost")
         let lost = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
         XCTAssertFalse(lost)
+        let bootstrapped = Self.snapshotFixture
+            .replacingOccurrences(of: #""driver":"claude""#, with: #""driver":"claude","native_session_id":"native-A""#)
+            .replacingOccurrences(of: #""revision":3"#, with: #""revision":4"#)
+        bridge.answer("conversation_poll", try Self.json(bootstrapped))
+        await chat.pollOnce()
+        XCTAssertEqual(chat.snapshot?.thread.nativeSessionId, "native-A")
         let retried = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "newer")
         XCTAssertTrue(retried)
         let attempts = bridge.calls.filter { $0.op == "conversation_submit_steered" }
         XCTAssertEqual(attempts.count, 2)
         XCTAssertNotNil(attempts.first?.fields["request_id"] as? String)
         XCTAssertEqual(attempts.first?.fields["request_id"] as? String, attempts.last?.fields["request_id"] as? String)
+        XCTAssertEqual(attempts.map { $0.fields["expected_session_id"] as? String }, ["", ""])
         XCTAssertEqual(attempts.last?.fields["expected_turn_id"] as? String, "active")
         XCTAssertEqual(chat.steeringFeedback, "Queued for next turn")
     }
@@ -343,6 +353,7 @@ final class PhoneConversationTests: XCTestCase {
         let retried = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
         XCTAssertTrue(retried)
         let payloads = bridge.calls.filter { $0.op == "conversation_send" }.map(\.fields)
+        XCTAssertEqual(payloads.map { $0["expected_session_id"] as? String }, ["", ""])
         XCTAssertEqual(payloads.map { $0["attachments"] as? [[String: String]] }, [
             [["path": attachment.path, "mime": attachment.mime]], [["path": attachment.path, "mime": attachment.mime]],
         ])

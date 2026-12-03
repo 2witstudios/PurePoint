@@ -739,6 +739,7 @@ impl Engine {
             Request::ConversationSend {
                 agent_id,
                 text,
+                expected_session_id,
                 attachments,
                 mentions,
             } => {
@@ -748,11 +749,13 @@ impl Engine {
                     attachments,
                     mentions,
                 };
-                self.handle_conversation_message(&agent_id, message).await
+                self.handle_conversation_message(&agent_id, message, expected_session_id.as_deref())
+                    .await
             }
             Request::ConversationSubmit {
                 follow_up,
                 follow_up_turn_id,
+                expected_session_id,
                 agent_id,
                 request_id,
                 text,
@@ -779,6 +782,7 @@ impl Engine {
                     } else {
                         crate::chat::SubmitMode::Fifo
                     },
+                    expected_session_id.as_deref(),
                 )
                 .await
             }
@@ -791,6 +795,7 @@ impl Engine {
                 sender_agent_id,
                 ui,
                 expected_turn_id,
+                expected_session_id,
             } => {
                 self.handle_conversation_submit(
                     &agent_id,
@@ -806,6 +811,7 @@ impl Engine {
                     crate::chat::SubmitMode::Steer {
                         expected_turn: expected_turn_id.as_deref(),
                     },
+                    expected_session_id.as_deref(),
                 )
                 .await
             }

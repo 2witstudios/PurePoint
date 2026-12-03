@@ -80,7 +80,12 @@ impl Replay {
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
+                Effect::Steer { .. }
+                | Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory { .. } => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -523,6 +528,93 @@ fn given_a_resumed_thread_should_read_metadata_and_start_an_inline_review() {
 }
 
 #[test]
+fn given_a_resumed_thread_with_long_history_should_show_the_newest_turns_in_order() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, Some("saved".into()));
+    replay.driver.options.import_history = true;
+    let init = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": init["id"], "result": {}}));
+    assert_eq!(replay.writes.pop_front().unwrap()["method"], "initialized");
+    let read = replay.writes.pop_front().unwrap();
+    assert_eq!(read["method"], "thread/read");
+    replay.feed(json!({"id": read["id"], "result": {
+        "thread": {"id": "saved", "cwd": "/work"}
+    }}));
+    let resume = replay.writes.pop_front().unwrap();
+    assert_eq!(resume["method"], "thread/resume");
+    replay.feed(json!({"id": resume["id"], "result": {
+        "thread": {"id": "saved", "cwd": "/work", "historyMode": "paginated"}
+    }}));
+    let mut page = replay
+        .writes
+        .drain(..)
+        .find(|frame| frame["method"] == "thread/turns/list")
+        .unwrap();
+    let mut history = None;
+    for index in 0..10 {
+        assert!(!replay.driver.session_opened());
+        assert_eq!(page["params"]["sortDirection"], "desc");
+        assert_eq!(page["params"]["limit"], 100);
+        if index != 0 {
+            assert_eq!(page["params"]["cursor"], index.to_string());
+        }
+        let end = 1100 - 100 * index;
+        let turns = (end - 99..=end)
+            .rev()
+            .map(|n| json!({
+                "id": format!("turn-{n}"),
+                "items": [{"id": format!("answer-{n}"), "type": "agentMessage", "text": n.to_string()}]
+            }))
+            .collect::<Vec<_>>();
+        let effects = replay.driver.handle(&json!({"id": page["id"], "result": {
+            "data": turns, "nextCursor": (index + 1).to_string()
+        }}));
+        match effects.as_slice() {
+            [Effect::Write(next)] => page = next.clone(),
+            [Effect::NativeHistory { items, limited }] => {
+                assert!(*limited);
+                history = Some(items.clone());
+            }
+            _ => panic!("expected the next page or the final history"),
+        }
+    }
+    assert!(replay.driver.session_opened());
+    let history = history.expect("history after the tenth page");
+    assert_eq!(history.len(), 1000);
+    for (item, n) in history.iter().zip(101..=1100) {
+        assert!(item.id.ends_with(&format!("answer-{n}")));
+    }
+}
+
+#[test]
+fn given_native_user_items_should_exclude_only_a_separate_sender_context_part() {
+    let sender_context = format!(r#"{SENDER_CONTEXT_PREFIX}{{"source":"ui"}}"#);
+    let similar = format!("{SENDER_CONTEXT_PREFIX}literal content");
+    let turns = [json!({"id": "turn", "items": [
+        {"id": "managed", "type": "userMessage", "content": [
+            {"type": "text", "text": "visible text"},
+            {"type": "text", "text": sender_context}
+        ]},
+        {"id": "single", "type": "userMessage", "content": [
+            {"type": "text", "text": sender_context}
+        ]},
+        {"id": "literal", "type": "userMessage", "content": [
+            {"type": "text", "text": "visible text"},
+            {"type": "text", "text": similar}
+        ]}
+    ]})];
+    let items = history_items("scope", &turns);
+    let expected = [
+        "visible text".to_owned(),
+        sender_context,
+        format!("visible text\n{similar}"),
+    ];
+    assert_eq!(items.len(), expected.len());
+    for (item, expected) in items.iter().zip(expected) {
+        assert!(matches!(&item.body, ItemBody::UserMessage { text, .. } if text == &expected));
+    }
+}
+
+#[test]
 fn given_late_and_rejected_steering_should_send_the_message_next_without_a_duplicate() {
     let mut replay = Replay::new(PermissionMode::AgentDefault, None);
     replay.play(STARTUP);
@@ -806,6 +898,131 @@ fn given_codex_updates_should_report_names_notices_search_plans_and_model_capabi
 }
 
 #[test]
+fn given_a_goal_should_use_native_thread_state_without_starting_a_model_turn() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let prior_turn = replay.snapshot().turn;
+    let thread_id = replay.snapshot().thread.native_session_id.unwrap();
+    for (text, method, params, result) in [
+        (
+            "/goal Verify the fixture",
+            "thread/goal/set",
+            json!({"threadId": thread_id, "objective":"Verify the fixture", "status":"active", "origin":"user"}),
+            json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"active"}}),
+        ),
+        (
+            "/goal pause",
+            "thread/goal/set",
+            json!({"threadId": thread_id, "status":"paused", "origin":"user"}),
+            json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"paused"}}),
+        ),
+        (
+            "/goal",
+            "thread/goal/get",
+            json!({"threadId": thread_id}),
+            json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"paused"}}),
+        ),
+        (
+            "/goal clear",
+            "thread/goal/clear",
+            json!({"threadId": thread_id, "origin":"user"}),
+            json!({"cleared":true}),
+        ),
+    ] {
+        replay.text(text);
+        let call = replay.writes.pop_front().unwrap();
+        assert_eq!(call["method"], method);
+        assert_eq!(call["params"], params);
+        replay.feed(json!({"id":call["id"], "result":result}));
+        assert!(replay.writes.is_empty());
+    }
+    let snapshot = replay.snapshot();
+    assert_eq!(snapshot.session.goal, Some(GoalState::default()));
+    assert_eq!(snapshot.turn, prior_turn);
+    assert!(
+        snapshot
+            .session
+            .commands
+            .iter()
+            .any(|command| command.name == "goal")
+    );
+}
+
+#[test]
+fn given_an_active_turn_should_refuse_to_steer_a_native_goal_as_text() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    replay.text("first");
+    let start = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": start["id"], "result": {"turn": {"id": "active"}}}));
+    replay.feed(json!({"method": "turn/started", "params": {
+        "threadId": thread, "turn": {"id": "active"}
+    }}));
+    assert!(replay.driver.can_steer(&UserMessage {
+        text: "ordinary steer".into(),
+        ..Default::default()
+    }));
+    let goal = UserMessage {
+        text: " /goal Verify the fixture".into(),
+        ..Default::default()
+    };
+    assert!(
+        replay
+            .driver
+            .steer_prepared(
+                SendIds {
+                    message_id: "goal-input".into(),
+                    turn_id: "reserved".into(),
+                },
+                &goal,
+                &[],
+            )
+            .unwrap()
+            .is_none()
+    );
+    replay.send(goal);
+    assert!(replay.writes.is_empty());
+    replay.feed(json!({"method": "turn/completed", "params": {
+        "threadId": thread, "turn": {"id": "active", "status": "completed"}
+    }}));
+    let call = replay.writes.pop_front().unwrap();
+    assert_eq!(call["method"], "thread/goal/set");
+    assert_eq!(call["params"]["objective"], "Verify the fixture");
+    assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_combined_instruction_advisory_should_keep_only_actionable_warnings_in_chat() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread_id = replay.snapshot().thread.native_session_id.unwrap();
+    let advisory = "Combined user instructions use 40123 bytes, above the 32768-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.";
+    let truncation =
+        "Project instructions in AGENTS.md were truncated at the project_doc_max_bytes limit.";
+    let other_warning =
+        "Combined user instructions use 40123 bytes, and context compaction is required.";
+    for message in [advisory, truncation, other_warning] {
+        replay.feed(json!({"method": "warning", "params": {
+            "threadId": thread_id, "message": message,
+        }}));
+    }
+    let snapshot = replay.snapshot();
+    let warnings: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Notice {
+                level: NoticeLevel::Warning,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings, [truncation, other_warning]);
+}
+
+#[test]
 fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() {
     let mut replay = Replay::new(PermissionMode::AgentDefault, None);
     replay.play(STARTUP);
@@ -1073,6 +1290,52 @@ fn given_a_listed_slash_skill_should_keep_literal_history_and_send_native_skill_
                 .and_then(|sender| sender.name.as_deref())
                 == Some("Builder")
     }));
+}
+
+#[test]
+fn given_slash_input_before_skills_load_should_wait_and_send_only_a_discovered_native_skill() {
+    for discovered in [true, false] {
+        let mut replay = Replay::new(PermissionMode::AgentDefault, Some("saved".into()));
+        let init = replay.writes.pop_front().unwrap();
+        replay.feed(json!({"id": init["id"], "result": {}}));
+        assert_eq!(replay.writes.pop_front().unwrap()["method"], "initialized");
+        let resume = replay.writes.pop_front().unwrap();
+        assert_eq!(resume["method"], "thread/resume");
+        replay.feed(json!({"id": resume["id"], "result": {"thread": {"id": "saved"}}}));
+        let skills = replay
+            .writes
+            .drain(..)
+            .find(|frame| frame["method"] == "skills/list")
+            .unwrap();
+        replay.text("/example hello");
+        assert!(replay.writes.is_empty());
+        if discovered {
+            replay.feed(json!({"id": skills["id"], "result": {
+                "data": [{"cwd": "/work", "skills": [{
+                    "name":"example", "path":"/skills/example/SKILL.md", "enabled":true
+                }]}]
+            }}));
+            let turn = replay.writes.pop_front().unwrap();
+            assert_eq!(turn["method"], "turn/start");
+            assert_eq!(turn["params"]["threadId"], "saved");
+            assert_eq!(turn["params"]["input"][0]["text"], "$example hello");
+            assert_eq!(
+                turn["params"]["input"][1],
+                json!({
+                    "type": "skill", "name": "example", "path": "/skills/example/SKILL.md"
+                })
+            );
+        } else {
+            replay.feed(json!({"id": skills["id"], "error": {"message": "skills unavailable"}}));
+            let turn = replay.snapshot().turn.unwrap();
+            assert_eq!(turn.status, TurnStatus::Failed);
+            assert_eq!(
+                turn.error.as_deref(),
+                Some("/example is not available in Codex managed chat.")
+            );
+        }
+        assert!(replay.writes.is_empty());
+    }
 }
 
 #[test]

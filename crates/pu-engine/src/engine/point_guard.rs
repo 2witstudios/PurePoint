@@ -202,17 +202,21 @@ impl Engine {
                 text,
                 attachments,
                 mentions,
+                expected_session_id,
                 ..
             } => {
                 let result = session
-                    .send_message(UserMessage {
-                        text,
-                        attachments,
-                        mentions,
-                        sender: None,
-                    })
+                    .submit_message_bound(
+                        UserMessage {
+                            text,
+                            attachments,
+                            mentions,
+                            sender: None,
+                        },
+                        expected_session_id.as_deref(),
+                    )
                     .await;
-                sent_or_error(&id, result)
+                sent_or_error(&id, result.map(|ids| ids.turn_id))
             }
             Request::ConversationSetModel { model, .. } => {
                 ok_or_error(session.set_model(&model).await)
@@ -453,6 +457,7 @@ done
             self.request(
                 engine,
                 Request::ConversationSend {
+                    expected_session_id: None,
                     agent_id: self.id.clone(),
                     text: text.into(),
                     attachments: Vec::new(),
@@ -740,6 +745,7 @@ done
                 authorization: "1".repeat(64),
                 session: case.id.clone(),
                 request: Box::new(Request::ConversationSend {
+                    expected_session_id: None,
                     agent_id: case.id.clone(),
                     text: "An ordinary relay cannot send this".into(),
                     attachments: Vec::new(),

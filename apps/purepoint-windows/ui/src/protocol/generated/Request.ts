@@ -151,6 +151,10 @@ export type Request =
       agent_id: string;
       text: string;
       /**
+       * Bind to the displayed native ID. An empty string binds to no native ID.
+       */
+      expected_session_id?: string;
+      /**
        * Files uploaded with `attach_file`, sent only to an agent that
        * reports `attachments`.
        */
@@ -165,6 +169,7 @@ export type Request =
       agent_id: string;
       request_id: string;
       text: string;
+      expected_session_id?: string;
       /**
        * Prefer non-interrupting delivery to the running turn.
        */
@@ -183,6 +188,7 @@ export type Request =
       agent_id: string;
       request_id: string;
       text: string;
+      expected_session_id?: string;
       /**
        * A composer can bind the action to the turn the person saw.
        */

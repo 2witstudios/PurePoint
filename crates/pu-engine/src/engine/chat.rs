@@ -904,7 +904,8 @@ impl Engine {
             text: text.to_owned(),
             ..Default::default()
         };
-        self.handle_conversation_message(agent_id, message).await
+        self.handle_conversation_message(agent_id, message, None)
+            .await
     }
 
     /// `conversation_send`: a message, with any attachments and mentions.
@@ -912,22 +913,20 @@ impl Engine {
         &self,
         agent_id: &str,
         message: UserMessage,
+        expected_session: Option<&str>,
     ) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
-            Err(e) => return e,
-        };
-        let _activity = match self.lock_chat(&session).await {
-            Ok(activity) => activity,
+        let (_activity, session) = match self.chat_for_activation(agent_id).await {
+            Ok(activation) => activation,
             Err(error) => return error,
         };
         self.wake_chat(&session).await;
-        sent_or_error(
-            agent_id,
-            session.submit_message(message).await.map(|ids| ids.turn_id),
-        )
+        let result = session
+            .submit_message_bound(message, expected_session)
+            .await;
+        sent_or_error(agent_id, result.map(|ids| ids.turn_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_conversation_submit(
         &self,
         agent_id: &str,
@@ -936,6 +935,7 @@ impl Engine {
         sender_agent_id: Option<String>,
         ui: bool,
         mode: crate::chat::SubmitMode<'_>,
+        expected_session: Option<&str>,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if self.sessions.lock().await.contains_key(agent_id) {
@@ -946,6 +946,10 @@ impl Engine {
             Err(error) => return error,
         };
         let mut fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        if let Some(session) = expected_session {
+            fingerprint.push_str(":session:");
+            fingerprint.push_str(session);
+        }
         if let crate::chat::SubmitMode::Steer { expected_turn } = mode {
             fingerprint.push_str(":steer");
             if let Some(turn) = expected_turn {
@@ -993,7 +997,7 @@ impl Engine {
         };
         self.wake_chat(&session).await;
         match session
-            .submit_tracked(request_id, fingerprint, message, mode)
+            .submit_tracked_bound(request_id, fingerprint, message, mode, expected_session)
             .await
         {
             Ok(delivery) => Response::ConversationReceipt {
@@ -2160,6 +2164,7 @@ mod tests {
             .await;
         let attach = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "look".into(),
                 attachments: vec![pu_core::conversation::Attachment {
@@ -2219,6 +2224,7 @@ mod tests {
         // when
         let sent = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "and then this".into(),
                 attachments: vec![],
@@ -2446,6 +2452,7 @@ mod tests {
         // when
         let response = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "again".into(),
                 attachments: vec![],
@@ -2920,6 +2927,7 @@ done
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);
         let Response::ConversationReceipt { delivery, .. } = engine
             .handle_request(Request::ConversationSubmit {
+                expected_session_id: None,
                 follow_up: false,
                 follow_up_turn_id: None,
                 agent_id: agent_id.clone(),
@@ -2938,6 +2946,7 @@ done
             assert!(matches!(
                 engine
                     .handle_request(Request::ConversationSend {
+                        expected_session_id: None,
                         agent_id: agent_id.clone(),
                         text: text.clone(),
                         attachments: vec![],
@@ -3357,11 +3366,18 @@ done
     }
 
     #[tokio::test]
-    async fn given_compact_or_retry_waking_a_chat_should_hold_the_project_lock_until_done() {
+    async fn given_send_compact_or_retry_waking_a_chat_should_hold_the_project_lock_until_done() {
         let (engine, project, _fixture) = project().await;
         let root = engine.registered_projects()[0].clone();
         let agent_id = spawned(&engine, &project, "").await;
         for request in [
+            Request::ConversationSend {
+                agent_id: agent_id.clone(),
+                text: "send".into(),
+                expected_session_id: Some("old session".into()),
+                attachments: vec![],
+                mentions: vec![],
+            },
             Request::ConversationCompact {
                 agent_id: agent_id.clone(),
             },
@@ -3378,6 +3394,7 @@ done
             let manifest_lock = std::fs::OpenOptions::new().write(true).open(path).unwrap();
             fs4::FileExt::lock(&manifest_lock).unwrap();
 
+            let is_send = matches!(request, Request::ConversationSend { .. });
             let activation = engine.handle_request(request);
             tokio::pin!(activation);
             std::future::poll_fn(|cx| {
@@ -3393,7 +3410,14 @@ done
             })
             .await;
             drop(manifest_lock);
-            let _ = activation.await;
+            let response = activation.await;
+            if is_send {
+                assert!(
+                    matches!(&response, Response::Error { code, message }
+                        if code == "INVALID_STATE" && message.contains("switched sessions")),
+                    "{response:?}"
+                );
+            }
         }
         engine.stop_all_chats(Duration::from_secs(3)).await;
     }
@@ -4507,6 +4531,7 @@ sequence:
             async move {
                 let response = engine
                     .handle_request(Request::ConversationSubmit {
+                        expected_session_id: None,
                         agent_id: agent_id.clone(),
                         request_id: request_id.into(),
                         text: request_id.into(),

@@ -333,6 +333,8 @@ export function pointGuardAcp({
           break;
         case "point_guard_send":
           request.text = r.text;
+          if (r.expected_session_id !== undefined)
+            request.expected_session_id = r.expected_session_id;
           request.attachments = r.attachments ?? [];
           request.mentions = r.mentions ?? [];
           break;

@@ -191,7 +191,7 @@ describe('ACP Point Guard composer', () => {
     expect(await screen.findByText('Point Guard chat permission changed.')).toBeInTheDocument();
     const request = [
       'point_guard_send',
-      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release' },
+      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release', expected_session_id: '' },
     ];
     const mutations = () =>
       chat.pointGuardRequest.mock.calls.filter(
@@ -1230,6 +1230,7 @@ describe('AgentChatView: composer', () => {
       request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'also update the docs',
+      expected_session_id: 's1',
     });
     expect(box).toHaveValue('');
   });
@@ -1439,6 +1440,7 @@ describe('AgentChatView: composer', () => {
       request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'Look at @apps/ui/AgentChatView.tsx',
+      expected_session_id: 's1',
       mentions: [{ path: 'apps/ui/AgentChatView.tsx' }],
     });
   });
@@ -1846,6 +1848,7 @@ describe('AgentChatView: composer', () => {
         request_id: expect.any(String) as unknown,
         agent_id: 'ag-1',
         text: 'What is this?',
+        expected_session_id: 's1',
         attachments: [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],
       });
     });
