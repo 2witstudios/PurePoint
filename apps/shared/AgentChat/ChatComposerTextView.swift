@@ -706,11 +706,7 @@ enum ChatComposerFileDrop {
                 return .path(try JSONDecoder().decode(ChatComposerFilePath.self, from: data))
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                let data = try await loadData(from: provider, type: UTType.fileURL.identifier)
-                guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else {
-                    throw DropError.unreadable
-                }
-                return .file(url)
+                return .file(try await loadFileURL(from: provider))
             }
             guard let image = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) else {
                 #if os(iOS)
@@ -755,6 +751,22 @@ enum ChatComposerFileDrop {
         }
     }
     #endif
+
+    private static func loadFileURL(from provider: NSItemProvider) async throws -> URL {
+        // iOS NSURL providers expose public.file-url but vend the URL as an object.
+        let object: URL? = await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: NSURL.self) { url, _ in
+                continuation.resume(returning: url.map { $0 as URL })
+            }
+        }
+        if let object, object.isFileURL { return object }
+
+        let data = try await loadData(from: provider, type: UTType.fileURL.identifier)
+        guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else {
+            throw DropError.unreadable
+        }
+        return url
+    }
 
     private static func loadData(from provider: NSItemProvider, type: String) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
