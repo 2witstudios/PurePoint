@@ -55,7 +55,7 @@ Key behaviors:
 | `pu deny <agent_id>` | `--request <id>`, `--reason <text>`, `--json` | Chat agents: refuse a pending approval |
 | `pu answer <agent_id> <answer>…` | `--request <id>`, `--json` | Chat agents: answer a pending question, one answer per question |
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
-| `pu send <agent_id> [text]` | `--request-id <id>`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
+| `pu send <agent_id> [text]` | `--request-id <id>`, `--steer`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
 | `pu health` | `--json` | Check daemon health |
 | `pu daemon proxy` | `--mux`; honours global `--socket` | Relay stdin/stdout to the daemon socket as one connection, for SSH exec channels; `--mux` carries many connections as channels of one session. Never starts the daemon (see below) |
 | `pu pulse` | `--json` | Workspace overview (agents, runtimes, git stats) |
@@ -141,7 +141,7 @@ Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, 
 
 ## Chat delivery receipts
 
-- REQ-CLI-008: Given a receipt from `pu send`, should show the request, message and reserved turn IDs and distinguish queued, awaiting agent acknowledgement, accepted, completed, failed, interrupted, withdrawn and unknown delivery. A send returns immediately with the observed receipt. JSON retains `status: "ok"` and exit 0 when a receipt is returned. Read its `state` for the delivery outcome and `acknowledged` for agent acknowledgement. The states for awaiting acknowledgement and unknown delivery are `starting` and `uncertain`.
+- REQ-CLI-008: Given a receipt from `pu send`, should show the request, message and reserved turn IDs and distinguish queued, awaiting agent acknowledgement, accepted, completed, failed, interrupted, withdrawn and unknown delivery. A send returns immediately with the observed receipt. JSON retains `status: "ok"` and exit 0 when a receipt is returned. Read its `state` for the delivery outcome and `acknowledged` for agent acknowledgement. The states for awaiting acknowledgement and unknown delivery are `starting` and `uncertain`. With `--steer`, should briefly wait for a steering result on a chat submission and report `steer_outcome` and the effective turn when known.
 - REQ-CLI-009: Given a lost tracked reply, should report unknown delivery with the request ID and exit nonzero. JSON returns `status: "unknown"` and `state: "uncertain"`. Use `pu wait AGENT --request-id ID` to reconcile, or `pu wait AGENT --turn ID` with the reserved turn ID. Exact wait observes that receipt's progress and uses its documented exit codes.
 - REQ-CLI-010: Given a protocol-17 daemon that rejects the receipt route as unknown, should allow plain chat text via the legacy route and explicitly report untracked delivery. JSON returns `status: "ok"`, `state: "untracked"` and the legacy turn ID. An explicit `--request-id` or exact wait requires receipt support and returns `TRACKED_DELIVERY_UNSUPPORTED` on that daemon. Terminal sends retain their existing output and behavior.
 

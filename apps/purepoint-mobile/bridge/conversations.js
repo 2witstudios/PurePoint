@@ -27,6 +27,8 @@ export const conversationActOperations = Object.freeze([
   "conversation_set_model",
   "conversation_set_mode",
   "conversation_steer",
+  "conversation_submit_steered",
+  "conversation_steer_tracked",
   "conversation_unqueue",
   "conversation_compact",
   "conversation_retry",
@@ -310,6 +312,10 @@ export async function relayConversation(r, { daemons, signal, check }) {
   if (reads) {
     payload.queue_preview = true;
     if (payload.limit === undefined) payload.limit = conversationPolling.itemLimit;
+  }
+  if (r.op === "conversation_submit_steered") {
+    delete payload.sender_agent_id;
+    payload.ui = true;
   }
   const request = { ...payload, type: r.op };
   if (bytes(request) > conversationRequestBytes)

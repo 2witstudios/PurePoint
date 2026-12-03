@@ -89,13 +89,7 @@ pub async fn run(
                 }
                 if json {
                     let mut receipt = serde_json::to_value(&delivery)?;
-                    receipt["status"] = serde_json::json!(if delivery.steer_outcome
-                        == Some(SteerOutcome::Uncertain)
-                    {
-                        "unknown"
-                    } else {
-                        "ok"
-                    });
+                    receipt["status"] = serde_json::json!("ok");
                     receipt["agent_id"] = serde_json::json!(agent_id);
                     println!("{receipt}");
                 } else {

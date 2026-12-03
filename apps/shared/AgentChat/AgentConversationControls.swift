@@ -67,6 +67,7 @@ protocol AgentConversationControls: AnyObject {
     var snapshot: ConversationSnapshot? { get }
     /// Why the conversation cannot be shown or the last action failed.
     var error: String? { get }
+    var steeringFeedback: String? { get }
     var draft: String { get set }
     /// Requests being answered, so their buttons disable until the agent confirms.
     var answering: Set<String> { get }
@@ -76,6 +77,9 @@ protocol AgentConversationControls: AnyObject {
 
     /// True after the host acknowledges the submission. The composer owns the draft.
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool
     func interrupt()
     func respond(to request: ConversationRequest, decision: ConversationDecision)
     func setModel(_ model: String)
@@ -96,6 +100,15 @@ protocol AgentConversationControls: AnyObject {
 }
 
 extension ConversationSnapshot {
+    nonisolated var steeringActionLabel: String? {
+        guard capabilities.steer, isRunning else { return nil }
+        switch thread.driver {
+        case "claude": return "Interrupt and send next"
+        case "codex": return "Steer current turn"
+        default: return nil
+        }
+    }
+
     nonisolated var historyCursor: String? { omittedItems > 0 ? items.first?.id : nil }
 
     /// Update history only. State such as the revision and pending requests belongs to the live feed.

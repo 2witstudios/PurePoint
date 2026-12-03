@@ -3,7 +3,7 @@
 // (IME-safe), the `/` menu (Commands, Skills, Saved prompts) and the `@` file menu, attachments as
 // chips, the mode and model chips, queued messages with "Send now" and remove, and Stop. The rules
 // are model/agentChatComposer; every control is drawn only when the agent supports it.
-import { senderLabel } from '../../model/conversation.ts';
+import { senderLabel, steeringLabel } from '../../model/conversation.ts';
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -32,7 +32,13 @@ import type { PlanProgress } from '../../model/agentChatTranscript.ts';
 import { insertCompletion } from '../../model/channelComposer.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
-import type { Attachment, QueuedMessage, SessionCommand, TemplateInfo } from '../../protocol';
+import type {
+  Attachment,
+  Delivery,
+  QueuedMessage,
+  SessionCommand,
+  TemplateInfo,
+} from '../../protocol';
 import { isImageFile } from '../../services/attachmentImport.ts';
 import type { AgentConversation } from '../../state/agentConversation.ts';
 import { PlanChip } from './AgentChatPlan.tsx';
@@ -64,6 +70,10 @@ export interface AgentChatComposerProps {
   readonly modelChip: ComposerChip | null;
   readonly queued: readonly QueuedMessage[];
   readonly queueCount: number;
+  readonly deliveriesByMessage?: Readonly<Record<string, Delivery>> | undefined;
+  readonly queuedSteerLabel: string;
+  readonly steering?: { readonly label: string; readonly turnId: string } | undefined;
+  readonly steeringFeedback?: string | undefined;
   readonly queueMaxHeight: number;
   readonly onSendNow?: ((id: string) => void) | undefined;
   readonly onUnqueue?: ((id: string) => void) | undefined;
@@ -87,15 +97,20 @@ type MenuState =
 
 function QueueRow({
   message,
+  delivery,
+  queuedSteerLabel,
   onSendNow,
   onUnqueue,
 }: {
   message: QueuedMessage;
+  delivery: Delivery | undefined;
+  queuedSteerLabel: string;
   onSendNow?: ((id: string) => void) | undefined;
   onUnqueue?: ((id: string) => void) | undefined;
 }) {
   const sender = senderLabel(message.sender) ?? 'You';
-  const status = message.state === 'handed_over' ? 'Awaiting agent' : 'Queued';
+  const steering = steeringLabel(delivery);
+  const status = steering ?? (message.state === 'handed_over' ? 'Awaiting agent' : 'Queued');
   return (
     <li className="agent-chat-queue-row" data-testid="agent-chat-queued">
       <div className="agent-chat-queue-copy">
@@ -104,7 +119,7 @@ function QueueRow({
         </div>
         <div className="agent-chat-ellipsis">{queuedChipText(message.text)}</div>
       </div>
-      {onSendNow !== undefined && (
+      {onSendNow !== undefined && message.state !== 'handed_over' && steering === undefined && (
         <button
           type="button"
           className="agent-chat-send-now"
@@ -112,7 +127,7 @@ function QueueRow({
             onSendNow(message.id);
           }}
         >
-          Send now
+          {queuedSteerLabel}
         </button>
       )}
       {onUnqueue !== undefined && (
@@ -135,11 +150,19 @@ function QueueDisclosure({
   queued,
   queueCount,
   queueMaxHeight,
+  deliveriesByMessage,
+  queuedSteerLabel,
   onSendNow,
   onUnqueue,
 }: Pick<
   AgentChatComposerProps,
-  'queued' | 'queueCount' | 'queueMaxHeight' | 'onSendNow' | 'onUnqueue'
+  | 'queued'
+  | 'queueCount'
+  | 'queueMaxHeight'
+  | 'deliveriesByMessage'
+  | 'queuedSteerLabel'
+  | 'onSendNow'
+  | 'onUnqueue'
 >) {
   const [expanded, setExpanded] = useState(false);
   return (
@@ -167,6 +190,8 @@ function QueueDisclosure({
                 <QueueRow
                   key={message.id}
                   message={message}
+                  delivery={deliveriesByMessage?.[message.id]}
+                  queuedSteerLabel={queuedSteerLabel}
                   onSendNow={onSendNow}
                   onUnqueue={onUnqueue}
                 />
@@ -324,8 +349,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const canSend =
     hasContent && !sending && importing === 0 && pending.every((entry) => entry.path !== null);
   const showStop = props.canStop && !hasContent;
+  const steering = props.steering;
 
-  const submit = async () => {
+  const submit = async (expectedTurnId?: string) => {
     if (!canSend || submissionInFlight.current) return;
     submissionInFlight.current = true;
     submissionVersion.current += 1;
@@ -340,6 +366,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         text,
         uploaded,
         sentMentions.map((path) => ({ path })),
+        expectedTurnId,
       );
       if (sent) {
         setDraft('');
@@ -497,6 +524,11 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               ))}
         </div>
       )}
+      {props.steeringFeedback !== undefined && (
+        <div className="agent-chat-delivery-label" role="status">
+          {props.steeringFeedback}
+        </div>
+      )}
       {(props.queueCount > 0 || props.plan !== null) && (
         <div className="agent-chat-above-composer">
           {props.plan !== null && <PlanChip plan={props.plan} />}
@@ -504,6 +536,8 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
             <QueueDisclosure
               queued={props.queued}
               queueCount={props.queueCount}
+              deliveriesByMessage={props.deliveriesByMessage}
+              queuedSteerLabel={props.queuedSteerLabel}
               queueMaxHeight={props.queueMaxHeight}
               onSendNow={props.onSendNow}
               onUnqueue={props.onUnqueue}
@@ -616,6 +650,25 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               align="end"
             >
               {props.modelChip.label}
+              <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
+            </ChatMenuButton>
+          )}
+          {canSend && steering !== undefined && (
+            <ChatMenuButton
+              label="Send options"
+              className="agent-chat-model-chip"
+              placement="above"
+              align="end"
+              items={[
+                {
+                  id: 'steer',
+                  label: steering.label,
+                  onSelect: () => {
+                    void submit(steering.turnId);
+                  },
+                },
+              ]}
+            >
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
             </ChatMenuButton>
           )}

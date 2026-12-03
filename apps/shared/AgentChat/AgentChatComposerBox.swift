@@ -120,6 +120,25 @@ struct AgentChatComposerBox: View {
                         label: AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models),
                         systemImage: nil, filled: false, choose: setModel)
                 }
+                if hasContent, let label = snapshot?.steeringActionLabel,
+                    let turnId = snapshot?.turn?.id, let steer = actions.steer
+                {
+                    Menu {
+                        Button(label) {
+                            submit { text, attachments, mentions in
+                                await steer(text, attachments, mentions, turnId)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(AgentChatTheme.captionFont)
+                            .frame(minWidth: 28, minHeight: 36)
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel("Send options")
+                }
                 trailingButton
             }
         }
@@ -365,9 +384,13 @@ struct AgentChatComposerBox: View {
 
     // MARK: - Send
 
-    private func send() {
+    private func send() { submit(using: actions.send) }
+
+    private func submit(
+        using action: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool
+    ) {
         Task {
-            if await composerDraft.submit(text: $draft, includesAttachments: showsAttach, send: actions.send) {
+            if await composerDraft.submit(text: $draft, includesAttachments: showsAttach, send: action) {
                 trigger = nil
             }
         }
@@ -401,6 +424,8 @@ struct AgentChatQueue: View {
     let messages: [ConversationQueuedMessage]
     let total: Int
     let maxHeight: CGFloat
+    var steeringByMessage: [String: String] = [:]
+    var sendNowLabel = "Send now"
     var sendNow: ((String) -> Void)?
     var unqueue: ((String) -> Void)?
 
@@ -449,9 +474,11 @@ struct AgentChatQueue: View {
         let prefix = message.text.prefix(160)
         let preview = prefix.replacingOccurrences(of: "\n", with: " ")
         let suffix = prefix.endIndex == message.text.endIndex ? "" : "…"
+        let steering = steeringByMessage[message.id]
+        let status = steering ?? (message.state == "handed_over" ? "Awaiting agent" : "Queued")
         return HStack(spacing: AgentChatTheme.space8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(message.sender?.label ?? "You") · \(message.state == "handed_over" ? "Awaiting agent" : "Queued")")
+                Text("\(message.sender?.label ?? "You") · \(status)")
                     .foregroundStyle(AgentChatTheme.textSecondary)
                     .lineLimit(1)
                 Text("“\(preview)\(suffix)”").lineLimit(1)
@@ -459,9 +486,9 @@ struct AgentChatQueue: View {
             .font(AgentChatTheme.captionFont)
             .accessibilityElement(children: .combine)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let sendNow {
+            if let sendNow, message.state != "handed_over", steering == nil {
                 Button { sendNow(message.id) } label: {
-                    Text("Send now")
+                    Text(sendNowLabel)
                         .font(AgentChatTheme.captionFont)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)

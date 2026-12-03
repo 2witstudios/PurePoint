@@ -164,6 +164,16 @@ async function daemon(t, socketPath, label) {
           });
         else if (r.type === "conversation_send")
           send({ type: "conversation_sent", agent_id: r.agent_id, turn_id: "t1" });
+        else if (r.type === "conversation_submit_steered" || r.type === "conversation_steer_tracked")
+          send({
+            type: "conversation_receipt", agent_id: r.agent_id, requests: [],
+            delivery: {
+              request_id: r.request_id ?? "tracked-queued",
+              message_id: r.queued_id ?? "same-submission",
+              turn_id: "reserved", state: "queued", acknowledged: false,
+              steer_outcome: "queued_for_next_turn",
+            },
+          });
         else if (r.agent_id !== "ag-chat")
           send({
             type: "error",
@@ -270,6 +280,10 @@ function sample(op) {
       return { ...base, model: "opus" };
     case "conversation_set_mode":
       return { ...base, mode: "plan" };
+    case "conversation_submit_steered":
+      return { ...base, text: "Change direction", request_id: "steer-1", expected_turn_id: "active", ui: true };
+    case "conversation_steer_tracked":
+      return { ...base, queued_id: "q1", expected_turn_id: "active" };
     case "conversation_steer":
     case "conversation_unqueue":
       return { ...base, queued_id: "q1" };
@@ -312,6 +326,8 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
       "conversation_set_model",
       "conversation_sign_in",
       "conversation_steer",
+      "conversation_steer_tracked",
+      "conversation_submit_steered",
       "conversation_templates",
       "conversation_unqueue",
     ],
@@ -322,6 +338,23 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
     "conversation_attachment_read",
   ]);
   assert.ok(conversationPolling.activeMs < conversationPolling.idleMs);
+});
+
+test("steering relays the durable outcome and cannot supply a managed sender", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  const submission = await c.request({ ...sample("conversation_submit_steered"), sender_agent_id: "ag-spoof" });
+  assert.equal(submission.type, "conversation_receipt");
+  assert.equal(submission.delivery.request_id, "steer-1");
+  assert.equal(submission.delivery.steer_outcome, "queued_for_next_turn");
+  const forwarded = f.local.requests.find(({ type }) => type === "conversation_submit_steered");
+  assert.equal(forwarded.expected_turn_id, "active");
+  assert.equal(forwarded.ui, true);
+  assert.equal(forwarded.sender_agent_id, undefined);
+
+  const queued = await c.request(sample("conversation_steer_tracked"));
+  assert.equal(queued.delivery.message_id, "q1");
+  assert.equal(queued.delivery.turn_id, "reserved");
 });
 
 test("relays each op by name and forces queue previews for conversation reads", async (t) => {

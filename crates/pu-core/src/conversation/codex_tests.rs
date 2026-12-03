@@ -577,6 +577,56 @@ fn given_late_and_rejected_steering_should_send_the_message_next_without_a_dupli
 }
 
 #[test]
+fn given_a_steer_reply_for_a_different_turn_should_record_uncertainty_without_resending() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    replay.text("first");
+    let start = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": start["id"], "result": {"turn": {"id": "active"}}}));
+    replay.feed(json!({"method": "turn/started", "params": {
+        "threadId": thread, "turn": {"id": "active"}
+    }}));
+    let effects = replay
+        .driver
+        .steer_prepared(
+            SendIds {
+                message_id: "steered".into(),
+                turn_id: "reserved".into(),
+            },
+            &UserMessage {
+                text: "explicit steer".into(),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    replay.apply(effects);
+    let steer = replay.writes.pop_front().unwrap();
+    let effects = replay.driver.handle(&json!({
+        "id": steer["id"], "result": {"turnId": "different-native-turn"},
+    }));
+    assert_eq!(
+        effects,
+        [Effect::Steer {
+            message_id: "steered".into(),
+            outcome: super::super::SteerOutcome::Uncertain,
+            fallback: false,
+        }]
+    );
+    replay.apply(effects);
+    assert!(replay.writes.is_empty());
+    assert!(
+        replay
+            .snapshot()
+            .items
+            .iter()
+            .all(|item| item.id != "steered")
+    );
+}
+
+#[test]
 fn given_an_in_flight_steer_should_refuse_removal_until_codex_answers() {
     let mut replay = Replay::new(PermissionMode::AgentDefault, None);
     replay.play(STARTUP);

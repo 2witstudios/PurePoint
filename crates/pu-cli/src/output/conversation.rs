@@ -29,7 +29,10 @@ pub fn format_delivery(agent_id: &str, delivery: &Delivery) -> String {
         None => None,
     };
     let state_label = match steering {
-        Some(label) if !delivery.state.pending() && delivery.state != DeliveryState::Uncertain => {
+        Some(label)
+            if !delivery.state.pending()
+                && delivery.steer_outcome != Some(SteerOutcome::Uncertain) =>
+        {
             format!("{label} · {state}")
         }
         Some(label) => label.to_owned(),
