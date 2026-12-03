@@ -108,6 +108,7 @@ impl Live {
         for effect in effects {
             match effect {
                 Effect::Steer { outcome, .. } => self.steering.push(outcome),
+                Effect::NativeInboxAccepted { .. } => {}
                 Effect::Write(frame) => {
                     self.writes.push(frame.clone());
                     if let Some(at) = self.deferred.iter().position(|d| *d == frame) {

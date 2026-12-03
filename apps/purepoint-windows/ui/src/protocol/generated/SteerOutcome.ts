@@ -6,7 +6,6 @@
 export type SteerOutcome =
   | 'pending'
   | 'joined_running_turn'
-  | 'accepted_by_agent'
   | 'interrupted_and_sent_next'
   | 'queued_for_next_turn'
   | 'uncertain';

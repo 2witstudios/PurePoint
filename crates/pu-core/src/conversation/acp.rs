@@ -1165,22 +1165,24 @@ impl AcpDriver {
                     self.native_follow_up = false;
                     self.report_capabilities(out);
                 }
-                out.push(Effect::Steer {
-                    message_id: item.id.clone(),
-                    outcome: if owned {
-                        super::SteerOutcome::AcceptedByAgent
-                    } else if fallback {
-                        super::SteerOutcome::QueuedForNextTurn
-                    } else {
-                        super::SteerOutcome::Uncertain
-                    },
-                    fallback,
-                });
                 if owned {
+                    out.push(Effect::NativeInboxAccepted {
+                        message_id: item.id.clone(),
+                    });
                     out.push(Effect::event(Event::Unqueued {
                         id: item.id.clone(),
                     }));
                     out.push(Effect::event(Event::Item { item: *item }));
+                } else {
+                    out.push(Effect::Steer {
+                        message_id: item.id,
+                        outcome: if fallback {
+                            super::SteerOutcome::QueuedForNextTurn
+                        } else {
+                            super::SteerOutcome::Uncertain
+                        },
+                        fallback,
+                    });
                 }
                 self.pump(out);
             }

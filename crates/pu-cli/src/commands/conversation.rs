@@ -235,9 +235,9 @@ pub async fn wait_delivery(
                     delivery, requests, ..
                 }) => {
                     disconnected = None;
-                    let state = delivery.state;
+                    let pending = delivery.pending();
                     last = Some(*delivery);
-                    if !state.pending() || !requests.is_empty() {
+                    if !pending || !requests.is_empty() {
                         return Ok(requests);
                     }
                 }
@@ -275,13 +275,16 @@ pub async fn wait_delivery(
     } else if !requests.is_empty() {
         ("needs_input", EXIT_NEEDS_INPUT)
     } else {
-        match last.as_ref().map(|delivery| delivery.state) {
-            Some(DeliveryState::Completed) => ("completed", 0),
-            Some(DeliveryState::HandedOff) => ("handed_off", 0),
-            Some(DeliveryState::Failed) => ("failed", EXIT_FAILED),
-            Some(DeliveryState::Interrupted) => ("interrupted", EXIT_INTERRUPTED),
-            Some(DeliveryState::Withdrawn) => ("withdrawn", EXIT_INTERRUPTED),
-            Some(DeliveryState::Uncertain) => ("uncertain", EXIT_UNCERTAIN),
+        match last
+            .as_ref()
+            .map(|delivery| (delivery.state, delivery.native_inbox_accepted))
+        {
+            Some((DeliveryState::Accepted, true)) => ("handed_off", 0),
+            Some((DeliveryState::Completed, _)) => ("completed", 0),
+            Some((DeliveryState::Failed, _)) => ("failed", EXIT_FAILED),
+            Some((DeliveryState::Interrupted, _)) => ("interrupted", EXIT_INTERRUPTED),
+            Some((DeliveryState::Withdrawn, _)) => ("withdrawn", EXIT_INTERRUPTED),
+            Some((DeliveryState::Uncertain, _)) => ("uncertain", EXIT_UNCERTAIN),
             _ => ("timeout", EXIT_TIMEOUT),
         }
     };

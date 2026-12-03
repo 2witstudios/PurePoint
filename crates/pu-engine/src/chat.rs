@@ -319,6 +319,39 @@ pub(crate) struct StoredConversation {
 }
 
 impl StoredConversation {
+    pub(crate) fn decode(bytes: &[u8]) -> serde_json::Result<Self> {
+        serde_json::from_slice(bytes).or_else(|original| {
+            // Early protocol-17 candidates persisted the inbox receipt as two enum
+            // variants. Normalize only that exact pair before restoring the chat.
+            let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+            let Some(deliveries) = value
+                .get_mut("deliveries")
+                .and_then(serde_json::Value::as_object_mut)
+            else {
+                return Err(original);
+            };
+            let mut migrated = false;
+            for receipt in deliveries.values_mut() {
+                if receipt["state"] == "handed_off"
+                    && receipt["steer_outcome"] == "accepted_by_agent"
+                {
+                    receipt["state"] = "accepted".into();
+                    receipt["native_inbox_accepted"] = true.into();
+                    receipt
+                        .as_object_mut()
+                        .expect("receipt object")
+                        .remove("steer_outcome");
+                    migrated = true;
+                }
+            }
+            if migrated {
+                serde_json::from_value(value)
+            } else {
+                Err(original)
+            }
+        })
+    }
+
     pub(crate) fn has_held_message(&self) -> bool {
         self.snapshot
             .queued
@@ -1042,6 +1075,7 @@ impl ChatSession {
             message_id: entry.ids.message_id.clone(),
             turn_id: entry.ids.turn_id.clone(),
             accepted_turn_id: None,
+            native_inbox_accepted: false,
             steer_outcome,
             state: DeliveryState::Queued,
             acknowledged: false,
@@ -1075,7 +1109,7 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
         }
         let delivery = inner.conversation.snapshot().deliveries[request_id].clone();
-        if !delivery.state.pending() || delivery.steer_outcome.is_some() {
+        if !delivery.pending() || delivery.steer_outcome.is_some() {
             self.persist_delivery(&mut inner).await?;
         }
         Ok(delivery)
@@ -1103,7 +1137,7 @@ impl ChatSession {
         let Some(delivery) = delivery.cloned() else {
             return Ok(None);
         };
-        let requests = if delivery.acknowledged && delivery.state.pending() {
+        let requests = if delivery.acknowledged && delivery.pending() {
             snapshot
                 .requests
                 .iter()
@@ -1113,7 +1147,7 @@ impl ChatSession {
         } else {
             Vec::new()
         };
-        if !delivery.state.pending() || delivery.steer_outcome.is_some() {
+        if !delivery.pending() || delivery.steer_outcome.is_some() {
             self.persist_delivery(&mut inner).await?;
         }
         Ok(Some((delivery, requests)))
@@ -1262,6 +1296,7 @@ impl ChatSession {
                 .cloned()
         {
             if delivery.steer_outcome.is_none()
+                && !delivery.native_inbox_accepted
                 && matches!(
                     delivery.state,
                     DeliveryState::Starting | DeliveryState::Accepted | DeliveryState::Completed
@@ -1301,6 +1336,7 @@ impl ChatSession {
                 message_id: queued_id.to_owned(),
                 turn_id,
                 accepted_turn_id: None,
+                native_inbox_accepted: false,
                 steer_outcome: None,
                 state: DeliveryState::Queued,
                 acknowledged: false,
@@ -1578,10 +1614,6 @@ impl ChatSession {
             return Vec::new();
         };
         delivery.steer_outcome = Some(outcome);
-        if outcome == SteerOutcome::AcceptedByAgent {
-            delivery.state = DeliveryState::HandedOff;
-            delivery.acknowledged = true;
-        }
         let mut effects = Vec::new();
         if fallback {
             delivery.state = DeliveryState::Queued;
@@ -2686,10 +2718,7 @@ impl ChatSession {
         let snapshot = inner.conversation.snapshot();
         let mut updates = Vec::new();
         for delivery in snapshot.deliveries.values() {
-            if !matches!(
-                delivery.state,
-                DeliveryState::Starting | DeliveryState::Accepted
-            ) {
+            if !delivery.pending() || delivery.state == DeliveryState::Queued {
                 continue;
             }
             let mut next = delivery.clone();
@@ -2775,6 +2804,28 @@ impl ChatSession {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
+                Effect::NativeInboxAccepted { message_id } => {
+                    inner
+                        .queue
+                        .retain(|entry| entry.ids.message_id != message_id);
+                    if let Some(mut delivery) = inner
+                        .conversation
+                        .snapshot()
+                        .deliveries
+                        .values()
+                        .find(|receipt| {
+                            receipt.message_id == message_id
+                                && receipt.steer_outcome == Some(SteerOutcome::Pending)
+                        })
+                        .cloned()
+                    {
+                        delivery.state = DeliveryState::Accepted;
+                        delivery.acknowledged = true;
+                        delivery.steer_outcome = None;
+                        delivery.native_inbox_accepted = true;
+                        effects.push_front(Self::delivery_event(delivery));
+                    }
+                }
                 Effect::Steer {
                     message_id,
                     outcome,
@@ -5308,25 +5359,78 @@ while IFS= read -r frame; do
 done
 "#;
 
+    // Protocol 17 receipt enums from the steering reader (34ab27a4).
+    // This projection ignores additive fields but rejects unknown enum values.
+    #[derive(Debug, serde::Deserialize, PartialEq)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyDeliveryState {
+        Queued,
+        Starting,
+        Accepted,
+        Completed,
+        Failed,
+        Interrupted,
+        Uncertain,
+        Withdrawn,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacySteerOutcome {
+        Pending,
+        JoinedRunningTurn,
+        InterruptedAndSentNext,
+        QueuedForNextTurn,
+        Uncertain,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct LegacyDelivery {
+        state: LegacyDeliveryState,
+        steer_outcome: Option<LegacySteerOutcome>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct LegacySnapshot {
+        deliveries: BTreeMap<String, LegacyDelivery>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum LegacyDeliveryEvent {
+        Delivery { delivery: LegacyDelivery },
+    }
+
+    fn assert_legacy_reader_can_read_handoff(snapshot: &Snapshot, event: &Event) {
+        let LegacyDeliveryEvent::Delivery { delivery } =
+            serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap();
+        let snapshot: LegacySnapshot =
+            serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap();
+        for receipt in [&delivery, &snapshot.deliveries["follow"]] {
+            assert_eq!(receipt.state, LegacyDeliveryState::Accepted);
+            assert!(receipt.steer_outcome.is_none());
+        }
+    }
+
     #[tokio::test]
     async fn given_opencode_inbox_replies_should_preserve_ownership_and_only_retry_a_known_refusal()
     {
         for (reply, outcome, state, prompt_count) in [
             (
                 r#""result":{"outcome":"injected"}"#,
-                SteerOutcome::AcceptedByAgent,
-                DeliveryState::HandedOff,
+                None,
+                DeliveryState::Accepted,
                 2,
             ),
             (
                 r#""result":{"outcome":"promptRequired","reason":"noRunningTurn"}"#,
-                SteerOutcome::QueuedForNextTurn,
+                Some(SteerOutcome::QueuedForNextTurn),
                 DeliveryState::Completed,
                 3,
             ),
             (
                 r#""error":{"code":-32000,"message":"unexpected failure"}"#,
-                SteerOutcome::Uncertain,
+                Some(SteerOutcome::Uncertain),
                 DeliveryState::Uncertain,
                 2,
             ),
@@ -5353,7 +5457,13 @@ done
             let queued = submit(&chat, "after", "explicit next turn").await.unwrap();
             assert_eq!(queued.state, DeliveryState::Queued);
             std::fs::write(dir.path().join("release-inbox-reply"), reply).unwrap();
+            let mut handoff_event = None;
             until(&mut updates, |event| {
+                if matches!(event, Event::Delivery { delivery }
+                    if delivery.request_id == "follow" && delivery.native_inbox_accepted)
+                {
+                    handoff_event = Some(event.clone());
+                }
                 matches!(event, Event::Delivery { delivery }
                 if delivery.request_id == "after" && delivery.state == DeliveryState::Completed)
             })
@@ -5365,7 +5475,8 @@ done
             assert_eq!(receipt.state, state);
             assert_eq!(receipt.message_id, follow_up.message_id);
             assert_eq!(receipt.turn_id, follow_up.turn_id);
-            assert_eq!(receipt.steer_outcome, Some(outcome));
+            assert_eq!(receipt.steer_outcome, outcome);
+            assert_eq!(receipt.native_inbox_accepted, outcome.is_none());
             assert_eq!(receipt.accepted_turn_id, None);
             let frames = outgoing_frames(dir.path());
             let native: Vec<_> = frames
@@ -5384,7 +5495,11 @@ done
                 prompts.last().unwrap()["params"]["prompt"][0]["text"],
                 "explicit next turn"
             );
-            if outcome == SteerOutcome::AcceptedByAgent {
+            if outcome.is_none() {
+                assert_legacy_reader_can_read_handoff(
+                    &snapshot,
+                    handoff_event.as_ref().expect("the published handoff event"),
+                );
                 assert!(receipt.acknowledged);
                 let item = snapshot
                     .items
@@ -5392,11 +5507,31 @@ done
                     .find(|item| item.id == receipt.message_id)
                     .unwrap();
                 assert_eq!(item.turn_id, None);
-                let restored = Conversation::from_snapshot(snapshot);
+                let retry = chat
+                    .steer_queued(&receipt.message_id, true, None)
+                    .await
+                    .unwrap();
+                assert_eq!(&retry, receipt);
+
+                let mut preview = serde_json::to_value(&snapshot).unwrap();
+                let old_receipt = &mut preview["deliveries"]["follow"];
+                old_receipt["state"] = "handed_off".into();
+                old_receipt["steer_outcome"] = "accepted_by_agent".into();
+                old_receipt
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("native_inbox_accepted");
+                let saved =
+                    StoredConversation::decode(&serde_json::to_vec(&preview).unwrap()).unwrap();
+                assert_eq!(&saved.snapshot.deliveries["follow"], receipt);
+
+                let restored = Conversation::from_snapshot(saved.snapshot);
                 assert_eq!(
                     restored.snapshot().deliveries["follow"].state,
-                    DeliveryState::HandedOff
+                    DeliveryState::Accepted
                 );
+                assert!(restored.snapshot().deliveries["follow"].native_inbox_accepted);
+                assert!(!restored.snapshot().deliveries["follow"].pending());
                 assert!(restored.snapshot().queued.is_empty());
             }
             chat.stop().await;
@@ -5406,15 +5541,11 @@ done
     #[tokio::test]
     async fn given_pi_acp_extension_should_preserve_ownership_and_avoid_ambiguous_replay() {
         for (adapter, reply, outcome) in [
-            (
-                "openma-pi-acp",
-                r#""result":{"outcome":"injected"}"#,
-                SteerOutcome::AcceptedByAgent,
-            ),
+            ("openma-pi-acp", r#""result":{"outcome":"injected"}"#, None),
             (
                 "pi-acp",
                 r#""result":{"outcome":"promptRequired","reason":"turnEnded"}"#,
-                SteerOutcome::Uncertain,
+                Some(SteerOutcome::Uncertain),
             ),
         ] {
             // given
@@ -5433,7 +5564,8 @@ done
             std::fs::write(dir.path().join("release-inbox-reply"), reply).unwrap();
             until(&mut updates, |event| {
                 matches!(event, Event::Delivery { delivery }
-                if delivery.request_id == "pi" && delivery.steer_outcome == Some(outcome))
+                if delivery.request_id == "pi" && delivery.steer_outcome == outcome
+                    && delivery.native_inbox_accepted == outcome.is_none())
             })
             .await;
 

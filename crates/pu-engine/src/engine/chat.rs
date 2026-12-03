@@ -444,9 +444,7 @@ impl Engine {
                             .filter_map(|agent| {
                                 let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
                                     .ok()
-                                    .and_then(|bytes| {
-                                        serde_json::from_slice::<StoredConversation>(&bytes).ok()
-                                    })
+                                    .and_then(|bytes| StoredConversation::decode(&bytes).ok())
                                     .is_some_and(|stored| stored.has_held_message());
                                 let intent = if has_queue {
                                     Restore::Queued
@@ -629,7 +627,7 @@ impl Engine {
         let stored =
             tokio::task::spawn_blocking(move || -> std::io::Result<Option<StoredConversation>> {
                 match std::fs::read(store) {
-                    Ok(bytes) => serde_json::from_slice(&bytes)
+                    Ok(bytes) => StoredConversation::decode(&bytes)
                         .map(Some)
                         .map_err(std::io::Error::other),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

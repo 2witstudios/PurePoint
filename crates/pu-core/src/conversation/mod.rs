@@ -825,6 +825,10 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub steer_outcome: Option<SteerOutcome>,
+    /// The provider accepted the input into its inbox without identifying a receiving turn.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub native_inbox_accepted: bool,
     pub state: DeliveryState,
     #[serde(default)]
     pub acknowledged: bool,
@@ -843,13 +847,16 @@ pub struct Delivery {
 pub enum SteerOutcome {
     Pending,
     JoinedRunningTurn,
-    AcceptedByAgent,
     InterruptedAndSentNext,
     QueuedForNextTurn,
     Uncertain,
 }
 
 impl Delivery {
+    pub fn pending(&self) -> bool {
+        !self.native_inbox_accepted && self.state.pending()
+    }
+
     pub fn effective_turn_id(&self) -> &str {
         self.accepted_turn_id.as_deref().unwrap_or(&self.turn_id)
     }
@@ -862,8 +869,6 @@ pub enum DeliveryState {
     Queued,
     Starting,
     Accepted,
-    /// The provider owns the input and does not identify the receiving turn.
-    HandedOff,
     Completed,
     Failed,
     Interrupted,

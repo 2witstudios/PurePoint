@@ -67,7 +67,7 @@ impl Replay {
     fn absorb(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } => {}
+                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
                 Effect::Write(mut frame) => {
                     // The client's own version changes with every release.
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {

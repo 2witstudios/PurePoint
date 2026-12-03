@@ -203,7 +203,7 @@ async fn await_steer_outcome(socket: &Path, agent_id: &str, delivery: &mut Deliv
         turn_id: None,
     };
     let _ = tokio::time::timeout(Duration::from_secs(12), async {
-        while delivery.steer_outcome == Some(SteerOutcome::Pending) && delivery.state.pending() {
+        while delivery.steer_outcome == Some(SteerOutcome::Pending) && delivery.pending() {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if let Ok(Response::ConversationReceipt {
                 agent_id: target,

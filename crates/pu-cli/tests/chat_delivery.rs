@@ -404,6 +404,29 @@ async fn given_queue_option_should_request_a_distinct_next_turn() {
 }
 
 #[tokio::test]
+async fn given_an_inbox_receipt_should_finish_wait_without_a_receiving_turn() {
+    let output = wire_cli(
+        &["wait", "ag-chat", "--request-id", "inbox", "--json"],
+        &[(
+            "conversation_delivery",
+            json!({
+                "type": "conversation_receipt", "agent_id": "ag-chat", "requests": [],
+                "delivery": {
+                    "request_id": "inbox", "state": "accepted", "acknowledged": true,
+                    "native_inbox_accepted": true, "message_id": "user-1", "turn_id": "reserved",
+                },
+            }),
+        )],
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["state"], "handed_off");
+    assert_eq!(result["delivery"]["state"], "accepted");
+    assert!(result["delivery"].get("accepted_turn_id").is_none());
+}
+
+#[tokio::test]
 async fn given_receipt_states_should_display_the_observed_delivery_and_exact_ids() {
     for (state, acknowledged, expected) in [
         ("queued", false, "Queued"),

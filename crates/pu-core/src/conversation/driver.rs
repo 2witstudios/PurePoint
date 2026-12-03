@@ -105,6 +105,10 @@ pub enum Effect {
     /// One frame for the agent's stdin.
     Write(Value),
     Event(Box<Event>),
+    /// The provider owns this input and has supplied no receiving turn.
+    NativeInboxAccepted {
+        message_id: String,
+    },
     /// Native disposition of a steer whose fallback queue is owned by the host.
     Steer {
         message_id: String,

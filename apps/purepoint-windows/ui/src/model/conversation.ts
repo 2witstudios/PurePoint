@@ -50,13 +50,12 @@ export function deliveryLabel(delivery: Delivery | undefined): string | undefine
 }
 
 export function steeringLabel(delivery: Delivery | undefined): string | undefined {
+  if (delivery?.native_inbox_accepted) return 'Accepted by native inbox';
   switch (delivery?.steer_outcome) {
     case 'pending':
       return 'Awaiting steering acknowledgement';
     case 'joined_running_turn':
       return 'Joined running turn';
-    case 'accepted_by_agent':
-      return 'Accepted by native inbox';
     case 'interrupted_and_sent_next':
       return 'Interrupted and sent next';
     case 'queued_for_next_turn':

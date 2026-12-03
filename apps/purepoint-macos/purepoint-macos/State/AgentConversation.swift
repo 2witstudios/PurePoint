@@ -165,7 +165,7 @@ final class AgentConversation {
             switch try await client.send(request) {
             case .conversationReceipt(let id, let receipt) where id == agentId && receipt.requestId == requestId:
                 pendingSubmissions.removeValue(forKey: requestId)
-                lastSteeringReceipt = receipt.steerOutcome == nil ? nil : receipt
+                lastSteeringReceipt = receipt.steeringLabel == nil ? nil : receipt
                 error = receipt.error
                 return true
             case .error("PARSE_ERROR", let message)

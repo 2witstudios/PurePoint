@@ -163,6 +163,7 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
     let turnId: String?
     let acceptedTurnId: String?
     let steerOutcome: String?
+    let nativeInboxAccepted: Bool?
     let state: String
     let error: String?
     let stopReason: String?
@@ -174,16 +175,17 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
         case turnId = "turn_id"
         case acceptedTurnId = "accepted_turn_id"
         case steerOutcome = "steer_outcome"
+        case nativeInboxAccepted = "native_inbox_accepted"
         case stopReason = "stop_reason"
     }
 
     var effectiveTurnId: String? { acceptedTurnId ?? turnId }
 
     var steeringLabel: String? {
+        if nativeInboxAccepted == true { return "Accepted by native inbox" }
         switch steerOutcome {
         case "pending": return "Awaiting steering acknowledgement"
         case "joined_running_turn": return "Joined running turn"
-        case "accepted_by_agent": return "Accepted by native inbox"
         case "interrupted_and_sent_next": return "Interrupted and sent next"
         case "queued_for_next_turn": return "Queued for next turn"
         case "uncertain": return "Steering outcome uncertain"
