@@ -589,7 +589,7 @@ test(
   },
 );
 
-test("agent management and recovery reject partial or mismatched scoped agent reads", async (t) => {
+test("agent management and recovery reject partial, mismatched or malformed scoped agent reads", async (t) => {
   const f = await fixture(t),
     c = f.connect();
   t.after(c.dispose);
@@ -605,6 +605,9 @@ test("agent management and recovery reject partial or mismatched scoped agent re
     { complete: false },
     { agents: [{ ...f.agents[0], project_root: "/other" }] },
     { agents: [{ id: "ag-one", project_root: "/registered" }] },
+    { agents: [{ ...f.agents[0], phase: 42 }] },
+    { agents: [{ ...f.agents[0], idle_seconds: "42" }] },
+    { agents: [{ ...f.agents[0], started_at: 42 }] },
   ].entries()) {
     f.inventory((request, reply) =>
       request.project_root && request.kind === "agents"

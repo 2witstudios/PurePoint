@@ -83,7 +83,10 @@ const entryValid = {
     typeof a.name === "string" &&
     typeof a.agent_type === "string" &&
     typeof a.state === "string" &&
-    (a.worktree_id == null || identifier(a.worktree_id)),
+    (a.worktree_id == null || identifier(a.worktree_id)) &&
+    (a.phase == null || typeof a.phase === "string") &&
+    (a.idle_seconds == null || Number.isFinite(a.idle_seconds)) &&
+    (a.started_at == null || typeof a.started_at === "string"),
 };
 
 /** @param {Parameters<typeof daemonRequest>[2] & {projectId?: string}} options */
