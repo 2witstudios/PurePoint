@@ -75,8 +75,8 @@ export function wireCallbacks(
       app.projectState(projectId)?.renameAgent(agentId, name);
     },
 
-    onDeleteWorktree: (projectId, worktreeId) => {
-      app.projectState(projectId)?.deleteWorktree(worktreeId);
+    onDeleteWorktree: (projectId, worktreeId, localOnly) => {
+      app.projectState(projectId)?.deleteWorktree(worktreeId, localOnly);
     },
 
     // The machine's daemon forgets the project, so it leaves every device's sidebar. Its files,

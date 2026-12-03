@@ -28,10 +28,10 @@ use session_repair::repair_session_file;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 use pu_core::config;
 use pu_core::paths;
@@ -82,6 +82,7 @@ pub(super) struct SaveTriggerParams {
 
 // Project root, agent type, and the configured command at the time of the spawn.
 type ChatFallbackKey = (String, String, String);
+type WorktreeActivity = std::sync::Mutex<HashMap<(String, String), Weak<RwLock<()>>>>;
 
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
@@ -96,6 +97,8 @@ pub struct Engine {
     pty_host: NativePtyHost,
     sessions: Arc<Mutex<HashMap<String, AgentHandle>>>,
     pending_initial_inputs: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// Spawns share access until they register. Removal claims exclusive access.
+    worktree_activity: WorktreeActivity,
     /// Per-agent locks so concurrent sends/triggers never interleave keystrokes.
     delivery_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// Per-agent input written outside prompt delivery.
@@ -246,6 +249,7 @@ impl Engine {
             pty_host: NativePtyHost::new(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             pending_initial_inputs: Arc::new(Mutex::new(HashMap::new())),
+            worktree_activity: Default::default(),
             delivery_locks: Arc::new(Mutex::new(HashMap::new())),
             other_input: Arc::new(std::sync::Mutex::new(HashMap::new())),
             login_env: Arc::new(OnceCell::new()),
@@ -933,7 +937,14 @@ impl Engine {
                 project_root,
                 worktree_id,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id)
+                self.handle_delete_worktree(&project_root, &worktree_id, true)
+                    .await
+            }
+            Request::DeleteWorktreeLocal {
+                project_root,
+                worktree_id,
+            } => {
+                self.handle_delete_worktree(&project_root, &worktree_id, false)
                     .await
             }
             // Template CRUD

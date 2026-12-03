@@ -6,6 +6,7 @@ export const workspaceFeatures = Object.freeze({
   management: true,
   operationStatus: true,
   projectOrder: true,
+  removeWorktreeLocal: true,
 });
 export const workspaceOperations = [
   "workspace.catalog",
@@ -16,6 +17,7 @@ export const workspaceOperations = [
   "workspace.rename",
   "workspace.stop",
   "workspace.removeProject",
+  "workspace.removeWorktreeLocal",
   "workspace.reorderProjects",
 ];
 const fail = (code, message) => {
@@ -118,6 +120,7 @@ const fields = {
   "workspace.rename": ["agentId", "name"],
   "workspace.stop": ["agentId", "confirm"],
   "workspace.removeProject": ["confirm"],
+  "workspace.removeWorktreeLocal": ["worktreeId", "confirm"],
   "workspace.reorderProjects": ["projectIds"],
 };
 const fingerprint = (request) =>
@@ -392,6 +395,21 @@ export function workspaceConnection({
             exclude: [],
           };
         }
+      } else if (r.op === "workspace.removeWorktreeLocal") {
+        if (r.confirm !== true)
+          fail("invalid", "Explicit local removal confirmation required");
+        if (
+          !identifier(r.worktreeId) ||
+          !metadata.worktrees.some(
+            (w) => w.projectId === project.id && w.id === r.worktreeId,
+          )
+        )
+          fail("target", "Exact project worktree required");
+        ipc = {
+          type: "delete_worktree_local",
+          project_root: project.id,
+          worktree_id: r.worktreeId,
+        };
       } else if (r.op === "workspace.removeProject") {
         if (r.confirm !== true)
           fail("invalid", "Explicit removal confirmation required");
@@ -516,12 +534,33 @@ export function workspaceConnection({
         "workspace.rename": "rename_result",
         "workspace.stop": "kill_result",
         "workspace.removeProject": "project_removed",
+        "workspace.removeWorktreeLocal": "delete_worktree_result",
         "workspace.reorderProjects": "project_order",
       }[r.op];
       if (reply.type !== expected) throw new Error("Unexpected daemon receipt");
+      if (
+        r.op === "workspace.removeWorktreeLocal" &&
+        (reply.directory_removed !== true || reply.error != null)
+      ) {
+        entry.result = {
+          operationId: r.operationId,
+          state: "failed",
+          message:
+            reply.error ??
+            "The daemon could not remove the worktree directory.",
+        };
+        return visible(entry.result);
+      }
       entry.result = {
         operationId: r.operationId,
         state: "succeeded",
+        ...(r.op === "workspace.removeWorktreeLocal" &&
+        reply.branch_deleted === false
+          ? {
+              message:
+                "The worktree directory was removed, but its local branch remains.",
+            }
+          : {}),
         detail: {
           ...(reply.agent_id
             ? { agentId: reply.agent_id }
@@ -542,12 +581,18 @@ export function workspaceConnection({
       };
     } catch (error) {
       if (!mutation) throw error;
+      const unsupportedRemoval =
+        r.op === "workspace.removeWorktreeLocal" &&
+        dispatched &&
+        error.daemonCode === "PARSE_ERROR";
       entry.result = {
         operationId: r.operationId,
-        state: dispatched ? "uncertain" : "failed",
-        message: dispatched
-          ? "Mutation may have committed. Refresh operation status and authoritative inventory; never automatically retry."
-          : error.message,
+        state: dispatched && !unsupportedRemoval ? "uncertain" : "failed",
+        message: unsupportedRemoval
+          ? "workspace_unsupported: Update the machine's daemon to remove worktrees locally only."
+          : dispatched
+            ? "Mutation may have committed. Refresh operation status and authoritative inventory; never automatically retry."
+            : error.message,
       };
     } finally {
       pending.delete(abort);

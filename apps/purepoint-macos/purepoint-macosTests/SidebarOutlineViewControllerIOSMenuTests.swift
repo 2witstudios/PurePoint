@@ -77,7 +77,7 @@ struct SidebarOutlineViewControllerIOSMenuTests {
             key: key(controller.projectNodes[0].children[0]))
         let groups = menu.children.compactMap { $0 as? UIMenu }
         #expect(groups.map { $0.children.compactMap { ($0 as? UIAction)?.title } } == [
-            ["Kill All Agents (1)"], ["Delete Worktree\u{2026}"],
+            ["Kill All Agents (1)"], ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"],
         ])
         let config = controller.collectionView(
             controller.outlineView, contextMenuConfigurationForItemsAt: [IndexPath(item: 1, section: 0)], point: .zero)

@@ -864,12 +864,22 @@ export class ProjectState {
     this.sendDaemonCommand({ type: 'kill', project_root: this.projectRoot, target: 'all' });
   }
 
-  deleteWorktree(worktreeId: string): void {
-    this.sendDaemonCommand({
-      type: 'delete_worktree',
-      project_root: this.projectRoot,
-      worktree_id: worktreeId,
-    });
+  deleteWorktree(worktreeId: string, localOnly: boolean): void {
+    this.sendDaemonRequest(
+      {
+        type: localOnly ? 'delete_worktree_local' : 'delete_worktree',
+        project_root: this.projectRoot,
+        worktree_id: worktreeId,
+      },
+      (response) => {
+        if (
+          response.type === 'delete_worktree_result' &&
+          (response.error != null || !response.directory_removed)
+        ) {
+          this.owner?.showError(response.error ?? 'Could not remove the worktree directory.');
+        }
+      },
+    );
   }
 
   killWorktreeAgents(worktreeId: string): void {
@@ -995,7 +1005,11 @@ export class ProjectState {
     void this.sendRetryingOnce(request).then(
       (response) => {
         if (response.type === 'error') {
-          this.owner?.showError(response.message);
+          this.owner?.showError(
+            request.type === 'delete_worktree_local' && response.code === 'PARSE_ERROR'
+              ? 'Update the daemon to remove worktrees locally only.'
+              : response.message,
+          );
           onFailure?.();
         } else {
           onSuccess(response);
@@ -1004,6 +1018,11 @@ export class ProjectState {
       (error: unknown) => {
         if (isCancellation(error)) return;
         this.logBackground(error, `${request.type} request`);
+        if (request.type === 'delete_worktree_local') {
+          this.owner?.showError(
+            'The daemon did not confirm removal. Refresh the project before retrying.',
+          );
+        }
         onFailure?.();
       },
     );

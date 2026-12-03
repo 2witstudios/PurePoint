@@ -33,6 +33,29 @@ final class AgentControlTests: XCTestCase {
         XCTAssertEqual(receipt.detail?.projectIds, ["/c", "/a"])
     }
 
+    @MainActor
+    func testGivenALocalBranchRemainsShouldDisplayTheRemovalWarning() async throws {
+        let (model, bridge, defaults, suite) = try await AgentControlScenarios.setup()
+        defer {
+            model.transport(host: "", connected: false)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let message = "The worktree directory was removed, but its local branch remains."
+        bridge.worktreeRemovalReceipt = try AgentControlScenarios.json(
+            #"{"operationId":"remove-fixture","state":"succeeded","message":"\#(message)"}"#)
+        let actions = WorkspaceActions(defaults: defaults)
+        let launch = QuickLaunch(
+            id: "remove-fixture", host: model.bridgeIdentity, machine: "local", machineName: "Mac",
+            project: "/repo", projectName: "Repo", worktree: "wt-one", branch: "pu/one",
+            kind: "removeWorktreeLocal", label: "pu/one")
+
+        actions.run(launch, model: model) { _, _ in XCTFail("Removal cannot open an agent") }
+        try await AgentControlScenarios.wait { actions.launches.isEmpty }
+        XCTAssertEqual(actions.failure, message)
+        XCTAssertNil(actions.review)
+        XCTAssertEqual(bridge.operations.filter { $0.0 == "workspace.removeWorktreeLocal" }.count, 1)
+    }
+
     func testGivenUnknownScreenAwarePhaseShouldBlockPromptWhileLegacyStaysUnconfirmed() throws {
         for phase in ["null", "\"unknown\""] {
             let wire =

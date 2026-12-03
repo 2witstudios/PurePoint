@@ -1,5 +1,6 @@
 // Command and event wiring of the watcher wrappers; the watching itself is tested in Rust.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Response } from '../protocol';
 
 const invoke = vi.fn<(command: string, args?: unknown) => Promise<unknown>>();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -58,25 +59,66 @@ describe('watcher service', () => {
     expect(listeners.has('manifest-changed')).toBe(false);
   });
 
-  it('releases before the request and discards the release on success', async () => {
-    invoke.mockImplementation((command) =>
-      Promise.resolve(command === 'watchers_release' ? { token: 7, released: 2 } : true),
-    );
-    const send = vi.fn(() => {
-      expect(invoke).toHaveBeenLastCalledWith('watchers_release', {
-        path: 'C:\\p\\.pu\\worktrees\\wt-1',
+  it.each(['delete_worktree', 'delete_worktree_local'] as const)(
+    'releases before %s and discards the release on success',
+    async (type) => {
+      invoke.mockImplementation((command) =>
+        Promise.resolve(command === 'watchers_release' ? { token: 7, released: 2 } : true),
+      );
+      const send = vi.fn(() => {
+        expect(invoke).toHaveBeenLastCalledWith('watchers_release', {
+          path: 'C:\\p\\.pu\\worktrees\\wt-1',
+        });
+        return Promise.resolve({
+          type: 'delete_worktree_result',
+          worktree_id: 'wt-1',
+          killed_agents: [],
+          directory_removed: true,
+          branch_deleted: true,
+          remote_deleted: type === 'delete_worktree',
+        } satisfies Response);
       });
-      return Promise.resolve('ok');
-    });
-    const request = {
-      type: 'delete_worktree',
-      project_root: 'C:\\p',
+      const request = {
+        type,
+        project_root: 'C:\\p',
+        worktree_id: 'wt-1',
+      } as const;
+      await expect(watchers.sendReleasingWatchers(request, send)).resolves.toMatchObject({
+        directory_removed: true,
+      });
+      expect(send).toHaveBeenCalledWith(request);
+      expect(invoke).toHaveBeenLastCalledWith('watchers_discard', { token: 7 });
+    },
+  );
+
+  it.each([
+    { type: 'error', code: 'PARSE_ERROR', message: 'unknown variant delete_worktree_local' },
+    {
+      type: 'delete_worktree_result',
       worktree_id: 'wt-1',
-    } as const;
-    await expect(watchers.sendReleasingWatchers(request, send)).resolves.toBe('ok');
-    expect(send).toHaveBeenCalledWith(request);
-    expect(invoke).toHaveBeenLastCalledWith('watchers_discard', { token: 7 });
-  });
+      killed_agents: [],
+      directory_removed: false,
+      branch_deleted: false,
+      remote_deleted: false,
+      error: 'locked',
+    },
+  ] satisfies Response[])(
+    'restores watchers when local removal replies with $type failure',
+    async (reply) => {
+      invoke.mockImplementation((command) =>
+        Promise.resolve(command === 'watchers_release' ? { token: 9, released: 1 } : 1),
+      );
+      const send = vi.fn(() => Promise.resolve(reply));
+      const request = {
+        type: 'delete_worktree_local',
+        project_root: 'C:\\p',
+        worktree_id: 'wt-1',
+      } as const;
+      await expect(watchers.sendReleasingWatchers(request, send)).resolves.toBe(reply);
+      expect(send).toHaveBeenCalledExactlyOnceWith(request);
+      expect(invoke).toHaveBeenLastCalledWith('watchers_restore', { token: 9 });
+    },
+  );
 
   it('restores the watchers when the request fails', async () => {
     invoke.mockImplementation((command) =>
@@ -84,7 +126,10 @@ describe('watcher service', () => {
     );
     const failure = new Error('locked');
     await expect(
-      watchers.withWatchersReleased('C:\\p\\wt', () => Promise.reject(failure)),
+      watchers.sendReleasingWatchers(
+        { type: 'delete_worktree_local', project_root: 'C:\\p', worktree_id: 'wt-1' },
+        () => Promise.reject(failure),
+      ),
     ).rejects.toBe(failure);
     expect(invoke).toHaveBeenLastCalledWith('watchers_restore', { token: 9 });
   });
@@ -107,7 +152,7 @@ describe('watcher service', () => {
   });
 
   it('sends other requests without releasing', async () => {
-    const send = vi.fn(() => Promise.resolve(1));
+    const send = vi.fn(() => Promise.resolve({ type: 'ok' } satisfies Response));
     await watchers.sendReleasingWatchers({ type: 'status', project_root: 'C:\\p' }, send);
     expect(invoke).not.toHaveBeenCalled();
   });

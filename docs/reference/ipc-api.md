@@ -589,9 +589,10 @@ The client sends `browser` requests on the same connection. They act as the pers
 
 **Response**: `{"type": "create_worktree_result", "worktree_id": "wt-abc12345"}`
 
-### DeleteWorktree
+### DeleteWorktree and DeleteWorktreeLocal
 
-**Request**: `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}`
+- `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}` removes the worktree and attempts to delete its branch from `origin`.
+- `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
 
 **Response**:
 ```json
@@ -600,9 +601,12 @@ The client sends `browser` requests on the same connection. They act as the pers
   "worktree_id": "wt-abc12345",
   "killed_agents": ["ag-xyz"],
   "branch_deleted": true,
-  "remote_deleted": false
+  "remote_deleted": false,
+  "directory_removed": true
 }
 ```
+
+Local-only success always reports `remote_deleted: false`. Failure to remove the directory reports `directory_removed: false` and an `error` message. The daemon keeps the failed worktree in the manifest for retry. If the directory was removed and the manifest update fails, the result has `directory_removed: true`, both branch flags false, and an `error` that asks the user to resolve the manifest error and retry the same removal option. Branch cleanup runs after the manifest update.
 
 ## Template CRUD
 

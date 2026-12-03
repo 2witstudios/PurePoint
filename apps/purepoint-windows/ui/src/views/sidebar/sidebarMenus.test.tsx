@@ -191,9 +191,14 @@ describe('sidebar context menus', () => {
     expect(callbacks.onKillWorktreeAgents).toHaveBeenCalledWith(first.projectId, 'wt-0');
 
     openMenu(worktreeKey);
-    choose('Delete Worktree…');
-    confirmDialog('Delete worktree branch-0?', 'Delete');
-    expect(callbacks.onDeleteWorktree).toHaveBeenCalledWith(first.projectId, 'wt-0');
+    choose('Remove Locally Only…');
+    confirmDialog('Remove branch-0 locally only?', 'Remove Locally Only');
+    expect(callbacks.onDeleteWorktree).toHaveBeenCalledWith(first.projectId, 'wt-0', true);
+
+    openMenu(worktreeKey);
+    choose('Remove Locally and From GitHub…');
+    confirmDialog('Remove branch-0 locally and from GitHub?', 'Remove Locally and From GitHub');
+    expect(callbacks.onDeleteWorktree).toHaveBeenCalledWith(first.projectId, 'wt-0', false);
 
     openMenu(projectRowKey(first));
     choose('Kill All Agents (1)');

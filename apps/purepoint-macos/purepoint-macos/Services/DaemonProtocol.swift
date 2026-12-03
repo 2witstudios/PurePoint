@@ -394,7 +394,7 @@ nonisolated enum DaemonRequest: Encodable {
     /// Watch and drive a browser tab: frames and tab state until it closes.
     case browserAttach(projectRoot: String, tabId: String?)
     case createWorktree(projectRoot: String, name: String?, base: String? = nil)
-    case deleteWorktree(projectRoot: String, worktreeId: String)
+    case deleteWorktree(projectRoot: String, worktreeId: String, localOnly: Bool)
     case listTemplates(projectRoot: String)
     case getTemplate(projectRoot: String, name: String)
     case saveTemplate(
@@ -656,8 +656,8 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             if let name { try container.encode(name, forKey: .key("name")) }
             if let base { try container.encode(base, forKey: .key("base")) }
-        case .deleteWorktree(let projectRoot, let worktreeId):
-            try container.encode("delete_worktree", forKey: .key("type"))
+        case .deleteWorktree(let projectRoot, let worktreeId, let localOnly):
+            try container.encode(localOnly ? "delete_worktree_local" : "delete_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
             try container.encode(worktreeId, forKey: .key("worktree_id"))
         case .listTemplates(let projectRoot):
@@ -879,7 +879,7 @@ nonisolated enum DaemonResponse: Decodable {
     case statusSubscribed
     case statusEvent(worktrees: [WorktreeEntry], agents: [AgentStatusReport])
     case createWorktreeResult(worktreeId: String)
-    case deleteWorktreeResult(worktreeId: String, killedAgents: [String])
+    case deleteWorktreeResult(worktreeId: String, killedAgents: [String], error: String?)
     case templateList(templates: [TemplateInfo])
     case templateDetail(
         name: String, description: String, agent: String, body: String, source: String, variables: [String],
@@ -1007,7 +1007,7 @@ nonisolated enum DaemonResponse: Decodable {
             self = .createWorktreeResult(worktreeId: p.worktreeId)
         case "delete_worktree_result":
             let p = try DeleteWorktreeResultPayload(from: decoder)
-            self = .deleteWorktreeResult(worktreeId: p.worktreeId, killedAgents: p.killedAgents)
+            self = .deleteWorktreeResult(worktreeId: p.worktreeId, killedAgents: p.killedAgents, error: p.error)
         case "template_list":
             let p = try TemplateListPayload(from: decoder)
             self = .templateList(templates: p.templates)
@@ -1449,10 +1449,12 @@ private nonisolated struct CreateWorktreeResultPayload: Decodable {
 private nonisolated struct DeleteWorktreeResultPayload: Decodable {
     let worktreeId: String
     let killedAgents: [String]
+    let error: String?
 
     enum CodingKeys: String, CodingKey {
         case worktreeId = "worktree_id"
         case killedAgents = "killed_agents"
+        case error
     }
 }
 

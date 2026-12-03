@@ -17,7 +17,7 @@ enum SidebarMenuAction: Equatable {
     case renameWorkspace
     case killWorkspace
     case killWorktreeAgents
-    case deleteWorktree
+    case deleteWorktree(localOnly: Bool)
     case killAllProjectAgents
     case retryLayout
     case hideProject
@@ -117,7 +117,8 @@ enum SidebarMenus {
             entries.append(.action("Kill All Agents (\(aliveCount))", .killWorktreeAgents))
             entries.append(.separator)
         }
-        entries.append(.action("Delete Worktree\u{2026}", .deleteWorktree))
+        entries.append(.action("Remove Locally Only\u{2026}", .deleteWorktree(localOnly: true)))
+        entries.append(.action("Remove Locally and From GitHub\u{2026}", .deleteWorktree(localOnly: false)))
         return entries
     }
 
@@ -204,16 +205,14 @@ extension SidebarConfirmation {
             message: "This will kill \(aliveCount) running agent\(aliveCount == 1 ? "" : "s") in this worktree.")
     }
 
-    static func deleteWorktree(_ worktree: WorktreeModel) -> SidebarConfirmation {
+    static func deleteWorktree(_ worktree: WorktreeModel, localOnly: Bool) -> SidebarConfirmation {
         let aliveCount = worktree.agents.filter { $0.status.isAlive }.count
-        let agentNote =
-            aliveCount > 0
-            ? "This will kill \(aliveCount) running agent\(aliveCount == 1 ? "" : "s"), "
-            : "This will "
+        let agentNote = aliveCount > 0 ? "This will stop \(aliveCount) running agent\(aliveCount == 1 ? "" : "s"). " : ""
+        let remoteNote = localOnly ? "The GitHub branch will be kept." : "The GitHub branch will also be deleted if it exists."
         return SidebarConfirmation(
-            title: "Delete worktree \(worktree.branch)?",
-            message: "\(agentNote)remove the worktree directory, and delete the branch locally and from GitHub.",
-            confirmTitle: "Delete")
+            title: "Remove \(worktree.branch) \(localOnly ? "locally only" : "locally and from GitHub")?",
+            message: "\(agentNote)The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. \(remoteNote)",
+            confirmTitle: localOnly ? "Remove Locally Only" : "Remove Locally and From GitHub")
     }
 
     static func killAllProjectAgents(_ project: ProjectState) -> SidebarConfirmation {

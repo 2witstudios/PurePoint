@@ -197,12 +197,12 @@ Not proven, and owned by later leaves: Codex hooks on Windows (source only, WIN-
 
 ### Worktree deletion under file locks (WIN-3.13 contract)
 
-- REQ-WINAPP-043: Given the app about to send `delete_worktree`, or a `kill` or `clean` that removes a worktree, should first drop every watcher whose root lies inside that worktree and wait for its handles to close. Given the request failing, should re-create those watchers.
+- REQ-WINAPP-043: Given the app about to send `delete_worktree` or `delete_worktree_local`, or a `kill` or `clean` that removes a worktree, should first drop every watcher whose root lies inside that worktree and wait for its handles to close. Given the request failing, should re-create those watchers.
 - REQ-WINAPP-044: Given a worktree removal in the daemon, should stop its agents, then wait up to 5 s for each agent job's active process count to reach zero before running `git worktree remove --force`.
 - REQ-WINAPP-045: Given `rename`, `remove_file` or `remove_dir_all` anywhere in pu-core, pu-engine or pu-cli, should go through `fs_retry`. On `ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED` or `ERROR_LOCK_VIOLATION`, it retries at least 10 times over at least 2 s, clearing read-only attributes first. On Unix it is a passthrough.
 - REQ-WINAPP-046: Given a file inside the worktree held open by another process past the retry budget, should fail with an error whose message names the locked path. Given that file then closed, a retried request should succeed.
 
-The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits on each killed agent's exit watch (up to 5 s), runs `git worktree remove --force`, and falls back to `fs_retry::remove_dir_all`. When a file stays locked, the reply is `delete_worktree_result` with `directory_removed: false` and an `error` that names the file and says it is locked, and the manifest keeps the worktree with status `failed`. The app re-creates its watchers on that reply, and the user can retry once the file is closed. Releasing watchers is the app's job (WIN-5.6), because the daemon cannot close another process's handles.
+The daemon side is `pu_core::fs_retry` plus `handle_delete_worktree`: it waits on each killed agent's exit watch (up to 5 s), runs `git worktree remove --force`, and falls back to `fs_retry::remove_dir_all`. When a file stays locked, the reply is `delete_worktree_result` with `directory_removed: false` and an `error` that names the file and says it is locked, and the manifest keeps the worktree with status `failed`. The app re-creates its watchers on that reply, and the user can retry once the file is closed. Both worktree removal choices use this flow. The worktree row's Delete key opens the local-only confirmation. Releasing watchers is the app's job (WIN-5.6), because the daemon cannot close another process's handles.
 
 ### Signals, hooks and introspection
 

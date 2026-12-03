@@ -614,8 +614,12 @@ final class ProjectState: Identifiable {
         sendDaemonCommand(.kill(projectRoot: projectRoot, target: .all))
     }
 
-    func deleteWorktree(_ worktreeId: String) {
-        sendDaemonCommand(.deleteWorktree(projectRoot: projectRoot, worktreeId: worktreeId))
+    func deleteWorktree(_ worktreeId: String, localOnly: Bool) {
+        sendDaemonRequest(.deleteWorktree(projectRoot: projectRoot, worktreeId: worktreeId, localOnly: localOnly)) { [weak self] response in
+            if case .deleteWorktreeResult(_, _, let error?) = response {
+                self?.appState?.showError(error)
+            }
+        }
     }
 
     func killWorktreeAgents(_ worktreeId: String) {
@@ -715,8 +719,12 @@ final class ProjectState: Identifiable {
         return Task {
             do {
                 let response = try await Self.sendRetryingOnce(request, client: client, retryDelay: retryDelay)
-                if case .error(_, let message) = response {
-                    self.appState?.showError(message)
+                if case .error(let code, let message) = response {
+                    if code == "PARSE_ERROR", case .deleteWorktree(_, _, true) = request {
+                        self.appState?.showError("Update the daemon to remove worktrees locally only.")
+                    } else {
+                        self.appState?.showError(message)
+                    }
                     onFailure?()
                 } else {
                     onSuccess(response)
@@ -725,6 +733,9 @@ final class ProjectState: Identifiable {
                 return
             } catch {
                 DaemonLog.background(error, context: "\(request.logName) request")
+                if case .deleteWorktree(_, _, true) = request {
+                    self.appState?.showError("The daemon did not confirm removal. Refresh the project before retrying.")
+                }
                 onFailure?()
             }
         }

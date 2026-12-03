@@ -13,6 +13,7 @@ import Foundation
         var inventory = ""
         var holdInventory = false
         var failAttach = false
+        var worktreeRemovalReceipt: JSONValue = .object([:])
         var inventories: [CheckedContinuation<JSONValue, Error>] = []
         static func permissionJSON() throws -> JSONValue { try AgentControlScenarios.json(#"{"terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true}}"#) }
         func request(_ op: String, _ fields: [String: Any]) async throws -> JSONValue {
@@ -20,6 +21,7 @@ import Foundation
             switch op {
             case "permissions": return try Self.permissionJSON()
             case "workspace.spawn": return try await withCheckedThrowingContinuation { launches.append($0) }
+            case "workspace.removeWorktreeLocal": return worktreeRemovalReceipt
             case "workspace.rename": return try AgentControlScenarios.json(#"{"operationId":"operation-one","state":"succeeded"}"#)
             case "workspace.operation": return try await withCheckedThrowingContinuation { managementStatuses.append($0) }
             case "agents":

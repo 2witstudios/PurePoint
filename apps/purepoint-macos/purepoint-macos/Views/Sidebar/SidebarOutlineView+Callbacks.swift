@@ -66,11 +66,11 @@ extension SidebarOutlineView {
             project.renameAgent(agentId, to: newName)
         }
 
-        vc.onDeleteWorktree = { [viewCache] project, worktreeId in
+        vc.onDeleteWorktree = { [viewCache] project, worktreeId, localOnly in
             for agent in project.allAgents where project.worktreeId(forAgentId: agent.id) == worktreeId {
                 viewCache.remove(agentId: agent.id)
             }
-            project.deleteWorktree(worktreeId)
+            project.deleteWorktree(worktreeId, localOnly: localOnly)
         }
 
         vc.onKillAllProjectAgents = { [viewCache] project in
