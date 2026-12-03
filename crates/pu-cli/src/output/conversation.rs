@@ -2,7 +2,7 @@
 
 use pu_core::conversation::{
     Delivery, DeliveryState, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, PlanStatus,
-    RuntimeRequest, Snapshot, ToolCategory, TurnStatus,
+    RuntimeRequest, Snapshot, SteerOutcome, ToolCategory, TurnStatus,
 };
 use pu_core::read::clean_text;
 
@@ -20,10 +20,31 @@ pub fn format_delivery(agent_id: &str, delivery: &Delivery) -> String {
         DeliveryState::Withdrawn => "Withdrawn",
         DeliveryState::Uncertain => "Delivery unknown",
     };
+    let steering = match delivery.steer_outcome {
+        Some(SteerOutcome::Pending) => Some("Awaiting steering acknowledgement"),
+        Some(SteerOutcome::JoinedRunningTurn) => Some("Joined running turn"),
+        Some(SteerOutcome::InterruptedAndSentNext) => Some("Interrupted and sent next"),
+        Some(SteerOutcome::QueuedForNextTurn) => Some("Queued for next turn"),
+        Some(SteerOutcome::Uncertain) => Some("Steering outcome uncertain"),
+        None => None,
+    };
+    let state_label = match steering {
+        Some(label) if !delivery.state.pending() && delivery.state != DeliveryState::Uncertain => {
+            format!("{label} · {state}")
+        }
+        Some(label) => label.to_owned(),
+        None => state.to_owned(),
+    };
     let mut line = format!(
-        "{state} for {agent_id} (request {}, message {}, turn {})",
-        delivery.request_id, delivery.message_id, delivery.turn_id
+        "{state_label} for {agent_id} (request {}, message {}, turn {}",
+        delivery.request_id,
+        delivery.message_id,
+        delivery.effective_turn_id()
     );
+    if delivery.accepted_turn_id.is_some() {
+        line.push_str(&format!(", reserved turn {}", delivery.turn_id));
+    }
+    line.push(')');
     if let Some(reason) = delivery
         .error
         .as_deref()

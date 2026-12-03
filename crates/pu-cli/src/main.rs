@@ -321,6 +321,9 @@ enum Commands {
         /// Chat idempotency key. Reuse it only with the same payload.
         #[arg(long, requires = "text", conflicts_with = "keys")]
         request_id: Option<String>,
+        /// Try to steer the current chat turn. Falls back to the next turn in FIFO order.
+        #[arg(long, requires = "text", conflicts_with_all = ["keys", "no_enter"])]
+        steer: bool,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1248,8 +1251,23 @@ async fn async_main() {
             no_enter,
             keys,
             request_id,
+            steer,
             json,
-        } => commands::send::run(&socket, &agent_id, text, no_enter, keys, request_id, json).await,
+        } => {
+            commands::send::run(
+                &socket,
+                &agent_id,
+                text,
+                commands::send::SendOptions {
+                    no_enter,
+                    keys,
+                    request_id,
+                    steer,
+                    json,
+                },
+            )
+            .await
+        }
         Commands::Grid { workspace, action } => {
             commands::grid::run(&socket, workspace, action).await
         }

@@ -42,6 +42,7 @@ pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, 
             Request::Logs { agent_id, .. }
             | Request::Input { agent_id, .. }
             | Request::ConversationSubmit { agent_id, .. }
+            | Request::ConversationSubmitSteered { agent_id, .. }
             | Request::ConversationDelivery { agent_id, .. }
             | Request::ConversationSend { agent_id, .. }
             | Request::ConversationInterrupt { agent_id, .. }

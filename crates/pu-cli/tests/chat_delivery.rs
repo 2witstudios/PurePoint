@@ -148,6 +148,22 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     assert_eq!(second["state"], "queued");
     assert_ne!(first["message_id"], second["message_id"]);
     let second_request_id = second["request_id"].as_str().unwrap();
+    let (status, steered) = cli(
+        &socket,
+        &root,
+        &[
+            "send",
+            target,
+            "explicit steer",
+            "--steer",
+            "--request-id",
+            "explicit-steer",
+        ],
+    )
+    .await;
+    assert_eq!(status, 0, "{steered:?}");
+    assert_eq!(steered["state"], "queued");
+    assert_eq!(steered["steer_outcome"], "queued_for_next_turn");
 
     let (status, wait) = cli(
         &socket,
@@ -183,6 +199,25 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     )
     .await;
     assert_eq!(status, 0, "{wait:?}");
+    let (status, waited_steer) = cli(
+        &socket,
+        &root,
+        &[
+            "wait",
+            target,
+            "--request-id",
+            "explicit-steer",
+            "--timeout",
+            "5",
+        ],
+    )
+    .await;
+    assert_eq!(status, 0, "{waited_steer:?}");
+    assert_eq!(
+        waited_steer["delivery"]["message_id"],
+        steered["message_id"]
+    );
+    assert_eq!(waited_steer["delivery"]["turn_id"], steered["turn_id"]);
     let (status, wait) = cli(
         &socket,
         &root,
@@ -210,9 +245,10 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
         .iter()
         .filter(|record| record["kind"] == "user")
         .collect();
-    assert_eq!(user_records.len(), 2);
+    assert_eq!(user_records.len(), 3);
     assert_eq!(user_records[0]["text"], "needs approval");
     assert_eq!(user_records[1]["text"], "ordinary prompt");
+    assert_eq!(user_records[2]["text"], "explicit steer");
     assert_eq!(
         user_records[0]["sender"],
         json!({
