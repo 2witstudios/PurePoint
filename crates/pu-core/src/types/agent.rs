@@ -71,7 +71,28 @@ pub enum TriggerState {
     Active,
     Gating,
     Completed,
+    #[serde(alias = "unsupported")]
     Failed,
+}
+
+/// Durable claim for one idle-trigger step. Conversation storage owns the receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum TriggerCheckpoint {
+    Gate {
+        owner: String,
+    },
+    Ready {
+        identity: crate::signals::SignalIdentity,
+        text: Option<String>,
+        advance: bool,
+    },
+    Injection {
+        request_id: String,
+        advance: bool,
+    },
+    /// An unsupported trigger stopped in the legacy Failed state.
+    Unsupported,
 }
 
 /// The app tab an agent was spawned for. The daemon only stores it: every app watching the
@@ -131,6 +152,9 @@ pub struct AgentEntry {
     pub trigger_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_attempts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub trigger_checkpoint: Option<TriggerCheckpoint>,
     #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
     pub no_trigger: bool,
     /// Spawned with `--no-auto`: resume also launches the bare command,
@@ -186,6 +210,8 @@ impl<'de> Deserialize<'de> for AgentEntry {
             #[serde(default)]
             gate_attempts: Option<u32>,
             #[serde(default)]
+            trigger_checkpoint: Option<TriggerCheckpoint>,
+            #[serde(default)]
             no_trigger: bool,
             #[serde(default)]
             bare_launch: bool,
@@ -224,6 +250,7 @@ impl<'de> Deserialize<'de> for AgentEntry {
             trigger_state: raw.trigger_state,
             trigger_total: raw.trigger_total,
             gate_attempts: raw.gate_attempts,
+            trigger_checkpoint: raw.trigger_checkpoint,
             no_trigger: raw.no_trigger,
             bare_launch: raw.bare_launch,
             has_chat_launch_args: raw.has_chat_launch_args,
@@ -330,6 +357,7 @@ mod tests {
             trigger_state: None,
             trigger_total: None,
             gate_attempts: None,
+            trigger_checkpoint: None,
             no_trigger: false,
             trigger_name: None,
             signal: None,
@@ -409,6 +437,7 @@ mod tests {
             trigger_state: None,
             trigger_total: None,
             gate_attempts: None,
+            trigger_checkpoint: None,
             no_trigger: false,
             trigger_name: None,
             signal: None,

@@ -18,7 +18,7 @@ Alive state (`is_alive()`): Running. Terminal process state: Broken.
 
 ## Decisions
 
-! [AL-001] Process liveness is `Running`/`Broken`, determined solely by observed process exit (`effective_status(exit_code)` in `pu-engine/src/agent_monitor.rs`). No shell prompt or output-inactivity heuristic establishes turn activity, attention, or success. The optional passive signal contract in `pu-core/src/signals.rs` keeps activity, pending attention, terminal outcomes and observation health separate without changing process/PTY/session ownership or launch/input/resume/shutdown semantics.
+! [AL-001] Process liveness is `Running`/`Broken`, determined solely by observed process exit (`effective_status(exit_code)` in `pu-engine/src/agent_monitor.rs`). No shell prompt or output-inactivity heuristic establishes turn activity, attention, or success. The optional passive signal contract in `pu-core/src/signals.rs` keeps activity, pending attention, terminal outcomes and observation health separate without changing process/PTY/session ownership or launch/input/resume/shutdown semantics. Idle-trigger eligibility requires current authoritative idle evidence for the live agent's owned root launch and native session, with no pending attention. A silent or exited process, a child event, or a stale or unbound observation does not establish eligibility. A terminal adapter that cannot establish idle is unsupported for idle triggers. An adapter that cannot attribute an injection to its exact receiving turn supports gate-only steps.
 
 ## Managed identity and lifecycle controls
 

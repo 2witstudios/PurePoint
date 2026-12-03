@@ -101,6 +101,7 @@ All fields use camelCase JSON serialization. Optional fields are omitted when nu
 
 ## Backward Compatibility
 
+- **Trigger recovery**: Live status reports an unsupported trigger as `failed` with the optional `trigger_unsupported` flag. The manifest uses the optional `triggerCheckpoint` marker to preserve the same reason. It stores an active trigger with a saved gate result or pending injection as `gating` with the checkpoint. A daemon that reads the checkpoint restores the exact state. Older daemons read the fallback states and cannot advance those steps. If an older daemon rewrites the manifest, it may discard the checkpoint. An upgraded daemon then treats the step as failed or as an interrupted gate.
 - **`suspended` field**: Inferred as `true` when `suspendedAt` is present (supports manifests created before the `suspended` field was added)
 - **Old status values**: Automatically mapped to new values during deserialization:
   - `spawning`, `running` → `streaming`

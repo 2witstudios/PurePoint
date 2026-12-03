@@ -110,10 +110,10 @@ async fn main() {
 
     // Start background reaper for dead sessions and orphaned channels
     server.engine().start_session_reaper();
-    server.engine().start_chat_recovery();
 
     // Start background scheduler for recurring tasks
     server.engine().start_scheduler();
+    server.engine().start_chat_recovery();
 
     // Delete agent build caches nothing is using any more
     server.engine().start_build_cache_sweeper();

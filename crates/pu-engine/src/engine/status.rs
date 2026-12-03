@@ -91,6 +91,10 @@ impl Engine {
             suspended: agent.suspended,
             trigger_seq_index: agent.trigger_seq_index,
             trigger_state: agent.trigger_state,
+            trigger_unsupported: matches!(
+                agent.trigger_checkpoint,
+                Some(pu_core::types::TriggerCheckpoint::Unsupported)
+            ),
             trigger_total: agent.trigger_total,
             placement: agent.placement.clone(),
         }

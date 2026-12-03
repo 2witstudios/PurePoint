@@ -654,6 +654,12 @@ pub enum Request {
         project_root: String,
         worktree_path: String,
     },
+    EvaluateHookGate {
+        project_root: String,
+        worktree_path: String,
+        git_dir: String,
+        input: crate::git_hook::GitHookInput,
+    },
     Shutdown,
     Diff {
         project_root: String,
@@ -1168,6 +1174,7 @@ impl Request {
             | Self::SaveTrigger { project_root, .. }
             | Self::DeleteTrigger { project_root, .. }
             | Self::EvaluateGate { project_root, .. }
+            | Self::EvaluateHookGate { project_root, .. }
             | Self::Diff { project_root, .. }
             | Self::AgentHealth { project_root, .. }
             | Self::Pulse { project_root, .. } => Some(project_root),

@@ -357,6 +357,10 @@ enum Commands {
         /// Project root path
         #[arg(long)]
         project_root: Option<String>,
+        #[arg(long, hide = true, requires = "project_root")]
+        git_hook: bool,
+        #[arg(long, hide = true, requires = "git_hook")]
+        remote_name: Option<String>,
     },
     /// Workspace pulse — agents, runtimes, and git stats at a glance
     Pulse {
@@ -1316,7 +1320,9 @@ async fn async_main() {
         Commands::Gate {
             event,
             project_root,
-        } => commands::gate::run(&socket, &event, project_root).await,
+            git_hook,
+            remote_name,
+        } => commands::gate::run(&socket, &event, project_root, git_hook, remote_name).await,
         Commands::Channel {
             project_root,
             action,

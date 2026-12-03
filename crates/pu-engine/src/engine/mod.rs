@@ -86,6 +86,7 @@ type ChatFallbackKey = (String, String, String);
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
+    trigger_epoch: String,
     native_sources: Arc<crate::signals::NativeSources>,
     project_registry_path: Option<std::path::PathBuf>,
     project_registry_updates: Arc<Mutex<()>>,
@@ -236,6 +237,7 @@ impl Engine {
         Self {
             sizes: Mutex::new(HashMap::new()),
             signal_states: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            trigger_epoch: pu_core::id::session_id(),
             native_sources: Arc::default(),
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
@@ -1142,6 +1144,15 @@ impl Engine {
                 worktree_path,
             } => {
                 self.handle_evaluate_gate(&event, &project_root, &worktree_path)
+                    .await
+            }
+            Request::EvaluateHookGate {
+                project_root,
+                worktree_path,
+                git_dir,
+                input,
+            } => {
+                self.handle_evaluate_hook_gate(&project_root, &worktree_path, &git_dir, input)
                     .await
             }
             Request::Diff {

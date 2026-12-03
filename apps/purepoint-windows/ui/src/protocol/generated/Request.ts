@@ -5,6 +5,7 @@ import type { Attachment } from './Attachment';
 import type { BrowserOp } from './BrowserOp';
 import type { ChannelReference } from './ChannelReference';
 import type { Decision } from './Decision';
+import type { GitHookInput } from './GitHookInput';
 import type { GridCommand } from './GridCommand';
 import type { InventoryKind } from './InventoryKind';
 import type { KillTarget } from './KillTarget';
@@ -373,6 +374,13 @@ export type Request =
     }
   | { type: 'delete_trigger'; project_root: string; name: string; scope: string }
   | { type: 'evaluate_gate'; event: string; project_root: string; worktree_path: string }
+  | {
+      type: 'evaluate_hook_gate';
+      project_root: string;
+      worktree_path: string;
+      git_dir: string;
+      input: GitHookInput;
+    }
   | { type: 'shutdown' }
   | { type: 'diff'; project_root: string; worktree_id?: string | null; stat?: boolean }
   | { type: 'pulse'; project_root: string }

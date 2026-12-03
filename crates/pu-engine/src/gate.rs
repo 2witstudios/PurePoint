@@ -1,7 +1,10 @@
-use std::path::Path;
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use pu_core::git_hook::{self, GitHookInput};
 use pu_core::trigger_def::TriggerDef;
 
 /// Default timeout for individual gate commands (60 seconds).
@@ -117,9 +120,17 @@ pub async fn evaluate_trigger_gates(
     triggers: &[TriggerDef],
     worktree_path: &Path,
 ) -> Result<GateEvalResult, Box<dyn std::error::Error + Send + Sync>> {
+    evaluate_with_context(triggers, worktree_path, None).await
+}
+
+pub(crate) async fn evaluate_with_context(
+    triggers: &[TriggerDef],
+    worktree_path: &Path,
+    context: Option<&HookSnapshot>,
+) -> Result<GateEvalResult, Box<dyn std::error::Error + Send + Sync>> {
     match tokio::time::timeout(
         GATE_TOTAL_TIMEOUT,
-        evaluate_trigger_gates_inner(triggers, worktree_path),
+        evaluate_trigger_gates_inner(triggers, worktree_path, context),
     )
     .await
     {
@@ -138,8 +149,10 @@ pub async fn evaluate_trigger_gates(
 async fn evaluate_trigger_gates_inner(
     triggers: &[TriggerDef],
     worktree_path: &Path,
+    context: Option<&HookSnapshot>,
 ) -> Result<GateEvalResult, Box<dyn std::error::Error + Send + Sync>> {
     let mut all_output = String::new();
+    let env = context.map_or_else(Vec::new, HookSnapshot::env);
 
     for trigger in triggers {
         for action in &trigger.sequence {
@@ -157,7 +170,17 @@ async fn evaluate_trigger_gates_inner(
                         ));
                     }
 
-                    match run_with(gate_shell(), &resolved_run, worktree_path).await {
+                    let result =
+                        run_with_context(gate_shell(), &resolved_run, worktree_path, &env).await;
+                    if let Some(context) = context
+                        && !context.unchanged(worktree_path).await?
+                    {
+                        return Err(io::Error::other(
+                            "Git hook state changed while gates were running",
+                        )
+                        .into());
+                    }
+                    match result {
                         Ok((exit_code, stdout, stderr)) => {
                             if exit_code == expect_exit {
                                 passed = true;
@@ -209,11 +232,33 @@ async fn run_with(
     command: &str,
     cwd: &Path,
 ) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
+    run_with_context(shell, command, cwd, &[]).await
+}
+
+async fn run_with_context(
+    shell: &GateShell,
+    command: &str,
+    cwd: &Path,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
+    let mut child = shell.command(command);
+    if !env.is_empty() {
+        crate::git::clear_hook_git_env(&mut child);
+        for name in [
+            "PU_GIT_HOOK",
+            "PU_GIT_PUSH_UPDATES_FILE",
+            "PU_GIT_REMOTE_NAME",
+        ] {
+            child.env_remove(name);
+        }
+        child.env("GIT_OPTIONAL_LOCKS", "0");
+        child.envs(env.iter().copied());
+    }
     let output = tokio::time::timeout(
         GATE_TIMEOUT,
-        shell
-            .command(command)
+        child
             .current_dir(cwd)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -231,6 +276,108 @@ async fn run_with(
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     Ok((exit_code, stdout, stderr))
+}
+
+pub(crate) struct HookSnapshot {
+    // Each request owns its files. Commands in another hook cannot inherit this context.
+    _storage: tempfile::TempDir,
+    input: GitHookInput,
+    file: PathBuf,
+    staged: Option<Vec<u8>>,
+}
+
+impl HookSnapshot {
+    pub(crate) async fn capture(input: GitHookInput, cwd: &Path) -> io::Result<Self> {
+        let mut snapshot = tokio::task::spawn_blocking(move || {
+            let storage = tempfile::tempdir()?;
+            let file = storage.path().join("input");
+            match &input {
+                GitHookInput::PreCommit {
+                    index_path,
+                    index_digest,
+                } => {
+                    let index = Path::new(index_path);
+                    if !index.is_absolute() {
+                        return Err(io::Error::other("Git hook index path must be absolute"));
+                    }
+                    let captured = git_hook::capture_index(index, std::fs::File::create(&file)?)?;
+                    if captured != *index_digest {
+                        return Err(io::Error::other(
+                            "Git hook index changed before gate evaluation",
+                        ));
+                    }
+                    if captured.is_none() {
+                        std::fs::remove_file(&file)?;
+                    }
+                }
+                GitHookInput::PrePush {
+                    remote_name,
+                    updates,
+                } => {
+                    git_hook::push_updates(updates)?;
+                    if remote_name
+                        .as_ref()
+                        .is_some_and(|name| !git_hook::safe_remote_name(name))
+                    {
+                        return Err(io::Error::other("invalid Git hook remote name"));
+                    }
+                    std::fs::write(&file, updates)?;
+                }
+            }
+            Ok(Self {
+                _storage: storage,
+                input,
+                file,
+                staged: None,
+            })
+        })
+        .await
+        .map_err(io::Error::other)??;
+        if matches!(snapshot.input, GitHookInput::PreCommit { .. }) {
+            snapshot.staged = Some(crate::git::hook_index_entries(cwd, &snapshot.file).await?);
+        }
+        Ok(snapshot)
+    }
+
+    fn env(&self) -> Vec<(&str, &OsStr)> {
+        match &self.input {
+            GitHookInput::PreCommit { .. } => vec![
+                ("PU_GIT_HOOK", OsStr::new("pre-commit")),
+                ("GIT_INDEX_FILE", self.file.as_os_str()),
+            ],
+            GitHookInput::PrePush { remote_name, .. } => {
+                let mut env = vec![
+                    ("PU_GIT_HOOK", OsStr::new("pre-push")),
+                    ("PU_GIT_PUSH_UPDATES_FILE", self.file.as_os_str()),
+                ];
+                if let Some(name) = remote_name {
+                    env.push(("PU_GIT_REMOTE_NAME", OsStr::new(name)));
+                }
+                env
+            }
+        }
+    }
+
+    pub(crate) async fn unchanged(&self, cwd: &Path) -> io::Result<bool> {
+        match &self.input {
+            GitHookInput::PreCommit {
+                index_path,
+                index_digest,
+            } => {
+                let index_path = index_path.clone();
+                let original = tokio::task::spawn_blocking(move || {
+                    git_hook::capture_index(Path::new(&index_path), io::sink())
+                })
+                .await
+                .map_err(io::Error::other)??;
+                Ok(original == *index_digest
+                    && Some(crate::git::hook_index_entries(cwd, &self.file).await?) == self.staged)
+            }
+            GitHookInput::PrePush { updates, .. } => {
+                Ok(tokio::fs::read(&self.file).await? == updates.as_bytes())
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,341 @@
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::Duration;
+
+use pu_core::canon::CanonicalPath;
+use pu_core::protocol::{Request, Response};
+use pu_engine::{engine::Engine, ipc_server::IpcServer};
+use tempfile::TempDir;
+use tokio::process::Command;
+
+struct Fixture {
+    _temp: TempDir,
+    root: PathBuf,
+    socket: PathBuf,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonical().unwrap();
+        let socket = root.join("test.sock");
+        let registry = pu_core::paths::project_registry_path(&socket);
+        let server =
+            IpcServer::bind(&socket, Engine::with_project_registry(registry).unwrap()).unwrap();
+        assert!(matches!(
+            server
+                .engine()
+                .handle_request(Request::Init {
+                    project_root: root.to_string_lossy().into_owned(),
+                })
+                .await,
+            Response::InitResult { .. }
+        ));
+        let server = tokio::spawn(async move { server.run().await.unwrap() });
+        let fixture = Self {
+            _temp: temp,
+            root,
+            socket,
+            server,
+        };
+        fixture
+            .git_ok(&["init", "-q", "--object-format=sha1"])
+            .await;
+        std::fs::write(fixture.root.join("tracked"), "base\n").unwrap();
+        fixture.git_ok(&["add", "tracked"]).await;
+        fixture.git_ok(&["commit", "-qm", "base"]).await;
+        fixture
+    }
+
+    fn git_command(&self) -> Command {
+        let mut command = Command::new("git");
+        command
+            .current_dir(&self.root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=.git/hooks",
+            ])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn git(&self, args: &[&str]) -> Output {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            self.git_command().args(args).output(),
+        )
+        .await
+        .expect("disposable Git command finished")
+        .unwrap()
+    }
+
+    async fn git_ok(&self, args: &[&str]) -> String {
+        let output = self.git(args).await;
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn hook(&self, phase: &str, fresh: bool) {
+        let hook = self.root.join(".git/hooks").join(phase);
+        let args = match (fresh, phase) {
+            (true, "pre-push") => " --git-hook --remote-name=\"$1\"",
+            (true, _) => " --git-hook",
+            (false, _) => "",
+        };
+        let executable = env!("CARGO_BIN_EXE_pu");
+        std::fs::write(&hook, format!(
+            "#!/bin/sh\nexec '{executable}' --socket '{}' gate {phase} --project-root '{}'{args}\n",
+            self.socket.display(), self.root.display()
+        )).unwrap();
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn gate(&self, event: &str, command: &str) {
+        let dir = pu_core::paths::triggers_dir(&self.root);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{event}.yaml")), format!(
+            "name: {event}\non: {event}\nsequence:\n  - gate:\n      run: |\n        {command}\n"
+        )).unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn wait_for_file(path: &Path) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fixture reached barrier");
+}
+
+#[tokio::test]
+async fn given_commit_all_should_check_the_index_git_selected_in_fresh_and_legacy_hooks() {
+    let fixture = Fixture::new().await;
+    for (fresh, content) in [(false, "legacy"), (true, "fresh")] {
+        fixture.hook("pre-commit", fresh);
+        fixture.gate("pre_commit", &format!(
+            "test \"$PU_GIT_HOOK\" = pre-commit && test \"$(git show :tracked)\" = '{content}' && git write-tree"
+        ));
+        // A commit with a conventional index would see the previous content.
+        assert_ne!(fixture.git_ok(&["show", ":tracked"]).await.trim(), content);
+        std::fs::write(fixture.root.join("tracked"), format!("{content}\n")).unwrap();
+        fixture.git_ok(&["commit", "-qam", content]).await;
+        assert_eq!(
+            fixture.git_ok(&["show", "HEAD:tracked"]).await.trim(),
+            content
+        );
+    }
+}
+
+#[tokio::test]
+async fn given_staged_state_changes_during_gate_should_refuse_the_invocation() {
+    let fixture = Fixture::new().await;
+    fixture.hook("pre-commit", true);
+    fixture.gate(
+        "pre_commit",
+        "touch checking; while [ ! -f release ]; do sleep 0.02; done",
+    );
+    std::fs::write(fixture.root.join("tracked"), "staged\n").unwrap();
+    fixture.git_ok(&["add", "tracked"]).await;
+    let mut command = fixture.git_command();
+    command.args(["commit", "-qm", "must refuse"]);
+    let commit = tokio::spawn(async move { command.output().await.unwrap() });
+    wait_for_file(&fixture.root.join("checking")).await;
+    std::fs::write(fixture.root.join("tracked"), "raced\n").unwrap();
+    fixture.git_ok(&["add", "tracked"]).await;
+    std::fs::write(fixture.root.join("release"), "").unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(10), commit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Git hook state changed"));
+    assert_eq!(
+        fixture.git_ok(&["log", "-1", "--format=%s"]).await.trim(),
+        "base"
+    );
+}
+
+#[tokio::test]
+async fn given_push_should_check_git_ref_updates_per_invocation_and_refuse_wrong_objects() {
+    let fixture = Fixture::new().await;
+    let remote = fixture.root.join("remote");
+    std::fs::create_dir(&remote).unwrap();
+    fixture.git_ok(&["init", "--bare", "-q", "remote"]).await;
+    fixture
+        .git_ok(&["remote", "add", "origin", remote.to_str().unwrap()])
+        .await;
+    fixture.hook("pre-push", true);
+    let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
+    let head = head.trim();
+    let zero = "0".repeat(head.len());
+    fixture.gate("pre_push", &format!(
+        "test \"$PU_GIT_HOOK\" = pre-push && test \"$PU_GIT_REMOTE_NAME\" = origin && test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = 'HEAD {head} refs/heads/exact {zero}'"
+    ));
+    fixture
+        .git_ok(&["push", "-q", "origin", "HEAD:refs/heads/exact"])
+        .await;
+    let failed = fixture
+        .git(&["push", "-q", "origin", "HEAD:refs/heads/wrong"])
+        .await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("gate check failed"));
+
+    fixture.hook("pre-push", false);
+    fixture.gate("pre_push", &format!(
+        "test -z \"$PU_GIT_REMOTE_NAME\" && test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = 'HEAD {head} refs/heads/legacy {zero}'"
+    ));
+    fixture
+        .git_ok(&["push", "-q", "origin", "HEAD:refs/heads/legacy"])
+        .await;
+}
+
+#[tokio::test]
+async fn given_remote_branch_deletion_should_check_its_git_tuple_and_skip_local_deletion() {
+    let fixture = Fixture::new().await;
+    fixture.git_ok(&["init", "--bare", "-q", "remote"]).await;
+    fixture
+        .git_ok(&[
+            "remote",
+            "add",
+            "origin",
+            fixture.root.join("remote").to_str().unwrap(),
+        ])
+        .await;
+    fixture.git_ok(&["branch", "remove-locally"]).await;
+    fixture
+        .git_ok(&["push", "-q", "origin", "HEAD:refs/heads/remove-remotely"])
+        .await;
+    fixture.hook("pre-push", true);
+    let head = fixture.git_ok(&["rev-parse", "HEAD"]).await;
+    let head = head.trim();
+    let zero = "0".repeat(head.len());
+    fixture.gate("pre_push", &format!(
+        "test \"$(cat \"$PU_GIT_PUSH_UPDATES_FILE\")\" = '(delete) {zero} refs/heads/remove-remotely {head}' && touch pre-push-ran"
+    ));
+    pu_engine::git::delete_local_branch(&fixture.root, "remove-locally")
+        .await
+        .unwrap();
+    assert!(!fixture.root.join("pre-push-ran").exists());
+    pu_engine::git::delete_remote_branch(&fixture.root, "remove-remotely")
+        .await
+        .unwrap();
+    assert!(fixture.root.join("pre-push-ran").exists());
+    assert!(
+        fixture
+            .git_ok(&[
+                "ls-remote",
+                "--heads",
+                "origin",
+                "refs/heads/remove-remotely"
+            ])
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
+    let fixture = Fixture::new().await;
+    for remote in ["one", "two"] {
+        fixture.git_ok(&["init", "--bare", "-q", remote]).await;
+        fixture
+            .git_ok(&[
+                "remote",
+                "add",
+                remote,
+                fixture.root.join(remote).to_str().unwrap(),
+            ])
+            .await;
+    }
+    fixture.hook("pre-push", true);
+    fixture.gate("pre_push",
+        r#"if [ "$PU_GIT_REMOTE_NAME" = one ]; then touch first-push; while [ ! -f release ]; do sleep 0.02; done; fi; test "$(cut -d' ' -f3 "$PU_GIT_PUSH_UPDATES_FILE")" = "refs/heads/$PU_GIT_REMOTE_NAME""#,
+    );
+    let mut first = fixture.git_command();
+    first.args(["push", "-q", "one", "HEAD:refs/heads/one"]);
+    let first = tokio::spawn(async move { first.output().await.unwrap() });
+    wait_for_file(&fixture.root.join("first-push")).await;
+    fixture
+        .git_ok(&["push", "-q", "two", "HEAD:refs/heads/two"])
+        .await;
+    std::fs::write(fixture.root.join("release"), "").unwrap();
+    let output = tokio::time::timeout(Duration::from_secs(10), first)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn given_a_hook_for_an_unrelated_repository_should_refuse_the_project_gate() {
+    let fixture = Fixture::new().await;
+    fixture.hook("pre-commit", true);
+    fixture.gate("pre_commit", "touch mismatched");
+    let unrelated = fixture.root.join("unrelated");
+    std::fs::create_dir(&unrelated).unwrap();
+    fixture.git_ok(&["init", "-q", "unrelated"]).await;
+    std::fs::copy(
+        fixture.root.join(".git/hooks/pre-commit"),
+        unrelated.join(".git/hooks/pre-commit"),
+    )
+    .unwrap();
+    let mut command = fixture.git_command();
+    let output = command
+        .current_dir(&unrelated)
+        .args(["commit", "--allow-empty", "-qm", "must refuse"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("repository or worktree does not match")
+    );
+    assert!(!unrelated.join("mismatched").exists());
+}
+
+#[tokio::test]
+async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_context() {
+    let fixture = Fixture::new().await;
+    fixture.gate("pre_commit", "test -z \"$PU_GIT_HOOK\"");
+    fixture.gate("pre_push", "exit 9");
+    let run = |phase: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pu"));
+        command
+            .arg("--socket")
+            .arg(&fixture.socket)
+            .args(["gate", phase, "--project-root"])
+            .arg(&fixture.root)
+            .current_dir(&fixture.root);
+        command
+    };
+    assert!(run("pre-commit").output().await.unwrap().status.success());
+    let denied = run("pre-push").output().await.unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("exited 9"));
+}

@@ -11,6 +11,23 @@ impl Engine {
     /// Start a background task that periodically checks for due schedules and fires them.
     pub fn start_scheduler(self: &Arc<Self>) {
         let _ = self.chat_trigger_engine.set(Arc::downgrade(self));
+        let migrator = Arc::clone(self);
+        tokio::spawn(async move {
+            for root in migrator.registered_projects() {
+                migrator.refresh_git_hooks(&root).await;
+            }
+        });
+        let idle_engine = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                for root in idle_engine.registered_projects() {
+                    idle_engine.evaluate_idle_triggers(&root).await;
+                }
+            }
+        });
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -20,6 +37,19 @@ impl Engine {
                 engine.scheduler_tick().await;
             }
         });
+    }
+
+    pub(super) async fn refresh_git_hooks(&self, root: &str) {
+        if let Ok(manifest) = self.read_manifest_async(root).await {
+            for worktree in manifest.worktrees.values() {
+                if Path::new(&worktree.path).is_dir()
+                    && let Err(error) =
+                        crate::git::install_hooks(Path::new(&worktree.path), Path::new(root)).await
+                {
+                    tracing::warn!(worktree = %worktree.id, %error, "could not update managed Git hooks");
+                }
+            }
+        }
     }
 
     pub(super) async fn scheduler_tick(&self) {
@@ -49,9 +79,6 @@ impl Engine {
                     self.advance_schedule(def, now).await;
                 }
             }
-
-            // Evaluate agent_idle triggers for active agents
-            self.evaluate_idle_triggers(&project_root).await;
         }
     }
 

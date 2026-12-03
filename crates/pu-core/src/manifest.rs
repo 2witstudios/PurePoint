@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::error::PuError;
 use crate::paths;
-use crate::types::Manifest;
+use crate::types::{AgentEntry, Manifest, TriggerCheckpoint, TriggerState};
 
 pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     let path = paths::manifest_path(project_root);
@@ -14,7 +14,18 @@ pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
         }
     })?;
     let mut manifest: Manifest = serde_json::from_str(&content)?;
-    clear_persisted_signals(&mut manifest);
+    for agent in agents_mut(&mut manifest) {
+        agent.signal = None;
+        if matches!(
+            (&agent.trigger_state, &agent.trigger_checkpoint),
+            (
+                Some(TriggerState::Gating),
+                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. })
+            ),
+        ) {
+            agent.trigger_state = Some(TriggerState::Active);
+        }
+    }
     Ok(manifest)
 }
 
@@ -22,9 +33,21 @@ pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), Pu
     use std::io::Write;
 
     let path = paths::manifest_path(project_root);
-    // AgentEntry is also live wire data; strip only the persistence copy.
+    // AgentEntry is also live wire data. The on-disk projection preserves the
+    // original state vocabulary and leaves unresolved work inert on downgrade.
     let mut persisted = manifest.clone();
-    clear_persisted_signals(&mut persisted);
+    for agent in agents_mut(&mut persisted) {
+        agent.signal = None;
+        if matches!(
+            (&agent.trigger_state, &agent.trigger_checkpoint),
+            (
+                Some(TriggerState::Active),
+                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. })
+            ),
+        ) {
+            agent.trigger_state = Some(TriggerState::Gating);
+        }
+    }
     let content = serde_json::to_string_pretty(&persisted)? + "\n";
 
     // Atomic write: write to a temp file unique to this writer, fsync, then
@@ -50,15 +73,13 @@ pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), Pu
     Ok(())
 }
 
-fn clear_persisted_signals(manifest: &mut Manifest) {
-    for agent in manifest.agents.values_mut() {
-        agent.signal = None;
-    }
-    for worktree in manifest.worktrees.values_mut() {
-        for agent in worktree.agents.values_mut() {
-            agent.signal = None;
-        }
-    }
+fn agents_mut(manifest: &mut Manifest) -> impl Iterator<Item = &mut AgentEntry> {
+    manifest.agents.values_mut().chain(
+        manifest
+            .worktrees
+            .values_mut()
+            .flat_map(|worktree| worktree.agents.values_mut()),
+    )
 }
 
 pub fn update_manifest(
@@ -90,8 +111,80 @@ pub fn update_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Manifest;
     use tempfile::TempDir;
+
+    #[test]
+    fn given_unsupported_and_pending_triggers_should_keep_the_manifest_readable_on_downgrade() {
+        use serde_json::json;
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum LegacyTriggerState {
+            Active,
+            Gating,
+            Completed,
+            Failed,
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(paths::pu_dir(root)).unwrap();
+        let mut manifest = Manifest::new(root.to_string_lossy().into());
+        let agent = |id| {
+            serde_json::from_value::<crate::types::AgentEntry>(json!({
+                "id": id, "name": "test", "agentType": "test", "status": "running",
+                "startedAt": "2026-12-02T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let mut unsupported = agent("ag-root");
+        unsupported.trigger_state = Some(TriggerState::Failed);
+        unsupported.trigger_checkpoint = Some(TriggerCheckpoint::Unsupported);
+        manifest.agents.insert(unsupported.id.clone(), unsupported);
+        let mut pending = agent("ag-worktree");
+        pending.trigger_state = Some(TriggerState::Active);
+        pending.trigger_checkpoint = Some(TriggerCheckpoint::Injection {
+            request_id: "trigger:test".into(),
+            advance: true,
+        });
+        let mut worktree: crate::types::WorktreeEntry = serde_json::from_value(json!({
+            "id": "wt-test", "name": "test", "path": root, "branch": "pu/test",
+            "status": "active", "agents": {}, "createdAt": "2026-12-02T00:00:00Z",
+        }))
+        .unwrap();
+        worktree.agents.insert(pending.id.clone(), pending);
+        manifest.worktrees.insert(worktree.id.clone(), worktree);
+
+        write_manifest(root, &manifest).unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(paths::manifest_path(root)).unwrap()).unwrap();
+        let legacy_state = |agent: &serde_json::Value| {
+            serde_json::from_value::<LegacyTriggerState>(agent["triggerState"].clone()).unwrap()
+        };
+        assert_eq!(
+            legacy_state(&stored["agents"]["ag-root"]),
+            LegacyTriggerState::Failed
+        );
+        assert_eq!(
+            legacy_state(&stored["worktrees"]["wt-test"]["agents"]["ag-worktree"]),
+            LegacyTriggerState::Gating
+        );
+        let restored = read_manifest(root).unwrap();
+        assert_eq!(
+            restored.agents["ag-root"].trigger_state,
+            Some(TriggerState::Failed)
+        );
+        assert_eq!(
+            restored.agents["ag-root"].trigger_checkpoint,
+            Some(TriggerCheckpoint::Unsupported)
+        );
+        let restored_pending = &restored.worktrees["wt-test"].agents["ag-worktree"];
+        assert_eq!(restored_pending.trigger_state, Some(TriggerState::Active));
+        assert_eq!(
+            restored_pending.trigger_checkpoint,
+            manifest.worktrees["wt-test"].agents["ag-worktree"].trigger_checkpoint
+        );
+    }
 
     #[test]
     fn given_manifest_should_write_and_read_back_identical() {

@@ -93,12 +93,22 @@ pub struct Update {
 #[derive(Clone, Copy)]
 pub(crate) enum SubmitMode<'a> {
     Fifo,
-    FollowUp { expected_turn: Option<&'a str> },
-    Steer { expected_turn: Option<&'a str> },
+    Trigger {
+        native_session: &'a str,
+        idle_turn: &'a str,
+    },
+    FollowUp {
+        expected_turn: Option<&'a str>,
+    },
+    Steer {
+        expected_turn: Option<&'a str>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
+    #[error("the agent left the observed idle state")]
+    TriggerNotIdle,
     #[error("could not start the agent: {0}")]
     Spawn(String),
     #[error(transparent)]
@@ -249,12 +259,6 @@ struct Inner {
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
-type NotifyTrigger = Arc<dyn Fn(ChatTriggerEvent) + Send + Sync>;
-
-pub(crate) enum ChatTriggerEvent {
-    TurnEnded { turn_id: String, undelivered: bool },
-    Unqueued(String),
-}
 
 /// The few facts status reports need, readable without awaiting.
 #[derive(Debug, Clone, Default)]
@@ -535,7 +539,8 @@ pub struct ChatSession {
     updates: broadcast::Sender<Update>,
     /// Called when the turn state or pending requests change.
     on_change: Notify,
-    on_trigger_event: std::sync::OnceLock<NotifyTrigger>,
+    pub(crate) trigger_changes: std::sync::OnceLock<tokio::sync::mpsc::Sender<()>>,
+    pub(crate) signal_launch_id: String,
 }
 
 impl ChatSession {
@@ -778,7 +783,8 @@ impl ChatSession {
             }),
             updates,
             on_change,
-            on_trigger_event: std::sync::OnceLock::new(),
+            trigger_changes: std::sync::OnceLock::new(),
+            signal_launch_id: pu_core::id::session_id(),
         })
     }
 
@@ -888,26 +894,42 @@ impl ChatSession {
         }
     }
 
-    pub(crate) fn on_trigger_event(&self, notify: NotifyTrigger) -> bool {
-        self.on_trigger_event.set(notify).is_ok()
+    pub(crate) async fn trigger_receipt(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<Delivery>, ChatError> {
+        let mut inner = self.inner.lock().await;
+        let receipt = inner
+            .conversation
+            .snapshot()
+            .deliveries
+            .get(request_id)
+            .cloned();
+        if receipt.as_ref().is_some_and(|receipt| !receipt.pending()) {
+            // A settled receipt must survive a crash before the manifest advances.
+            self.persist_delivery(&mut inner).await?;
+        }
+        Ok(receipt)
     }
 
-    /// Unqueued also removes the chip on a successful handoff. Read the
-    /// message and its receiving turn after the whole effects batch applied.
-    pub(crate) async fn delivered_message_turn(&self, message_id: &str) -> Option<(String, bool)> {
+    /// Old daemons didn't record the trigger's queue identity in the manifest.
+    pub(crate) async fn has_untracked_trigger_input(&self) -> bool {
         let inner = self.inner.lock().await;
         let snapshot = inner.conversation.snapshot();
-        let item = snapshot.items.iter().rev().find(|item| {
-            item.id == message_id
-                && item.status == ItemStatus::Completed
-                && matches!(item.body, ItemBody::UserMessage { .. })
-        })?;
-        let turn_id = item.turn_id.as_ref()?;
-        let running = snapshot
-            .turn
-            .as_ref()
-            .is_some_and(|turn| turn.id == *turn_id && turn.status == TurnStatus::Running);
-        Some((turn_id.clone(), running))
+        let untracked = |id: &str, sender: Option<&pu_core::conversation::Sender>| {
+            sender
+                .is_some_and(|sender| sender.source == pu_core::conversation::SenderSource::Trigger)
+                && !snapshot
+                    .deliveries
+                    .values()
+                    .any(|receipt| receipt.message_id == id)
+        };
+        snapshot.queued.iter().any(|queued| untracked(&queued.id, queued.sender.as_ref()))
+            || snapshot.items.iter().any(|item| {
+                matches!(&item.body, ItemBody::UserMessage { .. }
+                    if item.turn_id.as_deref() == snapshot.turn.as_ref().map(|turn| turn.id.as_str())
+                        && untracked(&item.id, item.sender.as_ref()))
+            })
     }
 
     /// The current state and every change after it, with no gap between.
@@ -1021,6 +1043,21 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
             return Ok(delivery);
         }
+        if let SubmitMode::Trigger {
+            native_session,
+            idle_turn,
+        } = mode
+        {
+            let snapshot = inner.conversation.snapshot();
+            if snapshot.thread.native_session_id.as_deref() != Some(native_session)
+                || !snapshot.requests.is_empty()
+                || !snapshot.turn.as_ref().is_some_and(|turn| {
+                    turn.id == idle_turn && turn.status == TurnStatus::Completed
+                })
+            {
+                return Err(ChatError::TriggerNotIdle);
+            }
+        }
         if self.point_guard_login.is_some() && Self::busy(&inner) {
             return Err(ChatError::InvalidState(
                 "Point Guard is already working. Try again when the current turn ends.".into(),
@@ -1043,7 +1080,7 @@ impl ChatSession {
         entry.request_id = Some(request_id.to_owned());
         entry.shown = true;
         let steer_outcome = match mode {
-            SubmitMode::Fifo => None,
+            SubmitMode::Fifo | SubmitMode::Trigger { .. } => None,
             SubmitMode::Steer { .. } => Some(SteerOutcome::Pending),
             SubmitMode::FollowUp { expected_turn } => {
                 let snapshot = inner.conversation.snapshot();
@@ -1099,7 +1136,9 @@ impl ChatSession {
             return Err(error);
         }
         let dispatched = match mode {
-            SubmitMode::Fifo | SubmitMode::FollowUp { .. } => self.pump(&mut inner).await,
+            SubmitMode::Fifo | SubmitMode::FollowUp { .. } | SubmitMode::Trigger { .. } => {
+                self.pump(&mut inner).await
+            }
             SubmitMode::Steer { expected_turn } => {
                 self.try_steer(&mut inner, request_id, expected_turn).await
             }
@@ -2798,6 +2837,7 @@ impl ChatSession {
         effects: Vec<Effect>,
         mut receipts: Option<&mut Vec<oneshot::Receiver<bool>>>,
     ) -> bool {
+        let mut trigger_changed = false;
         let mut persist = false;
         let mut notify = false;
         let mut ended = false;
@@ -2956,27 +2996,12 @@ impl ChatSession {
                     for delivery in Self::correlate_delivery(inner, &event) {
                         effects.push_front(delivery);
                     }
-                    if let Some(notify) = self.on_trigger_event.get() {
-                        match &event {
-                            Event::TurnEnded {
-                                turn_id, status, ..
-                            } if inner.process.as_ref().is_none_or(|p| !p.background) => {
-                                let acknowledged = inner
-                                    .conversation
-                                    .snapshot()
-                                    .turn
-                                    .as_ref()
-                                    .is_some_and(|turn| turn.acknowledged);
-                                notify(ChatTriggerEvent::TurnEnded {
-                                    turn_id: turn_id.clone(),
-                                    undelivered: *status != TurnStatus::Completed && !acknowledged,
-                                });
-                            }
-                            Event::Unqueued { id } => {
-                                notify(ChatTriggerEvent::Unqueued(id.clone()))
-                            }
-                            _ => {}
-                        }
+                    if matches!(
+                        &event,
+                        Event::TurnEnded { .. } | Event::Delivery { .. } | Event::Request { .. }
+                    ) && inner.process.as_ref().is_none_or(|p| !p.background)
+                    {
+                        trigger_changed = true;
                     }
                     match &event {
                         Event::TextDelta { .. } => {}
@@ -3012,6 +3037,9 @@ impl ChatSession {
         }
         if notify {
             (self.on_change)();
+        }
+        if trigger_changed && let Some(changes) = self.trigger_changes.get() {
+            let _ = changes.try_send(());
         }
         ended
     }
