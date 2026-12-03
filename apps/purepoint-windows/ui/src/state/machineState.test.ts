@@ -43,6 +43,11 @@ class FakeDaemon {
   roots: string[] = [];
   requests: Request[] = [];
   initReply: Response = { type: 'init_result', created: true };
+  oldDaemon = false;
+  partialInventory: string[] | null = null;
+  healthAvailable = true;
+  heldInventory: ((reply: Response) => void) | null = null;
+  holdNextInventory = false;
   /** While set, file requests (layout saves) wait until released. */
   holdFiles = false;
   heldFiles: (() => void)[] = [];
@@ -58,8 +63,41 @@ class FakeDaemon {
     }
     switch (request.type) {
       case 'inventory':
+        if (this.holdNextInventory) {
+          this.holdNextInventory = false;
+          return new Promise((resolve) => {
+            this.heldInventory = resolve;
+          });
+        }
+        if (this.partialInventory !== null) {
+          return Promise.resolve({
+            ...inventory(this.partialInventory),
+            complete: false,
+          } as Response);
+        }
         return Promise.resolve(inventory([...this.roots]));
+      case 'health':
+        return Promise.resolve(
+          this.healthAvailable
+            ? {
+                type: 'health_report',
+                pid: 1,
+                uptime_seconds: 1,
+                protocol_version: 18,
+                projects: this.roots,
+                agent_count: 0,
+              }
+            : { type: 'error', code: 'BUSY', message: 'full' },
+        );
+      case 'reopen_project':
       case 'init':
+        if (request.type === 'reopen_project' && this.oldDaemon) {
+          return Promise.resolve({
+            type: 'error',
+            code: 'PARSE_ERROR',
+            message: 'unknown variant `reopen_project`',
+          });
+        }
         if (this.initReply.type === 'init_result') this.roots.push(request.project_root);
         return Promise.resolve(this.initReply);
       case 'remove_project':
@@ -207,12 +245,27 @@ describe('LiveMachineState', () => {
     t.connection.onState(RUNNING);
     await settle();
     await t.machine.openProject('/home/me/new');
-    expect(t.daemon.requests).toContainEqual({ type: 'init', project_root: '/home/me/new' });
+    expect(t.daemon.requests).toContainEqual({
+      type: 'reopen_project',
+      project_root: '/home/me/new',
+    });
     expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/home/me/new']);
     expect(t.appState.active).toBe('machine:m1:/home/me/new');
 
     t.daemon.initReply = { type: 'error', code: 'project_root_not_allowed', message: 'too broad' };
     await expect(t.machine.openProject('/home/me')).rejects.toThrow('too broad');
+  });
+
+  it('given an older daemon should fall back to init after its unknown variant refusal', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.oldDaemon = true;
+    await t.machine.openProject('/older');
+    expect(t.daemon.requests).toEqual([
+      { type: 'reopen_project', project_root: '/older' },
+      { type: 'init', project_root: '/older' },
+    ]);
+    expect(t.daemon.roots).toEqual(['/older']);
   });
 
   it('given hide and remove, should hide on this PC or remove from the machine', async () => {
@@ -238,6 +291,29 @@ describe('LiveMachineState', () => {
       suspend_agents: true,
     });
     expect(t.machine.projects.map((p) => p.projectRoot)).toEqual(['/a']);
+  });
+
+  it('keeps unrelated projects across a partial refresh and discards a stale reply after removal', async () => {
+    const t = setup();
+    live.push(t.machine);
+    t.daemon.roots = ['/removed', '/unrelated'];
+    t.machine.connect();
+    t.connection.onState(RUNNING);
+    await settle();
+    t.daemon.holdNextInventory = true;
+    const pending = t.machine.refreshProjects();
+    const oldReply = inventory(['/removed', '/unrelated']);
+    t.daemon.partialInventory = [];
+    t.daemon.healthAvailable = false;
+    await t.machine.removeProject('/removed', true);
+    t.daemon.heldInventory?.(oldReply);
+    await pending;
+    expect(t.machine.projects.map((project) => project.projectRoot)).toEqual(['/unrelated']);
+
+    t.daemon.roots = ['/new'];
+    t.daemon.healthAvailable = true;
+    await t.machine.refreshProjects();
+    expect(t.machine.projects.map((project) => project.projectRoot)).toEqual(['/new']);
   });
 
   it('given start daemon failing, should report it as the action error', async () => {

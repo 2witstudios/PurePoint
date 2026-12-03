@@ -432,4 +432,9 @@ extension AgentControlTests {
         }
         XCTAssertTrue(selecting.isEmpty, "Taps belong to the viewport's fit-width and keyboard gestures")
     }
+
+    @MainActor
+    func testRemovalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects() async throws {
+        try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
+    }
 }

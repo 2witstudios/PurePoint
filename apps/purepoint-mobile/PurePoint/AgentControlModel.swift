@@ -45,6 +45,7 @@ import UserNotifications
     private var refreshRevision = 0
     /// Bumped by each project reorder; an inventory fetched across one keeps the order on screen.
     private var projectOrderRevision = 0
+    private var projectsRemovedDuringRefresh: [String: Set<String>] = [:]
     /// Project reorders sent but not yet answered.
     private var projectOrdersPending = 0
     private var pendingOpen: AgentPendingOpen?
@@ -288,10 +289,43 @@ import UserNotifications
         let token = generation, revision = permissionRevision
         let value = try await request(operation, fields).decode(WorkspaceOperation.self)
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed. Outcome uncertain; inspect Projects before launching again.") }
+        if operation == "workspace.removeProject", value.state == "succeeded",
+           let machine = fields["machine"] as? String, let project = fields["projectId"] as? String {
+            applyProjectRemoval(machine: machine, project: project)
+        }
         await refresh()
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed while refreshing. Operation may already have committed; check status.") }
         return value
     }
+    private func applyProjectRemoval(machine: String, project: String) {
+        projectsRemovedDuringRefresh[machine, default: []].insert(project)
+        guard let index = machines.firstIndex(where: { $0.id == machine }) else { return }
+        if let selected, selected.machine == machine,
+           machines[index].agents.contains(where: { $0.id == selected.agent && $0.projectRoot == project }) {
+            closeScreen()
+        }
+        if let scope = resumeScope, scope.machine == machine,
+           machines[index].agents.contains(where: { $0.id == scope.agent && $0.projectRoot == project }) {
+            resumeScope = nil
+        }
+        machines[index] = Self.withoutProjects([project], in: machines[index])
+        storeInventoryCache()
+    }
+
+    private static func withoutProjects(_ projects: Set<String>, in machine: AgentMachine) -> AgentMachine {
+        var result = machine
+        result.registeredProjects?.removeAll { projects.contains($0.id) }
+        result.worktrees?.removeAll { projects.contains($0.projectId) }
+        result.agents.removeAll { $0.projectRoot.map { projects.contains($0) } ?? false }
+        return result
+    }
+
+    private func storeInventoryCache() {
+        if let data = try? JSONEncoder().encode(AgentInventory(machines: machines)) {
+            defaults.set(data, forKey: inventoryCacheKey)
+        }
+    }
+
     var canReorderProjects: Bool { canManage && projectOrderSupported }
     /// Saves a machine's project order on that machine, so every device lists it the same way.
     func reorderProjects(machine: String, projectIds: [String]) async throws {
@@ -353,11 +387,19 @@ import UserNotifications
         machines[index] = current
         return true
     }
-    func operationStatus(_ id: String) async throws -> WorkspaceOperation {
+    func operationStatus(
+        _ id: String, projectRemoval: (machine: String, project: String)? = nil
+    ) async throws -> WorkspaceOperation {
         guard connected, permission != .off, let request else { throw AgentControlFailure(message: "Reconnect with terminal access to check status.") }
         let token = generation, revision = permissionRevision
         let value = try await request("workspace.operation", ["operationId": id]).decode(WorkspaceOperation.self)
-        guard token == generation, revision == permissionRevision, permission != .off else { throw AgentControlFailure(message: "Connection or read permission changed. Check status again.") }; return value
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Check status again.")
+        }
+        if let projectRemoval, value.operationId == id, value.state == "succeeded" {
+            applyProjectRemoval(machine: projectRemoval.machine, project: projectRemoval.project)
+        }
+        return value
     }
     private var inventoryCacheKey: String { "pi.workspaceInventory.v1." + Data(host.utf8).base64EncodedString() }
 
@@ -392,6 +434,7 @@ import UserNotifications
         defer { if generation == owningGeneration { inventoryInFlight = false } }
         refreshRevision += 1; let revision = refreshRevision; let token = generation
         let orderRevision = projectOrderRevision
+        projectsRemovedDuringRefresh = [:]
         loading = true
         do {
             let data = try await request("agents", [:])
@@ -399,9 +442,34 @@ import UserNotifications
             guard token == generation, revision == refreshRevision, permission != .off else { return false }
             let prior = machines
             machines = inventory.machines.map { machine in
-                guard (!machine.online || machine.metadataStatus == "error"), let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
-                return AgentMachine(id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion, screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false, agents: cached.agents, registeredProjects: cached.registeredProjects, worktrees: cached.worktrees, metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
+                guard let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
+                if !machine.online || machine.metadataStatus == "error" {
+                    return AgentMachine(
+                        id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion,
+                        screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false,
+                        agents: cached.agents, registeredProjects: cached.registeredProjects, worktrees: cached.worktrees,
+                        metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
+
+                }
+                var result = machine
+                let registered = Set(result.registeredProjects?.map(\.id) ?? [])
+                if machine.projectListAuthoritative ?? (machine.metadataStatus == "complete") {
+                    let disappeared = Set(cached.registeredProjects?.map(\.id) ?? []).subtracting(registered)
+                    result = Self.withoutProjects(disappeared, in: result)
+                } else if machine.metadataStatus == "partial", let projects = cached.registeredProjects {
+                    // Partial metadata can update known rows but cannot prove that a project left.
+                    result.registeredProjects = (result.registeredProjects ?? []) + projects.filter { !registered.contains($0.id) }
+                }
+                if machine.metadataStatus == "partial", let worktrees = cached.worktrees {
+                    let retainedRoots = Set(result.registeredProjects?.map(\.id) ?? [])
+                    let observed = Set(result.worktrees?.map { WorkspaceLocation.key([$0.projectId, $0.id]) } ?? [])
+                    result.worktrees = (result.worktrees ?? []) + worktrees.filter {
+                        retainedRoots.contains($0.projectId) && !observed.contains(WorkspaceLocation.key([$0.projectId, $0.id]))
+                    }
+                }
+                return result
             }.map { machine in
+                let machine = Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine)
                 // Fetched across a reorder: its project order may predate it, so keep the one on screen.
                 guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
                       let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),
@@ -414,7 +482,7 @@ import UserNotifications
                     right = $1.agents.contains { $0.phase == "dialog" }
                 return left != right ? left : $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
-            if let data = try? JSONEncoder().encode(AgentInventory(machines: machines)) { defaults.set(data, forKey: inventoryCacheKey) }
+            storeInventoryCache()
             loading = false
             resumeAfterReconnect()
             return true

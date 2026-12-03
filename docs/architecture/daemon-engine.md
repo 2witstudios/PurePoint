@@ -44,7 +44,7 @@ The daemon is the context assembler — every task should automatically inject r
 
 #### [DAEMON-002] Global visibility for Point Guard
 
-**Researched: 2026-10-10.** The following records the pre-change evidence and design alternatives. Implementation now provides the proposed global summary and project/agent/worktree inventories, explicit CLI scope, durable socket-specific registration, and agent ownership routing. See `product/cli.md` for the specified feature contract. Registry removal/import operations remain design directions rather than shipped commands.
+**Researched: 2026-10-10.** The following records the pre-change evidence and design alternatives. Implementation now provides the proposed global summary and project/agent/worktree inventories, explicit CLI scope, durable socket-specific registration, and agent ownership routing. See `product/cli.md` for the specified feature contract. The registry supports explicit removal and reopening. Its current format stores ordered active roots and explicitly removed roots together in one atomic write. Legacy ordered lists are imported on startup.
 
 The daemon already has `Engine::registered_projects`, an in-memory set used by the scheduler (`crates/pu-engine/src/engine/mod.rs`, `engine/scheduler.rs`). Selected project-scoped requests insert their supplied root before execution, so unsuccessful requests can register invalid roots. The set starts empty on daemon restart and stores paths without canonicalization. The desktop app separately persists open projects in UserDefaults (`apps/purepoint-macos/purepoint-macos/State/AppState.swift`). Open app projects and daemon-known projects therefore represent different scopes.
 

@@ -31,6 +31,8 @@ final class ProjectState: Identifiable {
     /// Leaves suspended agents paused on the next open: a project another device or the CLI
     /// added was not suspended by this app's quit, so its benched agents stay benched.
     @ObservationIgnored var keepsSuspendedAgentsOnNextOpen = false
+    @ObservationIgnored var registrationRequest: DaemonRequest?
+    @ObservationIgnored var isRegistering = false
 
     let channel: ChannelState
 
@@ -142,6 +144,9 @@ final class ProjectState: Identifiable {
         let keepsSuspendedAgents = keepsSuspendedAgentsOnNextOpen
         keepsSuspendedAgentsOnNextOpen = false
 
+        let registration = registrationRequest
+        registrationRequest = nil
+        isRegistering = registration != nil
         openTask?.cancel()
         cancelRefresh()
         manifestWatcher?.stop()
@@ -162,14 +167,6 @@ final class ProjectState: Identifiable {
             while true {
                 do {
                     try await DaemonLifecycle.ensureDaemon()
-                    let response = try await client.send(.initProject(projectRoot: root))
-                    if case .error(let code, let message) = response {
-                        // At its connection limit: transient, so back off and retry.
-                        if code == "BUSY" { throw DaemonClientError.busy }
-                        // The project stays listed; the next open (a daemon restart) tries again.
-                        DaemonLog.background(message, context: "opening \(root)")
-                        return
-                    }
                     break
                 } catch is CancellationError {
                     return
@@ -191,6 +188,23 @@ final class ProjectState: Identifiable {
 
             guard let self, !Task.isCancelled else { return }
 
+            if let registration {
+                do {
+                    let reply = try await client.sendProjectRegistration(registration)
+                    guard !Task.isCancelled else { return }
+                    guard case .initResult = reply else {
+                        if case .error(_, let message) = reply { throw MachineOpenProjectError(message: message) }
+                        throw MachineOpenProjectError(message: "The daemon did not open \(root).")
+                    }
+                    self.isRegistering = false
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.isRegistering = false
+                    self.appState?.closeProject(root)
+                    self.appState?.showError("Could not open \(root): \(error.localizedDescription)")
+                    return
+                }
+            }
             let manifestPath = svc.manifestPath(projectRoot: root)
             self.manifestWatcher = ManifestWatcher(path: manifestPath) { [weak self] in
                 self?.refresh()
@@ -327,6 +341,7 @@ final class ProjectState: Identifiable {
         invalidateSignals()
         channel.shutdown()
         openTask?.cancel()
+        isRegistering = false
         remoteLayoutTask?.cancel()
         remoteLayoutTask = nil
         resubscribeTask?.cancel()

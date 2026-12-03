@@ -332,6 +332,7 @@ nonisolated enum DaemonRequest: Encodable {
     case health
     /// Adds the folder to the daemon's projects, initializing it if needed.
     case initProject(projectRoot: String)
+    case reopenProject(projectRoot: String)
     /// Forgets a project on the daemon for every device; its files are untouched (protocol 13).
     case removeProject(projectRoot: String, suspendAgents: Bool = false)
     /// Streams the daemon's registered project roots, now and on every change (protocol 13).
@@ -489,6 +490,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("health", forKey: .key("type"))
         case .initProject(let projectRoot):
             try container.encode("init", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+        case .reopenProject(let projectRoot):
+            try container.encode("reopen_project", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
         case .removeProject(let projectRoot, let suspendAgents):
             try container.encode("remove_project", forKey: .key("type"))
@@ -1545,7 +1549,13 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 17
+    static let version = 18
+
+    // v18 only adds explicit reopen. Remote v17 daemons can still open
+    // projects via Init and serve the rest of the desktop protocol.
+    static func supportsRemote(_ version: Int) -> Bool {
+        version == Self.version || version == 17
+    }
 }
 
 nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {

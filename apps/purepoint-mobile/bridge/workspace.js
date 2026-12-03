@@ -186,6 +186,7 @@ export async function projectMetadata(
     !worktrees.value.complete;
   return {
     metadataStatus: complete ? "complete" : "partial",
+    projectListAuthoritative: complete || knownUnavailable,
     metadataError: complete
       ? null
       : knownUnavailable
@@ -561,8 +562,7 @@ export function workspaceConnection({
           health.protocol_version < 13
         )
           fail("unsupported", "Update the machine's daemon to remove projects");
-        // The project's agents are suspended so they can be resumed once it is added again; only a
-        // session its manifest does not record is stopped (reported as `killed`).
+        // The daemon suspends resumable agents and reports sessions it had to stop.
         ipc = {
           type: "remove_project",
           project_root: project.id,
@@ -686,6 +686,16 @@ export function workspaceConnection({
         };
         return visible(entry.result);
       }
+      if (
+        r.op === "workspace.removeProject" &&
+        (reply.project_root !== project.id ||
+          typeof reply.removed !== "boolean")
+      )
+        throw new Error("Unexpected daemon removal receipt");
+      const stopped =
+        r.op === "workspace.removeProject" && Array.isArray(reply.killed)
+          ? reply.killed.length
+          : 0;
       entry.result = {
         operationId: r.operationId,
         state: "succeeded",
@@ -694,6 +704,11 @@ export function workspaceConnection({
           ? {
               message:
                 "The worktree directory was removed, but its local branch remains.",
+            }
+          : {}),
+        ...(stopped > 0
+          ? {
+              message: `Stopped ${stopped} session${stopped === 1 ? "" : "s"} that could not be saved for resume.`,
             }
           : {}),
         detail: {

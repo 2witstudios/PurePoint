@@ -38,6 +38,7 @@ import Foundation
         try await AgentControlScenarios.thrownPromptReceiptIsUncertainAndKeepsBothDrafts()
         try await AgentControlScenarios.authoritativeReviewRequiresSuccessfulFreshInventory()
         try await AgentControlScenarios.workspaceGrantToggleDoesNotInvalidatePrompt()
+        try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
         try await AgentControlScenarios.duplicateInventoryKeepsFirstScopedIdentity()
         try await AgentControlScenarios.heldWorkspaceSpawnReceiptPreservesDurableRecoveryAndNeverReplays()
         try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()

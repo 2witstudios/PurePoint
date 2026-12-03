@@ -13,7 +13,7 @@ private struct PointGuardRoutingService: WorkspaceService {
     private func withState(_ body: (AppState, WorkspaceRegistry, String) throws -> Void) rethrows {
         let root = NSTemporaryDirectory() + "point-guard-routing-" + UUID().uuidString
         let defaults = UserDefaults.standard
-        let keys = ["PurePointPointGuardFolders", "PurePointOpenProjects", "PurePointShownPointGuardFolders"]
+        let keys = ["PurePointPointGuardFolders", "PurePointOpenProjects"]
         let saved = keys.map { defaults.object(forKey: $0) }
         let registry = WorkspaceRegistry()
         let state = AppState(service: PointGuardRoutingService(), startProject: { _ in }, followsLocalDaemon: false)
@@ -256,18 +256,23 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
-    @Test func pointGuardFolderStaysOutOfTheSidebarUnlessOpened() throws {
+    @Test func pointGuardFolderStaysOutOfTheSidebarUntilItAppearsInTheRegistry() throws {
         try withState { state, _, root in
             try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
             UserDefaults.standard.removeObject(forKey: "PurePointOpenProjects")
             UserDefaults.standard.set([root], forKey: "PurePointPointGuardFolders")
-            UserDefaults.standard.removeObject(forKey: "PurePointShownPointGuardFolders")
             state.restoreProjects()
-            state.applyLocalProjects([AppState.canonicalPath(root)])
+            let owner = try #require(state.projectState(forRoot: root))
+
+            state.applyLocalProjects([])
             #expect(state.projects.isEmpty)
-            #expect(state.projectState(forRoot: root) != nil)
-            state.openProject(root)
-            #expect(UserDefaults.standard.stringArray(forKey: "PurePointShownPointGuardFolders") == [root])
+            #expect(owner.registrationRequest == nil)
+
+            // An explicit reopen from another client promotes the same folder
+            // owner without sending another registration request.
+            state.applyLocalProjects([AppState.canonicalPath(root)])
+            #expect(state.projects.first === owner)
+            #expect(owner.registrationRequest == nil)
         }
     }
 
@@ -310,16 +315,14 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
-    @Test func pointGuardFolderRemovedElsewhereIsRegisteredAgain() throws {
+    @Test func pointGuardFolderRemovedElsewhereStaysRemovedUntilExplicitlyReopened() throws {
         var started: [String] = []
         let root = NSTemporaryDirectory() + "point-guard-reregister-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: root) }
         let saved = UserDefaults.standard.object(forKey: "PurePointPointGuardFolders")
-        let savedShown = UserDefaults.standard.object(forKey: "PurePointShownPointGuardFolders")
         defer {
             UserDefaults.standard.set(saved, forKey: "PurePointPointGuardFolders")
-            UserDefaults.standard.set(savedShown, forKey: "PurePointShownPointGuardFolders")
         }
         let state = AppState(
             service: PointGuardRoutingService(), startProject: { started.append($0.projectRoot) },
@@ -330,9 +333,11 @@ private struct PointGuardRoutingService: WorkspaceService {
         state.applyLocalProjects([canonical])
         started.removeAll()
         state.applyLocalProjects([])
-        #expect(started == [root])
+        #expect(started.isEmpty)
+        #expect(state.projects.isEmpty)
+        #expect(state.pointGuardRoot == root)
+        #expect(state.projectState(forRoot: root) != nil)
+        state.applyLocalProjects([canonical])
         #expect(state.projects.map(\.projectRoot) == [root])
-        // The agents the removal suspended stay paused.
-        #expect(state.projectState(forRoot: root)?.keepsSuspendedAgentsOnNextOpen == true)
     }
 }

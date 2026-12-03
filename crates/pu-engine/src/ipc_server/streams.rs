@@ -395,7 +395,7 @@ pub(super) async fn handle_projects_stream(
 ) -> bool {
     // Subscribe before the first send so no change between them is missed.
     let mut rx = engine.subscribe_projects();
-    engine.registry_ready().await;
+    engine.wait_for_registry_scan().await;
     if !send_projects(writer, engine).await {
         return true;
     }

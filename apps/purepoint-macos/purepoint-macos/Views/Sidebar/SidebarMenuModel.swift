@@ -231,12 +231,6 @@ extension SidebarConfirmation {
     }
 
     static func removeProject(_ project: ProjectState) -> SidebarConfirmation {
-        if !project.isRemote, project.appState?.isPointGuardFolder(project.projectRoot) == true {
-            return SidebarConfirmation(
-                title: "Remove \(project.projectName)?",
-                message: "Point Guard still uses this folder, so it only leaves the sidebar on this Mac.",
-                confirmTitle: "Remove")
-        }
         let machine = project.isRemote ? SidebarMenus.machineName(of: project) : nil
         let aliveCount = project.allAgents.filter { $0.status.isAlive && !$0.suspended }.count
         let agents =
@@ -248,7 +242,7 @@ extension SidebarConfirmation {
         return SidebarConfirmation(
             title: machine.map { "Remove \(project.projectName) from \($0)?" } ?? "Remove \(project.projectName)?",
             message: "It disappears from PurePoint on \(machine ?? "this Mac") and every device connected to it."
-                + agents + " Any other session in the folder is stopped. The folder and .pu/ are kept."
+                + agents + " Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept."
                 + unsavedWarning(unsavedFileNames(in: project)),
             confirmTitle: "Remove")
     }

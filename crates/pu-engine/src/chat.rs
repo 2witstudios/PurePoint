@@ -2319,6 +2319,17 @@ impl ChatSession {
         self.stop_process(false).await;
     }
 
+    pub(crate) async fn has_live_process(&self) -> bool {
+        self.inner.lock().await.process.is_some()
+    }
+
+    /// Invalidate older holders of this session after its project is removed,
+    /// without discarding the saved conversation or native resume key.
+    pub(crate) async fn retire(&self) {
+        self.inner.lock().await.shutting_down = true;
+        self.stop().await;
+    }
+
     pub(crate) async fn stop_for_shutdown(&self) {
         self.stop_process(true).await;
     }

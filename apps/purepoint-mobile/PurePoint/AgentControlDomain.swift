@@ -22,9 +22,10 @@ struct AgentMachine: Codable, Identifiable, Sendable {
     var worktrees: [WorkspaceWorktree]?
     var metadataStatus: String?
     var metadataError: String?
+    var projectListAuthoritative: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError
+        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative
         case registeredProjects = "projects"
     }
 
@@ -477,7 +478,8 @@ extension AgentInventory {
                 agents: machine.agents.filter { seenAgents.insert($0.id).inserted },
                 registeredProjects: machine.registeredProjects?.filter { seenProjects.insert($0.id).inserted },
                 worktrees: machine.worktrees?.filter { seenWorktrees.insert(WorkspaceLocation.key([$0.projectId, $0.id])).inserted },
-                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError)
+                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError,
+                projectListAuthoritative: machine.projectListAuthoritative)
         })
     }
 }

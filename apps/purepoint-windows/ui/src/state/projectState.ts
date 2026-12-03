@@ -22,6 +22,7 @@
 //   and saves through that daemon's `fs_*` requests, and its status and grid streams run on the
 //   machine's daemon (the subscriptions take its machine id).
 
+import { sendProjectRegistration } from './machineStateOpenProject';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { AgentStatusReport, Request, Response, WorktreeEntry } from '../protocol';
 import type { CommandPaletteResult } from '../model/commandPalette';
@@ -103,6 +104,7 @@ export const DEFAULT_PROJECT_ENVIRONMENT: ProjectEnvironment = {
 export interface ProjectStateOwner {
   showError(message: string): void;
   projectState(id: string): ProjectState | null;
+  closeProject?(root: string): boolean;
   setActiveProjectRoot(root: string | null): void;
   setPendingSelectAgentId(agentId: string | null): void;
   setPendingSelectWorktreeId(worktreeId: string | null): void;
@@ -140,7 +142,7 @@ export interface ProjectStateOptions {
   readonly channel?: ChannelState;
 }
 
-/** How long to keep retrying daemon start + init before giving up on the open attempt. */
+/** How long explicit registration can retry a daemon that returns BUSY. */
 export const DAEMON_CONNECT_BUDGET_MS = 20_000;
 /** The delayed resubscribe after a remote daemon was lost. */
 export const REMOTE_RESUBSCRIBE_DELAY_MS = 5_000;
@@ -187,6 +189,7 @@ export class ProjectState {
    * was not suspended by this app's quit, so its benched agents stay benched.
    */
   keepsSuspendedAgentsOnNextOpen = false;
+  isRegistering = false;
 
   private readonly service: WorkspaceService;
   private readonly layout: CachedWorkspacePersistence | null;
@@ -296,7 +299,7 @@ export class ProjectState {
 
   // MARK: Lifecycle
 
-  startWatching(source?: 'picker'): void {
+  startWatching(source?: 'picker' | 'legacy'): void {
     if (this.isRemote) {
       this.startWatchingRemote();
       return;
@@ -307,6 +310,7 @@ export class ProjectState {
     this.keepsSuspendedAgentsOnNextOpen = false;
 
     const task: Token = {};
+    this.isRegistering = source !== undefined;
     this.openTask = task;
     this.cancelRefresh();
     this.stopManifestWatch();
@@ -318,39 +322,39 @@ export class ProjectState {
     const current = () => this.openTask === task;
 
     void (async () => {
-      // Retry with backoff: right after an update relaunch the previous daemon can still be
-      // draining its agents and holding the daemon lock, so the first attempt fails. Bounded by
-      // wall-clock time, not attempts.
-      const deadline = this.env.now() + DAEMON_CONNECT_BUDGET_MS;
-      let attempt = 0;
-      for (;;) {
+      if (source !== undefined) {
+        const deadline = this.env.now() + DAEMON_CONNECT_BUDGET_MS;
+        let attempt = 0;
         try {
-          // The backend ensures a daemon before every request.
-          const response = await this.client.send({ type: 'init', project_root: root });
-          if (!current()) return;
-          if (response.type === 'error') {
-            // At its connection limit: transient, so back off and retry.
-            if (response.code === 'BUSY') throw new DaemonClientError('busy');
-            if (source === 'picker') this.owner?.showError(response.message);
-            else this.env.log(`[Daemon] opening ${root}: ${response.message}`);
-            return;
+          for (;;) {
+            const response =
+              source === 'picker'
+                ? await sendProjectRegistration(this.client, root)
+                : await this.client.send({ type: 'init', project_root: root });
+            if (!current()) return;
+            if (response.type === 'init_result') break;
+            // BUSY explicitly refused the operation, so it is safe to retry.
+            if (
+              response.type === 'error' &&
+              response.code === 'BUSY' &&
+              this.env.now() < deadline
+            ) {
+              attempt += 1;
+              await this.env.sleep(Math.min(attempt, 4) * 1000);
+              if (!current()) return;
+              continue;
+            }
+            throw new Error(
+              response.type === 'error' ? response.message : 'Unexpected registration response',
+            );
           }
-          break;
+          this.isRegistering = false;
         } catch (error) {
           if (!current()) return;
-          attempt += 1;
-          if (this.env.now() >= deadline) {
-            this.logBackground(
-              error,
-              `opening ${root}, giving up after ${String(attempt)} attempts`,
-            );
-            return;
-          }
-          this.env.log(
-            `[Daemon] connect attempt ${String(attempt)} failed: ${errorMessage(error)}; retrying`,
-          );
-          await this.env.sleep(Math.min(attempt, 4) * 1000);
-          if (!current()) return;
+          this.isRegistering = false;
+          this.owner?.closeProject?.(root);
+          this.owner?.showError(`Could not open ${root}: ${errorMessage(error)}`);
+          return;
         }
       }
 
