@@ -24,7 +24,7 @@ irm https://raw.githubusercontent.com/2witstudios/PurePoint/main/scripts/install
 
 The script downloads the release archive and its checksum and checks who built it before installing. When the release has a `.minisig` signature, it verifies it against the PurePoint key built into the script (with `minisign` if it's on `PATH`, otherwise with its own verifier). When the GitHub CLI is installed and signed in (`gh auth login`), it also runs `gh attestation verify`. At least one of the two must succeed, and a check that fails always stops the install. If neither can run, for example for a release without signatures and no signed-in `gh`, the install stops unless you set `PU_INSTALL_SKIP_VERIFY=1`, which installs with a warning. It then removes the downloaded-from-the-internet mark from the binaries and installs them to `%USERPROFILE%\.pu\bin`. Set `PU_VERSION` to pin a release. The script doesn't change `PATH`: it prints the command to add the folder, or does it when you save the script and run it with `-AddToPath`.
 
-**From source.** You need Rust 1.89 (MSVC; `rust-toolchain.toml` selects it), Node 22+, Git for Windows and the Visual Studio C++ build tools.
+**From source.** You need Rust 1.91 (MSVC; `rust-toolchain.toml` selects it), Node 22+, Git for Windows and the Visual Studio C++ build tools.
 
 ```powershell
 git clone https://github.com/2witstudios/purepoint.git

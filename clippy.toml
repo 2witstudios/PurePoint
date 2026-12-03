@@ -1,4 +1,4 @@
-msrv = "1.89"
+msrv = "1.91"
 
 # WIN-3.11: one canonicalization helper, so stored and sent paths never carry
 # a Windows verbatim prefix.

@@ -84,7 +84,7 @@ jobs:
           cache-dependency-path: apps/purepoint-mobile/package-lock.json
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
       - name: Build isolated lock helper for bridge proofs
         run: |
           printf 'CARGO_TARGET_DIR=%s/bridge-lock-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -124,7 +124,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
       - name: Build isolated lock helper for actual trust fixtures
         run: |
           printf 'CARGO_TARGET_DIR=%s/mobile-lock-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -232,7 +232,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
 
       - name: Isolate macOS artifact Rust output
         run: printf 'CARGO_TARGET_DIR=%s/macos-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -376,7 +376,7 @@ jobs:
           node-version: '26.13.0'
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
       - name: Set isolated build directory
         run: printf 'CARGO_TARGET_DIR=%s/pointguard-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Build isolated artifact CLI
@@ -463,7 +463,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
           components: rustfmt, clippy
       - name: Set isolated Rust output
         run: printf 'CARGO_TARGET_DIR=%s/runtime-rust-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -494,7 +494,7 @@ jobs:
           node-version: '26.13.0'
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: "1.89"
+          toolchain: "1.91"
       - name: Set isolated Rust output
         run: printf 'CARGO_TARGET_DIR=%s/linux-phone-cargo\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: pu phone unit tests

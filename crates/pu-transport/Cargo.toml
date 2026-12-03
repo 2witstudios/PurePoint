@@ -2,6 +2,7 @@
 name = "pu-transport"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Daemon IPC endpoints: Unix sockets on Unix, private named pipes on Windows"
