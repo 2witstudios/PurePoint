@@ -4860,6 +4860,18 @@ mod windows_probe_tests {
         use pu_core::protocol::{ChatSupport, Request};
         use pu_core::types::AgentMode;
 
+        // SpawnResult confirms the native PTY was created. Its cmd.exe can
+        // still be reading the batch file until the process actually exits.
+        async fn wait_for_shim_exit(engine: &Engine, agent_id: &str) {
+            let mut exit = engine.sessions.lock().await[agent_id].exit_rx.clone();
+            let code =
+                tokio::time::timeout(Duration::from_secs(10), exit.wait_for(Option::is_some))
+                    .await
+                    .expect("terminal shim exited before rewriting the command file")
+                    .expect("terminal shim reported its exit code");
+            assert_eq!(*code, Some(0));
+        }
+
         let (temp, bin) = fixture();
         let project = temp.path().join("project");
         std::fs::create_dir(&project).unwrap();
@@ -4921,6 +4933,7 @@ mod windows_probe_tests {
                 "@echo off\r\n",
                 "if \"%~1\"==\"--version\" (echo 0.1.2& exit /b 0)\r\n",
                 "if \"%~1\"==\"app-server\" (echo error: unrecognized subcommand 'app-server'& exit /b 1)\r\n",
+                "exit /b 0\r\n",
             ),
         )
         .unwrap();
@@ -4941,13 +4954,15 @@ mod windows_probe_tests {
                 .iter()
                 .any(|agent| agent.id == agent_id && agent.mode == AgentMode::Terminal)
         );
+        wait_for_shim_exit(&engine, &agent_id).await;
 
         std::fs::write(
             &shim,
             concat!(
                 "@echo off\r\n",
                 "if \"%~1\"==\"--version\" (echo 9.8.7& exit /b 0)\r\n",
-                "if \"%~1\"==\"app-server\" \"%PU_TEST_CHAT_PROBE_EXE%\" --exact engine::chat::windows_probe_tests::observe_console --nocapture\r\n",
+                "if not \"%~1\"==\"app-server\" exit /b 0\r\n",
+                "\"%PU_TEST_CHAT_PROBE_EXE%\" --exact engine::chat::windows_probe_tests::observe_console --nocapture\r\n",
             ),
         ).unwrap();
         let report = engine
@@ -4977,6 +4992,7 @@ mod windows_probe_tests {
                 .iter()
                 .any(|agent| agent.id == agent_id && agent.mode == AgentMode::Terminal)
         );
+        wait_for_shim_exit(&engine, &agent_id).await;
 
         std::fs::write(
             &shim,
