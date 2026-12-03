@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 
 app = Path(__file__).resolve().parents[1]
@@ -60,4 +61,4 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
         str(root_safety),
         "-o", str(executable),
     ], check=True)
-    subprocess.run([str(executable)], env=dict(os.environ, CFFIXED_USER_HOME=folder), check=True, timeout=60)
+    subprocess.run([str(executable), *sys.argv[1:]], env=dict(os.environ, CFFIXED_USER_HOME=folder), check=True, timeout=60)

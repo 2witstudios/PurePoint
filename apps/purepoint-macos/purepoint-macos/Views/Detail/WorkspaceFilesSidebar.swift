@@ -10,35 +10,27 @@ struct WorkspaceFilesSidebar: View {
     @Environment(AppState.self) private var appState
     @State private var showConversations = false
 
+    private var surfaceColor: Color {
+        Color(nsColor: state.mode == .pointGuard ? Theme.chatBackground : Theme.cardBackground)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                ForEach(WorkspaceFilesState.Mode.allCases, id: \.self) { mode in
-                    Button {
-                        state.mode = mode
-                        if mode == .files { state.loadTreeIfNeeded() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(mode.rawValue)
-                            if mode == .changes, !state.files.isEmpty {
-                                Text("\(state.files.count)").foregroundStyle(.tertiary)
-                            }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(state.mode == mode ? .primary : .secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(state.mode == mode ? [.isSelected] : [])
+            HStack(spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    modeButtons
+                    modeMenu
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 WorkspaceSidebarToggle()
+                    .fixedSize()
             }
             .padding(.leading, 10)
             .padding(.trailing, 4)
             .frame(height: PaneTabBar.height)
             #if os(macOS)
-                // A native scroll view can extend into the title-bar safe area.
-                // Keep the header in front of it so the buttons receive clicks.
+                .background(surfaceColor, ignoresSafeAreaEdges: [])
+                // Keep the selector above the native scroll view for AppKit hit testing.
                 .zIndex(1)
             #endif
             Divider()
@@ -53,8 +45,63 @@ struct WorkspaceFilesSidebar: View {
             }
         }
         // Point Guard's composer is raised against the chat surface; on the card color it would vanish.
-        .background(Color(nsColor: state.mode == .pointGuard ? Theme.chatBackground : Theme.cardBackground))
+        .background(surfaceColor)
         .task { await state.observe() }
+    }
+
+    private var modeButtons: some View {
+        HStack(spacing: 8) {
+            ForEach(WorkspaceFilesState.Mode.allCases, id: \.self) { mode in
+                Button {
+                    selectMode(mode)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(mode.rawValue)
+                        if mode == .changes, !state.files.isEmpty {
+                            Text("\(state.files.count)").foregroundStyle(.tertiary)
+                        }
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.mode == mode ? .primary : .secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(state.mode == mode ? [.isSelected] : [])
+            }
+        }
+        // Measure the whole row, including the count, before choosing the menu.
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            Picker("Workspace mode", selection: Binding(get: { state.mode }, set: { selectMode($0) })) {
+                ForEach(WorkspaceFilesState.Mode.allCases, id: \.self) { mode in
+                    if mode == .changes, !state.files.isEmpty {
+                        Text("Changes (\(state.files.count))").tag(mode)
+                    } else {
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 11))
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("Workspace mode")
+        .accessibilityValue(state.mode.rawValue)
+        .help("Workspace mode")
+    }
+
+    private func selectMode(_ mode: WorkspaceFilesState.Mode) {
+        state.mode = mode
+        if mode == .files { state.loadTreeIfNeeded() }
     }
 
     private var fileContent: some View {
@@ -78,6 +125,11 @@ struct WorkspaceFilesSidebar: View {
                 }
             }
         }
+        #if os(macOS)
+            // The native viewport can extend into the title bar. Clip to the
+            // sidebar's layout bounds below the selector and its divider.
+            .clipped()
+        #endif
     }
 
     @ViewBuilder

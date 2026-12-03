@@ -359,13 +359,14 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 6px;
   height: 32px;
   padding: 0 4px 0 10px;
   border-bottom: 1px solid var(--detail-divider);
 }
 
 .workspace-files-modes > button:not(.detail-icon-button) {
+  flex: none;
   border: none;
   background: none;
   font: 11px var(--pp-font-ui);
@@ -373,6 +374,17 @@
   padding: 0;
   display: inline-flex;
   gap: 4px;
+  white-space: nowrap;
+}
+
+/* Give the badge any remaining space after the fixed labels and sidebar toggle. */
+.workspace-files-modes > button:has(.workspace-files-count) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.workspace-files-modes > .detail-icon-button {
+  flex: none;
 }
 
 .workspace-files-modes > button[aria-selected='true'] {
@@ -381,6 +393,9 @@
 
 .workspace-files-count {
   color: var(--detail-tertiary-text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .workspace-files-scroll {
