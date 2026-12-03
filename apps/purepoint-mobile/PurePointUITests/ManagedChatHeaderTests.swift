@@ -150,8 +150,13 @@ final class ManagedChatHeaderTests: XCTestCase {
     private func openWorkspace() {
         let open = app.buttons["Open fixture workspace"]
         XCTAssertTrue(open.waitForExistence(timeout: 10))
-        waitUntil { open.isEnabled && open.isHittable }
-        open.tap()
+        waitUntil { open.isEnabled && !open.frame.isEmpty }
+        // The hosted launcher sometimes provides no accessibility activation
+        // point just after launch. Tap the visible fixture button's bounds.
+        let frame = open.frame
+        let window = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: frame.midX - window.minX, dy: frame.midY - window.minY)).tap()
         XCTAssertTrue(back.waitForExistence(timeout: 5))
     }
 
