@@ -7,23 +7,11 @@ extension MachineState {
     /// message when it refuses the folder. `client` defaults to the machine's daemon.
     func openProject(root: String, client: DaemonClient? = nil) async throws {
         let client = client ?? endpoint.makeClient()
-        var attempt = 0
-        while true {
-            let response = try await client.reopenProject(root: root)
-            switch response {
-            case .initResult:
-                break
-            // At its connection limit: transient, so back off and retry, as the Mac's open does.
-            case .error(let code, _) where code == "BUSY" && attempt < 4:
-                attempt += 1
-                try await Task.sleep(for: .seconds(attempt))
-                continue
-            case .error(_, let message):
-                throw MachineOpenProjectError(message: message)
-            default:
-                throw MachineOpenProjectError(message: "\(machine.name) did not register \(root).")
-            }
-            break
+        let response = try await client.sendProjectRegistration(.reopenProject(projectRoot: root))
+        switch response {
+        case .initResult: break
+        case .error(_, let message): throw MachineOpenProjectError(message: message)
+        default: throw MachineOpenProjectError(message: "\(machine.name) did not register \(root).")
         }
         // A folder the user hid earlier comes back when they open it again.
         unhideProject(root: root)
@@ -46,15 +34,30 @@ extension MachineState {
 }
 
 extension DaemonClient {
-    func reopenProject(root: String) async throws -> DaemonResponse {
-        let reply = try await send(.reopenProject(projectRoot: root))
-        if case .error("PARSE_ERROR", let message) = reply,
-            message.hasPrefix("unknown variant `reopen_project`")
-        {
-            // A v17 daemon rejected the request before it could mutate anything.
-            return try await send(.initProject(projectRoot: root))
+    /// BUSY refuses before dispatch. A lost reply might have committed, so
+    /// retry only BUSY and the legacy daemon's explicit unknown request.
+    func sendProjectRegistration(
+        _ request: DaemonRequest,
+        sleep: @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) async throws -> DaemonResponse {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var reply = try await send(request)
+            if case .reopenProject(let root) = request,
+                case .error("PARSE_ERROR", let message) = reply,
+                message.hasPrefix("unknown variant `reopen_project`")
+            {
+                try Task.checkCancellation()
+                reply = try await send(.initProject(projectRoot: root))
+            }
+            if case .error("BUSY", _) = reply, attempt < 4 {
+                attempt += 1
+                try await sleep(attempt)
+            } else {
+                return reply
+            }
         }
-        return reply
     }
 
     /// Ask this daemon to forget a project (`remove_project`), throwing its refusal.

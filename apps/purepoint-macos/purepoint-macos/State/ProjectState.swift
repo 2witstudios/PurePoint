@@ -190,12 +190,7 @@ final class ProjectState: Identifiable {
 
             if let registration {
                 do {
-                    let reply: DaemonResponse
-                    if case .reopenProject = registration {
-                        reply = try await client.reopenProject(root: root)
-                    } else {
-                        reply = try await client.send(registration)
-                    }
+                    let reply = try await client.sendProjectRegistration(registration)
                     guard !Task.isCancelled else { return }
                     guard case .initResult = reply else {
                         if case .error(_, let message) = reply { throw MachineOpenProjectError(message: message) }
