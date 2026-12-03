@@ -354,7 +354,7 @@ export async function relayConversation(r, { daemons, signal, check }) {
   // update its count. A fresh snapshot also handles oversized update frames.
   if (!reply || (reply.type === "conversation_updates" && (
     reply.events?.some(({ type }) => type === "queued" || type === "unqueued") ||
-    bytes(r.include_health === true ? { ...reply, signed_in: null, can_sign_in: false } : reply)
+    bytes(r.include_health === true ? { ...reply, signed_in: false, can_sign_in: false } : reply)
       > conversationReplyBytes
   ))) {
     /** @type {number} */

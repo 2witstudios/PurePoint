@@ -204,6 +204,17 @@ final class PhoneConversationTests: XCTestCase {
         conversation.unqueue(queuedId: "original-id")
         await settle()
         XCTAssertEqual(bridge.ops(), ["conversation_get"])
+
+        conversation.setAccess(.act)
+        let queuedId = try XCTUnwrap(conversation.snapshot?.queued.first?.id)
+        bridge.answer("conversation_steer", try Self.json(#"{"type":"ok"}"#))
+        bridge.answer("conversation_unqueue", try Self.json(#"{"type":"ok"}"#))
+        conversation.sendNow(queuedId: queuedId)
+        conversation.unqueue(queuedId: queuedId)
+        await settle()
+        for op in ["conversation_steer", "conversation_unqueue"] {
+            XCTAssertEqual(bridge.calls.first { $0.op == op }?.fields["queued_id"] as? String, "original-id")
+        }
     }
 
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {

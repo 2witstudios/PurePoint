@@ -127,7 +127,10 @@ fn project_queue(snapshot: &mut Snapshot) {
     let mut count = 0;
     for message in &mut snapshot.queued {
         if message.text.len() > QUEUE_TEXT_BYTES {
-            let end = message.text.floor_char_boundary(QUEUE_TEXT_BYTES);
+            let mut end = QUEUE_TEXT_BYTES;
+            while !message.text.is_char_boundary(end) {
+                end -= 1;
+            }
             message.text.truncate(end);
             message.text.push('…');
         }
@@ -2813,11 +2816,13 @@ done
         // Each input is 64 KiB. Its escaped JSON representation exceeds the
         // bridge's 16 MiB receive cap across the burst, even without transcript items.
         let text = "\0".repeat(64 * 1024);
+        let prefix = "a".repeat(511);
+        let tracked_text = format!("{prefix}🙂{}", &text[515..]);
         let Response::ConversationReceipt { delivery, .. } = engine
             .handle_request(Request::ConversationSubmit {
                 agent_id: agent_id.clone(),
                 request_id: "tracked".into(),
-                text: text.clone(),
+                text: tracked_text.clone(),
                 sender_agent_id: None,
                 attachments: vec![],
                 mentions: vec![],
@@ -2875,12 +2880,12 @@ done
                     .collect::<Vec<_>>(),
                 ids[..64]
             );
-            assert_eq!(snapshot.queued[0].text, format!("{}…", &text[..512]));
+            assert_eq!(snapshot.queued[0].text, format!("{prefix}…"));
             revision = snapshot.revision;
         }
 
         assert_eq!(full.queued_total, None);
-        assert_eq!(full.queued[0].text, text);
+        assert_eq!(full.queued[0].text, tracked_text);
         assert_eq!(ids[0], delivery.message_id);
         assert_eq!(&full.deliveries["tracked"], delivery.as_ref());
         saved(&engine, &agent_id, &full).await;
@@ -2888,7 +2893,7 @@ done
             &std::fs::read(Engine::chat_store(Path::new(&project), &agent_id)).unwrap(),
         )
         .unwrap();
-        assert_eq!(stored.snapshot.queued[0].text, text);
+        assert_eq!(stored.snapshot.queued[0].text, tracked_text);
         assert_eq!(&stored.snapshot.deliveries["tracked"], delivery.as_ref());
 
         assert!(matches!(
