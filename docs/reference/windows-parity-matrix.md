@@ -370,6 +370,7 @@ Test files in `apps/purepoint-macos/purepoint-macosTests/` and `apps/shared/`. S
 | `PointGuardAttachmentIOSTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `PointGuardPairingTests.swift` | all | — | — | ios-only | Whole-file `#if os(iOS)` |
 | `PointGuardPlaysTests.swift` | all | `ui/src/model/pointGuardPlays.test.ts` | WIN-8.13 | ported | — |
+| `PointGuardPresentationTests.swift` | all | `ui/e2e/specs/pointGuard.e2e.ts` | WIN-9.5 | ported | Disposable bundled Pi and ordinary-renderer captures |
 | `PointGuardRoutingTests.swift` | all | `ui/src/state/pointGuardRouting.test.ts` | WIN-8.13 | ported | — |
 | `PointGuardWorkspaceTests.swift` | all | `ui/src/state/pointGuardWorkspace.test.ts` | WIN-8.13 | ported | — |
 | `ProjectOrderTests.swift` | all | `ui/src/model/projectOrder.test.ts` | WIN-6.5 | ported | — |
@@ -475,7 +476,7 @@ Every SF Symbol name in the Swift sources, mapped to a [Lucide](https://lucide.d
 | `iphone` | `smartphone` | `Views/Chat/PointGuardSetupView.swift` |
 | `keyboard` | `keyboard` | `Views/Settings/SettingsSection.swift` |
 | `largecircle.fill.circle` | `circle-dot` | `apps/shared/AgentChat/AgentChatApprovalCards.swift` |
-| `lock.fill` | `lock` | `Views/Editor/EditorNoticeBanners.swift` |
+| `lock.fill` | `lock` | `Views/Chat/PiPointGuardChatView.swift`, `Views/Editor/EditorNoticeBanners.swift` |
 | `lock.shield` | `shield-check` | `Views/Sidebar/AddMachineSheet+iOS.swift` |
 | `magnifyingglass` | `search` | `Views/Channel/ProjectChannelView.swift`, `Views/PaneGrid/PaneTabBar.swift` |
 | `minus.circle` | `circle-minus` | `Views/Triggers/TriggerCreationSheet.swift` |

@@ -15,6 +15,9 @@ final class PointGuardPresentationTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let model = PiChatModel(defaults: defaults)
+        #if os(iOS)
+        model.updatePointGuardChatGrant("send")
+        #endif
         let prompt = "Read the fixture"
         let reply = "The **fixture** is ready.\n\n```swift\nlet ready = true\n```"
         model.snapshot = PiSnapshot(
@@ -79,4 +82,41 @@ final class PointGuardPresentationTests: XCTestCase {
         capture.lifetime = .keepAlways
         add(capture)
     }
+
+    #if os(iOS)
+    @MainActor func testGivenIPadGrantDowngradeShouldKeepOnlyAuthorizedPointGuardState() async throws {
+        let suite = "point-guard-grant-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = PiChatModel(defaults: defaults)
+        model.updatePointGuardChatGrant("send")
+        model.snapshot = PiSnapshot(
+            version: 1, epoch: "fixture", revision: 1, busy: true, runId: "run", sessionId: "current",
+            title: "Fixture", messages: [PiChatMessage(id: "user", role: "user", text: "Private transcript")],
+            tools: [], queue: [PiQueuedText(id: "next", clientId: nil, mode: "after", text: "Pending")],
+            dialogs: [], notices: [])
+        model.browsing = PiHistory(sessionId: "previous", title: "Fixture history", messages: [])
+        model.conversations = [PiConversation(id: "previous", title: "Fixture history")]
+        model.editorOffer = "Private draft"
+
+        model.updatePointGuardChatGrant("read")
+        XCTAssertTrue(model.canReadPointGuardChat)
+        XCTAssertFalse(model.canSendPointGuardChat)
+        XCTAssertEqual(model.browsing?.sessionId, "previous")
+        XCTAssertEqual(model.snapshot?.queue.first?.id, "next")
+        XCTAssertNil(model.editorOffer)
+        let stopped = await model.stop()
+        XCTAssertFalse(stopped)
+
+        model.updatePointGuardChatGrant("unexpected")
+        XCTAssertFalse(model.canReadPointGuardChat)
+        XCTAssertFalse(model.canSendPointGuardChat)
+        XCTAssertNil(model.snapshot)
+        XCTAssertNil(model.browsing)
+        XCTAssertTrue(model.transcriptRows.isEmpty)
+        XCTAssertTrue(model.conversations.isEmpty)
+    }
+    #endif
+
 }

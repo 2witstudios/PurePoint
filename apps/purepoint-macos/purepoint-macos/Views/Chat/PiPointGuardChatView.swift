@@ -36,7 +36,7 @@ struct PiPointGuardChatView: View {
 
     var body: some View {
         Group {
-            if model.connected, model.canReadPointGuardAcp, let backendSelection,
+            if model.connected, model.canReadPointGuardChat, let backendSelection,
                let session = backendSelection.session {
                 AcpPointGuardChatView(
                     model: model, selection: backendSelection, session: session, showSidebar: $showSidebar,
@@ -47,8 +47,8 @@ struct PiPointGuardChatView: View {
                     .sheet(item: dialogBinding) { dialog in dialogSheet(dialog) }
             }
         }
-        .task(id: model.connected && model.canReadPointGuardAcp) {
-            guard model.connected, model.canReadPointGuardAcp else { backendSelection = nil; return }
+        .task(id: model.connected && model.canReadPointGuardChat) {
+            guard model.connected, model.canReadPointGuardChat else { backendSelection = nil; return }
             while !Task.isCancelled {
                 if let wire = try? await model.pointGuardRequest("point_guard_state"),
                    !Task.isCancelled {
@@ -65,32 +65,61 @@ struct PiPointGuardChatView: View {
 
     private var conversationLayout: some View {
         PointGuardConversationLayout(isExpanded: $showSidebar, compact: compact, tabBar: tabBar) {
-            Button {
-                if model.busy { confirmNew = true } else { Task { await model.changeSession() } }
-            } label: {
-                Label("New Chat", systemImage: "square.and.pencil")
+            if model.canSendPointGuardChat {
+                Button {
+                    if model.busy { confirmNew = true } else { Task { await model.changeSession() } }
+                } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
+                }
+                .help("Start a new Point Guard conversation")
+                .accessibilityLabel("New Chat")
+                .disabled(!model.connected || model.changingSession)
             }
-            .help("Start a new Point Guard conversation")
-            .accessibilityLabel("New Chat")
-            .disabled(!model.connected || model.changingSession)
         } sidebar: {
             sidebar
         } content: {
             VStack(spacing: 0) {
-                if showsCourt {
+                if chatLocked {
+                    ContentUnavailableView(
+                        "Point Guard chat is locked", systemImage: "lock.fill",
+                        description: Text("Ask the owner of the paired Mac to change this device’s access."))
+                } else if showsCourt {
                     court
                 } else {
                     transcript
                 }
                 // The iPad court docks its composer under the court and shows the banner over it, as a conversation does.
-                if !(showsCourt && PointGuardCourtGeometry.docksComposer) { errorBanner }
-                if model.browsing == nil && !showsCourt { composer }
+                if !chatLocked {
+                    if !(showsCourt && PointGuardCourtGeometry.docksComposer) { errorBanner }
+                    if model.browsing == nil {
+                        if model.canSendPointGuardChat && !showsCourt {
+                            composer
+                        } else if !model.canSendPointGuardChat && model.canReadPointGuardChat {
+                            VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+                                queuePreview
+                                Text("Read only on this iPad")
+                                    .font(AgentChatTheme.captionFont)
+                                    .foregroundStyle(AgentChatTheme.textSecondary)
+                            }
+                            .agentChatColumn()
+                            .padding(.bottom, AgentChatTheme.space16)
+                        }
+                    }
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(AgentChatTheme.background)
         .foregroundStyle(AgentChatTheme.textPrimary)
         .environment(\.chatCodeHighlighter, .treeSitter)
+    }
+
+    private var chatLocked: Bool {
+        #if os(iOS)
+        model.pointGuardChatGrant != nil && !model.canReadPointGuardChat
+        #else
+        false
+        #endif
     }
 
     private func attachmentPickers(_ content: some View) -> some View {
@@ -121,6 +150,14 @@ struct PiPointGuardChatView: View {
             .onChange(of: model.snapshot?.sessionId) { _, _ in
                 Task { await model.loadConversations() }
             }
+            .onChange(of: model.canSendPointGuardChat) { _, canSend in
+                if !canSend {
+                    confirmNew = false; confirmResume = false; showFiles = false
+                    #if os(iOS)
+                    showPhotos = false
+                    #endif
+                }
+            }
             .onChange(of: model.snapshot?.revision) { _, _ in awaitingReply = nil }
             .onChange(of: model.recoverable.count) { _, _ in awaitingReply = nil }
             .confirmationDialog("Stop Point Guard before starting a new conversation?", isPresented: $confirmNew) {
@@ -135,7 +172,7 @@ struct PiPointGuardChatView: View {
 
     private var dialogBinding: Binding<PiExtensionDialog?> {
         Binding(
-            get: { model.snapshot?.dialogs.first },
+            get: { model.canSendPointGuardChat ? model.snapshot?.dialogs.first : nil },
             set: { dialog in
                 if dialog == nil, let current = model.snapshot?.dialogs.first {
                     Task { await model.answer(current, cancelled: true) }
@@ -154,7 +191,7 @@ struct PiPointGuardChatView: View {
             List(model.conversations.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }) {
                 session in
                 Button {
-                    if model.busy {
+                    if model.busy || !model.canSendPointGuardChat {
                         pendingSession = session
                         Task { await model.browse(session) }
                     } else {
@@ -166,7 +203,7 @@ struct PiPointGuardChatView: View {
                         .foregroundStyle(isCurrent(session) ? .primary : .secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).disabled(!model.connected || model.changingSession)
+                .buttonStyle(.plain).disabled(!model.connected || !model.canReadPointGuardChat || model.changingSession)
                 .accessibilityAddTraits(isCurrent(session) ? .isSelected : [])
                 .listRowBackground(
                     RoundedRectangle(cornerRadius: 6)
@@ -176,7 +213,7 @@ struct PiPointGuardChatView: View {
             }.listStyle(.sidebar).scrollContentBackground(.hidden)
             HStack {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.loadConversations() } }
-                    .disabled(!model.connected)
+                    .disabled(!model.connected || !model.canReadPointGuardChat)
                 Spacer()
                 Button {
                     appState.showSettings = true
@@ -200,12 +237,14 @@ struct PiPointGuardChatView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Reading: " + history.title).font(.system(size: 12, weight: .medium))
                             HStack {
-                                Button("Resume") {
-                                    pendingSession = PiConversation(id: history.sessionId, title: history.title);
-                                    if model.busy {
-                                        confirmResume = true
-                                    } else {
-                                        Task { await model.changeSession(to: history.sessionId) }
+                                if model.canSendPointGuardChat {
+                                    Button("Resume") {
+                                        pendingSession = PiConversation(id: history.sessionId, title: history.title);
+                                        if model.busy {
+                                            confirmResume = true
+                                        } else {
+                                            Task { await model.changeSession(to: history.sessionId) }
+                                        }
                                     }
                                 }
                                 Button("Back to live") { model.browsing = nil }
@@ -338,7 +377,8 @@ struct PiPointGuardChatView: View {
     /// stays down until the bridge's next snapshot (which carries the message) or a failed send; this is view state,
     /// so an old receipt can't keep a later launch off the court.
     private var showsCourt: Bool {
-        model.browsing == nil && model.transcriptRows.isEmpty && !model.busy && awaitingReply == nil
+        guard model.canSendPointGuardChat || !model.canReadPointGuardChat else { return false }
+        return model.browsing == nil && model.transcriptRows.isEmpty && !model.busy && awaitingReply == nil
             && !model.submissions.contains { $0.status == "Sending" }
     }
 
@@ -349,7 +389,7 @@ struct PiPointGuardChatView: View {
             composer: {
                 VStack(spacing: 0) {
                     if PointGuardCourtGeometry.docksComposer { errorBanner }
-                    composer
+                    if model.canSendPointGuardChat { composer }
                 }
             },
             onRun: { [session = model.snapshot?.sessionId] play in runPlay(play, in: session) },
@@ -420,6 +460,14 @@ struct PiPointGuardChatView: View {
         }
     }
 
+    @ViewBuilder private var queuePreview: some View {
+        if let queue = model.snapshot?.queue, !queue.isEmpty {
+            AgentChatQueue(
+                messages: queue.map { ConversationQueuedMessage(id: $0.id, text: $0.text, state: "held") },
+                total: queue.count, maxHeight: 156)
+        }
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(model.recoverable) { receipt in
@@ -438,11 +486,7 @@ struct PiPointGuardChatView: View {
             if model.submissions.contains(where: { $0.status == "Sending" }) {
                 Text("Sending…").font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            if let queue = model.snapshot?.queue, !queue.isEmpty {
-                AgentChatQueue(
-                    messages: queue.map { ConversationQueuedMessage(id: $0.id, text: $0.text, state: "held") },
-                    total: queue.count, maxHeight: 156)
-            }
+            queuePreview
             if model.editorOffer != nil { Button("Add suggested text to draft") { model.useEditorOffer() } }
             VStack(alignment: .leading, spacing: 10) {
                 if !model.attachments.isEmpty {

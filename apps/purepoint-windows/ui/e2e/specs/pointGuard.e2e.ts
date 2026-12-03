@@ -57,7 +57,18 @@ describe('Point Guard', () => {
 
   it('sends a message and shows the streamed reply when it settles', async () => {
     await type('Hello fixture');
+    await browser.execute(() => {
+      const surface = document.querySelector('[data-testid="pg-composer"]');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['Fixture attachment'], 'fixture.txt', { type: 'text/plain' }));
+      surface?.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }),
+      );
+    });
+    const attachment = $('[data-testid="pg-attachment"]');
+    await expect(attachment).toHaveText(expect.stringContaining('fixture.txt'));
     await browser.keys('Enter');
+    await expect(attachment).not.toBeExisting();
     await expect($('[data-testid="agent-chat-user"]')).toHaveText(
       expect.stringContaining('Hello fixture'),
       { wait: 30_000 },
