@@ -205,7 +205,7 @@ Permissions discovery (`permissions` result and `permissions` event): `{terminal
 `workspace.catalog {machine,projectId}` returns `{agents:[{id,name,available:boolean}],presets:[{id,name,agentType,prompt}],terminalAvailable:boolean,complete:boolean}`. IDs are canonical daemon configuration keys, never display labels. Availability means executable resolvable by daemon (not guarantee launch succeeds). No executable/args/env/config exposed. Presets are safe prompt-only definitions with supported available agentType; arbitrary command presets excluded. Unsupported catalog fails explicitly; forms gated. Catalog revalidated at launch.
 
 `workspace.layout {machine,projectId,agentId}` reads the exact registered project on the owning machine with a terminal read grant. It resolves the anchor from complete, project-scoped agent inventory and reads the layout through `FsRead`. Neither IPC request performs terminal recovery. It returns the anchor agent’s saved workspace as `{id,focusedLeafId,canSplit,panes:[{leafId,activeTabId,tabs:[{id,kind,agentId?,path?}]}]}`. Panes and tabs follow their saved order. An agent with no saved workspace opens in its own pane. An older bridge omits the `workspace.layout` capability.
-`workspace.selectTab {machine,projectId,workspaceId,anchorAgentId,leafId,surfaceId}` conditionally saves the exact pane and surface selection under the workspace management grant. The bridge rechecks project registration before writing. View clients can navigate the read projection locally.
+`workspace.selectTab {machine,projectId,workspaceId,anchorAgentId,leafId,surfaceId}` conditionally saves the exact pane and surface selection under the workspace management grant. The bridge rechecks project registration before writing. View clients can navigate the read projection locally. The bridge requires `fs_stat_result.supports_exclusive_create` before creating a missing layout.
 
 `workspace.inventory {machine,projectId}` is a View or Control read advertised by `workspace.scopedInventory`. It returns `{machine,project,agents,worktrees}` with the same entry fields as `agents`. It succeeds only with fresh global registration and complete agent and worktree inventories for the exact available project. After a successful fleet refresh, the phone uses this read if that machine's inventory is partial. A successful read replaces only that project's displayed agents and worktrees for explicit review. Failed, stale, or permission-fenced reads cannot clear an uncertain operation.
 
@@ -247,15 +247,15 @@ Inventory timing budget: at most32 machines in sequential batches of4; each mach
 
 | Operation | Pre-dispatch daemon waits | Dispatch cap | Phone deadline |
 | --- | --- | --- | --- |
-| workspace.spawn (root/existing/new worktree) | Target validation 15s and catalog/presets 10s, plus up to 32.5s across an explicit placement | 360s | 440s |
-| workspace.terminal | Target validation 15s and catalog/presets 10s, plus up to 32.5s across an explicit placement | 65s | 145s |
+| workspace.spawn (root/existing/new worktree) | Target validation 15s and catalog/presets 10s, plus up to 40s across an explicit placement | 360s | 440s |
+| workspace.terminal | Target validation 15s and catalog/presets 10s, plus up to 40s across an explicit placement | 65s | 145s |
 | workspace.rename / workspace.stop | target validation15s (scoped agents and worktrees in parallel) |65s |100s |
 | workspace.reorderProjects / workspace.removeProject | global projects5s + health5s |65s |100s |
 | workspace.createWorktree / workspace.removeWorktreeLocal | target validation15s |65s |100s |
 | workspace.catalog | target validation15s + catalog/presets10s | read only |35s |
 | workspace.inventory | target validation15s (health and scoped inventories in parallel) | read only |35s |
 | workspace.layout | Target and anchor validation, read saved layout | Read only | 35s |
-| workspace.selectTab | Target and anchor validation, up to three conditional layout updates | Existing layout request caps | 45s |
+| workspace.selectTab | Target and anchor validation, up to three conditional layout updates | Existing layout request caps | 50s |
 | workspace.operation | local ledger | read only |35s |
 
 These sums bound bridge daemon waits, with local registry reads/projection/transport overhead additional. Spawn can commit its manifest entry and then wait for screen-confirmed prompt delivery before returning SpawnResult, for all three target forms. Its360s cap allows the approximately312s configured delivery path plus margin; the 440s phone deadline includes placement waits plus transport overhead. Target validation reads registration, then scoped inventory, then rechecks registration before dispatch or returning the read. CreateWorktree does not spawn an embedded agent; newWorktree selected in workspace.spawn uses the same long Spawn cap. Other short workspace mutations retain their 100s phone deadlines, independent of catalog/status/generic35s and agents150s.

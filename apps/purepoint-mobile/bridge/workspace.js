@@ -601,7 +601,7 @@ export function workspaceConnection({
         ]);
         if (
           Object.keys(r).some((key) => !accepted.has(key)) ||
-          !identifier(workspaceId) ||
+          !bounded(workspaceId, 4096) ||
           !Number.isSafeInteger(leafId) ||
           leafId < 0 ||
           !Number.isSafeInteger(surfaceId) ||

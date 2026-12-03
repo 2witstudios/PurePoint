@@ -1655,11 +1655,13 @@ nonisolated struct FsStatPayload: Decodable, Sendable, Equatable {
     let isDir: Bool
     let size: UInt64
     let modifiedMs: Int64
+    let supportsExclusiveCreate: Bool?
 
     enum CodingKeys: String, CodingKey {
         case path, exists, size
         case isDir = "is_dir"
         case modifiedMs = "modified_ms"
+        case supportsExclusiveCreate = "supports_exclusive_create"
     }
 }
 

@@ -136,7 +136,14 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
               },
             ],
           });
-        else if (r.type === "fs_read") {
+        else if (r.type === "fs_stat") {
+          assert.equal(r.path, "/registered/.pu/workspaces.json");
+          send({
+            type: "fs_stat_result",
+            exists: layoutDocument !== null,
+            ...(legacy ? {} : { supports_exclusive_create: true }),
+          });
+        } else if (r.type === "fs_read") {
           assert.equal(r.path, "/registered/.pu/workspaces.json");
           send(
             layoutDocument
@@ -421,11 +428,14 @@ test("View projects saved tabs through scoped read-only inventory", async (t) =>
   const f = await fixture(t);
   const phone = f.connect();
   await phone.request(form({ operationId: "seed-0001" }));
-  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"))));
+  const file = { id: 8, kind: "file", path: "docs/notes.md" };
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"), file)));
   f.grant("view", false);
   const from = f.requests.length;
   const value = await readLayout(phone, "ag-1");
   assert.equal(value.id, "ws-ag-1");
+  assert.equal(value.panes[0].activeTabId, file.id);
+  assert.deepEqual(value.panes[0].tabs[1], file);
   const reads = f.requests.slice(from);
   assert.deepEqual(reads.map(({ type }) => type).sort(), [
     "fs_read",
@@ -453,12 +463,15 @@ test("selection requires workspace management and reopens the real pane and surf
     first: layoutPane(0, layoutAgent(0, "ag-1")),
     second: layoutPane(1, { id: 1, kind: "file", path: "docs/notes.md" }),
   };
-  f.updateLayout(layoutDocument(tree));
+  const saved = layoutDocument(tree);
+  const workspaceId = "ws-point-guard:/registered";
+  saved.workspaces[0].id = workspaceId;
+  f.updateLayout(saved);
   const selection = {
     op: "workspace.selectTab",
     machine: "local",
     projectId: "/registered",
-    workspaceId: "ws-ag-1",
+    workspaceId,
     anchorAgentId: "ag-1",
     leafId: 1,
     surfaceId: 1,

@@ -51,7 +51,7 @@ catalog_ms = catalog_stages * request_ms
 layout_request_ms = int(re.search(r"timeout:\s*(\d+),\s*maxFrameBytes", workspace)[1])
 layout_attempts = int(re.search(r"attempt < (\d+)", layout)[1])
 # Include both anchor checks and the post-spawn registration recheck.
-placement_ms = 3 * request_ms + (1 + 2 * layout_attempts) * layout_request_ms
+placement_ms = 3 * request_ms + (1 + 3 * layout_attempts) * layout_request_ms
 matrix = {
     "workspace.spawn": (target_ms + catalog_ms + spawn_dispatch_ms + placement_ms, 440_000),
     "workspace.terminal": (target_ms + catalog_ms + short_dispatch_ms + placement_ms, 145_000),
@@ -64,7 +64,7 @@ matrix = {
     "workspace.catalog": (target_ms + catalog_ms, 35_000),
     "workspace.inventory": (target_ms, 35_000),
     "workspace.layout": (target_ms + request_ms + layout_request_ms, 35_000),
-    "workspace.selectTab": (target_ms + request_ms + 2 * layout_attempts * layout_request_ms, 45_000),
+    "workspace.selectTab": (target_ms + request_ms + 3 * layout_attempts * layout_request_ms, 50_000),
 }
 for operation, (bridge_ms, expected_phone_ms) in matrix.items():
     assert phone_ms.get(operation, 35_000) == expected_phone_ms, (operation, "Exact receipt deadline mismatch")

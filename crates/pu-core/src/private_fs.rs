@@ -113,7 +113,28 @@ pub fn advance_workspace_modified(file: &File, previous: u64) -> io::Result<()> 
                 "Invalid workspace modification time",
             )
         })?;
-    file.set_modified(next.max(SystemTime::now()))
+    let written = |file: &File| -> io::Result<bool> {
+        Ok(file
+            .metadata()?
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            > u128::from(previous))
+    };
+    file.set_modified(next.max(SystemTime::now()))?;
+    if !written(file)? {
+        // Some filesystems round to whole seconds or two-second FAT ticks.
+        file.set_modified(next + Duration::from_secs(2))?;
+    }
+    if written(file)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The filesystem did not advance the workspace modification time",
+        ))
+    }
 }
 
 /// Atomically replace `path` with `contents` in a private file.

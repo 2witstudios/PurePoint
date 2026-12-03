@@ -243,7 +243,13 @@ export function selectWorkspaceTab(document, selection, worktreeId) {
 
 export function workspaceLayout({ projectId, request }) {
   // Project IDs come from the machine's verified inventory, never a phone-supplied file path.
-  const path = `${projectId.replace(/[\\/]+$/, "")}/.pu/workspaces.json`;
+  // A registered Unix directory can end in a literal backslash. Windows
+  // roots use drive or UNC syntax and accept forward slashes in appended paths.
+  const windows = /^[A-Za-z]:[/\\]|^\\\\/.test(projectId);
+  const root = windows
+    ? projectId.replace(/[/\\]+$/, "")
+    : projectId.replace(/\/+$/, "");
+  const path = `${root}/.pu/workspaces.json`;
   const load = async () => {
     try {
       const reply = await request({
@@ -272,6 +278,25 @@ export function workspaceLayout({ projectId, request }) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const { document, modifiedMs } = await load();
       if (!mutate(document)) return;
+      if (modifiedMs === -1) {
+        const stat = await request({ type: "fs_stat", path });
+        if (
+          stat.type !== "fs_stat_result" ||
+          stat.supports_exclusive_create !== true
+        )
+          fail(
+            "unsupported",
+            "Update the owning machine's daemon to create a saved workspace layout",
+          );
+        if (stat.exists) {
+          if (attempt === 2)
+            fail(
+              "conflict",
+              "The saved workspace layout changed during creation",
+            );
+          continue;
+        }
+      }
       const data = Buffer.from(JSON.stringify(document));
       if (data.byteLength > maxWriteBytes)
         fail(

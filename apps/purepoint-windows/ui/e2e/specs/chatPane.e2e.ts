@@ -144,6 +144,11 @@ describe('pane controls above a Codex chat', () => {
     await fixture().pu(['send', agentId, 'Check workspace controls']);
     await expect(chat()).toHaveText(expect.stringContaining('Saved chat fixture reply'));
     await checkSidebarWidths('active');
+    // A focused run starts from the welcome fixture without the preceding test's tab.
+    if ((await $$('[data-testid="pane-tab"]').length) === 1) {
+      await clickPaneAction('New Tab');
+      await $('[data-testid="pane-tab"][data-surface-id="0"]').click();
+    }
     await expect(action('New Tab')).toBeDisplayed();
     await browser.saveScreenshot(join(workspace.artifactsDir, 'chatPane', 'active-codex.png'));
     const priorPanes = await panes().length;

@@ -116,7 +116,12 @@ final class ManagedChatHeaderTests: XCTestCase {
         launch("view")
         XCTAssertFalse(add.isEnabled)
         XCTAssertTrue(app.staticTexts["Read the fixture and check the saved tabs."].waitForExistence(timeout: 5))
+        XCTAssertTrue(meter.waitForExistence(timeout: 5))
         more.tap()
+        if !app.buttons["Workspace tabs"].waitForExistence(timeout: 2) {
+            // The navigation transition can consume the first tap before the native menu mounts.
+            more.tap()
+        }
         XCTAssertTrue(app.buttons["Usage"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Split Below"].exists)
         XCTAssertFalse(app.buttons["New Agent"].exists)

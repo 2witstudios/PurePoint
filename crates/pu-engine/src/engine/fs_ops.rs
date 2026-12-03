@@ -566,6 +566,7 @@ fn fs_stat(path: &str, roots: &[PathBuf]) -> Response {
             is_dir: meta.is_dir(),
             size: if meta.is_dir() { 0 } else { meta.len() },
             modified_ms: modified_ms(&meta),
+            supports_exclusive_create: Some(true),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Response::FsStatResult {
             path: path_string(&resolved),
@@ -573,6 +574,7 @@ fn fs_stat(path: &str, roots: &[PathBuf]) -> Response {
             is_dir: false,
             size: 0,
             modified_ms: 0,
+            supports_exclusive_create: Some(true),
         },
         Err(e) => io_error(&resolved, &e),
     }
@@ -856,7 +858,9 @@ fn write_atomically(
         drop(file);
         if create_exclusively {
             // Link a complete file into the empty slot without overwriting a concurrent creator.
-            std::fs::hard_link(&tmp, target)
+            publish_exclusive(&tmp, target, layout_modified_ms.is_some(), |from, to| {
+                std::fs::hard_link(from, to)
+            })
         } else {
             pu_core::private_fs::replace_file(&tmp, target)
         }
@@ -865,6 +869,35 @@ fn write_atomically(
         let _ = pu_core::fs_retry::remove_file(&tmp);
     }
     result
+}
+
+fn publish_exclusive(
+    temporary: &Path,
+    target: &Path,
+    layout_locked: bool,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match link(temporary, target) {
+        Err(error)
+            if layout_locked
+                && matches!(
+                    error.kind(),
+                    ErrorKind::Unsupported | ErrorKind::PermissionDenied
+                ) =>
+        {
+            // A filesystem without links can still rename into the empty slot.
+            // The layout lock excludes cooperating writers until publication.
+            match std::fs::symlink_metadata(target) {
+                Err(missing) if missing.kind() == ErrorKind::NotFound => {
+                    pu_core::private_fs::replace_file(temporary, target)
+                }
+                Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+                Err(stat) => Err(stat),
+            }
+        }
+        result => result,
+    }
 }
 
 fn fs_delete(path: &str, roots: &FsRoots) -> Response {

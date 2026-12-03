@@ -991,7 +991,9 @@ struct AgentScreen: View {
     @State private var layout: AgentWorkspaceLayout?
     @State private var layoutTarget: String?
     @State private var layoutAnchor: AgentScope?
+    @State private var layoutReadSequence = 0
     @State private var selectedTab: AgentWorkspaceLayout.Selection?
+    @State private var unsavedTab: AgentWorkspaceLayout.Selection?
     @State private var selecting = false
     @State private var usagePresented = false
     @State private var planPresented = false
@@ -1045,7 +1047,8 @@ struct AgentScreen: View {
         VStack(spacing: 0) {
             if compact, let target {
                 compactHeader(target)
-            } else if UIDevice.current.userInterfaceIdiom != .phone && (siblings.count > 1 || target != nil) {
+            } else if (UIDevice.current.userInterfaceIdiom != .phone || model.agent?.isChat == false),
+                      siblings.count > 1 || target != nil {
                 tabStrip
             }
             let inactiveSurface = compact ? selectedTab.flatMap { layoutInScope?.tab(at: $0) } : nil
@@ -1132,9 +1135,11 @@ struct AgentScreen: View {
 
     private func reloadLayout(_ load: LayoutLoad) async {
         guard !selecting else { return }
+        layoutReadSequence += 1
+        let sequence = layoutReadSequence
         do {
             let incoming = try await model.workspaceLayout(machine: load.scope.machine, project: load.project, agentId: load.scope.agent)
-            guard !Task.isCancelled, load == layoutLoad, !selecting else { return }
+            guard !Task.isCancelled, load == layoutLoad, sequence == layoutReadSequence, !selecting else { return }
             let retained = layoutInScope?.id == incoming.id
             let anchorChanged = layoutAnchor != load.scope
             let oldSelection = selectedTab
@@ -1145,6 +1150,7 @@ struct AgentScreen: View {
             layout = incoming
             layoutAnchor = load.scope
             if !retained {
+                unsavedTab = nil
                 if let preferred = incoming.selection ?? requested { showTab(preferred) }
             } else if anchorChanged || oldSelection.flatMap({ incoming.tab(at: $0) }) == nil {
                 selectedTab = requested
@@ -1166,9 +1172,12 @@ struct AgentScreen: View {
     }
 
     private func selectTab(_ selection: AgentWorkspaceLayout.Selection) {
-        guard !selecting, selection != selectedTab, let layout = layoutInScope, let target, let anchor = model.selected else { return }
+        guard !selecting, let layout = layoutInScope, let target, let anchor = model.selected else { return }
         let save = model.canManage && model.workspaceLayoutSelectionSupported
+        guard selection != selectedTab || (save && unsavedTab == selection) else { return }
         selecting = save
+        if save { layoutReadSequence += 1 }
+        unsavedTab = nil
         showTab(selection)
         guard save else { return }
         Task {
@@ -1176,7 +1185,8 @@ struct AgentScreen: View {
             do {
                 try await model.selectWorkspaceTab(scope: anchor, project: target.project, workspace: layout.id, selection: selection)
             } catch {
-                guard self.target?.id == target.id else { return }
+                guard self.target?.id == target.id, layoutInScope?.id == layout.id else { return }
+                unsavedTab = selection
                 actions.failure = error.localizedDescription
             }
         }
@@ -1204,7 +1214,10 @@ struct AgentScreen: View {
         case "file":
             guard let path = tab.path, !path.isEmpty else { return "File" }
             return full ? path : URL(fileURLWithPath: path).lastPathComponent
-        default: return "Empty pane"
+        case "point_guard": return "Point Guard"
+        case "browser": return "Browser"
+        case "empty": return "Empty pane"
+        default: return "Workspace tab"
         }
     }
 
@@ -1375,6 +1388,13 @@ struct AgentScreen: View {
                     } header: { Text("Workspace actions") }
                 }
                 Section {
+                    if isDisplayingAgent, model.permission == .control, model.conversation == nil {
+                        let token = model.screenToken
+                        Toggle("Raw typing", systemImage: "keyboard", isOn: Binding(
+                            get: { model.rawTyping },
+                            set: { model.setRawTyping($0, screen: token) }))
+                        .disabled(!model.controlEnabled)
+                    }
                     if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
                         Button("Rename…", systemImage: "pencil") { renaming = entry }
                     }

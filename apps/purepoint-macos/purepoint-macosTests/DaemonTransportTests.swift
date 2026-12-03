@@ -238,6 +238,15 @@ struct DaemonTransportTests {
         #expect(request["type"] as? String == "spawn")
         #expect(request["worktree"] as? String == worktree.id)
         #expect(request["placement"] == nil)
+        let spawned = AgentModel(
+            id: "ag-new", name: "New Codex", agentType: "codex", status: .running,
+            prompt: "", startedAt: "")
+        let updated = WorktreeModel(
+            id: worktree.id, name: worktree.name, path: worktree.path,
+            branch: worktree.branch, status: worktree.status, agents: [agent, spawned])
+        registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [updated])
+        let spawnedWorkspace = try #require(registry.workspaceId(forAgent: spawned.id))
+        #expect(spawnedWorkspace != id)
         #expect(registry.workspace(id: id) == original)
     }
 

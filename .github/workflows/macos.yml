@@ -207,6 +207,7 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=""
       - name: Export managed chat acceptance screenshots
         if: always()
+        continue-on-error: true
         run: |
           result="$RUNNER_TEMP/mobile-diagnostics/tests.xcresult"
           [ -d "$result" ] || exit 0

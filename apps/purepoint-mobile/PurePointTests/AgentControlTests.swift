@@ -357,7 +357,7 @@ extension AgentControlTests {
     func testGivenWorkspaceOperationsShouldUseOnlyTheirExplicitReceiptBudgets() {
         XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn"), 440_000_000_000)
         XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.terminal"), 145_000_000_000)
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab"), 45_000_000_000)
+        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab"), 50_000_000_000)
         for operation in ["workspace.createWorktree", "workspace.rename", "workspace.stop"] {
             XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: operation), 100_000_000_000)
         }

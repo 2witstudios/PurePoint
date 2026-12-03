@@ -193,10 +193,17 @@ nonisolated enum WorkspacePersistence {
         var updated: [FileAttributeKey: Any] = [.modificationDate: revision]
         if let permissions = attributes?[.posixPermissions] { updated[.posixPermissions] = permissions }
         try fm.setAttributes(updated, ofItemAtPath: scratch.path)
+        let host = LocalProjectHost.shared
+        if Double(try host.stat(path: scratch.path).modifiedMs) <= previous.rounded(.down) {
+            try fm.setAttributes([.modificationDate: revision.addingTimeInterval(2)], ofItemAtPath: scratch.path)
+        }
+        guard Double(try host.stat(path: scratch.path).modifiedMs) > previous.rounded(.down) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: scratch.path])
+        }
         guard rename(scratch.path, url.path) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        return try LocalProjectHost.shared.stat(path: url.path).modifiedMs
+        return try host.stat(path: url.path).modifiedMs
     }
 
     /// A revision changed on the owning machine is returned to the registry for a layout merge.

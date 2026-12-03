@@ -98,7 +98,7 @@ import Foundation
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "agent.prompt") == 390_000_000_000)
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn") >= UInt64(360 + 15 + 15) * 1_000_000_000)
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.terminal") == 145_000_000_000)
-        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab") == 45_000_000_000)
+        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab") == 50_000_000_000)
         for operation in ["workspace.createWorktree", "workspace.rename", "workspace.stop"] {
             precondition(MobileRPCTiming.timeoutNanoseconds(for: operation) == 100_000_000_000)
         }

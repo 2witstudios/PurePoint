@@ -1,4 +1,29 @@
 use super::*;
+
+#[test]
+fn exclusive_layout_creation_falls_back_without_links_and_preserves_an_existing_file() {
+    use std::io::ErrorKind;
+    let dir = tempfile::tempdir().unwrap();
+    let temporary = dir.path().join("complete");
+    let target = dir.path().join("workspaces.json");
+    let unsupported = |_: &Path, _: &Path| Err(ErrorKind::Unsupported.into());
+    std::fs::write(&temporary, b"first").unwrap();
+    assert_eq!(
+        publish_exclusive(&temporary, &target, false, unsupported)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    publish_exclusive(&temporary, &target, true, unsupported).unwrap();
+    std::fs::write(&temporary, b"second").unwrap();
+    assert_eq!(
+        publish_exclusive(&temporary, &target, true, unsupported)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"first");
+}
 use pu_core::canon::CanonicalPath;
 use tempfile::TempDir;
 

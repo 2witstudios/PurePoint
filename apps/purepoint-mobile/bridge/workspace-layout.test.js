@@ -6,6 +6,7 @@ import {
   placeWorkspaceAgent,
   projectWorkspace,
   selectWorkspaceTab,
+  workspaceLayout,
 } from "./workspace-layout.js";
 
 const fixture = async (version) => {
@@ -27,6 +28,38 @@ test("reads only the designated workspace and migrates version 2 tabs", async ()
   assert.equal(
     projectWorkspace(document, "ag-unrelated", "wt-1").id,
     "ws-ag-unrelated",
+  );
+});
+
+test("keeps a literal Unix backslash and negotiates conditional creation", async () => {
+  const calls = [];
+  const layout = workspaceLayout({
+    projectId: "/projects/demo\\",
+    request: async (request) => {
+      calls.push(request);
+      if (request.type === "fs_read")
+        throw Object.assign(new Error("missing"), { daemonCode: "not_found" });
+      return { type: "fs_stat_result", exists: false };
+    },
+  });
+  await assert.rejects(
+    layout.place(
+      {
+        workspaceId: "ws-ag-a",
+        anchorAgentId: "ag-a",
+        leafId: 0,
+        action: "tab",
+      },
+      null,
+      "ag-new",
+      false,
+    ),
+    /Update the owning machine/,
+  );
+  assert.equal(calls[0].path, "/projects/demo\\/.pu/workspaces.json");
+  assert.deepEqual(
+    calls.map(({ type }) => type),
+    ["fs_read", "fs_stat"],
   );
 });
 

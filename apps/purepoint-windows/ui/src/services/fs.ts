@@ -116,6 +116,16 @@ export function daemonLayoutHostIO(client: DaemonRequester): LayoutHostIO {
       throw replyError(response);
     },
     write: async (path, text, expectedModifiedMs) => {
+      if (expectedModifiedMs === null) {
+        const stat = await client.send({ type: 'fs_stat', path });
+        if (stat.type !== 'fs_stat_result') throw replyError(stat);
+        if (stat.exists) throw new LayoutWriteConflictError();
+        if (!stat.supports_exclusive_create)
+          throw new DaemonFsError(
+            'unsupported',
+            'Update the remote daemon to create a saved workspace layout.',
+          );
+      }
       const response = await client.send({
         type: 'fs_write',
         path,
