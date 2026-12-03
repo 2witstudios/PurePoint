@@ -1695,7 +1695,9 @@ describe('AgentChatView: composer', () => {
     );
     renderChat(client, { prepareImage });
     const box = await screen.findByRole('combobox', { name: 'Message Claude' });
-    expect(screen.getByRole('button', { name: 'Attach files or images' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Attach files or images' }),
+    ).toBeInTheDocument();
 
     const image = new File([new Uint8Array([1, 2, 3])], 'shot.png', { type: 'image/png' });
     await act(async () => {
