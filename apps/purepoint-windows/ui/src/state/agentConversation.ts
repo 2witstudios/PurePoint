@@ -338,6 +338,7 @@ export function useAgentConversation(
       }
     >(),
   );
+  const expectedSessionId = snapshot?.thread.native_session_id;
   const send = useCallback(
     async (
       text: string,
@@ -350,9 +351,7 @@ export function useAgentConversation(
       const message = {
         agent_id: agentId,
         text,
-        ...(snapshot?.thread.native_session_id === undefined
-          ? {}
-          : { expected_session_id: snapshot.thread.native_session_id }),
+        ...(expectedSessionId === undefined ? {} : { expected_session_id: expectedSessionId }),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(mentions.length > 0 ? { mentions } : {}),
       };
@@ -394,7 +393,7 @@ export function useAgentConversation(
       if (sent) pendingSubmissions.current.delete(payload);
       return sent;
     },
-    [agentId, directSend, perform, snapshot?.thread.native_session_id],
+    [agentId, directSend, expectedSessionId, perform],
   );
   const setModel = useCallback(
     (model: string) => perform({ type: 'conversation_set_model', agent_id: agentId, model }),

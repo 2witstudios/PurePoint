@@ -156,9 +156,9 @@ pub(crate) fn list_claude_sessions(
             value["sessionId"] == id
                 && value["cwd"].as_str().is_some_and(|recorded| {
                     recorded == cwd
-                        || std::fs::canonicalize(recorded)
+                        || pu_core::canon::canonicalize(recorded)
                             .ok()
-                            .zip(std::fs::canonicalize(cwd).ok())
+                            .zip(pu_core::canon::canonicalize(cwd).ok())
                             .is_some_and(|(left, right)| left == right)
                 })
         });

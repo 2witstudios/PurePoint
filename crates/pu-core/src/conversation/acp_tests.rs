@@ -84,6 +84,13 @@ fn given_a_claude_goal_extension_should_use_negotiated_actions_and_provider_upda
             h.snapshot().turn.as_ref().unwrap().status,
             TurnStatus::Completed
         );
+        let text = if objective.is_some() {
+            "Goal active: Finish the fixture"
+        } else {
+            "Goal cleared."
+        };
+        assert!(h.snapshot().items.iter().any(|item| matches!(&item.body,
+            ItemBody::Notice { text: notice, .. } if notice == text)));
     }
     let before = h.writes.len();
     h.send(UserMessage {
@@ -99,6 +106,33 @@ fn given_a_claude_goal_extension_should_use_negotiated_actions_and_provider_upda
         h.writes
             .iter()
             .all(|frame| frame["method"] != "session/prompt")
+    );
+}
+
+#[test]
+fn given_explicit_acp_resume_should_wait_for_the_scoped_native_index_before_load() {
+    let mut h = Harness::new(OpenOptions {
+        resume: Some("target".into()),
+        import_history: true,
+        ..options()
+    });
+    let initialize = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc":"2.0","id":initialize,"result":{
+        "protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}
+    }}));
+    let list = h.last_write().clone();
+    assert_eq!(list["method"], "session/list");
+    assert_eq!(list["params"], json!({"cwd":"/work"}));
+    h.feed(
+        json!({"jsonrpc":"2.0","id":list["id"],"result":{"sessions":[
+            {"sessionId":"other","cwd":"/work","title":"Current worktree"}
+        ]}}),
+    );
+    assert!(h.driver.broken());
+    assert!(
+        h.writes
+            .iter()
+            .all(|frame| frame["method"] != "session/load")
     );
 }
 

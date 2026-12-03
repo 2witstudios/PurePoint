@@ -3066,13 +3066,12 @@ impl ChatSession {
                 Effect::NativeHistory(_) => {}
                 Effect::NativeGoalRead { .. } => {}
                 Effect::NativeSessions { request_id, result } => {
-                    if inner
-                        .native_list
-                        .as_ref()
-                        .is_some_and(|pending| pending.request_id == request_id)
-                        && let Some(pending) = inner.native_list.take()
+                    if let Some(pending) = inner.native_list.as_mut()
+                        && pending.request_id == request_id
+                        && pending.generation == inner.generation
+                        && let Some(response) = pending.response.take()
                     {
-                        let _ = pending.response.send(result);
+                        let _ = response.send(result);
                     }
                 }
                 Effect::ControlComplete { message_id, error } => {

@@ -34,11 +34,14 @@ const COMPACTION_META: &str = "opencode/compaction";
 enum Call {
     Initialize,
     ListSessions(String),
+    VerifyResumeScope {
+        remaining_pages: u8,
+    },
     OpenSession {
         loading: bool,
     },
     Prompt,
-    Goal,
+    Goal(GoalCommand),
     FollowUp {
         item: Box<Item>,
     },
@@ -115,7 +118,9 @@ pub struct AcpDriver {
     goal_actions: Vec<String>,
     claude_goal_storage: bool,
     goal_state: Option<super::GoalState>,
+    goal_confirmation: Option<(GoalCommand, String)>,
     opencode_goal_plugin: bool,
+    verified_resume_cwd: Option<String>,
     can_delete: bool,
     initialized: bool,
     auth_hint: String,
@@ -174,7 +179,9 @@ impl AcpDriver {
             goal_actions: Vec::new(),
             claude_goal_storage: false,
             goal_state: None,
+            goal_confirmation: None,
             opencode_goal_plugin: false,
+            verified_resume_cwd: None,
             can_delete: false,
             initialized: false,
             auth_hint: String::new(),
@@ -344,7 +351,7 @@ impl AcpDriver {
     }
 
     fn goal_control(&mut self, session_id: &str, command: GoalCommand, out: &mut Vec<Effect>) {
-        let (action, objective) = match command {
+        let (action, objective) = match &command {
             GoalCommand::Read => {
                 if self.claude_goal_storage
                     && self.goal_state.is_none()
@@ -389,9 +396,10 @@ impl AcpDriver {
         }
         let mut params = json!({"sessionId": session_id, "action": action});
         if let Some(objective) = objective {
-            params["objective"] = objective.into();
+            params["objective"] = objective.as_str().into();
         }
-        out.push(self.call(Call::Goal, "_session/goal", params));
+        self.goal_confirmation = None;
+        out.push(self.call(Call::Goal(command), "_session/goal", params));
     }
 
     fn finish_goal(&mut self, error: Option<String>, out: &mut Vec<Effect>) {
@@ -426,6 +434,33 @@ impl AcpDriver {
                 goal: Some(goal),
                 ..Default::default()
             }));
+            self.confirm_goal(out);
+        }
+    }
+
+    fn confirm_goal(&mut self, out: &mut Vec<Effect>) {
+        let Some((command, turn_id)) = self.goal_confirmation.as_ref() else {
+            return;
+        };
+        let Some(state) = &self.goal_state else {
+            return;
+        };
+        let confirmed = match (command, &state.current) {
+            (GoalCommand::Clear, None) => Some("Goal cleared.".into()),
+            (GoalCommand::Set(objective), Some(goal)) if goal.objective == *objective => {
+                Some(format!("Goal {}: {}", goal.status, goal.objective))
+            }
+            (GoalCommand::Pause, Some(goal)) if goal.status == "paused" => {
+                Some(format!("Goal paused: {}", goal.objective))
+            }
+            (GoalCommand::Resume, Some(goal)) if goal.status == "active" => {
+                Some(format!("Goal active: {}", goal.objective))
+            }
+            _ => None,
+        };
+        if let Some(text) = confirmed {
+            out.push(self.notice(&format!("{turn_id}:goal"), NoticeLevel::Info, text));
+            self.goal_confirmation = None;
         }
     }
 
@@ -1198,6 +1233,14 @@ impl AcpDriver {
         let mut params = json!({"cwd": self.options.cwd, "mcpServers": []});
         if let Some(session_id) = self.options.resume.clone() {
             if self.can_load {
+                if self.options.import_history && self.verified_resume_cwd.is_none() {
+                    if !self.can_list {
+                        self.open_failed("This adapter cannot verify the worktree of an explicitly selected session.".into(), out);
+                        return;
+                    }
+                    out.push(self.verify_resume_scope(None, 32));
+                    return;
+                }
                 params["sessionId"] = session_id.into();
                 self.replaying = true;
                 if self.options.import_history {
@@ -1229,6 +1272,18 @@ impl AcpDriver {
         if !self.options.restore_only {
             out.push(self.call(Call::OpenSession { loading: false }, "session/new", params));
         }
+    }
+
+    fn verify_resume_scope(&mut self, cursor: Option<&str>, remaining_pages: u8) -> Effect {
+        let mut params = json!({"cwd": self.options.cwd});
+        if let Some(cursor) = cursor {
+            params["cursor"] = cursor.into();
+        }
+        self.call(
+            Call::VerifyResumeScope { remaining_pages },
+            "session/list",
+            params,
+        )
     }
 
     fn response(&mut self, frame: &Value, out: &mut Vec<Effect>) {
@@ -1333,6 +1388,36 @@ impl AcpDriver {
                         .collect()),
                 };
                 out.push(Effect::NativeSessions { request_id, result });
+            }
+            Call::VerifyResumeScope { remaining_pages } => {
+                let cwd = result["sessions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|session| session["sessionId"].as_str() == self.options.resume.as_deref())
+                    .and_then(|session| session["cwd"].as_str())
+                    .filter(|cwd| !cwd.is_empty());
+                if let Some(error) = error {
+                    self.open_failed(
+                        format!("The adapter could not verify the session scope: {error}"),
+                        out,
+                    );
+                } else if let Some(cwd) = cwd {
+                    self.verified_resume_cwd = Some(cwd.to_owned());
+                    self.open_session(out);
+                } else if let Some(cursor) = result["nextCursor"].as_str().filter(|_| {
+                    remaining_pages > 1
+                        && result["sessions"]
+                            .as_array()
+                            .is_some_and(|sessions| !sessions.is_empty())
+                }) {
+                    out.push(self.verify_resume_scope(Some(cursor), remaining_pages - 1));
+                } else {
+                    self.open_failed(
+                        "The adapter did not list this session in the current worktree.".into(),
+                        out,
+                    );
+                }
             }
             Call::OpenSession { loading } => {
                 self.replaying = false;
@@ -1486,7 +1571,15 @@ impl AcpDriver {
                 }
                 self.pump(out);
             }
-            Call::Goal => self.finish_goal(error, out),
+            Call::Goal(command) => {
+                if error.is_none()
+                    && let Some(turn_id) = self.turn()
+                {
+                    self.goal_confirmation = Some((command, turn_id));
+                    self.confirm_goal(out);
+                }
+                self.finish_goal(error, out);
+            }
             Call::Prompt => {
                 self.close_message(out);
                 let interrupted = self.turns.interrupting;
@@ -1882,10 +1975,12 @@ impl Driver for AcpDriver {
 
     fn starting(&self) -> bool {
         !self.initialized
-            || self
-                .calls
-                .values()
-                .any(|call| matches!(call, Call::OpenSession { .. }))
+            || self.calls.values().any(|call| {
+                matches!(
+                    call,
+                    Call::OpenSession { .. } | Call::VerifyResumeScope { .. }
+                )
+            })
     }
 
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {
@@ -2144,6 +2239,10 @@ impl Driver for AcpDriver {
         }
         (self.opencode_goal_plugin && self.commands.iter().any(|command| command.name == "goal"))
             .then_some(GoalSource::OpenCodePlugin)
+    }
+
+    fn native_cwd(&self) -> Option<&str> {
+        self.verified_resume_cwd.as_deref()
     }
 }
 

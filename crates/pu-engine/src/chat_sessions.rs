@@ -14,7 +14,8 @@ pub(super) struct SessionPicker {
 
 pub(super) struct SessionListReply {
     pub request_id: String,
-    pub response: oneshot::Sender<Result<Vec<NativeSession>, String>>,
+    pub generation: u64,
+    pub response: Option<oneshot::Sender<Result<Vec<NativeSession>, String>>>,
 }
 
 pub(super) fn session_command(message: &UserMessage) -> Result<Option<SessionCommand>, ChatError> {
@@ -189,6 +190,14 @@ impl ChatSession {
     }
 
     pub(super) fn check_session_switch(&self, inner: &Inner) -> Result<(), ChatError> {
+        self.check_session_switch_except(inner, None)
+    }
+
+    fn check_session_switch_except(
+        &self,
+        inner: &Inner,
+        picker_id: Option<&str>,
+    ) -> Result<(), ChatError> {
         if self.point_guard_login.is_some() {
             return Err(ChatError::InvalidState(
                 "Select Point Guard conversations through its conversation controls.".into(),
@@ -204,7 +213,10 @@ impl ChatSession {
         if Self::busy(inner)
             || !inner.queue.is_empty()
             || !snapshot.queued.is_empty()
-            || !snapshot.requests.is_empty()
+            || snapshot
+                .requests
+                .iter()
+                .any(|request| Some(request.id.as_str()) != picker_id)
         {
             return Err(ChatError::InvalidState(
                 "Finish or remove queued messages and resolve pending requests before switching sessions.".into(),
@@ -246,7 +258,8 @@ impl ChatSession {
         let generation = inner.generation;
         inner.native_list = Some(SessionListReply {
             request_id: request_id.clone(),
-            response,
+            generation,
+            response: Some(response),
         });
         let chat = self.clone();
         tokio::spawn(async move {
@@ -273,30 +286,51 @@ impl ChatSession {
                 },
             };
             let mut inner = chat.inner.lock().await;
-            if inner.generation == generation
-                && inner
-                    .process
-                    .as_ref()
-                    .is_some_and(|process| process.start == Start::List)
-            {
-                chat.request_process_stop(Some(generation));
-                inner.generation += 1;
-                inner.process = None;
-            }
-            inner.native_list.take();
-            let picked = loaded.map_err(ChatError::InvalidState).map(|sessions| {
-                chat.publish_picker(&mut inner, &request_id, sessions);
-            });
-            chat.run(
-                &mut inner,
-                vec![Effect::ControlComplete {
-                    message_id: request_id,
-                    error: picked.as_ref().err().map(ToString::to_string),
-                }],
-            );
+            let picked = chat.complete_session_picker(&mut inner, &request_id, generation, loaded);
             let _ = completed.send(picked);
         });
         Ok(result)
+    }
+
+    fn complete_session_picker(
+        &self,
+        inner: &mut Inner,
+        request_id: &str,
+        generation: u64,
+        loaded: Result<Vec<NativeSession>, String>,
+    ) -> Result<(), ChatError> {
+        let owns_fence = inner.native_list.as_ref().is_some_and(|pending| {
+            pending.request_id == request_id && pending.generation == generation
+        });
+        let current = owns_fence && inner.generation == generation && !inner.shutting_down;
+        let picked = if current {
+            loaded.map_err(ChatError::InvalidState).map(|sessions| {
+                self.publish_picker(inner, request_id, sessions);
+            })
+        } else {
+            Err(ChatError::NotDelivered)
+        };
+        if owns_fence {
+            inner.native_list = None;
+        }
+        if current
+            && inner
+                .process
+                .as_ref()
+                .is_some_and(|process| process.start == Start::List)
+        {
+            self.request_process_stop(Some(generation));
+            inner.generation += 1;
+            inner.process = None;
+        }
+        self.run(
+            inner,
+            vec![Effect::ControlComplete {
+                message_id: request_id.to_owned(),
+                error: picked.as_ref().err().map(ToString::to_string),
+            }],
+        );
+        picked
     }
 
     async fn send_native_list(
@@ -314,7 +348,11 @@ impl ChatSession {
             ));
         }
         let mut inner = self.inner.lock().await;
-        if generation != inner.generation {
+        if generation != inner.generation
+            || !inner.native_list.as_ref().is_some_and(|pending| {
+                pending.request_id == request_id && pending.generation == generation
+            })
+        {
             return Err(ChatError::NotDelivered);
         }
         let process = inner.process.as_mut().ok_or(ChatError::NotDelivered)?;
@@ -418,6 +456,9 @@ impl ChatSession {
                 ));
             }
         };
+        if choice.is_some() {
+            self.check_session_switch_except(inner, Some(&picker.request.id))?;
+        }
         let mut picker = inner.session_picker.take().expect("checked above");
         picker.request.status = if choice.is_some() {
             RequestStatus::Resolved
@@ -431,7 +472,6 @@ impl ChatSession {
             })],
         );
         let Some(id) = choice else { return Ok(None) };
-        self.check_session_switch(inner)?;
         let ids = QueuedEntry::new(Work::Message(UserMessage::default())).ids;
         self.begin_session_switch(inner, SessionTarget::Resume(id), ids)
             .await
@@ -594,6 +634,27 @@ impl ChatSession {
         self.run(inner, writes);
         let process = inner.process.as_ref().expect("candidate process");
         if process.driver.broken() {
+            let error = inner
+                .session_switch
+                .as_ref()
+                .and_then(|switch| {
+                    switch.staged.iter().rev().find_map(|effect| match effect {
+                        Effect::Event(event) => match event.as_ref() {
+                            Event::Item { item } => match &item.body {
+                                ItemBody::Notice {
+                                    level: NoticeLevel::Error,
+                                    text,
+                                } => Some(text.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                })
+                .unwrap_or_else(|| "The provider could not open the requested session.".into());
+            self.fail_switch(inner, ChatError::InvalidState(error));
+            inner.process.take();
             return false;
         }
         if !process.driver.session_opened() {
@@ -780,9 +841,9 @@ impl ChatSession {
 
 fn same_worktree(left: &str, right: &str) -> bool {
     left == right
-        || std::fs::canonicalize(left)
+        || pu_core::canon::canonicalize(left)
             .ok()
-            .zip(std::fs::canonicalize(right).ok())
+            .zip(pu_core::canon::canonicalize(right).ok())
             .is_some_and(|(left, right)| left == right)
 }
 
@@ -989,6 +1050,58 @@ done
         })
         .await
         .expect("fixture did not settle")
+    }
+
+    #[tokio::test]
+    async fn given_a_native_list_reply_should_fence_admission_until_picker_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+        let (response, received) = oneshot::channel();
+        let (generation, request_id) = {
+            let mut inner = chat.inner.lock().await;
+            let generation = inner.generation;
+            let request_id = "first-list".to_owned();
+            inner.native_list = Some(SessionListReply {
+                request_id: request_id.clone(),
+                generation,
+                response: Some(response),
+            });
+            chat.run(
+                &mut inner,
+                vec![Effect::NativeSessions {
+                    request_id: request_id.clone(),
+                    result: Ok(vec![NativeSession {
+                        id: "native-1".into(),
+                        cwd: chat.launch.cwd.clone(),
+                        label: "First".into(),
+                    }]),
+                }],
+            );
+            (generation, request_id)
+        };
+        // The native reply has arrived. The picker task is held at the
+        // publication boundary while regular admissions race it.
+        let sessions = received.await.unwrap();
+        assert!(chat.send("ordinary racing send").await.is_err());
+        assert!(chat.send("/new").await.is_err());
+        assert!(chat.send("/resume").await.is_err());
+
+        let mut inner = chat.inner.lock().await;
+        chat.complete_session_picker(&mut inner, &request_id, generation, sessions)
+            .unwrap();
+        assert_eq!(inner.conversation.snapshot().requests.len(), 1);
+        let (response, _reply) = oneshot::channel();
+        inner.generation += 1;
+        inner.native_list = Some(SessionListReply {
+            request_id: "next-list".into(),
+            generation: inner.generation,
+            response: Some(response),
+        });
+        assert!(
+            chat.complete_session_picker(&mut inner, &request_id, generation, Ok(Vec::new()))
+                .is_err()
+        );
+        assert_eq!(inner.native_list.as_ref().unwrap().request_id, "next-list");
     }
 
     #[tokio::test]

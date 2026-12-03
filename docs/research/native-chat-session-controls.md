@@ -2,9 +2,9 @@
 
 The versions below ran in disposable homes and working directories on an arm64 Mac. A loopback fixture supplied inference responses. The release binaries handled session creation, transcript persistence, command dispatch and goals.
 
-A separate candidate-daemon run used the same providers on an isolated IPC socket. For each provider it observed the original two transcript items, created a second native identity, restarted the daemon, selected the first ID from the scoped picker, and compared the exact ordered transcript. It also verified that a stale send and an unknown exact ID left the selected session intact.
+A separate candidate-daemon run used the same providers on an isolated IPC socket. For each provider it observed the original two transcript items, created a second native identity, restarted the daemon, selected the first ID from the scoped picker, and compared the exact ordered transcript. It also verified that a stale send and an unknown exact ID left the selected session intact. Managed goal set, read after reconnect, and clear passed for all three ordinary providers.
 
-Codex 0.173.0 keeps an untouched thread in memory after thread/start. PurePoint uses thread/name/set with the title “New session” to commit an explicitly opened empty thread without creating a message. A fresh app-server could resume the named empty thread. Claude Code can launch an assigned UUID immediately and adds it to its native transcript index once it records session history.
+Codex 0.173.0 keeps an untouched thread in memory after thread/start. PurePoint uses thread/name/set with the title “New session” to commit an explicitly opened empty thread without creating a message. The candidate daemon reopened the empty thread after a restart and delivered its first message on the same native ID. Claude Code can launch an assigned UUID immediately and adds it to its native transcript index once it records session history.
 
 | Provider | Session identity and history | Goal controls |
 | --- | --- | --- |
@@ -16,6 +16,8 @@ Codex 0.173.0 keeps an untouched thread in memory after thread/start. PurePoint 
 OpenCode 2.1.3 has ACP session operations and its advertised commands omit the built-in goal. OpenCode 2.3.0 advertises the goal command over ACP. The agent provides the command through ACP and exposes goal reads through its own plugin interface. PurePoint reads the plugin's native record by exact session ID using a read-only connection. The upstream command handles all mutations. [OpenCode 2.3.0 release](https://github.com/anomalyco/opencode/releases/tag/v2.3.0) · [Goal plugin](https://github.com/anomalyco/opencode/blob/v2.3.0/packages/core/src/plugin/goal.ts) · [ACP command dispatch](https://github.com/anomalyco/opencode/blob/v2.3.0/packages/cli/src/acp/turn.ts)
 
 Codex supplies goal state over app-server. Claude Code supplies the local command, runtime updates when emitted, and a transcript sentinel. Claude Agent ACP publishes negotiated actions and updates for the selected session. Version 0.66.0 did not replay the goal metadata on load, so PurePoint reads the underlying Claude transcript when the verified adapter reconnects. A clear issued through the extension on that reopened session succeeded. [Codex app-server protocol](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server-protocol/src/protocol/common.rs) · [Claude Agent ACP goal extension](https://github.com/agentclientprotocol/claude-agent-acp/blob/v0.66.0/docs/goal-extension.md)
+
+Claude Agent ACP 0.66.0 can load a foreign UUID even when its scoped list excludes that UUID. Managed exact resume requires the selected ID and its working directory from the adapter's independent native list before writing session/load. The [scope probe](../../scripts/check-claude-acp-session-scope.py) runs the actual adapter and candidate daemon in two disposable Git worktrees and checks the daemon trace for the absence of a foreign load.
 
 ## Command and interaction audit
 
