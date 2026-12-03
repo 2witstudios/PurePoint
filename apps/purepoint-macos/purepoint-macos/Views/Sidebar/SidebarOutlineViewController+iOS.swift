@@ -13,6 +13,7 @@ class SidebarOutlineViewController: UIViewController {
     let outlineView: SidebarKeyOutlineView
 
     var projectNodes: [SidebarNode] = []
+    private var compact = false
     private var lastRenderState: SidebarRenderState?
     private var pointerLocationInWindow: CGPoint?
 
@@ -403,6 +404,16 @@ class SidebarOutlineViewController: UIViewController {
         }
     }
 
+    func setCompact(_ compact: Bool) {
+        guard self.compact != compact else { return }
+        self.compact = compact
+        for path in outlineView.indexPathsForVisibleItems {
+            guard let key = dataSource.itemIdentifier(for: path),
+                  let cell = outlineView.cellForItem(at: path) as? SidebarRowCell else { continue }
+            configure(cell, key: key)
+        }
+    }
+
     // MARK: - Cells
 
     private func configure(_ cell: SidebarRowCell, key: String) {
@@ -448,7 +459,7 @@ class SidebarOutlineViewController: UIViewController {
         cell.configure(
             node.presentation(isExpanded: expanded), key: key, level: section.contains(key) ? section.level(of: key) : 0,
             canDisclose: node.hasDisclosure, expanded: expanded, machineColor: machineColor,
-            addButton: addButton, actions: actions, isWorkspace: node.workspaceState != nil)
+            addButton: addButton, actions: actions, isWorkspace: node.workspaceState != nil, compact: compact)
     }
 
 }

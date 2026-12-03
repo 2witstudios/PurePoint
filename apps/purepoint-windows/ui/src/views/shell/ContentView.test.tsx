@@ -24,7 +24,8 @@ describe('SidebarResizer', () => {
     fireEvent.pointerDown(handle, { button: 0, clientX: 240, pointerId: 1 });
     fireEvent.pointerMove(handle, { clientX: 270, pointerId: 1 });
     // A drag in progress resizes live but saves nothing yet.
-    expect(store.getState().width).toBe(270);
+    expect(store.getState().previewWidth).toBe(270);
+    expect(store.getState().width).toBe(240);
     expect(storage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
     fireEvent.pointerUp(handle, { clientX: 290, pointerId: 1 });
     expect(store.getState().width).toBe(290);
@@ -49,7 +50,7 @@ describe('SidebarResizer', () => {
     expect(createSidebarWidthStore(storage).getState().width).toBe(SIDEBAR_IDEAL_WIDTH);
   });
 
-  it('resizes from the keyboard and resets on double-click', () => {
+  it('restores the previous expanded width when toggled from the rail', () => {
     const storage = memoryStorage();
     const store = createSidebarWidthStore(storage);
     render(<SidebarResizer store={store} />);
@@ -60,7 +61,10 @@ describe('SidebarResizer', () => {
     fireEvent.keyDown(handle, { key: 'Home' });
     expect(store.getState().width).toBe(SIDEBAR_MIN_WIDTH);
     fireEvent.doubleClick(handle);
-    expect(store.getState().width).toBe(SIDEBAR_IDEAL_WIDTH);
+    expect(store.getState().width).toBe(SIDEBAR_IDEAL_WIDTH + 10);
+    fireEvent.doubleClick(handle);
+    expect(store.getState().width).toBe(52);
+    expect(createSidebarWidthStore(storage).getState().width).toBe(52);
   });
 });
 

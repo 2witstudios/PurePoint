@@ -10,6 +10,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     let outlineView = SidebarKeyOutlineView()
 
     var projectNodes: [SidebarNode] = []
+    private var compact = false
     private var lastRenderState: SidebarRenderState?
 
     /// Callback when user clicks a row — maps to SidebarSelection.
@@ -90,6 +91,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.title = ""
+        column.minWidth = 0
+        column.resizingMask = .autoresizingMask
+        outlineView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outlineView.addTableColumn(column)
         outlineView.outlineTableColumn = column
         outlineView.headerView = nil
@@ -377,6 +381,20 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         onSelectionChanged?(selection)
     }
 
+    func setCompact(_ compact: Bool) {
+        guard self.compact != compact else { return }
+        self.compact = compact
+        outlineView.indentationPerLevel = compact ? 7 : SidebarRowLayout.indent
+        let rows = outlineView.rows(in: outlineView.visibleRect)
+        guard rows.location != NSNotFound else { return }
+        for row in rows.location..<NSMaxRange(rows) {
+            guard let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarMacCell,
+                  let node = outlineView.item(atRow: row) as? SidebarNode,
+                  !(editingTextField?.isDescendant(of: cell) ?? false) else { continue }
+            configure(cell, node: node, animateDisclosure: false)
+        }
+    }
+
     // MARK: - Cells
 
     private func configure(_ cell: SidebarMacCell, node: SidebarNode, animateDisclosure: Bool) {
@@ -419,7 +437,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         cell.configure(
             node.presentation(isExpanded: expanded), canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
-            isWorkspace: node.workspaceState != nil)
+            isWorkspace: node.workspaceState != nil, compact: compact)
     }
 
     /// Fills a menu from the shared entries; choosing an item performs its action on `node`.

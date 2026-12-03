@@ -72,7 +72,7 @@ final class SidebarMacCell: NSTableCellView {
 
     func configure(
         _ row: SidebarRowPresentation, canDisclose: Bool, expanded: Bool, animateDisclosure: Bool,
-        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool
+        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool, compact: Bool = false
     ) {
         let oldChevronTransform = chevron?.layer?.affineTransform()
         // The stack retains Add even when it detaches the hidden button.
@@ -131,20 +131,20 @@ final class SidebarMacCell: NSTableCellView {
             let icon = makeIcon("exclamationmark.triangle.fill", description: warning, size: 10, color: .systemOrange)
             stack.addArrangedSubview(icon)
         }
-        for count in row.counts {
+        for count in compact ? [] : row.counts {
             let icon = makeIcon(count.symbol, description: count.label, size: 9, color: Theme.sidebarIcon)
             let group = NSStackView(views: [icon, makeNote(.init(text: String(count.value), tone: .quiet))])
             group.spacing = 2
             stack.addArrangedSubview(group)
         }
-        for note in row.notes {
+        for note in compact ? [] : row.notes {
             let label = makeNote(note)
             if machineColor != nil && note.tone == .quiet {
                 label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             }
             stack.addArrangedSubview(label)
         }
-        if row.unreadCount > 0 {
+        if !compact && row.unreadCount > 0 {
             let badge = SidebarMacBadge(count: row.unreadCount)
             stack.addArrangedSubview(badge)
         }
