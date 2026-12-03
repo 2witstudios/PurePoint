@@ -487,8 +487,10 @@ extension ChatDomainTests {
             XCTAssertEqual(documents.filter(Self.showsRenderedFixtureMarkdown).count, expectedMarkdownDocuments)
         }
 
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
-            window.layer.render(in: context.cgContext)
+        // SwiftUI has updated its view tree. UIKit still needs to draw that tree into the snapshot.
+        try await Task.sleep(for: .milliseconds(50))
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
         }
         let attachment = XCTAttachment(image: image)
         attachment.name = name

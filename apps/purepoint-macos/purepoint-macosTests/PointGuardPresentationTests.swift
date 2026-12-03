@@ -9,15 +9,15 @@ import UIKit
 @testable import PurePoint
 
 final class PointGuardPresentationTests: XCTestCase {
-    @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() throws {
-        try compareWithOrdinaryChat(running: false)
+    @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() async throws {
+        try await compareWithOrdinaryChat(running: false)
     }
 
-    @MainActor func testGivenQueuedPiWorkShouldCaptureRunningChatBesideOrdinaryChat() throws {
-        try compareWithOrdinaryChat(running: true)
+    @MainActor func testGivenQueuedPiWorkShouldCaptureRunningChatBesideOrdinaryChat() async throws {
+        try await compareWithOrdinaryChat(running: true)
     }
 
-    @MainActor private func compareWithOrdinaryChat(running: Bool) throws {
+    @MainActor private func compareWithOrdinaryChat(running: Bool) async throws {
         let suite = "point-guard-presentation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -74,7 +74,8 @@ final class PointGuardPresentationTests: XCTestCase {
                 }
         }
         let state = running ? "Running and queued" : "Settled"
-        try capture(comparison, name: "\(state) — bundled Pi Point Guard (left) and ordinary chat (right)")
+        try await capture(comparison, name: "\(state) — bundled Pi Point Guard (left) and ordinary chat (right)",
+                          expectedMarkdownDocuments: 2)
     }
 
     @MainActor private func pointGuard(_ model: PiChatModel) -> some View {
@@ -82,8 +83,16 @@ final class PointGuardPresentationTests: XCTestCase {
             .environment(AppState(followsLocalDaemon: false))
     }
 
-    @MainActor private func capture(_ view: some View, name: String) throws {
-        let content = view.frame(width: 1_040, height: 560).preferredColorScheme(.dark)
+    @MainActor private func capture(
+        _ view: some View, name: String, expectedMarkdownDocuments: Int = 0
+    ) async throws {
+        let frame = view.frame(width: 1_040, height: 560).preferredColorScheme(.dark)
+        #if DEBUG
+        var documents: [ChatMarkdownRenderedDocument] = []
+        let content = frame.onPreferenceChange(ChatMarkdownRenderedDocumentKey.self) { documents = $0 }
+        #else
+        let content = frame
+        #endif
         #if os(macOS)
         let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1_040, height: 560),
@@ -91,21 +100,40 @@ final class PointGuardPresentationTests: XCTestCase {
         window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil) }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let capture = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        let layout = { host.layoutSubtreeIfNeeded() }
         #else
         let host = UIHostingController(rootView: content)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_040, height: 560))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
-            window.layer.render(in: context.cgContext)
+        let layout = { host.view.layoutIfNeeded() }
+        #endif
+
+        #if DEBUG
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            layout()
+        } while documents.count < expectedMarkdownDocuments && ContinuousClock.now < deadline
+        if expectedMarkdownDocuments > 0 {
+            XCTAssertEqual(documents.filter(Self.showsRenderedFixtureMarkdown).count, expectedMarkdownDocuments,
+                           "Both panes must show the formatted paragraph and Swift code block")
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #else
+        try await Task.sleep(for: .milliseconds(300))
+        layout()
+        #endif
+
+        #if os(macOS)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let capture = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        #else
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
         }
         let capture = XCTAttachment(image: image)
         #endif
@@ -113,6 +141,20 @@ final class PointGuardPresentationTests: XCTestCase {
         capture.lifetime = .keepAlways
         add(capture)
     }
+
+    #if DEBUG
+    private static func showsRenderedFixtureMarkdown(_ document: ChatMarkdownRenderedDocument) -> Bool {
+        guard document.blocks.count == 2,
+              case .paragraph(let source) = document.blocks[0],
+              let prose = document.inlineContent[source],
+              String(prose.characters) == "The fixture is ready.",
+              case .code(language: "swift", text: "let ready = true") = document.blocks[1] else { return false }
+        return prose.runs.contains {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+                && String(prose[$0.range].characters) == "fixture"
+        }
+    }
+    #endif
 
     #if os(iOS)
     @MainActor func testGivenIPadGrantDowngradeShouldKeepOnlyAuthorizedPointGuardState() async throws {
@@ -142,7 +184,7 @@ final class PointGuardPresentationTests: XCTestCase {
         let stopped = await model.stop()
         XCTAssertFalse(stopped)
         model.browsing = nil
-        try capture(pointGuard(model), name: "iPad Point Guard with View grant and queued message")
+        try await capture(pointGuard(model), name: "iPad Point Guard with View grant and queued message")
 
         model.updatePointGuardChatGrant("unexpected")
         XCTAssertFalse(model.canReadPointGuardChat)
@@ -151,7 +193,7 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertNil(model.browsing)
         XCTAssertTrue(model.transcriptRows.isEmpty)
         XCTAssertTrue(model.conversations.isEmpty)
-        try capture(pointGuard(model), name: "iPad Point Guard after downgrade to Off")
+        try await capture(pointGuard(model), name: "iPad Point Guard after downgrade to Off")
     }
     @MainActor func testGivenOffWhileTheOwnerChangesSessionsShouldRestoreOnlyTheSelectedDraft() throws {
         let suite = "point-guard-scoped-draft-" + UUID().uuidString
