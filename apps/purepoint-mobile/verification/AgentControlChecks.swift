@@ -1,6 +1,7 @@
 import Foundation
 @main struct AgentControlChecks {
     @MainActor static func main() async throws {
+        try AgentControlScenarios.richChatQueueUsesDaemonProjectionDuringDispatch()
         for outcome in [AgentPromptOutcome.confirmed, .sent, .blocked, .failed] {
             var c = AgentComposer(text: "Original")
             let first = c.begin()!; c.finish(first, outcome: outcome, reason: nil)

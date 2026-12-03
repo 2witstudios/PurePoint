@@ -60,6 +60,42 @@ import Foundation
     static func json(_ text: String) throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
     }
+
+    static func richChatQueueUsesDaemonProjectionDuringDispatch() throws {
+        let snapshot = try PhoneConversationRules.reply(
+            json(
+                #"""
+                {"type":"conversation","snapshot":{"agent_id":"a","revision":1,
+                  "thread":{"driver":"codex"},"capabilities":{},"items":[],"requests":[],"queued_total":0,
+                  "deliveries":{"first":{"request_id":"first","message_id":"m1","turn_id":"t1","state":"queued"}}}}
+                """#))
+        let beforeDispatch = PhoneConversationRules.fold(nil, snapshot, agentId: "a")
+        try check(
+            beforeDispatch?.deliveries["first"]?.state == "queued"
+                && beforeDispatch?.queueCount == 0,
+            "A saved first submission must not appear in the queue")
+        let updates = try PhoneConversationRules.reply(
+            json(
+                #"""
+                {"type":"conversation_updates","agent_id":"a","revision":2,"events":[
+                  {"type":"delivery","delivery":{"request_id":"first","message_id":"m1","turn_id":"t1","state":"starting"}}
+                ]}
+                """#))
+        let starting = PhoneConversationRules.fold(beforeDispatch, updates, agentId: "a")
+        try check(starting?.queueCount == 0, "A dispatch receipt must leave the queue empty")
+        let backlog = try PhoneConversationRules.reply(
+            json(
+                #"""
+                {"type":"conversation","snapshot":{"agent_id":"a","revision":3,
+                  "thread":{"driver":"codex"},"capabilities":{},"items":[],"requests":[],
+                  "queued":[{"id":"m2","text":"Wait my turn","state":"held"}],"queued_total":1}}
+                """#))
+        let waiting = PhoneConversationRules.fold(starting, backlog, agentId: "a")
+        try check(
+            waiting?.isRunning == false && waiting?.queueCount == 1 && waiting?.queued.map(\.id) == ["m2"],
+            "A genuine queue must show its daemon ID between turns")
+    }
+
     static func setup(interval: UInt64 = 5_000_000_000) async throws -> (AgentControlModel, Bridge, UserDefaults, String) {
         let suite = "phone-agent-checks-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
