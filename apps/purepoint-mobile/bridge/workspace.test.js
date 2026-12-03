@@ -305,6 +305,22 @@ test("registered empty projects, partial metadata, offline machines and malforme
   assert.equal((await f.daemons.resolve("no-name")).name, "no-name");
 });
 
+test("global reports must agree on registration before metadata counts as complete", async (t) => {
+  const f = await fixture(t);
+  const machine = await f.daemons.resolve("local");
+  for (const projects of [[], [null]]) {
+    f.inventory((request, reply) =>
+      request.kind === "worktrees" ? { ...reply, projects } : reply,
+    );
+    const metadata = await projectMetadata(machine);
+    assert.equal(metadata.metadataStatus, "partial");
+    assert.deepEqual(
+      metadata.projects.map((p) => p.id),
+      ["/registered"],
+    );
+  }
+});
+
 const unavailableProject = {
   project_root: "/missing",
   name: "Missing project",

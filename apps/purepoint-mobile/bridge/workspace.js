@@ -142,30 +142,34 @@ export async function projectMetadata(machine, options = {}) {
   ]);
   const projectRows =
     projects.status === "fulfilled" ? projects.value.projects : [];
-  const complete =
-    projects.status === "fulfilled" &&
-    worktrees.status === "fulfilled" &&
-    projects.value.complete === true &&
-    worktrees.value.complete === true;
-  const unavailable = projectRows.filter((p) => !p.available);
   const availability = new Map(
     projectRows.map((p) => [p.project_root, p.available]),
   );
-  // Both reports must account for the same projects and agree on availability.
-  const knownUnavailable =
-    unavailable.length > 0 &&
+  const worktreeProjects =
+    worktrees.status === "fulfilled" ? worktrees.value.projects : null;
+  // Both reports must account for the same registered roots and availability.
+  const projectsAgree =
     projects.status === "fulfilled" &&
-    !projects.value.complete &&
-    worktrees.status === "fulfilled" &&
-    !worktrees.value.complete &&
-    Array.isArray(worktrees.value.projects) &&
-    worktrees.value.projects.length === availability.size &&
-    new Set(worktrees.value.projects.map((p) => p?.project_root)).size ===
-      availability.size &&
-    worktrees.value.projects.every(
+    Array.isArray(worktreeProjects) &&
+    worktreeProjects.length === availability.size &&
+    worktreeProjects.every(
       (p) =>
         projectEntry(p) && availability.get(p.project_root) === p.available,
-    );
+    ) &&
+    new Set(worktreeProjects.map((p) => p.project_root)).size ===
+      availability.size;
+  const complete =
+    projectsAgree &&
+    projects.value.complete &&
+    worktrees.status === "fulfilled" &&
+    worktrees.value.complete;
+  const unavailable = projectRows.filter((p) => !p.available);
+  const knownUnavailable =
+    unavailable.length > 0 &&
+    projectsAgree &&
+    !projects.value.complete &&
+    worktrees.status === "fulfilled" &&
+    !worktrees.value.complete;
   return {
     metadataStatus: complete ? "complete" : "partial",
     metadataError: complete
