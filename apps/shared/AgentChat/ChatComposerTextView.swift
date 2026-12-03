@@ -755,8 +755,8 @@ enum ChatComposerFileDrop {
     private static func loadFileURL(from provider: NSItemProvider) async throws -> URL {
         // iOS NSURL providers expose public.file-url but vend the URL as an object.
         let object: URL? = await withCheckedContinuation { continuation in
-            _ = provider.loadObject(ofClass: NSURL.self) { url, _ in
-                continuation.resume(returning: url.map { $0 as URL })
+            _ = provider.loadObject(ofClass: NSURL.self) { object, _ in
+                continuation.resume(returning: (object as? NSURL).map { $0 as URL })
             }
         }
         if let object, object.isFileURL { return object }
