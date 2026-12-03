@@ -1807,26 +1807,30 @@ mod tests {
         (engine, pr, tmp)
     }
 
+    fn fake_chat_launch(pr: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
+        Request::Spawn {
+            prefer_chat: Default::default(),
+            mode,
+            project_root: pr.into(),
+            prompt: prompt.into(),
+            agent: "fake".into(),
+            name: None,
+            base: None,
+            root: true,
+            worktree: None,
+            command: None,
+            no_auto: false,
+            extra_args: vec![],
+            plan_mode: false,
+            no_trigger: false,
+            trigger: None,
+            placement: None,
+        }
+    }
+
     async fn spawn(engine: &Engine, pr: &str, prompt: &str, mode: Option<AgentMode>) -> Response {
         engine
-            .handle_request(Request::Spawn {
-                prefer_chat: Default::default(),
-                mode,
-                project_root: pr.into(),
-                prompt: prompt.into(),
-                agent: "fake".into(),
-                name: None,
-                base: None,
-                root: true,
-                worktree: None,
-                command: None,
-                no_auto: false,
-                extra_args: vec![],
-                plan_mode: false,
-                no_trigger: false,
-                trigger: None,
-                placement: None,
-            })
+            .handle_request(fake_chat_launch(pr, prompt, mode))
             .await
     }
 
@@ -2832,6 +2836,65 @@ done
         let s = conversation(&restarted, &agent_id).await;
         assert_eq!(s.items.len(), 3);
         assert_eq!(s.thread.native_session_id.as_deref(), Some("ses_fake"));
+    }
+
+    #[tokio::test]
+    async fn given_a_new_daemon_should_reopen_a_machine_home_chat_agent() {
+        let sandbox = TempDir::new().unwrap();
+        let home = sandbox.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let registry = sandbox.path().join("projects.json");
+        let run = || {
+            let mut engine = Engine::with_project_registry(registry.clone()).unwrap();
+            engine.home = Some(home.clone());
+            engine
+        };
+        let engine = run();
+        let Response::MachineHome { scope, .. } =
+            engine.handle_request(Request::OpenMachineHome).await
+        else {
+            panic!("expected Home workspace");
+        };
+        let script = sandbox.path().join("agent.sh");
+        std::fs::write(&script, crate::chat::FAKE_ACP).unwrap();
+        std::fs::write(
+            Path::new(&scope).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        let reply = engine
+            .handle_request(Request::SpawnMachineHome {
+                scope: scope.clone(),
+                request_id: "machine-home-chat".into(),
+                launch: Box::new(fake_chat_launch("", "list the files", None)),
+            })
+            .await;
+        let Response::SpawnResult { agent_id, .. } = reply else {
+            panic!("{reply:?}");
+        };
+        assert!(agent_id.starts_with("ag-home-"));
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        saved(&engine, &agent_id, &done).await;
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
+        drop(engine);
+
+        let restarted = run();
+        restarted.restore_machine_home().await;
+        let report = status(&restarted, &scope, &agent_id).await;
+        assert_eq!(report.status, pu_core::types::AgentStatus::Running);
+        let restored = conversation(&restarted, &agent_id).await;
+        assert_eq!(
+            restored.thread.native_session_id.as_deref(),
+            Some("ses_fake")
+        );
+        assert_eq!(restored.items.len(), 3);
+        assert!(std::fs::read_dir(&home).unwrap().next().is_none());
     }
 
     #[tokio::test]

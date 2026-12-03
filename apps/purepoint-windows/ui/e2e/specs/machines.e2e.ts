@@ -129,6 +129,34 @@ describe('Machines', () => {
     });
   });
 
+  it('given a focused remote machine, should launch a Home terminal with the new agent shortcut', async () => {
+    await machineRow('local').click();
+    await browser.keys(['Control', 'Shift', 'n']);
+    const palette = $('[data-testid="command-palette"]');
+    await expect(palette.$('.palette-scope')).toHaveText(expect.stringContaining('local / Home'));
+    await palette.$('span=Terminal').click();
+    await expect(palette).not.toBeExisting({ wait: 15_000 });
+
+    let homeAgentId = '';
+    await browser.waitUntil(
+      async () => {
+        const { stdout } = await remote.pu(['--home', 'status', '--json']);
+        homeAgentId = /"id"\s*:\s*"(ag-home-[^"]+)"/.exec(stdout)?.[1] ?? '';
+        return homeAgentId !== '';
+      },
+      { timeout: 30_000, timeoutMsg: 'remote Home session did not appear' },
+    );
+    await expect(agentRow(homeAgentId)).toBeExisting({ wait: 30_000 });
+    await expect(
+      $(`[data-testid="terminal-pane"][data-agent-id="${homeAgentId}"] .xterm`),
+    ).toBeDisplayed();
+    expect(existsSync(join(remoteHome, '.git'))).toBe(false);
+    expect(existsSync(join(remoteHome, '.pu', 'manifest.json'))).toBe(false);
+
+    const { stdout: localStatus } = await local.pu(['--home', 'status', '--json']);
+    expect(localStatus).not.toContain(homeAgentId);
+  });
+
   it('given an agent on the machine, should stream its terminal over the relay', async () => {
     const log = join(remoteRoot, 'echo.log');
     const { stdout } = await remote.pu(

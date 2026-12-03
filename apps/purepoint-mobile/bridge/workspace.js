@@ -249,7 +249,7 @@ export function workspaceConnection({
   identity,
   permission,
   management,
-  homeGrant = () => null,
+  homeGrant = (_machineId) => null,
   ledger,
   daemons,
 }) {

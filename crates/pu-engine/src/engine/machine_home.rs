@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
+use pu_core::canon::CanonicalPath;
 use pu_core::private_fs;
 use pu_core::protocol::{Request, Response};
 use serde::{Deserialize, Serialize};
@@ -96,7 +97,7 @@ impl Engine {
     /// Reject project operations on the private state tree, even before discovery.
     pub(super) fn is_machine_home_state(&self, scope: &str) -> bool {
         self.machine_home_state().is_some_and(|state| {
-            let state = state.canonicalize().unwrap_or(state);
+            let state = state.canonical().unwrap_or(state);
             Path::new(scope).starts_with(state)
         })
     }
@@ -127,7 +128,7 @@ impl Engine {
         let cwd = workspace.owner.cwd.clone();
         let directory = workspace.owner.directory;
         tokio::task::spawn_blocking(move || {
-            if home.canonicalize()? == cwd && directory_identity(&cwd)? == directory {
+            if home.canonical()? == cwd && directory_identity(&cwd)? == directory {
                 Ok(())
             } else {
                 Err(io::Error::other("the account's Home has changed"))
@@ -267,7 +268,7 @@ fn provision(state: &Path, home: &Path) -> io::Result<MachineHome> {
             serde_json::from_reader::<_, Owner>(file)?
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let cwd = home.canonicalize()?;
+            let cwd = home.canonical()?;
             let directory = directory_identity(&cwd)?;
             let owner = Owner {
                 id: pu_core::id::session_id(),
@@ -295,7 +296,7 @@ fn provision(state: &Path, home: &Path) -> io::Result<MachineHome> {
     ensure_private_directory(&scope.join("receipts"))?;
     ensure_private_directory(&scope.join(".pu"))?;
     let scope = scope
-        .canonicalize()?
+        .canonical()?
         .into_os_string()
         .into_string()
         .map_err(|_| {

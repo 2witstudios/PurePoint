@@ -20,6 +20,7 @@ import SwiftUI
 @MainActor final class TriggersState {}
 enum SidebarSelection: Equatable {
     case workspace(String), worktree(String), project(String), channel(String), nav(Navigation)
+    case environment(UUID?)
     enum Navigation { case dashboard }
 }
 struct DaemonWorkspaceService: WorkspaceService {
@@ -31,6 +32,7 @@ struct DaemonWorkspaceService: WorkspaceService {
 struct DaemonClient {
     init(socketPath: String? = nil, transport: (any DaemonTransport)? = nil) {}
     func send(_ request: DaemonRequest) async throws -> DaemonResponse { .ok }
+    func machineHome() async throws -> MachineHomeInfo { throw CocoaError(.featureUnsupported) }
     func removeProject(root: String, suspendAgents: Bool, daemonName: String) async throws {}
 }
 protocol DaemonTransport: Sendable {}
@@ -95,6 +97,8 @@ enum FileIOService {
 @MainActor final class MachineState {
     let machine: Machine
     var projects: [ProjectState] = []
+    var homeWorkspace: ProjectState?
+    var id: UUID { machine.id }
     init(machine: Machine, appState: AppState?, registry: WorkspaceRegistry?) { self.machine = machine }
     func connect() {}
     func disconnect(remember: Bool = false, keepUnsaved: Bool = false) {}
@@ -135,7 +139,8 @@ actor DaemonProjectsSubscription {
     var projectId: String { projectRoot }
     var key: ProjectKey { ProjectKey(id: projectRoot) }
     var isRemote: Bool { false }
-    var isMachineHome: Bool { false }
+    var homeInfo: MachineHomeInfo?
+    var isMachineHome: Bool { homeInfo != nil }
     var isUnavailable = false
     let host: any ProjectHost = LocalProjectHost.shared
     let remoteLayoutSaver: RemoteLayoutSaver? = nil
