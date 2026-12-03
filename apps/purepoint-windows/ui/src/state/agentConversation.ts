@@ -30,13 +30,15 @@ export interface AgentConversation {
   loadOlder: (beforePrepend: () => void) => Promise<void>;
   /**
    * Submit a message, with files uploaded by `attach_file` and files named with `@`.
-   * It waits in `snapshot.queued` while a turn runs. Resolves false when nothing was sent.
+   * Resolves false when the daemon receipt could not be confirmed.
    */
   send: (
     text: string,
     attachments?: Attachment[],
     mentions?: Mention[],
     expectedTurnId?: string,
+    followUpTurnId?: string,
+    queueNext?: boolean,
   ) => Promise<boolean>;
   interrupt: () => void;
   respond: (requestId: string, decision: Decision) => void;
@@ -297,7 +299,8 @@ export function useAgentConversation(
         if (
           response.type === 'conversation_receipt' &&
           (request.type === 'conversation_submit_steered' ||
-            request.type === 'conversation_steer_tracked')
+            request.type === 'conversation_steer_tracked' ||
+            response.delivery.steer_outcome !== undefined)
         ) {
           setLastSteering({ agentId: response.agent_id, receipt: response.delivery });
         } else if (request.type === 'conversation_submit' || request.type === 'conversation_send') {
@@ -317,7 +320,14 @@ export function useAgentConversation(
   );
 
   const pendingSubmissions = useRef(
-    new Map<string, { requestId: string; expectedTurnId: string | undefined }>(),
+    new Map<
+      string,
+      {
+        requestId: string;
+        expectedTurnId: string | undefined;
+        followUpTurnId: string | undefined;
+      }
+    >(),
   );
   const send = useCallback(
     async (
@@ -325,6 +335,8 @@ export function useAgentConversation(
       attachments: Attachment[] = [],
       mentions: Mention[] = [],
       expectedTurnId?: string,
+      followUpTurnId?: string,
+      queueNext = false,
     ) => {
       const message = {
         agent_id: agentId,
@@ -342,16 +354,24 @@ export function useAgentConversation(
         attachments,
         mentions,
         expectedTurnId !== undefined,
+        queueNext,
       ]);
       const pending = pendingSubmissions.current.get(payload) ?? {
         requestId: crypto.randomUUID(),
         expectedTurnId,
+        followUpTurnId,
       };
       pendingSubmissions.current.set(payload, pending);
       const submission = { ...message, request_id: pending.requestId, ui: true };
       const sent = await perform(
         pending.expectedTurnId === undefined
-          ? { type: 'conversation_submit', ...submission }
+          ? {
+              type: 'conversation_submit',
+              ...submission,
+              ...(pending.followUpTurnId === undefined
+                ? {}
+                : { follow_up_turn_id: pending.followUpTurnId }),
+            }
           : {
               type: 'conversation_submit_steered',
               ...submission,

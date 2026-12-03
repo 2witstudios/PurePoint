@@ -905,6 +905,15 @@ impl Engine {
                 fingerprint.push_str(turn);
             }
         }
+        // An unbound follow-up is the ordinary text submission. Preserve its
+        // fingerprint so a CLI retry can reconcile a receipt from an older daemon.
+        if let crate::chat::SubmitMode::FollowUp {
+            expected_turn: Some(turn),
+        } = mode
+        {
+            fingerprint.push_str(":follow-up:");
+            fingerprint.push_str(turn);
+        }
         message.sender = Some(match sender_agent_id {
             Some(id) => {
                 let root = session.project_root.clone();
@@ -2850,6 +2859,8 @@ done
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);
         let Response::ConversationReceipt { delivery, .. } = engine
             .handle_request(Request::ConversationSubmit {
+                follow_up: false,
+                follow_up_turn_id: None,
                 agent_id: agent_id.clone(),
                 request_id: "tracked".into(),
                 text: tracked_text.clone(),

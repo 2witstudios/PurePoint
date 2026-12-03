@@ -5,6 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.
 - Use `pu send --steer` or the chat composer's send options to steer Codex or ask Claude to interrupt and send next. The receipt reports whether the message joined the turn, went into the queue, or has an uncertain outcome.
 - Point Guard can use Pi, Claude Code or another Agent Client Protocol adapter. Select the backend in Settings › Point Guard. ACP uses the rich agent chat in desktop panes and on paired phones, preserves separate history per backend, and follows the device's existing Point Guard access. The bundled Pi setup and its conversations are still available.
 - Choose **Browser** beside **Files** in the pane’s create dialog on macOS, iPad and Windows. Windows projects now run their own browser for panes and `pu browser`, with Microsoft Edge available out of the box on Windows 11.

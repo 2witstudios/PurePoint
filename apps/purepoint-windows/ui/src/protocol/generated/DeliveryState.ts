@@ -4,6 +4,7 @@ export type DeliveryState =
   | 'queued'
   | 'starting'
   | 'accepted'
+  | 'handed_off'
   | 'completed'
   | 'failed'
   | 'interrupted'

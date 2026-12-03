@@ -183,6 +183,7 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
         switch steerOutcome {
         case "pending": return "Awaiting steering acknowledgement"
         case "joined_running_turn": return "Joined running turn"
+        case "accepted_by_agent": return "Accepted by native inbox"
         case "interrupted_and_sent_next": return "Interrupted and sent next"
         case "queued_for_next_turn": return "Queued for next turn"
         case "uncertain": return "Steering outcome uncertain"
@@ -491,6 +492,7 @@ nonisolated struct ConversationCapabilities: Decodable, Equatable, Sendable {
     var attachments = false
     /// A queued message can be sent into the running turn.
     var steer = false
+    var nativeFollowUp = false
     /// The conversation can be compacted on request.
     var compact = false
     /// The agent reports what the session cost.
@@ -498,6 +500,7 @@ nonisolated struct ConversationCapabilities: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case streaming, interrupt, approvals, questions, resume, attachments, steer, compact, cost
+        case nativeFollowUp = "native_follow_up"
         case setModel = "set_model"
         case setMode = "set_mode"
     }
@@ -516,6 +519,7 @@ nonisolated struct ConversationCapabilities: Decodable, Equatable, Sendable {
         setMode = flag(.setMode)
         attachments = flag(.attachments)
         steer = flag(.steer)
+        nativeFollowUp = flag(.nativeFollowUp)
         compact = flag(.compact)
         cost = flag(.cost)
     }

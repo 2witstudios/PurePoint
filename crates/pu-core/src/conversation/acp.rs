@@ -34,6 +34,9 @@ enum Call {
         loading: bool,
     },
     Prompt,
+    FollowUp {
+        item: Box<Item>,
+    },
     Setting {
         setting: Setting,
         legacy_value: Option<String>,
@@ -119,6 +122,7 @@ pub struct AcpDriver {
     /// The agent takes image prompt parts.
     prompt_image: bool,
     prompt_embedded: bool,
+    native_follow_up: bool,
     assistant_workspace_context: bool,
     model_control: Option<Control>,
     mode_control: Option<Control>,
@@ -164,6 +168,7 @@ impl AcpDriver {
             own_sends: 0,
             prompt_image: false,
             prompt_embedded: false,
+            native_follow_up: false,
             assistant_workspace_context: false,
             model_control: None,
             mode_control: None,
@@ -246,6 +251,9 @@ impl AcpDriver {
             }
             return;
         }
+        if self.following_up() {
+            return;
+        }
         if self.unsent.is_none()
             && let Some((turn_id, text)) = self.turns.next()
         {
@@ -291,6 +299,12 @@ impl AcpDriver {
             let params = json!({"sessionId": session_id, "prompt": prompt});
             out.push(self.call(Call::Prompt, "session/prompt", params));
         }
+    }
+
+    fn following_up(&self) -> bool {
+        self.calls
+            .values()
+            .any(|call| matches!(call, Call::FollowUp { .. }))
     }
 
     fn open_failed(&mut self, error: String, out: &mut Vec<Effect>) {
@@ -1038,6 +1052,13 @@ impl AcpDriver {
                         .is_some_and(|version| {
                             version.first() == Some(&2) && version.as_slice() >= &[2, 1, 3]
                         });
+                self.native_follow_up = !self.options.require_exact_resume
+                    && result["protocolVersion"] == 1
+                    && matches!(
+                        info["name"].as_str(),
+                        Some("OpenCode" | "openma-pi-acp" | "pi-acp")
+                    )
+                    && result["_meta"]["steering"]["supported"].as_bool() == Some(true);
                 // Only now is it known what this agent can do.
                 self.report_capabilities(out);
                 self.auth_hint = result["authMethods"]
@@ -1127,6 +1148,39 @@ impl AcpDriver {
                 }
                 for (setting, value) in settings {
                     out.extend(self.setting(setting, &value, false));
+                }
+                self.pump(out);
+            }
+            Call::FollowUp { item } => {
+                let owned = error.is_none() && result["outcome"] == "injected";
+                let method_missing = frame.get("result").is_none()
+                    && frame["error"]["code"].as_i64() == Some(-32601);
+                let fallback = method_missing
+                    || (error.is_none()
+                        && result["outcome"] == "promptRequired"
+                        && result["reason"] == "noRunningTurn");
+                // Some Pi adapters also return "turnEnded" after a failed
+                // downstream RPC. That reason does not prove non-delivery.
+                if method_missing {
+                    self.native_follow_up = false;
+                    self.report_capabilities(out);
+                }
+                out.push(Effect::Steer {
+                    message_id: item.id.clone(),
+                    outcome: if owned {
+                        super::SteerOutcome::AcceptedByAgent
+                    } else if fallback {
+                        super::SteerOutcome::QueuedForNextTurn
+                    } else {
+                        super::SteerOutcome::Uncertain
+                    },
+                    fallback,
+                });
+                if owned {
+                    out.push(Effect::event(Event::Unqueued {
+                        id: item.id.clone(),
+                    }));
+                    out.push(Effect::event(Event::Item { item: *item }));
                 }
                 self.pump(out);
             }
@@ -1465,6 +1519,7 @@ impl Driver for AcpDriver {
             attachments: self.prompt_image,
             // A second prompt while one runs is refused: messages queue.
             steer: false,
+            native_follow_up: self.native_follow_up,
             compact: self.commands.iter().any(|c| c.name == "compact"),
             cost: self.usage.cost.is_some(),
         }
@@ -1578,6 +1633,55 @@ impl Driver for AcpDriver {
         self.send_with_ids(ids, message, attachments)
     }
 
+    fn can_follow_up(&self, message: &UserMessage) -> bool {
+        self.native_follow_up
+            && self.session_id.is_some()
+            && self.turns.current().is_some()
+            && self.turns.acknowledged()
+            && !self.turns.interrupting
+            && !self.following_up()
+            && !message.text.trim().is_empty()
+            && !message.text.trim_start().starts_with(['/', '!'])
+    }
+
+    fn follow_up_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        if !self.can_follow_up(message) {
+            return Ok(None);
+        }
+        let mut out = Vec::new();
+        let prompt = self.prompt(message, attachments, &mut out);
+        let mut item = Item::new(
+            ids.message_id,
+            None,
+            ItemStatus::Completed,
+            ItemBody::UserMessage {
+                text: message.text.clone(),
+                attachments: (!message.attachments.is_empty()).then(|| message.attachments.clone()),
+                mentions: (!message.mentions.is_empty()).then(|| message.mentions.clone()),
+            },
+        );
+        item.sender.clone_from(&message.sender);
+        let params = json!({"sessionId": self.session_id, "prompt": prompt});
+        out.push(self.call(
+            Call::FollowUp {
+                item: Box::new(item),
+            },
+            "_session/steering",
+            params,
+        ));
+        Ok(Some(out))
+    }
+
+    fn abandon_steer(&mut self, message_id: &str) {
+        self.calls
+            .retain(|_, call| !matches!(call, Call::FollowUp { item } if item.id == message_id));
+    }
+
     fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
         Ok(AcpDriver::set_model(self, model))
     }
@@ -1675,6 +1779,9 @@ impl Driver for AcpDriver {
         let mut out = Vec::new();
         self.close_message(&mut out);
         self.session_id = None;
+        if std::mem::take(&mut self.native_follow_up) {
+            self.report_capabilities(&mut out);
+        }
         self.pending.clear();
         self.tools.clear();
         self.held_settings.clear();
@@ -1705,7 +1812,7 @@ impl Driver for AcpDriver {
     }
 
     fn busy(&self) -> bool {
-        self.turns.busy()
+        self.turns.busy() || self.following_up()
     }
 
     fn broken(&self) -> bool {

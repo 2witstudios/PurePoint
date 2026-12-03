@@ -362,7 +362,7 @@ nonisolated enum DaemonRequest: Encodable {
         attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [])
     case conversationSubmit(
         agentId: String, requestId: String, text: String,
-        attachments: [ConversationAttachment], mentions: [ConversationMention])
+        attachments: [ConversationAttachment], mentions: [ConversationMention], followUpTurnId: String? = nil)
     case conversationSubmitSteered(
         agentId: String, requestId: String, text: String,
         attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String)
@@ -560,8 +560,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(text, forKey: .key("text"))
             if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
             if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
-        case .conversationSubmit(let agentId, let requestId, let text, let attachments, let mentions):
+        case .conversationSubmit(let agentId, let requestId, let text, let attachments, let mentions, let followUpTurnId):
             try container.encode("conversation_submit", forKey: .key("type"))
+            try container.encodeIfPresent(followUpTurnId, forKey: .key("follow_up_turn_id"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(requestId, forKey: .key("request_id"))
             try container.encode(text, forKey: .key("text"))

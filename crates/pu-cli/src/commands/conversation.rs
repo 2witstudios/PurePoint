@@ -277,6 +277,7 @@ pub async fn wait_delivery(
     } else {
         match last.as_ref().map(|delivery| delivery.state) {
             Some(DeliveryState::Completed) => ("completed", 0),
+            Some(DeliveryState::HandedOff) => ("handed_off", 0),
             Some(DeliveryState::Failed) => ("failed", EXIT_FAILED),
             Some(DeliveryState::Interrupted) => ("interrupted", EXIT_INTERRUPTED),
             Some(DeliveryState::Withdrawn) => ("withdrawn", EXIT_INTERRUPTED),

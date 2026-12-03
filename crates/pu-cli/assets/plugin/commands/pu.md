@@ -94,7 +94,8 @@ Use `pu read <agent_id> --follow` for live chat activity. After `pu send <agent_
 
 ### Send input to agents
 ```bash
-pu send <agent_id> "fix the auth bug too"   # queues a chat message or submits terminal text
+pu send <agent_id> "fix the auth bug too"   # follows up in a chat or submits terminal text
+pu send <agent_id> "run this after" --queue # wait for a distinct next chat turn
 pu send <agent_id> "text" --no-enter        # type without Enter in terminals
 pu send <agent_id> --keys "C-c"             # interrupt a chat turn or send Ctrl+C
 ```

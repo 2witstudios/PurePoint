@@ -65,6 +65,8 @@ export interface AgentChatComposerProps {
   readonly canStop: boolean;
   readonly onStop: () => void;
   readonly onSend: AgentConversation['send'];
+  readonly running?: boolean;
+  readonly followUpTurnId?: string | undefined;
   readonly attachments: ComposerAttachments | null;
   readonly modeChip: ComposerChip | null;
   readonly modelChip: ComposerChip | null;
@@ -352,7 +354,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const showStop = props.canStop && !hasContent;
   const steering = props.steering;
 
-  const submit = async (expectedTurnId?: string) => {
+  const submit = async (expectedTurnId?: string, queueNext = false) => {
     if (!canSend || submissionInFlight.current) return;
     submissionInFlight.current = true;
     submissionVersion.current += 1;
@@ -368,6 +370,8 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         uploaded,
         sentMentions.map((path) => ({ path })),
         expectedTurnId,
+        queueNext || expectedTurnId !== undefined ? undefined : props.followUpTurnId,
+        queueNext,
       );
       if (sent) {
         setDraft('');
@@ -654,20 +658,35 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
             </ChatMenuButton>
           )}
-          {canSend && steering !== undefined && (
+          {canSend && (steering !== undefined || props.followUpTurnId !== undefined) && (
             <ChatMenuButton
               label="Send options"
               className="agent-chat-model-chip"
               placement="above"
               align="end"
               items={[
-                {
-                  id: 'steer',
-                  label: steering.label,
-                  onSelect: () => {
-                    void submit(steering.turnId);
-                  },
-                },
+                ...(props.followUpTurnId === undefined
+                  ? []
+                  : [
+                      {
+                        id: 'queue-next',
+                        label: 'Queue for next turn',
+                        onSelect: () => {
+                          void submit(undefined, true);
+                        },
+                      },
+                    ]),
+                ...(steering === undefined
+                  ? []
+                  : [
+                      {
+                        id: 'steer',
+                        label: steering.label,
+                        onSelect: () => {
+                          void submit(steering.turnId);
+                        },
+                      },
+                    ]),
               ]}
             >
               <ChatIcon name="chevronDown" size={12} strokeWidth={2.4} />
@@ -688,6 +707,13 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               type="button"
               className="agent-chat-send"
               aria-label="Send message"
+              title={
+                !props.running
+                  ? undefined
+                  : props.followUpTurnId === undefined
+                    ? 'Queue for next turn'
+                    : 'Follow up in the current turn when available'
+              }
               disabled={!canSend}
               onClick={() => {
                 void submit();

@@ -76,6 +76,8 @@ struct Outgoing {
     interrupted_previous: bool,
     cancel_requested: bool,
     native_started: bool,
+    follow_up_turn: Option<String>,
+    native_queued: bool,
 }
 
 impl Outgoing {
@@ -109,10 +111,11 @@ pub struct ClaudeDriver {
     auth_failed: bool,
     /// Messages held until the agent is free, oldest first (CONV-007).
     held: VecDeque<Outgoing>,
-    /// Messages sent with `priority: "now"` that Claude has not started yet.
+    /// Messages Claude owns that have yet to start.
     handed: Vec<Outgoing>,
     /// The current process advertised both native queue controls.
     steer: bool,
+    native_follow_up: bool,
     compactions: u64,
     session: SessionInfo,
     /// `initialize.commands` as Claude listed them.
@@ -168,6 +171,7 @@ impl ClaudeDriver {
             held: VecDeque::new(),
             handed: Vec::new(),
             steer: false,
+            native_follow_up: false,
             compactions: 0,
             session: SessionInfo::default(),
             commands: Vec::new(),
@@ -286,14 +290,20 @@ impl ClaudeDriver {
             interrupted_previous: false,
             cancel_requested: false,
             native_started: false,
+            follow_up_turn: None,
+            native_queued: false,
         };
         Ok((outgoing, item))
     }
 
-    fn hand_off_now(&mut self, message: Outgoing) -> Effect {
+    fn hand_off(&mut self, message: Outgoing) -> Effect {
         let mut frame = message.frame();
         frame["uuid"] = json!(message.ids.message_id);
-        frame["priority"] = json!("now");
+        frame["priority"] = json!(if message.follow_up_turn.is_some() {
+            "next"
+        } else {
+            "now"
+        });
         self.handed.push(message);
         Effect::Write(frame)
     }
@@ -329,7 +339,7 @@ impl ClaudeDriver {
                     sender: None,
                 },
             }));
-            out.insert(0, self.hand_off_now(message));
+            out.insert(0, self.hand_off(message));
             return Ok(out);
         }
         if self.handed.iter().any(|m| m.ids.message_id == queued_id) {
@@ -361,7 +371,7 @@ impl ClaudeDriver {
             .iter_mut()
             .find(|m| m.ids.message_id == queued_id)
         {
-            if !self.steer {
+            if !self.steer && message.follow_up_turn.is_none() {
                 return Err(DriverError::Unsupported(
                     "cancelling a message queued by Claude",
                 ));
@@ -391,6 +401,8 @@ impl ClaudeDriver {
             interrupted_previous: false,
             cancel_requested: false,
             native_started: false,
+            follow_up_turn: None,
+            native_queued: false,
         });
         let mut out = Vec::new();
         self.pump(&mut out);
@@ -683,8 +695,15 @@ impl ClaudeDriver {
             advertised
                 .is_some_and(|names| names.iter().any(|name| name.as_str() == Some(capability)))
         };
-        self.set_steer(
+        // The stream protocol does not advertise a "next" contract. Require
+        // the tested CLI version and its UUID receipts and cancellation control.
+        self.set_queue_controls(
             has("interrupt_send_now_v1") && has("interrupt_cancel_queued_v1"),
+            matches!(
+                str_at(frame, "claude_code_version"),
+                "2.1.332" | "2.1.333" | "2.1.334" | "2.1.335"
+            ) && has("msg_lifecycle_v1")
+                && has("interrupt_cancel_queued_v1"),
             out,
         );
 
@@ -739,9 +758,10 @@ impl ClaudeDriver {
         self.publish(update, out);
     }
 
-    fn set_steer(&mut self, supported: bool, out: &mut Vec<Effect>) {
-        if self.steer != supported {
-            self.steer = supported;
+    fn set_queue_controls(&mut self, steer: bool, native_follow_up: bool, out: &mut Vec<Effect>) {
+        if self.steer != steer || self.native_follow_up != native_follow_up {
+            self.steer = steer;
+            self.native_follow_up = native_follow_up;
             out.push(Effect::event(Event::Capabilities {
                 capabilities: self.capabilities(),
             }));
@@ -803,13 +823,23 @@ impl ClaudeDriver {
             return;
         };
         match str_at(frame, "state") {
+            "queued" => self.handed[at].native_queued = true,
+            "started" if self.handed[at].follow_up_turn.is_some() => {
+                self.start_follow_up(at, out);
+            }
             "started" if self.turns.current().is_some() => {
                 self.handed[at].native_started = true;
             }
             "started" => self.start_handed(at, out),
-            "cancelled" => {
+            state
+                if state == "cancelled"
+                    || (state == "discarded" && self.handed[at].follow_up_turn.is_some()) =>
+            {
                 let message = self.handed.remove(at);
-                if message.steered_item.is_some() && !message.cancel_requested {
+                if message.follow_up_turn.is_none()
+                    && message.steered_item.is_some()
+                    && !message.cancel_requested
+                {
                     out.push(Effect::Steer {
                         message_id: uuid.to_owned(),
                         outcome: super::SteerOutcome::QueuedForNextTurn,
@@ -826,6 +856,42 @@ impl ClaudeDriver {
             }
             _ => {}
         }
+    }
+
+    fn start_follow_up(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let mut message = self.handed.remove(at);
+        let turn_id = match self.turn() {
+            Some(turn) => turn,
+            None => {
+                let Some(turn_id) = self.open_turn(&message) else {
+                    return;
+                };
+                out.push(Effect::event(Event::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    started_at_ms: None,
+                }));
+                if let Some((event, _)) = self.turns.acknowledge() {
+                    out.push(event);
+                }
+                turn_id
+            }
+        };
+        let joined = message.follow_up_turn.as_deref() == Some(turn_id.as_str());
+        let message_id = message.ids.message_id;
+        out.push(Effect::Steer {
+            message_id: message_id.clone(),
+            outcome: if joined {
+                super::SteerOutcome::JoinedRunningTurn
+            } else {
+                super::SteerOutcome::QueuedForNextTurn
+            },
+            fallback: false,
+        });
+        if let Some(mut item) = message.steered_item.take() {
+            item.turn_id = Some(turn_id);
+            out.push(Effect::event(Event::Item { item }));
+        }
+        out.push(Effect::event(Event::Unqueued { id: message_id }));
     }
 
     fn start_handed(&mut self, at: usize, out: &mut Vec<Effect>) {
@@ -1450,7 +1516,10 @@ impl ClaudeDriver {
         }
 
         // Send now can interrupt Claude without an explicit stop request.
-        let steered = !self.handed.is_empty()
+        let steered = self
+            .handed
+            .first()
+            .is_some_and(|message| message.follow_up_turn.is_none())
             && frame.get("stop_reason").is_some_and(Value::is_null)
             && frame["duration_api_ms"].as_u64() == Some(0);
         if steered
@@ -1540,6 +1609,7 @@ impl Driver for ClaudeDriver {
             set_mode: true,
             attachments: true,
             steer: self.steer,
+            native_follow_up: self.native_follow_up,
             compact: true,
             cost: true,
         }
@@ -1612,6 +1682,21 @@ impl Driver for ClaudeDriver {
         let root = parent.is_none();
         let kind = str_at(frame, "type");
         let subtype = str_at(frame, "subtype");
+        if root
+            && kind == "system"
+            && subtype == "status"
+            && str_at(frame, "status") == "requesting"
+            && let Some(uuids) = frame["user_message_uuids"].as_array()
+        {
+            for uuid in uuids {
+                if let Some(at) = self.handed.iter().position(|message| {
+                    message.follow_up_turn.is_some()
+                        && uuid.as_str() == Some(message.ids.message_id.as_str())
+                }) {
+                    self.start_follow_up(at, &mut out);
+                }
+            }
+        }
         let working = root
             && (matches!(kind, "stream_event" | "assistant")
                 || (kind == "system" && subtype == "status"));
@@ -1716,6 +1801,40 @@ impl Driver for ClaudeDriver {
             && !self.turns.interrupting
             && self.handed.is_empty()
     }
+    fn can_follow_up(&self, message: &UserMessage) -> bool {
+        self.native_follow_up
+            && self.turns.current().is_some()
+            && self.turns.acknowledged()
+            && !self.turns.interrupting
+            && !message.text.trim_start().starts_with(['/', '!'])
+            && self.handed.iter().all(|pending| {
+                pending.follow_up_turn.as_deref() == self.turns.current()
+                    && pending.native_queued
+                    && !pending.cancel_requested
+            })
+    }
+
+    fn follow_up_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        let Some(turn) = self.turn().filter(|_| self.can_follow_up(message)) else {
+            return Ok(None);
+        };
+        let (mut outgoing, item) = Self::prepare_message(ids, message, attachments)?;
+        outgoing.steered_item = Some(item);
+        outgoing.follow_up_turn = Some(turn);
+        Ok(Some(vec![self.hand_off(outgoing)]))
+    }
+
+    fn follow_up_queued(&self, message_id: &str) -> bool {
+        self.handed
+            .iter()
+            .any(|message| message.ids.message_id == message_id && message.native_queued)
+    }
+
     fn steer_prepared(
         &mut self,
         ids: SendIds,
@@ -1727,7 +1846,7 @@ impl Driver for ClaudeDriver {
         }
         let (mut outgoing, item) = Self::prepare_message(ids, message, attachments)?;
         outgoing.steered_item = Some(item);
-        Ok(Some(vec![self.hand_off_now(outgoing)]))
+        Ok(Some(vec![self.hand_off(outgoing)]))
     }
     fn cancel_queued(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
         ClaudeDriver::cancel_queued(self, id)
@@ -1871,7 +1990,7 @@ impl Driver for ClaudeDriver {
                 usage: None,
             }));
         }
-        self.set_steer(false, &mut out);
+        self.set_queue_controls(false, false, &mut out);
         out
     }
 

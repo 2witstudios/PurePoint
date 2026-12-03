@@ -41,6 +41,10 @@ export type Capabilities = {
    */
   steer?: boolean;
   /**
+   * Ordinary input can join the current turn without interrupting tools.
+   */
+  native_follow_up?: boolean;
+  /**
    * The conversation can be compacted on request.
    */
   compact?: boolean;

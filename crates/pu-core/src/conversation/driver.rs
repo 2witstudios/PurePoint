@@ -238,6 +238,23 @@ pub trait Driver: Send {
     fn send_now(&mut self, _queued_id: &str) -> Result<Vec<Effect>, DriverError> {
         Err(DriverError::Unsupported("sending a queued message now"))
     }
+    /// Whether this message can join the active turn without cancelling work.
+    fn can_follow_up(&self, _message: &UserMessage) -> bool {
+        false
+    }
+    /// Send follow-up input through a transport that leaves current tools running.
+    fn follow_up_prepared(
+        &mut self,
+        _ids: SendIds,
+        _message: &UserMessage,
+        _attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        Ok(None)
+    }
+    /// The provider owns this input and is waiting for a delivery boundary.
+    fn follow_up_queued(&self, _message_id: &str) -> bool {
+        false
+    }
     /// Try joining or interrupting an acknowledged turn. An absent result
     /// leaves the original message in the host's FIFO.
     fn can_steer(&self, _message: &UserMessage) -> bool {

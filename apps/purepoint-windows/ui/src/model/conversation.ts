@@ -55,6 +55,8 @@ export function steeringLabel(delivery: Delivery | undefined): string | undefine
       return 'Awaiting steering acknowledgement';
     case 'joined_running_turn':
       return 'Joined running turn';
+    case 'accepted_by_agent':
+      return 'Accepted by native inbox';
     case 'interrupted_and_sent_next':
       return 'Interrupted and sent next';
     case 'queued_for_next_turn':

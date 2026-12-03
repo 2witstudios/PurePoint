@@ -167,13 +167,15 @@ Default tail: 500 bytes. Increase for more context: `--tail 5000`.
 Send a conversation message or terminal input. Chat messages queue while a turn runs. For chats, `--keys C-c` interrupts a turn, and `--no-enter` has no effect.
 
 ```sh
-pu send <agent_id> [text] [--request-id <id>] [--no-enter] [--keys <sequence>] [--json]
+pu send <agent_id> [text] [--request-id <id>] [--queue | --steer] [--no-enter] [--keys <sequence>] [--json]
 ```
 
 | Flag | Description |
 |---|---|
 | `text` | Text to send (appends Enter by default) |
 | `--request-id <id>` | Provide a chat idempotency key. Reuse it with the identical payload to reconcile a lost receipt. |
+| `--queue` | Wait for the current chat turn to finish before sending. |
+| `--steer` | Ask the adapter for explicit steering. On supported Claude chats, this interrupts and sends next. |
 | `--no-enter` | Don't append Enter after text in terminals |
 | `--keys <seq>` | Send control key sequence (e.g., `C-c`, `C-d`) |
 

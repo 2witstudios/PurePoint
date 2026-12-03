@@ -467,6 +467,12 @@ export function AgentChatView({
       canStop={running && capabilities?.interrupt === true}
       onStop={conversation.interrupt}
       onSend={conversation.send}
+      running={running}
+      followUpTurnId={
+        running && !directSend && capabilities?.native_follow_up === true
+          ? runningTurnId
+          : undefined
+      }
       onSent={follow}
       attachments={attachments}
       modeChip={modeChip}

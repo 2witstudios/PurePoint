@@ -77,6 +77,7 @@ protocol AgentConversationControls: AnyObject {
 
     /// True after the host acknowledges the submission. The composer owns the draft.
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool
     func steer(
         text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
     ) async -> Bool
@@ -100,6 +101,11 @@ protocol AgentConversationControls: AnyObject {
 }
 
 extension ConversationSnapshot {
+    nonisolated var nativeFollowUpTurnId: String? {
+        guard capabilities.nativeFollowUp, isRunning else { return nil }
+        return turn?.id
+    }
+
     nonisolated var steeringActionLabel: String? {
         guard capabilities.steer, isRunning else { return nil }
         switch thread.driver {

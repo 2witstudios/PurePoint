@@ -508,6 +508,10 @@ pub struct Capabilities {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub steer: bool,
+    /// Ordinary input can join the current turn without interrupting tools.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub native_follow_up: bool,
     /// The conversation can be compacted on request.
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -832,13 +836,14 @@ pub struct Delivery {
     pub stop_reason: Option<String>,
 }
 
-/// Evidence for an explicit steering request, independent of the turn result.
+/// Evidence for follow-up or explicit steering, independent of the turn result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum SteerOutcome {
     Pending,
     JoinedRunningTurn,
+    AcceptedByAgent,
     InterruptedAndSentNext,
     QueuedForNextTurn,
     Uncertain,
@@ -857,6 +862,8 @@ pub enum DeliveryState {
     Queued,
     Starting,
     Accepted,
+    /// The provider owns the input and does not identify the receiving turn.
+    HandedOff,
     Completed,
     Failed,
     Interrupted,

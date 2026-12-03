@@ -14,6 +14,7 @@ pub fn format_delivery(agent_id: &str, delivery: &Delivery) -> String {
         DeliveryState::Queued => "Queued",
         DeliveryState::Starting => "Awaiting agent acknowledgement",
         DeliveryState::Accepted => "Accepted",
+        DeliveryState::HandedOff => "Accepted by agent",
         DeliveryState::Completed => "Completed",
         DeliveryState::Failed => "Failed",
         DeliveryState::Interrupted => "Interrupted",
@@ -23,6 +24,7 @@ pub fn format_delivery(agent_id: &str, delivery: &Delivery) -> String {
     let steering = match delivery.steer_outcome {
         Some(SteerOutcome::Pending) => Some("Awaiting steering acknowledgement"),
         Some(SteerOutcome::JoinedRunningTurn) => Some("Joined running turn"),
+        Some(SteerOutcome::AcceptedByAgent) => Some("Accepted by native inbox"),
         Some(SteerOutcome::InterruptedAndSentNext) => Some("Interrupted and sent next"),
         Some(SteerOutcome::QueuedForNextTurn) => Some("Queued for next turn"),
         Some(SteerOutcome::Uncertain) => Some("Steering outcome uncertain"),

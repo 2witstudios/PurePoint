@@ -71,6 +71,9 @@ async fn drop_receipt(listener: UnixListener, upstream: std::path::PathBuf) {
         BufReader::new(daemon).read_line(&mut reply).await.unwrap();
         let request: Value = serde_json::from_str(&request).unwrap();
         if request["type"] == "conversation_submit" {
+            assert_eq!(request["sender_agent_id"], "ag-sender");
+            assert_eq!(request["follow_up"], true);
+            assert!(request.get("follow_up_turn_id").is_none());
             let receipt: Value = serde_json::from_str(&reply).unwrap();
             assert_eq!(receipt["type"], "conversation_receipt");
             return;
@@ -303,6 +306,12 @@ async fn wire_cli(args: &[&str], script: &[(&str, Value)]) -> std::process::Outp
                     let (expected, reply) = replies.next()
                         .unwrap_or_else(|| panic!("unexpected request: {request}"));
                     assert_eq!(request["type"], *expected);
+                    if *expected == "conversation_submit" {
+                        assert_eq!(
+                            request.get("follow_up").and_then(Value::as_bool),
+                            (!args.contains(&"--queue")).then_some(true)
+                        );
+                    }
                     let mut reply = reply.clone();
                     if *expected == "conversation_submit" && reply["type"] == "conversation_receipt" {
                         assert!(request["request_id"].is_string());
@@ -377,6 +386,21 @@ async fn given_a_legacy_v17_daemon_should_label_untracked_chat_and_refuse_exact_
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(value["code"], "TRACKED_DELIVERY_UNSUPPORTED");
     }
+}
+
+#[tokio::test]
+async fn given_queue_option_should_request_a_distinct_next_turn() {
+    let output = wire_cli(
+        &["send", "ag-chat", "after this turn", "--queue", "--json"],
+        &[("conversation_submit", json!({
+            "type": "conversation_receipt", "agent_id": "ag-chat", "requests": [],
+            "delivery": { "state": "queued", "acknowledged": false, "message_id": "message-1", "turn_id": "turn-1" },
+        }))],
+    ).await;
+    assert!(output.status.success(), "{output:?}");
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["turn_id"], "turn-1");
+    assert_eq!(receipt["state"], "queued");
 }
 
 #[tokio::test]

@@ -23,10 +23,12 @@ final class AgentConversation {
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
         let expectedTurnId: String?
+        let followUpTurnId: String?
+        let queueNext: Bool
 
         func matches(_ other: Submission) -> Bool {
             text == other.text && attachments == other.attachments && mentions == other.mentions
-                && (expectedTurnId == nil) == (other.expectedTurnId == nil)
+                && queueNext == other.queueNext && (expectedTurnId == nil) == (other.expectedTurnId == nil)
         }
     }
     @ObservationIgnored private var pendingSubmissions: [String: Submission] = [:]
@@ -117,9 +119,13 @@ final class AgentConversation {
     }
 
     /// Submit a message with files uploaded by `attach_file` and files named with `@`.
-    /// It waits in `snapshot.queued` while a turn runs.
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
-        await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: nil)
+        await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: nil,
+            followUpTurnId: snapshot?.nativeFollowUpTurnId)
+    }
+
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: nil, queueNext: true)
     }
 
     func steer(
@@ -129,7 +135,8 @@ final class AgentConversation {
     }
 
     private func submit(
-        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String?
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String?,
+        followUpTurnId: String? = nil, queueNext: Bool = false
     ) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
@@ -138,7 +145,8 @@ final class AgentConversation {
             return false
         }
         let submission = Submission(
-            text: text, attachments: attachments, mentions: mentions, expectedTurnId: expectedTurnId)
+            text: text, attachments: attachments, mentions: mentions, expectedTurnId: expectedTurnId,
+            followUpTurnId: followUpTurnId, queueNext: queueNext)
         let previous = pendingSubmissions.first { $0.value.matches(submission) }
         let requestId = previous?.key ?? UUID().uuidString
         let pending = previous?.value ?? submission
@@ -150,13 +158,14 @@ final class AgentConversation {
                 mentions: mentions, expectedTurnId: expectedTurnId)
         } else {
             request = .conversationSubmit(
-                agentId: agentId, requestId: requestId, text: text, attachments: attachments, mentions: mentions)
+                agentId: agentId, requestId: requestId, text: text, attachments: attachments,
+                mentions: mentions, followUpTurnId: pending.followUpTurnId)
         }
         do {
             switch try await client.send(request) {
             case .conversationReceipt(let id, let receipt) where id == agentId && receipt.requestId == requestId:
                 pendingSubmissions.removeValue(forKey: requestId)
-                lastSteeringReceipt = pending.expectedTurnId == nil ? nil : receipt
+                lastSteeringReceipt = receipt.steerOutcome == nil ? nil : receipt
                 error = receipt.error
                 return true
             case .error("PARSE_ERROR", let message)
