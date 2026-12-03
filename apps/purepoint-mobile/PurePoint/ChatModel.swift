@@ -607,7 +607,16 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         return result
     }
 
-    private func call(_ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString) async throws -> JSONValue {
+    private func checkWriteScope(_ scope: WriteScope) throws {
+        guard writeScope == scope else {
+            throw MobileError("Point Guard access or conversation changed before sending. Restore the message to try again.")
+        }
+    }
+
+    private func call(
+        _ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString,
+        expectedWriteScope: WriteScope? = nil
+    ) async throws -> JSONValue {
         guard let socket else { throw MobileError("Connect to your computer before sending.") }
         var record = fields; record["version"] = 1
         record["clientId"] = clientId; record["id"] = id; record["op"] = op
@@ -621,8 +630,12 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                 self.timeouts.removeValue(forKey: id); continuation.resume(throwing: MobileError(op == "agent.prompt" ? "Delivery uncertain: no prompt acknowledgement. Inspect the agent terminal before sending again. Your submitted text remains saved." : "No acknowledgement from your computer. Delivery is uncertain; inspect history before sending again."))
             }
             Task { [weak self] in
-                do { try await socket.send(.string(text)) }
-                catch { guard let self, let continuation = self.pending.removeValue(forKey: id) else { return }; self.timeouts.removeValue(forKey: id)?.cancel(); continuation.resume(throwing: error) }
+                guard let self, self.pending[id] != nil else { return }
+                do {
+                    if let expectedWriteScope { try self.checkWriteScope(expectedWriteScope) }
+                    try await socket.send(.string(text))
+                }
+                catch { guard let continuation = self.pending.removeValue(forKey: id) else { return }; self.timeouts.removeValue(forKey: id)?.cancel(); continuation.resume(throwing: error) }
             }
         }
     }
@@ -656,11 +669,9 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
             }
             do {
                 guard isSelected(token), transport == generation else { throw MobileError("Connection changed before sending. Restore this message on its original computer.") }
-                guard writeScope == scope else {
-                    throw MobileError("Point Guard access or conversation changed before sending. Restore the message to try again.")
-                }
+                try checkWriteScope(scope)
                 if demo { await demoReply(content.message); updateSubmission(id, status: "Accepted", recoverable: false, machine: origin); return }
-                let data = try await call("send", fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images], id: id)
+                let data = try await call("send", fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images], id: id, expectedWriteScope: scope)
                 let disposition = data["disposition"].text ?? "accepted"
                 updateSubmission(id, status: disposition == "queued" ? "Queued" : disposition == "handled" ? "Handled by extension" : "Accepted", recoverable: false, machine: origin)
             } catch { updateSubmission(id, status: error.localizedDescription, recoverable: true, machine: origin); if isSelected(token), transport == generation { self.error = error.localizedDescription } }

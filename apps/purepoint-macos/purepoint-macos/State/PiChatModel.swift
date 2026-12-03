@@ -553,9 +553,16 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         return value
     }
 
-    private func call(_ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString) async throws
-        -> PiJSONValue
-    {
+    private func checkWriteScope(_ scope: WriteScope) throws {
+        guard writeScope == scope else {
+            throw PiChatError("Point Guard access or conversation changed before sending. Restore the message to try again.")
+        }
+    }
+
+    private func call(
+        _ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString,
+        expectedWriteScope: WriteScope? = nil
+    ) async throws -> PiJSONValue {
         guard let socket else { throw PiChatError("Connect to Point Guard before sending.") }
         guard pending.count < 16 else {
             throw PiChatError("Too many actions in flight. Wait for Point Guard before trying again.")
@@ -578,8 +585,12 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                     ))
             }
             Task { [weak self] in
-                do { try await socket.send(.string(text)) } catch {
-                    guard let self, let continuation = self.pending.removeValue(forKey: id) else { return };
+                guard let self, self.pending[id] != nil else { return }
+                do {
+                    if let expectedWriteScope { try self.checkWriteScope(expectedWriteScope) }
+                    try await socket.send(.string(text))
+                } catch {
+                    guard let continuation = self.pending.removeValue(forKey: id) else { return };
                     self.timeouts.removeValue(forKey: id)?.cancel(); continuation.resume(throwing: error)
                 }
             }
@@ -628,9 +639,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 return
             }
             do {
-                guard writeScope == scope else {
-                    throw PiChatError("Point Guard access or conversation changed before sending. Restore the message to try again.")
-                }
+                try checkWriteScope(scope)
                 if demo {
                     await demoReply(content.message); updateSubmission(id, status: "Accepted", recoverable: false);
                     return
@@ -638,7 +647,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 let data = try await call(
                     "send",
                     fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images],
-                    id: id)
+                    id: id, expectedWriteScope: scope)
                 let disposition = data["disposition"].text ?? "accepted"
                 updateSubmission(
                     id,

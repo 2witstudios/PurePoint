@@ -142,13 +142,15 @@ describe('Point Guard', () => {
     const settings = $('[data-testid="settings-view"]');
     await expect(settings).toBeDisplayed();
     await $('[data-testid="settings-section-pointGuard"]').click();
-    await $('[aria-label="Point Guard backend"]').selectByAttribute('value', 'custom');
-    await $('input.settings-text-field[required]').setValue(process.execPath);
-    await $('textarea.settings-text-field').setValue(
+    const backend = $('form:has(select[aria-label="Point Guard backend"])');
+    await backend.$('select').selectByAttribute('value', 'custom');
+    await backend.$('input[required]').setValue(process.execPath);
+    await backend.$('textarea').setValue(
       join(workspace.appDir, 'ui', 'e2e', 'fixtures', 'pointGuardAdapter.mjs'),
     );
-    await $('button=Apply backend').click();
-    await expect($('button=Apply backend')).toBeEnabled();
+    const apply = backend.$('button[type="submit"]');
+    await apply.click();
+    await expect(apply).toBeEnabled();
     await browser.keys('Escape');
     await settings.waitForExist({ reverse: true });
 
