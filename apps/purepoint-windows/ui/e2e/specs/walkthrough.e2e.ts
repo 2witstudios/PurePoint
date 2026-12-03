@@ -700,13 +700,13 @@ describe('Parity walkthrough', () => {
     await composer.click();
     await composer.setValue('Hello fixture');
     await browser.keys('Enter');
-    await expect($('[data-testid="pg-message-user"]')).toHaveText(
+    await expect($('[data-testid="agent-chat-user"]')).toHaveText(
       expect.stringContaining('Hello fixture'),
       { wait: 30_000 },
     );
     await browser.waitUntil(
       async () => {
-        const replies = await $$('[data-testid="pg-message-assistant"]');
+        const replies = await $$('[data-testid="agent-chat-section"]');
         const last = replies.at(-1);
         return (
           last !== undefined &&

@@ -133,7 +133,7 @@ Snapshot (conversation.md)          Client
 
 ### Point Guard (CONV-014)
 
-With an ACP backend selected, desktop full and compact Point Guard surfaces use the agent chat renderer inside the existing conversation rail, pane tabs and workspace. The phone uses the same phone layout as ordinary chat agents. All three use normalized items for streaming text, Markdown, tools, errors, attachments, exact approvals, supported questions and history. Point Guard's composer and approval controls follow the stricter Point Guard grant. Unsupported adapter controls remain hidden. The bundled Pi backend retains its native session browser, onboarding and workflows.
+Point Guard uses the ordinary chat transcript and composer presentation on macOS, iPad, iPhone and Windows. The desktop workspace keeps its conversation rail and pane tabs. ACP uses normalized items and actions for the controls its adapter supplies. Bundled Pi keeps its court and onboarding, native session browser, history, workflows, attachment drafts, extension dialogs and send modes. Pi's native bridge supplies the transcript and queue data it can display. Both backends follow the stricter Point Guard device grant, including read-only queue previews and revocation.
 
 ## Interfaces
 

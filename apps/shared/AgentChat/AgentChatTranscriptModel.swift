@@ -819,3 +819,45 @@ nonisolated struct AgentChatFollowState: Equatable, Sendable {
         max(0, contentHeight - (offsetY + viewportHeight))
     }
 }
+
+// MARK: - Bundled Pi
+
+/// Presentation of the native v1 bridge's rows. The bridge owns session and run identity.
+/// Its rows carry text and a tool state, with no timestamps or transcript attachment bodies.
+nonisolated enum PiChatPresentation {
+    static func message(id: String, role: String, text: String, error: String?) -> [ConversationItem] {
+        var items: [ConversationItem] = []
+        let itemID = "message:" + id
+        if role == "notice" {
+            items.append(notice(id: itemID, text: text))
+        } else if role == "user" || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(ConversationItem(
+                id: itemID, turnId: nil, status: .completed,
+                body: role == "user" ? .userMessage(text: text) : .assistantMessage(text: text)))
+        }
+        if let error {
+            items.append(ConversationItem(
+                id: "error:" + id, turnId: nil, status: .failed, body: .notice(level: "error", text: error)))
+        }
+        return items
+    }
+
+    static func tool(id: String, name: String, state: String, text: String) -> ConversationItem {
+        let category: String
+        switch name {
+        case "read": category = "read"
+        case "find", "grep", "ls": category = "search"
+        case "bash": category = "execute"
+        case "edit", "write": category = "edit"
+        default: category = "other"
+        }
+        let status = ConversationItemStatus(rawValue: state) ?? .completed
+        return ConversationItem(
+            id: "tool:" + id, turnId: nil, status: status,
+            body: .tool(name: name, category: category, title: name, input: "", output: text))
+    }
+
+    static func notice(id: String, text: String) -> ConversationItem {
+        ConversationItem(id: id, turnId: nil, status: .completed, body: .notice(level: "info", text: text))
+    }
+}

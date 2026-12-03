@@ -294,7 +294,15 @@ struct ConversationView: View {
         // from the list to a transcript would clear `browsing` immediately.
         ZStack {
             if let history = model.browsing {
-                ScrollView { LazyVStack(alignment: .leading, spacing: 14) { ForEach(TranscriptRows.make(messages: history.messages, tools: [])) { TranscriptRowView(row: $0) } }.frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity).padding(16) }
+                ScrollView {
+                    AgentChatTranscriptItems(
+                        items: TranscriptRows.make(messages: history.messages, tools: []).flatMap(\.chatItems),
+                        context: AgentChatTranscriptContext(agentName: "Point Guard"))
+                        .agentChatColumn(width: AgentChatTheme.transcriptWidth)
+                        .padding(.vertical, AgentChatTheme.space32)
+                }
+                .background(AgentChatTheme.background)
+                .foregroundStyle(AgentChatTheme.textPrimary)
                     .safeAreaInset(edge: .bottom) {
                         Button(model.busy ? "Stop and resume this conversation" : "Resume this conversation") {
                             if model.busy { confirmResume = true } else { Task { await model.changeSession(to: history.sessionId, selection: selection); if model.browsing == nil { finish() } } }

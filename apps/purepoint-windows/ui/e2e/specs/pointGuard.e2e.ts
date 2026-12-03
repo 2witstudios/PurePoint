@@ -6,11 +6,20 @@
 // reply, Stop (the queued one comes back for restore), then relaunch and find the draft again.
 // No real AI provider is called and nothing leaves the machine.
 
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { browser, $, $$, expect } from '@wdio/globals';
+import { workspace } from '../fixtures/paths.ts';
 
 const chat = () => $('[data-testid="pg-chat"]');
 const composer = () => $('[data-testid="pg-composer-input"]');
-const assistantMessages = () => $$('[data-testid="pg-message-assistant"]');
+const assistantMessages = () => $$('[data-testid="agent-chat-section"] .agent-chat-text');
+
+async function capture(name: string): Promise<void> {
+  const dir = join(workspace.artifactsDir, 'point-guard-presentation');
+  mkdirSync(dir, { recursive: true });
+  await browser.saveScreenshot(join(dir, name + '.png'));
+}
 
 async function waitConnected(timeout = 240_000): Promise<void> {
   await $('.pg-connection-dot[data-connected="true"]').waitForExist({
@@ -49,7 +58,7 @@ describe('Point Guard', () => {
   it('sends a message and shows the streamed reply when it settles', async () => {
     await type('Hello fixture');
     await browser.keys('Enter');
-    await expect($('[data-testid="pg-message-user"]')).toHaveText(
+    await expect($('[data-testid="agent-chat-user"]')).toHaveText(
       expect.stringContaining('Hello fixture'),
       { wait: 30_000 },
     );
@@ -58,6 +67,7 @@ describe('Point Guard', () => {
       { timeout: 60_000, timeoutMsg: 'the fixture reply never arrived' },
     );
     await expect($('[data-testid="pg-send"]')).toBeExisting({ wait: 30_000 });
+    await capture('bundled-pi');
   });
 
   it('works on a long reply, queues a second message and stops both', async () => {
@@ -73,7 +83,12 @@ describe('Point Guard', () => {
     await type('Queued follow-up');
     await $('[aria-label="Send options"]').click();
     await $('[role="menuitem"]=Send after reply').click();
-    await expect($('[data-testid="pg-queued"]')).toHaveText('1 queued message', { wait: 20_000 });
+    await expect($('[data-testid="pg-queued"]')).toHaveText('Queued · 1', { wait: 20_000 });
+    await $('[data-testid="pg-queued"] button').click();
+    await expect($('[aria-label="Queued messages"]')).toHaveText(
+      expect.stringContaining('Queued follow-up'),
+    );
+    await capture('bundled-pi-running-and-queued');
 
     await $('[data-testid="pg-stop"]').click();
     await expect($('[data-testid="pg-send"]')).toBeExisting({ wait: 30_000 });
@@ -83,6 +98,59 @@ describe('Point Guard', () => {
     await expect(receipt).toHaveText(expect.stringContaining('Queued follow-up'), { wait: 20_000 });
     await expect(receipt.$('button=Restore')).toBeDisplayed();
     expect(await lastAssistantText()).not.toContain('slow part 60.');
+  });
+
+  it('starts a fresh Pi session and resumes the previous conversation from the rail', async () => {
+    const newChat = $('[data-testid="pg-new-chat"]');
+    await newChat.click();
+    await expect($('[data-testid="pg-court"]')).toBeDisplayed();
+
+    const rail = $('[data-testid="pg-conversations"]');
+    if (!(await rail.isDisplayed())) {
+      await $('[aria-label="Show conversations"]').click();
+    }
+    const firstSession = await browser.waitUntil(
+      async () => {
+        const entries = await rail.$$('.pg-conversation-row');
+        for (const entry of entries) {
+          if ((await entry.getText()).includes('Hello fixture')) return entry;
+        }
+        return false;
+      },
+      { timeoutMsg: 'The previous Pi session did not appear in the rail' },
+    );
+    await firstSession.click();
+    await expect($('[data-testid="agent-chat-user"]')).toHaveText(
+      expect.stringContaining('Hello fixture'),
+    );
+    await expect(firstSession).toHaveAttribute('aria-current', 'true');
+  });
+
+  it('uses the ordinary renderer when the owner selects an ACP backend', async () => {
+    await browser.keys(['Control', ',']);
+    const settings = $('[data-testid="settings-view"]');
+    await expect(settings).toBeDisplayed();
+    await $('[data-testid="settings-section-pointGuard"]').click();
+    await $('[aria-label="Point Guard backend"]').selectByAttribute('value', 'custom');
+    await $('input.settings-text-field[required]').setValue(process.execPath);
+    await $('textarea.settings-text-field').setValue(
+      join(workspace.appDir, 'ui', 'e2e', 'fixtures', 'pointGuardAdapter.mjs'),
+    );
+    await $('button=Apply backend').click();
+    await expect($('button=Apply backend')).toBeEnabled();
+    await browser.keys('Escape');
+    await settings.waitForExist({ reverse: true });
+
+    const field = $('[data-testid="agent-chat-composer"] textarea');
+    await expect(field).toBeDisplayed();
+    await field.setValue('Hello fixture');
+    await field.click();
+    await browser.keys('Enter');
+    await browser.waitUntil(
+      async () => (await lastAssistantText()).includes('streamed from the loopback provider.'),
+      { timeout: 60_000, timeoutMsg: 'the ACP fixture reply never arrived' },
+    );
+    await capture('acp-ordinary-chat');
   });
 
   // TODO(WIN-9.5): the harness cannot relaunch through Point Guard's quit gate. Closing the

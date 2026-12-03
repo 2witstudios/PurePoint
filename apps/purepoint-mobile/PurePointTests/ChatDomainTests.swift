@@ -1,5 +1,7 @@
 import XCTest
 import Security
+import SwiftUI
+import UIKit
 @testable import PurePoint
 final class ChatDomainTests: XCTestCase {
     func testGivenSavedTrustShouldSurviveKeychainReadAndAtomicCredentialUpdate() throws {
@@ -289,5 +291,69 @@ final class ChatDomainTests: XCTestCase {
         XCTAssertEqual(model.connectionStatus, "Re-pair needed")
         XCTAssertEqual(model.error, "No saved device trust. Run `pu phone pair` on build-box, then scan or paste the new code.")
         model.disconnect()
+    }
+}
+
+extension ChatDomainTests {
+    @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() throws {
+        let suite = "point-guard-presentation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil },
+                              recoveryLoader: { ([:], [:]) }, recoverySaver: { _ in })
+        let prompt = "Read the fixture"
+        let reply = "The **fixture** is ready.\n\n```swift\nlet ready = true\n```"
+        model.snapshot = Snapshot(
+            version: 1, epoch: "fixture", revision: 1, busy: false, sessionId: "pi-fixture",
+            title: "Fixture", messages: [
+                ChatMessage(id: "user", role: "user", text: prompt),
+                ChatMessage(id: "tool", role: "toolResult", text: "Fixture notes", activity: "read"),
+                ChatMessage(id: "assistant", role: "assistant", text: reply),
+            ], tools: [], queue: [], dialogs: [], notices: [])
+        let reference: [ConversationItem] = [
+            ConversationItem(id: "user", turnId: "one", status: .completed, body: .userMessage(text: prompt)),
+            ConversationItem(id: "tool", turnId: "one", status: .completed,
+                             body: .tool(name: "read", category: "read", title: "read", input: "", output: "Fixture notes")),
+            ConversationItem(id: "assistant", turnId: "one", status: .completed, body: .assistantMessage(text: reply)),
+        ]
+        let comparison = HStack(spacing: 1) {
+            NavigationStack {
+                PointGuardScreen(model: model, showPhotos: .constant(false), showFiles: .constant(false),
+                                 openHistory: {}, openConnection: {})
+            }
+            .frame(width: 390)
+            AgentChatView(isEmpty: false) {
+                AgentChatHeaderBar(title: "Fixture", subtitle: "Agent chat", snapshot: nil, phoneLayout: true)
+            } transcript: {
+                AgentChatTranscript(followKey: 0) {
+                    AgentChatTranscriptItems(items: reference, context: AgentChatTranscriptContext(agentName: "Agent"))
+                }
+            } composer: {
+                AgentChatComposerBox(
+                    snapshot: nil, draft: .constant(""), agentName: "Agent",
+                    actions: AgentChatActions(send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in }),
+                    composerDraft: AgentChatComposerDraft())
+            }
+            .frame(width: 390)
+        }
+        .frame(width: 781, height: 630)
+        .environment(\.horizontalSizeClass, .compact)
+        .preferredColorScheme(.dark)
+
+        let host = UIHostingController(rootView: comparison)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 781, height: 630))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
+            window.layer.render(in: context.cgContext)
+        }
+        let capture = XCTAttachment(image: image)
+        capture.name = "Bundled Pi Point Guard (left) and ordinary chat (right)"
+        capture.lifetime = .keepAlways
+        add(capture)
     }
 }

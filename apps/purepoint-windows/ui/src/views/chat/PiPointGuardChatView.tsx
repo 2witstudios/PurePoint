@@ -32,11 +32,10 @@ import { useStore } from 'zustand';
 import {
   attachmentThumbnailSrc,
   PiTranscriptWindow,
-  type PiChatMessage,
+  makeTranscriptRows,
   type PiComposerAttachment,
   type PiConversation,
   type PiExtensionDialog,
-  type PiToolActivity,
   type PiTranscriptRow,
 } from '../../model/piChatDomain.ts';
 import {
@@ -56,14 +55,17 @@ import {
 import { Icon } from '../../theme/Icon.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
-import { ChatMarkdown } from './ChatMarkdown.tsx';
+import { AgentChatQueue } from './AgentChatComposer.tsx';
+import { AgentChatTranscript } from './AgentChatTranscript.tsx';
+import { transcriptSections } from '../../model/agentChatTranscript.ts';
+import { piChatItems } from '../../model/piChatPresentation.ts';
+import './agentChat.css';
 import { PiTranscriptScrollCoordinator } from './piTranscriptScrollCoordinator.ts';
 import { AcpPointGuardChat, usePointGuardSelection } from './AcpPointGuardChat.tsx';
 import { PointGuardConversationLayout } from './PointGuardConversationLayout.tsx';
 import { PointGuardCourtView } from './PointGuardCourtView.tsx';
 import { useConversationListReload } from './useConversationListReload.ts';
 import { ChatSheet, ConfirmDialog, MenuButton, TypingIndicatorBubble } from './pointGuardParts.tsx';
-import { toolStatusLabel } from './ToolCallCardView.tsx';
 import { onToggleChatSidebar } from './chatSidebarEvents.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './pointGuard.css';
@@ -316,7 +318,7 @@ function NativePointGuardChat({
           />
         }
       >
-        <div className="pg-chat-content">
+        <div className="pg-chat-content agent-chat">
           {showsCourt ? (
             <CourtHost
               session={session}
@@ -505,127 +507,6 @@ function ConversationList({
   );
 }
 
-function MessageView({
-  message,
-  compact,
-  agentNames,
-}: {
-  message: PiChatMessage;
-  compact: boolean;
-  agentNames: ReadonlyMap<string, string> | undefined;
-}) {
-  if (message.role === 'user') {
-    return (
-      <div className="pg-message-user-row" data-testid="pg-message-user">
-        <div
-          className="pg-bubble pg-bubble-user"
-          data-compact={compact}
-          aria-label={`You: ${message.text}`}
-        >
-          {message.text}
-        </div>
-        {message.error != null && <div className="pg-message-error">{message.error}</div>}
-      </div>
-    );
-  }
-  if (message.role === 'notice') {
-    return (
-      <div className="pg-message-notice">
-        <Icon name="text.alignleft" size={12} />
-        <span>{message.text}</span>
-      </div>
-    );
-  }
-  return (
-    <div className="pg-message-assistant-row" data-testid="pg-message-assistant">
-      <div className="pg-bubble pg-bubble-assistant" data-compact={compact}>
-        <ChatMarkdown text={message.text} agentNames={agentNames} />
-        {message.error != null && <div className="pg-message-error">{message.error}</div>}
-      </div>
-    </div>
-  );
-}
-
-function PiToolDetail({
-  tool,
-  onLayoutChange,
-}: {
-  tool: PiToolActivity;
-  onLayoutChange: () => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const label =
-    tool.state === 'finished'
-      ? 'Done'
-      : tool.state === 'running' || tool.state === 'failed'
-        ? toolStatusLabel(false, tool.state === 'running' ? 'running' : 'failed')
-        : tool.state.charAt(0).toUpperCase() + tool.state.slice(1);
-  return (
-    <details
-      className="pg-tool-card"
-      data-failed={tool.state === 'failed'}
-      open={expanded}
-      onToggle={(event) => {
-        const open = event.currentTarget.open;
-        if (open === expanded) return;
-        onLayoutChange();
-        setExpanded(open);
-      }}
-    >
-      <summary className="pg-tool-summary">
-        <span className="pg-tool-name">{tool.name}</span>
-        <span className="pg-tool-status">{label}</span>
-      </summary>
-      <pre className="pg-tool-output">{tool.text === '' ? 'No output' : tool.text}</pre>
-    </details>
-  );
-}
-
-function PiToolActivityView({
-  tools,
-  onLayoutChange,
-}: {
-  tools: readonly PiToolActivity[];
-  onLayoutChange: () => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const running = tools.filter((t) => t.state === 'running').length;
-  const failed = tools.filter((t) => t.state === 'failed').length;
-  return (
-    <details
-      className="pg-tool-activity"
-      data-testid="pg-tool-activity"
-      open={expanded}
-      onToggle={(event) => {
-        const open = event.currentTarget.open;
-        if (open === expanded) return;
-        onLayoutChange();
-        setExpanded(open);
-      }}
-    >
-      <summary
-        className="pg-tool-activity-summary"
-        aria-description="Expand to inspect tool calls and their output"
-      >
-        {running > 0 && <span className="pg-tool-running-dot" />}
-        <span className="pg-tool-activity-count">
-          {tools.length} tool call{tools.length === 1 ? '' : 's'}
-        </span>
-        {running > 0 ? (
-          <span className="pg-tool-activity-state">Working</span>
-        ) : failed > 0 ? (
-          <span className="pg-tool-activity-failed">{failed} failed</span>
-        ) : null}
-      </summary>
-      <div className="pg-tool-activity-body">
-        {tools.map((tool) => (
-          <PiToolDetail key={tool.id} tool={tool} onLayoutChange={onLayoutChange} />
-        ))}
-      </div>
-    </details>
-  );
-}
-
 function Transcript({
   session,
   compact,
@@ -664,14 +545,7 @@ function Transcript({
   const userScrolling = useRef(false);
 
   const shownRows: readonly PiTranscriptRow[] = useMemo(
-    () =>
-      browsing === null
-        ? rows
-        : browsing.messages.map((message) => ({
-            kind: 'message' as const,
-            id: message.id,
-            message,
-          })),
+    () => (browsing === null ? rows : makeTranscriptRows(browsing.messages, [])),
     [rows, browsing],
   );
 
@@ -750,15 +624,15 @@ function Transcript({
 
   const hidden = transcriptWindow.firstIndex(shownRows);
   const visible = transcriptWindow.visible(shownRows);
-  const layoutChanged = () => {
-    coordinator.userLayoutChanged();
-  };
+  const sections = transcriptSections(
+    piChatItems(visible, browsing === null ? (notices ?? []) : []),
+  );
 
   return (
     <div className="pg-transcript-host">
       <div
         ref={scroller}
-        className="pg-transcript"
+        className="agent-chat-scroll"
         data-testid="pg-transcript"
         onWheel={() => {
           // A reader's own scroll stops following until they return to the bottom.
@@ -792,67 +666,60 @@ function Transcript({
         }}
         tabIndex={-1}
       >
-        <div ref={content} className="pg-transcript-content" data-compact={compact}>
-          {browsing !== null && (
-            <div className="pg-browsing" data-testid="pg-browsing">
-              <div className="pg-browsing-title">Reading: {browsing.title}</div>
-              <div className="pg-setup-row">
-                <button
-                  type="button"
-                  className="pg-button"
-                  onClick={() => {
-                    onResume({ id: browsing.sessionId, title: browsing.title });
-                  }}
-                >
-                  Resume
-                </button>
-                <button
-                  type="button"
-                  className="pg-button"
-                  onClick={() => {
-                    chat.closeBrowsing();
-                  }}
-                >
-                  Back to live
-                </button>
+        <div ref={content} className="agent-chat-columns">
+          <main className="agent-chat-column">
+            {browsing !== null && (
+              <div className="pg-browsing" data-testid="pg-browsing">
+                <div className="pg-browsing-title">Reading: {browsing.title}</div>
+                <div className="pg-setup-row">
+                  <button
+                    type="button"
+                    className="pg-button"
+                    onClick={() => {
+                      onResume({ id: browsing.sessionId, title: browsing.title });
+                    }}
+                  >
+                    Resume
+                  </button>
+                  <button
+                    type="button"
+                    className="pg-button"
+                    onClick={() => {
+                      chat.closeBrowsing();
+                    }}
+                  >
+                    Back to live
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
-          {hidden > 0 && (
-            <button
-              type="button"
-              className="pg-link-button pg-show-earlier"
-              onClick={() => {
-                transcriptWindow.showEarlier(shownRows);
-                setWindowRevision((n) => n + 1);
+            )}
+            {hidden > 0 && (
+              <button
+                type="button"
+                className="pg-link-button pg-show-earlier"
+                onClick={() => {
+                  transcriptWindow.showEarlier(shownRows);
+                  setWindowRevision((n) => n + 1);
+                }}
+              >
+                Show earlier messages ({hidden} more)
+              </button>
+            )}
+            <AgentChatTranscript
+              sections={sections}
+              context={{
+                agentName: 'Point Guard',
+                agentNames,
+                turn: undefined,
+                now: 0,
+                root,
+                loadImage: () => Promise.resolve(null),
               }}
-            >
-              Show earlier messages ({hidden} more)
-            </button>
-          )}
-          {visible.map((row) =>
-            row.kind === 'message' ? (
-              <MessageView
-                key={row.id}
-                message={row.message}
-                compact={compact}
-                agentNames={agentNames}
-              />
-            ) : (
-              <PiToolActivityView key={row.id} tools={row.tools} onLayoutChange={layoutChanged} />
-            ),
-          )}
-          {browsing === null && busy && <TypingIndicatorBubble compact={compact} />}
-          {browsing === null &&
-            (notices ?? []).map((notice, index) => (
-              <div key={index} className="pg-notice">
-                {notice}
-              </div>
-            ))}
+            />
+            {browsing === null && busy && <TypingIndicatorBubble compact={compact} />}
+          </main>
         </div>
       </div>
-      {/* Fades the transcript into the composer. */}
-      <div className="pg-transcript-fade" aria-hidden="true" />
       {!followOutput && (
         <button
           type="button"
@@ -1006,8 +873,13 @@ function Composer({
         <div className="pg-composer-note">Sending…</div>
       )}
       {queue.length > 0 && (
-        <div className="pg-composer-note" data-testid="pg-queued">
-          {queue.length} queued {queue.length === 1 ? 'message' : 'messages'}
+        <div data-testid="pg-queued">
+          <AgentChatQueue
+            queued={queue.map(({ id, text }) => ({ id, text, state: 'held' }))}
+            queueCount={queue.length}
+            queueMaxHeight={156}
+            queuedSteerLabel="Send now"
+          />
         </div>
       )}
       {state.editorOffer !== null && (
@@ -1022,7 +894,7 @@ function Composer({
         </button>
       )}
       <div
-        className="pg-composer"
+        className="agent-chat-composer"
         data-testid="pg-composer"
         onDragOver={(event: DragEvent) => {
           if (event.dataTransfer.types.includes('Files')) event.preventDefault();
@@ -1034,7 +906,7 @@ function Composer({
         }}
       >
         {state.attachments.length > 0 && (
-          <div className="pg-attachments">
+          <div className="agent-chat-attachments">
             {state.attachments.map((file) => (
               <AttachmentChip
                 key={file.id}
@@ -1046,32 +918,39 @@ function Composer({
             ))}
           </div>
         )}
-        <textarea
-          ref={field}
-          className="pg-composer-input"
-          data-testid="pg-composer-input"
-          rows={1}
-          placeholder="Message Point Guard…"
-          aria-label="Message draft"
-          value={state.draft}
-          onChange={(event) => {
-            chat.setDraft(event.target.value);
-          }}
-          onPaste={(event: ClipboardEvent) => {
-            // An image with no text attaches; anything else pastes as text.
-            const files = [...event.clipboardData.files];
-            if (files.length > 0 && event.clipboardData.getData('text/plain') === '') {
+        <div className="agent-chat-field">
+          <textarea
+            ref={field}
+            data-testid="pg-composer-input"
+            rows={1}
+            placeholder="Message Point Guard"
+            aria-label="Message draft"
+            value={state.draft}
+            onChange={(event) => {
+              chat.setDraft(event.target.value);
+            }}
+            onPaste={(event: ClipboardEvent) => {
+              // An image with no text attaches; anything else pastes as text.
+              const files = [...event.clipboardData.files];
+              if (files.length > 0 && event.clipboardData.getData('text/plain') === '') {
+                event.preventDefault();
+                void attach(files);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Escape' && busy && state.draft === '') {
+                event.preventDefault();
+                void chat.stop();
+                return;
+              }
+              if (event.key !== 'Enter' || event.shiftKey) return;
               event.preventDefault();
-              void attach(files);
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (chat.canSend && !importing) submit();
-          }}
-        />
-        <div className="pg-composer-actions">
+              if (chat.canSend && !importing) submit();
+            }}
+          />
+        </div>
+        <div className="agent-chat-toolbar">
           <input
             ref={picker}
             type="file"
@@ -1086,7 +965,7 @@ function Composer({
           />
           <button
             type="button"
-            className="pg-composer-plus"
+            className="agent-chat-attach"
             aria-label="Add attachment"
             title="Attach an image or text file"
             disabled={importing || state.attachments.length >= 4}
@@ -1099,7 +978,7 @@ function Composer({
             <>
               <MenuButton
                 label="Send options"
-                className={compact ? 'pg-composer-action' : 'pg-send-options'}
+                className="agent-chat-model-chip"
                 title="Choose when to send your draft"
                 disabled={!canSend || importing}
                 items={[
@@ -1117,12 +996,12 @@ function Composer({
                   },
                 ]}
               >
-                {compact ? <Icon name="arrow.up" size={14} /> : 'Send options'}
+                <Icon name="chevron.down" size={12} />
               </MenuButton>
               <button
                 type="button"
-                className="pg-composer-action"
-                data-enabled={state.connected}
+                className="agent-chat-send"
+                data-stop="true"
                 data-testid="pg-stop"
                 aria-label="Stop Point Guard"
                 title="Stop Point Guard and queued messages; delegated workers keep running"
@@ -1135,8 +1014,7 @@ function Composer({
           ) : (
             <button
               type="button"
-              className="pg-composer-action"
-              data-enabled={canSend && !importing}
+              className="agent-chat-send"
               data-testid="pg-send"
               aria-label="Send message"
               title="Send message (Enter)"
@@ -1153,9 +1031,6 @@ function Composer({
           <div className="pg-composer-note">Attachments are ready for your next message.</div>
         )}
       </div>
-      {!compact && (
-        <div className="pg-composer-hint">Enter to send · Shift+Enter for a new line</div>
-      )}
     </div>
   );
 }

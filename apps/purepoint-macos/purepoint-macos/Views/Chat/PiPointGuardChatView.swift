@@ -80,12 +80,7 @@ struct PiPointGuardChatView: View {
                 if showsCourt {
                     court
                 } else {
-                    // Fades the transcript into the composer without reaching the error banner below it.
-                    transcript.overlay(alignment: .bottom) {
-                        let surface = Color(nsColor: Theme.chatBackground)
-                        LinearGradient(colors: [surface.opacity(0), surface], startPoint: .top, endPoint: .bottom)
-                            .frame(height: 24).allowsHitTesting(false)
-                    }
+                    transcript
                 }
                 // The iPad court docks its composer under the court and shows the banner over it, as a conversation does.
                 if !(showsCourt && PointGuardCourtGeometry.docksComposer) { errorBanner }
@@ -93,7 +88,9 @@ struct PiPointGuardChatView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: Theme.chatBackground))
+        .background(AgentChatTheme.background)
+        .foregroundStyle(AgentChatTheme.textPrimary)
+        .environment(\.chatCodeHighlighter, .treeSitter)
     }
 
     private func attachmentPickers(_ content: some View) -> some View {
@@ -198,7 +195,7 @@ struct PiPointGuardChatView: View {
                 // Eager on purpose: every update of a `.textSelection` overlay invalidates layout
                 // (AppKit line-break/font resets), and LazyVStack re-updated those overlays on each
                 // pass while scrolling, so layout never settled and the main thread hung.
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: AgentChatTheme.space28) {
                     if let history = model.browsing {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Reading: " + history.title).font(.system(size: 12, weight: .medium))
@@ -218,20 +215,10 @@ struct PiPointGuardChatView: View {
                     } else {
                         transcriptRows(model.transcriptRows)
                     }
-                    if model.browsing == nil && model.busy {
-                        TypingIndicatorBubble(compact: compact, fill: Self.replyFill)
-                    }
-                    if model.browsing == nil {
-                        ForEach(Array((model.snapshot?.notices ?? []).enumerated()), id: \.offset) { _, notice in
-                            Text(notice).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                    }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: AgentChatTheme.space16).id("bottom")
                 }
-                .frame(maxWidth: PurePointTheme.chatContentWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, compact ? 8 : PurePointTheme.chatHorizontalPadding)
-                .padding(.vertical, 24)
+                .agentChatColumn(width: AgentChatTheme.transcriptWidth)
+                .padding(.top, AgentChatTheme.space32)
             }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 96
@@ -316,18 +303,22 @@ struct PiPointGuardChatView: View {
 
     @ViewBuilder
     private func transcriptRows(_ rows: [PiTranscriptRow]) -> some View {
-        let names = agentNames
         let hidden = transcriptWindow.firstIndex(in: rows)
         if hidden > 0 {
             Button("Show earlier messages (\(hidden) more)") { transcriptWindow.showEarlier(in: rows) }
-                .buttonStyle(.borderless).font(.system(size: 12))
+                .buttonStyle(.borderless).font(AgentChatTheme.captionFont)
                 .frame(maxWidth: .infinity)
         }
-        ForEach(transcriptWindow.visible(rows)) { row in
-            switch row {
-            case .message(let message): messageView(message, agentNames: names)
-            case .activity(let tools): PiToolActivityView(tools: tools, onLayoutChange: transcriptScroll.userLayoutChanged)
-            }
+        let live = model.browsing == nil
+        let items = transcriptWindow.visible(rows).flatMap(\.chatItems)
+            + (live ? (model.snapshot?.notices ?? []).enumerated().map { index, text in
+                PiChatPresentation.notice(id: "notice:\(index)", text: text)
+            } : [])
+        AgentChatTranscriptItems(
+            items: items,
+            context: AgentChatTranscriptContext(agentName: "Point Guard", agentNames: agentNames))
+        if live && model.busy && !AgentChatTranscriptBuilder.showsLiveActivity(items) {
+            AgentChatWorkingIndicator(agentName: "Point Guard")
         }
     }
 
@@ -423,34 +414,6 @@ struct PiPointGuardChatView: View {
         return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
-    private static let replyFill = Color(nsColor: Theme.userBubbleBackground)
-
-    @ViewBuilder
-    private func messageView(_ message: PiChatMessage, agentNames: [String: String]) -> some View {
-        if message.role == "user" {
-            VStack(alignment: .trailing, spacing: 6) {
-                ChatBubble(sender: .user, compact: compact) {
-                    Text(message.text).font(PurePointTheme.chatFont).lineSpacing(3).textSelection(.enabled)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("You: " + message.text)
-                if let error = message.error {
-                    Text(error).font(.system(size: 12)).foregroundStyle(.red).textSelection(.enabled)
-                }
-            }.frame(maxWidth: .infinity, alignment: .trailing)
-        } else if message.role == "notice" {
-            Label(message.text, systemImage: "text.alignleft")
-                .font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
-        } else {
-            ChatBubble(sender: .assistant, compact: compact, assistantFill: Self.replyFill) {
-                VStack(alignment: .leading, spacing: 14) {
-                    ChatMarkdownView(text: message.text, agentNames: agentNames).equatable()
-                    if let error = message.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-                }
-            }
-        }
-    }
-
     @ViewBuilder private var errorBanner: some View {
         if let error = model.error {
             InlineErrorBanner(message: error) { model.error = nil }
@@ -476,8 +439,9 @@ struct PiPointGuardChatView: View {
                 Text("Sending…").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if let queue = model.snapshot?.queue, !queue.isEmpty {
-                Text("\(queue.count) queued \(queue.count == 1 ? "message" : "messages")")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                AgentChatQueue(
+                    messages: queue.map { ConversationQueuedMessage(id: $0.id, text: $0.text, state: "held") },
+                    total: queue.count, maxHeight: 156)
             }
             if model.editorOffer != nil { Button("Add suggested text to draft") { model.useEditorOffer() } }
             VStack(alignment: .leading, spacing: 10) {
@@ -490,14 +454,19 @@ struct PiPointGuardChatView: View {
                         }
                     }
                 }
-                TextField("Message Point Guard…", text: $model.draft, axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...8).focused($composerFocused)
+                TextField("Message Point Guard", text: $model.draft, axis: .vertical)
+                    .textFieldStyle(.plain).font(AgentChatTheme.bodyFont).lineLimit(1...8).focused($composerFocused)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4).frame(minHeight: 34, alignment: .center)
+                    .frame(minHeight: 20, alignment: .center)
                     .accessibilityLabel("Message draft")
                     .onKeyPress(keys: [.return], phases: .down) { press in
                         if press.modifiers.contains(.shift) { return .ignored }
                         if model.canSend && !importingAttachment { submitDraft() }
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        guard model.busy && model.connected && model.draft.isEmpty else { return .ignored }
+                        Task { _ = await model.stop() }
                         return .handled
                     }
                 HStack(spacing: compact ? 8 : 12) {
@@ -505,13 +474,7 @@ struct PiPointGuardChatView: View {
                     Button {
                         showFiles = true
                     } label: {
-                        Group {
-                            if importingAttachment {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "plus").font(.system(size: 18))
-                            }
-                        }.frame(width: 34, height: 34).contentShape(Rectangle())
+                        AgentChatComposerAttachmentIcon(importing: importingAttachment)
                     }
                     .buttonStyle(.plain).disabled(importingAttachment || model.attachments.count >= 4)
                     .accessibilityLabel("Add attachment").help("Attach an image, text file, or PDF")
@@ -521,13 +484,7 @@ struct PiPointGuardChatView: View {
                         Button("Photos", systemImage: "photo") { showPhotos = true }
                         Button("Files", systemImage: "folder") { showFiles = true }
                     } label: {
-                        Group {
-                            if importingAttachment {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "plus").font(.system(size: 18))
-                            }
-                        }.frame(width: 34, height: 34).contentShape(Rectangle())
+                        AgentChatComposerAttachmentIcon(importing: importingAttachment)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .buttonStyle(.plain).disabled(importingAttachment || model.attachments.count >= 4)
@@ -540,7 +497,7 @@ struct PiPointGuardChatView: View {
                             Button("Steer current work") { submitDraft(mode: "steer") }
                         } label: {
                             if compact {
-                                composerActionIcon("arrow.up", enabled: model.canSend && !importingAttachment)
+                                AgentChatComposerActionIcon(enabled: model.canSend && !importingAttachment)
                             } else {
                                 Text("Send options").font(.system(size: 12, weight: .medium))
                             }
@@ -551,7 +508,7 @@ struct PiPointGuardChatView: View {
                         Button {
                             Task { _ = await model.stop() }
                         } label: {
-                            composerActionIcon("stop.fill", enabled: model.connected)
+                            AgentChatComposerActionIcon(stop: true)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Stop Point Guard")
@@ -560,7 +517,7 @@ struct PiPointGuardChatView: View {
                         Button {
                             submitDraft()
                         } label: {
-                            composerActionIcon("arrow.up", enabled: model.canSend && !importingAttachment)
+                            AgentChatComposerActionIcon(enabled: model.canSend && !importingAttachment)
                         }
                         .buttonStyle(.plain).disabled(!model.canSend || importingAttachment)
                         .accessibilityLabel("Send message").help("Send message (Return)")
@@ -571,30 +528,11 @@ struct PiPointGuardChatView: View {
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
-            .padding(12)
-            .background {
-                // Shadow the shape, not the contents: light mode's translucent fill would halo the text.
-                RoundedRectangle(cornerRadius: PurePointTheme.composerCornerRadius)
-                    .fill(Color(nsColor: Theme.composerBackground))
-                    .shadow(color: Color(nsColor: Theme.composerShadow), radius: 12, y: 6)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: PurePointTheme.composerCornerRadius)
-                    .strokeBorder(composerFocused ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08))
-            }
-            .background {
-                // Focus ring outside the border, under the drop shadow.
-                RoundedRectangle(cornerRadius: PurePointTheme.composerCornerRadius + 3)
-                    .stroke(Color.accentColor.opacity(composerFocused ? 0.12 : 0), lineWidth: 3)
-                    .padding(-1.5)
-            }
-            if !compact {
-                Text("Return to send · Shift-Return for a new line")
-                    .font(.system(size: 11)).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
-            }
+            .agentChatComposerSurface(focused: composerFocused)
         }
-        .frame(maxWidth: PurePointTheme.chatContentWidth).frame(maxWidth: .infinity)
-        .padding(.horizontal, compact ? 8 : PurePointTheme.chatHorizontalPadding).padding(.top, 8).padding(.bottom, 16)
+        .agentChatColumn()
+        .padding(.top, AgentChatTheme.space8)
+        .padding(.bottom, AgentChatTheme.space16)
         .onAppear { composerFocused = isFocused }
         .onChange(of: isFocused) { _, focused in
             if !focused { composerFocused = false }
@@ -657,12 +595,16 @@ struct PiPointGuardChatView: View {
         composerFocused = true
     }
 
-    private func composerActionIcon(_ name: String, enabled: Bool) -> some View {
-        Image(systemName: name).font(.system(size: 14, weight: .semibold))
-            .frame(width: 34, height: 34)
-            .foregroundStyle(Color(nsColor: Theme.chatBackground))
-            .background(enabled ? Color.primary.opacity(0.92) : Color.secondary.opacity(0.35), in: Circle())
-            .contentShape(Circle())
+}
+
+private extension PiTranscriptRow {
+    var chatItems: [ConversationItem] {
+        switch self {
+        case .message(let message):
+            return PiChatPresentation.message(id: message.id, role: message.role, text: message.text, error: message.error)
+        case .activity(let tools):
+            return tools.map { PiChatPresentation.tool(id: $0.id, name: $0.name, state: $0.state, text: $0.text) }
+        }
     }
 }
 
@@ -683,83 +625,6 @@ private struct PiAttachmentChip: View {
             }.buttonStyle(.plain).accessibilityLabel("Remove " + file.name)
         }
         .padding(8).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-private struct PiToolActivityView: View {
-    let tools: [PiToolActivity]
-    let onLayoutChange: () -> Void
-    @State private var expanded = false
-    private var running: Int { tools.filter { $0.state == "running" }.count }
-    private var failed: Int { tools.filter { $0.state == "failed" }.count }
-
-    var body: some View {
-        DisclosureGroup(isExpanded: Binding(
-            get: { expanded },
-            set: { value in
-                guard expanded != value else { return }
-                onLayoutChange()
-                expanded = value
-            })
-        ) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
-                    if index > 0 { Divider() }
-                    PiToolDetailView(tool: tool, onLayoutChange: onLayoutChange)
-                }
-            }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            HStack(alignment: .center, spacing: 8) {
-                if running > 0 {
-                    Circle().fill(Color.green).frame(width: 6, height: 6)
-                        .background(Circle().fill(Color.green.opacity(0.18)).padding(-3))
-                }
-                Text("\(tools.count) tool call\(tools.count == 1 ? "" : "s")")
-                    .font(.system(size: 12, weight: .medium))
-                if running > 0 {
-                    Text("Working").font(.system(size: 11)).foregroundStyle(.secondary)
-                } else if failed > 0 {
-                    Text("\(failed) failed").font(.system(size: 11)).foregroundStyle(.red)
-                }
-            }.foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.05)) }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityHint("Expand to inspect tool calls and their output")
-    }
-}
-
-private struct PiToolDetailView: View {
-    let tool: PiToolActivity
-    let onLayoutChange: () -> Void
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: Binding(
-            get: { expanded },
-            set: { value in
-                guard expanded != value else { return }
-                onLayoutChange()
-                expanded = value
-            })
-        ) {
-            ScrollView(.horizontal) {
-                Text(tool.text.isEmpty ? "No output" : tool.text)
-                    .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 8).padding(.bottom, 4)
-            }
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(tool.name).font(.system(size: 13, weight: .medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(tool.state == "finished" ? "Done" : tool.state.capitalized)
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-            }.foregroundStyle(tool.state == "failed" ? Color.red : Color.secondary)
-        }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

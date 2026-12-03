@@ -740,6 +740,13 @@ nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable
 
     private enum CodingKeys: String, CodingKey { case id, text, state, sender }
 
+    init(id: String, text: String, state: String, sender: ConversationSender? = nil) {
+        self.id = id
+        self.text = text
+        self.state = state
+        self.sender = sender
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)

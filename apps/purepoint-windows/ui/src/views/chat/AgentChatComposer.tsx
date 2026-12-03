@@ -149,7 +149,7 @@ function QueueRow({
   );
 }
 
-function QueueDisclosure({
+export function AgentChatQueue({
   queued,
   queueCount,
   queueMaxHeight,
@@ -538,7 +538,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
         <div className="agent-chat-above-composer">
           {props.plan !== null && <PlanChip plan={props.plan} />}
           {props.queueCount > 0 && (
-            <QueueDisclosure
+            <AgentChatQueue
               queued={props.queued}
               queueCount={props.queueCount}
               deliveriesByMessage={props.deliveriesByMessage}
