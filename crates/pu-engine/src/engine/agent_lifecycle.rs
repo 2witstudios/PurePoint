@@ -212,29 +212,35 @@ impl Engine {
             Ok(Ok(true)) => {} // proceed
         }
 
-        if let Some(chat) = self.live_chat(agent_id) {
-            self.watch_chat_triggers(&chat);
-        }
         let pr2 = project_root.to_string();
         let aid2 = agent_id.to_string();
         let tn2 = trigger_name.to_string();
         let result = tokio::task::spawn_blocking(move || {
+            let mut assigned = false;
             manifest::update_manifest(Path::new(&pr2), |mut m| {
-                if let Some(agent) = m.find_agent_mut(&aid2) {
+                if let Some(agent) = m.find_agent_mut(&aid2)
+                    && agent.trigger_checkpoint.is_none()
+                    && agent.trigger_state != Some(pu_core::types::TriggerState::Gating)
+                {
                     agent.trigger_name = Some(tn2.clone());
                     agent.no_trigger = false;
                     agent.trigger_state = Some(pu_core::types::TriggerState::Active);
                     agent.trigger_seq_index = Some(0);
                     agent.trigger_total = Some(sequence_len);
                     agent.gate_attempts = Some(0);
+                    assigned = true;
                 }
                 m
-            })
+            })?;
+            Ok::<_, pu_core::error::PuError>(assigned)
         })
         .await;
 
         match result {
-            Ok(Ok(_)) => {
+            Ok(Ok(true)) => {
+                if let Some(chat) = self.live_chat(agent_id) {
+                    self.watch_chat_triggers(&chat);
+                }
                 self.notify_status_change(project_root).await;
                 Response::AssignTriggerResult {
                     agent_id: agent_id.to_string(),
@@ -242,6 +248,10 @@ impl Engine {
                     sequence_len,
                 }
             }
+            Ok(Ok(false)) => Response::Error {
+                code: "INVALID_STATE".into(),
+                message: "Cannot reassign a trigger while its current step is pending".into(),
+            },
             Ok(Err(e)) => Self::error_response(&e),
             Err(e) => Response::Error {
                 code: "INTERNAL_ERROR".into(),
@@ -563,6 +573,7 @@ impl Engine {
         };
 
         if let Some(observation) = observation {
+            handle.signal_launch_id = Some(observation.launch_id());
             observation
                 .with_output(handle.output_buffer.clone())
                 .activate_with_sources(

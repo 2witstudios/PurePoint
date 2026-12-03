@@ -1,4 +1,7 @@
+use std::io;
 use std::path::Path;
+
+use pu_core::git_hook::GitHookInput;
 
 use pu_core::protocol::Response;
 
@@ -206,5 +209,93 @@ impl Engine {
                 output: format!("gate evaluation error: {e}"),
             },
         }
+    }
+
+    pub(in crate::engine) async fn handle_evaluate_hook_gate(
+        &self,
+        project: &str,
+        worktree: &str,
+        git_dir: &str,
+        input: GitHookInput,
+    ) -> Response {
+        match self
+            .evaluate_hook_gate(project, worktree, git_dir, input)
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => Response::GateResult {
+                passed: false,
+                output: format!("Git hook gate: {error}\n"),
+            },
+        }
+    }
+
+    async fn evaluate_hook_gate(
+        &self,
+        project: &str,
+        worktree: &str,
+        git_dir: &str,
+        input: GitHookInput,
+    ) -> Result<Response, Box<dyn std::error::Error + Send + Sync>> {
+        use pu_core::canon::{canonicalize, same_path};
+        use pu_core::trigger_def::TriggerEvent;
+
+        let root = canonicalize(project)?;
+        let cwd = canonicalize(worktree)?;
+        let location = crate::git::hook_location(&cwd).await?;
+        let project_location = crate::git::hook_location(&root).await?;
+        if !same_path(&location.0, &cwd)
+            || !same_path(&project_location.0, &root)
+            || !same_path(&location.2, &project_location.2)
+            || !same_path(&location.1, canonicalize(git_dir)?)
+        {
+            return Err(io::Error::other("Git hook repository or worktree does not match").into());
+        }
+        let manifest = self.read_manifest_async(project).await?;
+        if !same_path(&root, canonicalize(&manifest.project_root)?) {
+            return Err(io::Error::other("Git hook project does not match its manifest").into());
+        }
+        // Default hooks are shared with unmanaged worktrees in the same Git repository.
+        if !same_path(&root, &cwd)
+            && !manifest
+                .worktrees
+                .values()
+                .any(|entry| canonicalize(&entry.path).is_ok_and(|path| same_path(path, &cwd)))
+        {
+            return Ok(Response::GateResult {
+                passed: true,
+                output: String::new(),
+            });
+        }
+
+        let phase = match &input {
+            GitHookInput::PreCommit { .. } => TriggerEvent::PreCommit,
+            GitHookInput::PrePush { .. } => TriggerEvent::PrePush,
+        };
+        let triggers = tokio::task::spawn_blocking(move || {
+            pu_core::trigger_def::triggers_for_event(&root, &phase)
+        })
+        .await?;
+        if !triggers
+            .iter()
+            .flat_map(|trigger| &trigger.sequence)
+            .any(|action| action.gate.is_some())
+        {
+            return Ok(Response::GateResult {
+                passed: true,
+                output: String::new(),
+            });
+        }
+
+        let snapshot = crate::gate::HookSnapshot::capture(input, &cwd).await?;
+        let result = crate::gate::evaluate_with_context(&triggers, &cwd, Some(&snapshot)).await?;
+        let checked_cwd = crate::git::hook_location(&cwd).await?;
+        if location != checked_cwd || !snapshot.unchanged(&cwd).await? {
+            return Err(io::Error::other("Git hook state changed while gates were running").into());
+        }
+        Ok(Response::GateResult {
+            passed: result.passed,
+            output: result.output,
+        })
     }
 }

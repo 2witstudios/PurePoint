@@ -1,6 +1,6 @@
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 pub(crate) use pu_core::process::HELPER_CREATION_FLAGS;
@@ -126,60 +126,203 @@ pub async fn create_worktree(
     Ok(())
 }
 
-/// Install pre-commit and pre-push git hooks that call `pu gate` for trigger enforcement.
-/// Resolves the correct hooks dir for git worktrees (which use a gitdir indirection).
-/// Skips hooks that already exist (to avoid clobbering user/tool-managed hooks).
-pub async fn install_hooks(
-    worktree_path: &Path,
-    project_root: &Path,
-) -> Result<(), std::io::Error> {
-    // Git worktrees have `.git` as a file pointing to the main repo's worktrees dir.
-    // `git rev-parse --git-dir` resolves to the correct gitdir for hooks.
-    let git_dir = run_git(&["rev-parse", "--git-dir"], worktree_path).await?;
-    let hooks_dir = Path::new(&git_dir).join("hooks");
-    tokio::fs::create_dir_all(&hooks_dir).await?;
+/// Install into Git's effective default hooks directory. Linked worktrees
+/// share it, so the daemon checks managed ownership before running a gate.
+pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Result<()> {
+    let admin = PathBuf::from(run_git(&["rev-parse", "--absolute-git-dir"], worktree).await?);
+    let legacy = admin.join("hooks");
+    let override_path = run_git(&["config", "--path", "core.hooksPath"], worktree)
+        .await
+        .ok();
+    let pu_bin = hook_cli();
+    // Existing installations wrote hooks under the per-worktree admin dir.
+    // Preserve custom hooks there and migrate byte-exact copies of our script.
+    migrate_owned_hooks(&legacy, &pu_bin, project_root).await?;
+    if let Some(path) = override_path {
+        let path = worktree.join(path);
+        if !pu_core::canon::same_path(&legacy, &path) {
+            // Honor user hook managers, including an intentional empty directory.
+            migrate_owned_hooks(&path, &pu_bin, project_root).await?;
+        }
+        return Ok(());
+    }
+    let hooks_dir = run_git(
+        &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+        worktree,
+    )
+    .await?;
+    write_hooks(Path::new(&hooks_dir), &pu_bin, project_root).await
+}
 
-    // Resolve absolute path to `pu` binary so hooks work even when ~/.pu/bin is not in PATH.
-    // Falls back to bare `pu` if resolution fails (e.g., running outside the daemon).
-    let pu_bin = std::env::current_exe()
+fn hook_cli() -> String {
+    let file = if cfg!(windows) { "pu.exe" } else { "pu" };
+    std::env::current_exe()
         .ok()
-        .and_then(|p| p.to_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| "pu".to_string());
-    write_hooks(&hooks_dir, &pu_bin, project_root).await
+        .into_iter()
+        .map(|engine| engine.with_file_name(file))
+        .chain(
+            pu_core::paths::home_dir()
+                .ok()
+                .into_iter()
+                .flat_map(|home| {
+                    [
+                        home.join(".pu/bin").join(file),
+                        home.join(".cargo/bin").join(file),
+                    ]
+                }),
+        )
+        .find(|path| path.is_file())
+        .or_else(|| which::which(file).ok())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_else(|| "pu".into())
 }
 
-/// The `#!/bin/sh` hook body. Git for Windows runs hooks with its bundled
-/// `sh`, so the same script works there: both paths are single-quoted (a
-/// Windows path's backslashes, spaces and drive colon are literal inside
-/// single quotes), and the program path uses `/` separators, which `sh`
-/// execs reliably. The project root is passed exactly as given.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn hook_script(pu_bin: &str, project_root: &Path, event: &str) -> String {
-    // Escape single quotes in the path for shell safety
-    let escaped_root = project_root.display().to_string().replace('\'', "'\\''");
+    let root = shell_quote(&project_root.to_string_lossy());
     #[cfg(windows)]
-    let pu_bin = pu_bin.replace('\\', "/");
-    let escaped_pu = pu_bin.replace('\'', "'\\''");
-    format!("#!/bin/sh\nexec '{escaped_pu}' gate {event} --project-root '{escaped_root}'\n")
+    let pu_bin = &pu_bin.replace('\\', "/");
+    let pu_bin = shell_quote(pu_bin);
+    let command = format!("{pu_bin} gate {event} --project-root {root} --git-hook");
+    if event == "pre-push" {
+        // Git repeats the URL in argv[1] for a direct destination. Do not
+        // forward either URL, and keep stdin connected for the ref updates.
+        format!(
+            "#!/bin/sh\nif [ \"$1\" != \"$2\" ]; then\n  exec {command} --remote-name=\"$1\"\nfi\nexec {command}\n"
+        )
+    } else {
+        format!("#!/bin/sh\nexec {command}\n")
+    }
 }
 
-async fn write_hooks(
-    hooks_dir: &Path,
-    pu_bin: &str,
-    project_root: &Path,
-) -> Result<(), std::io::Error> {
-    for (hook_name, event) in [("pre-commit", "pre-commit"), ("pre-push", "pre-push")] {
-        let hook_path = hooks_dir.join(hook_name);
-        if hook_path.exists() {
-            // Don't overwrite hooks managed by the user or other tools (husky, lefthook, etc.)
+const MANAGED_HOOKS: [&str; 2] = ["pre-commit", "pre-push"];
+
+fn legacy_managed_hook(script: &str, project: &Path, event: &str) -> bool {
+    let root = shell_quote(&project.to_string_lossy());
+    let suffix = format!(" gate {event} --project-root {root}\n");
+    let Some(executable) = script
+        .strip_prefix("#!/bin/sh\nexec ")
+        .and_then(|rest| rest.strip_suffix(&suffix))
+        .and_then(|rest| rest.strip_prefix('\''))
+        .and_then(|rest| rest.strip_suffix('\''))
+    else {
+        return false;
+    };
+    let executable = executable.replace("'\\''", "'");
+    (executable == "pu"
+        || (Path::new(&executable).is_absolute()
+            && Path::new(&executable)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    matches!(name, "pu" | "pu.exe" | "pu-engine" | "pu-engine.exe")
+                })))
+        && script == format!("#!/bin/sh\nexec {}{suffix}", shell_quote(&executable))
+}
+
+async fn migrate_owned_hooks(hooks: &Path, pu_bin: &str, root: &Path) -> std::io::Result<()> {
+    for event in MANAGED_HOOKS {
+        let path = hooks.join(event);
+        let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+            continue;
+        };
+        if !meta.is_file() {
             continue;
         }
-        tokio::fs::write(&hook_path, hook_script(pu_bin, project_root, event)).await?;
-        // Git for Windows runs hooks through its bundled sh; no mode bit to set.
-        #[cfg(unix)]
-        tokio::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755)).await?;
+        if let Ok(old) = tokio::fs::read_to_string(&path).await
+            && legacy_managed_hook(&old, root, event)
+        {
+            let replacement = tempfile::NamedTempFile::new_in(hooks)?;
+            std::fs::write(replacement.path(), hook_script(pu_bin, root, event))?;
+            std::fs::set_permissions(replacement.path(), meta.permissions())?;
+            if std::fs::read(&path)? == old.as_bytes() {
+                replacement.persist(&path)?;
+            }
+        }
     }
-
     Ok(())
+}
+
+async fn write_hooks(hooks: &Path, pu_bin: &str, root: &Path) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(hooks).await?;
+    migrate_owned_hooks(hooks, pu_bin, root).await?;
+    for event in MANAGED_HOOKS {
+        let path = hooks.join(event);
+        let replacement = tempfile::NamedTempFile::new_in(hooks)?;
+        std::fs::write(replacement.path(), hook_script(pu_bin, root, event))?;
+        #[cfg(unix)]
+        std::fs::set_permissions(replacement.path(), std::fs::Permissions::from_mode(0o755))?;
+        if let Err(error) = replacement.persist_noclobber(&path)
+            && error.error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error.error);
+        }
+    }
+    Ok(())
+}
+
+/// Identify the exact Git repository and worktree without inherited Git overrides.
+pub(crate) async fn hook_location(cwd: &Path) -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
+    let output = hook_git_command(cwd)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-dir",
+            "--git-common-dir",
+        ])
+        .output();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), output).await??;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            "Git hook worktree could not be identified",
+        ));
+    }
+    let text = std::str::from_utf8(&output.stdout).map_err(std::io::Error::other)?;
+    let mut paths = text.lines().map(pu_core::canon::canonicalize);
+    let invalid = || std::io::Error::other("invalid Git hook worktree identity");
+    let result = (
+        paths.next().ok_or_else(invalid)??,
+        paths.next().ok_or_else(invalid)??,
+        paths.next().ok_or_else(invalid)??,
+    );
+    if paths.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+
+pub(crate) async fn hook_index_entries(cwd: &Path, index: &Path) -> std::io::Result<Vec<u8>> {
+    let command = hook_git_command(cwd)
+        .env("GIT_INDEX_FILE", index)
+        .args(["ls-files", "--stage", "-v", "-z"])
+        .output();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), command).await??;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            "Git could not read the captured hook index",
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn hook_git_command(cwd: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::from(pu_core::process::command("git"));
+    command
+        .args(LONGPATHS)
+        .args(GUARD)
+        .current_dir(cwd)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    command
 }
 
 pub async fn remove_worktree(repo_root: &Path, worktree_path: &Path) -> Result<(), std::io::Error> {
@@ -688,14 +831,7 @@ mod tests {
 
         install_hooks(&wt_path, tmp.path()).await.unwrap();
 
-        // Resolve the git dir the same way install_hooks does
-        let output = std::process::Command::new("git")
-            .args(["rev-parse", "--git-dir"])
-            .current_dir(&wt_path)
-            .output()
-            .unwrap();
-        let git_dir = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let hooks_dir = std::path::Path::new(&git_dir).join("hooks");
+        let hooks_dir = tmp.path().join(".git/hooks");
 
         let pre_commit = hooks_dir.join("pre-commit");
         let pre_push = hooks_dir.join("pre-push");
@@ -777,7 +913,8 @@ mod tests {
                 "gate",
                 "pre-commit",
                 "--project-root",
-                repo.to_str().unwrap()
+                repo.to_str().unwrap(),
+                "--git-hook",
             ]
         );
 
@@ -804,6 +941,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn given_exact_owned_legacy_hook_should_migrate_it_without_touching_user_hooks() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo with 'quote'");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo);
+        let hooks = repo.join(".git/hooks");
+        let old = format!(
+            "#!/bin/sh\nexec 'pu' gate pre-commit --project-root {}\n",
+            shell_quote(&repo.to_string_lossy())
+        );
+        std::fs::write(hooks.join("pre-commit"), &old).unwrap();
+        let user = b"#!/bin/sh\n# installed by user\nexec 'pu' gate pre-push\n";
+        std::fs::write(hooks.join("pre-push"), user).unwrap();
+        write_hooks(&hooks, "pu", &repo).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(hooks.join("pre-commit")).unwrap(),
+            hook_script("pu", &repo, "pre-commit")
+        );
+        assert_eq!(std::fs::read(hooks.join("pre-push")).unwrap(), user);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn given_existing_hooks_should_not_overwrite() {
         let tmp = TempDir::new().unwrap();
@@ -814,14 +973,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Resolve hooks dir and pre-create a custom hook
-        let output = std::process::Command::new("git")
-            .args(["rev-parse", "--git-dir"])
-            .current_dir(&wt_path)
-            .output()
-            .unwrap();
-        let git_dir = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let hooks_dir = std::path::Path::new(&git_dir).join("hooks");
+        let hooks_dir = tmp.path().join(".git/hooks");
         std::fs::create_dir_all(&hooks_dir).unwrap();
         let pre_commit = hooks_dir.join("pre-commit");
         std::fs::write(&pre_commit, "#!/bin/sh\necho custom\n").unwrap();

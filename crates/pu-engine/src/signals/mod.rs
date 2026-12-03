@@ -515,6 +515,10 @@ pub(crate) async fn prepare(
 }
 
 impl Prepared {
+    pub(crate) fn launch_id(&self) -> String {
+        self.state.launch_id()
+    }
+
     pub(crate) fn with_output(mut self, output: Arc<crate::output_buffer::OutputBuffer>) -> Self {
         self.output = Some(output);
         self

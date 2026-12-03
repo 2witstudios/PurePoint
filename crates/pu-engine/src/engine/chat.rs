@@ -34,7 +34,8 @@ pub(super) fn chat_error(e: ChatError) -> Response {
         ChatError::Spawn(_) => "SPAWN_FAILED",
         ChatError::RequestConflict => "REQUEST_CONFLICT",
         ChatError::SaveDelivery(_) => "DELIVERY_STORE_ERROR",
-        ChatError::NotRunning
+        ChatError::TriggerNotIdle
+        | ChatError::NotRunning
         | ChatError::NotDelivered
         | ChatError::InvalidState(_)
         | ChatError::Driver(DriverError::QueuedInFlight(_)) => "INVALID_STATE",
@@ -410,10 +411,10 @@ impl Engine {
                 self.status_notifier(project_root),
                 window,
             );
+            chats.insert(agent_id.to_owned(), session.clone());
             if has_trigger {
                 self.watch_chat_triggers(&session);
             }
-            chats.insert(agent_id.to_owned(), session.clone());
             (session, !self.chat_heartbeat.swap(true, Ordering::SeqCst))
         };
         if first {
@@ -447,15 +448,24 @@ impl Engine {
                                     .and_then(|bytes| StoredConversation::decode(&bytes).ok())
                                     .is_some_and(|stored| stored.has_held_message());
                                 let intent = if has_queue {
-                                    Restore::Queued
+                                    Some(Restore::Queued)
                                 } else if Recovery::is_running(&Self::chat_recovery_path(
                                     root, &agent.id,
                                 )) {
-                                    Restore::Running
+                                    Some(Restore::Running)
                                 } else {
-                                    return None;
+                                    None
                                 };
-                                Some((agent.id.clone(), intent))
+                                (intent.is_some()
+                                    || agent.trigger_checkpoint.is_some()
+                                    || matches!(
+                                        agent.trigger_state,
+                                        Some(
+                                            pu_core::types::TriggerState::Active
+                                                | pu_core::types::TriggerState::Gating
+                                        )
+                                    ))
+                                .then(|| (agent.id.clone(), intent))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -471,8 +481,15 @@ impl Engine {
                 if engine.chat_shutdown.load(Ordering::Acquire) {
                     break;
                 }
-                if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await {
-                    session.restore_process(intent).await;
+                match intent {
+                    Some(intent) => {
+                        if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await {
+                            session.restore_process(intent).await;
+                        }
+                    }
+                    None => {
+                        let _ = engine.load_chat(&agent_id, None).await;
+                    }
                 }
             }
         });
@@ -757,7 +774,7 @@ impl Engine {
             identity: SignalIdentity {
                 agent_id: agent_id.to_owned(),
                 worktree_id: worktree_id.map(str::to_owned),
-                launch_id: "chat".into(),
+                launch_id: session.signal_launch_id.clone(),
                 generation: 0,
                 native_session_id: summary.native_session_id.clone().unwrap_or_default(),
             },
@@ -3838,14 +3855,14 @@ sequence:
     }
 
     #[tokio::test]
-    async fn given_user_turn_ends_during_a_gate_should_wait_for_the_injected_turn() {
+    async fn given_a_user_turn_still_working_after_a_gate_should_defer_the_injection() {
         use pu_core::types::TriggerState;
 
         let (engine, pr, tmp) = project().await;
         let root = Path::new(&pr);
         let fixture = crate::chat::FAKE_ACP_TURNS.replace(
             r#"case "$line" in *slow*) sleep 1 ;; esac"#,
-            r#"case "$line" in *first-injection*) while [ ! -f release-injection ]; do sleep 0.02; done; touch injection-done ;; esac"#,
+            r#"case "$line" in *unrelated*) touch user-started; while [ ! -f release-user ]; do sleep 0.02; done ;; *first-injection*) while [ ! -f release-injection ]; do sleep 0.02; done; touch injection-done ;; esac"#,
         );
         assert_ne!(fixture, crate::chat::FAKE_ACP_TURNS);
         std::fs::write(tmp.path().join("agent.sh"), fixture).unwrap();
@@ -3894,10 +3911,21 @@ sequence:
             panic!("{response:?}")
         };
         until(&engine, &agent_id, |s| {
-            finished(s) && s.turn.as_ref().unwrap().id == turn_id
+            s.is_running() && s.turn.as_ref().unwrap().id == turn_id
         })
         .await;
         std::fs::write(root.join("release-gate"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status(&engine, &pr, &agent_id).await.trigger_state != Some(TriggerState::Active)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(conversation(&engine, &agent_id).await.queued.is_empty());
+        assert!(!root.join("second-gate").exists());
+        std::fs::write(root.join("release-user"), "").unwrap();
 
         until(&engine, &agent_id, |s| {
             s.is_running() && s.items.iter().any(|item|
@@ -3925,6 +3953,47 @@ sequence:
         .await
         .expect("the injected turn released the second gate");
         assert!(root.join("injection-done").exists());
+    }
+
+    async fn tracked_trigger_fixture(
+        engine: &Engine,
+        project: &str,
+        agent: &str,
+        text: &str,
+        mode: crate::chat::SubmitMode<'_>,
+    ) -> pu_core::conversation::Delivery {
+        use pu_core::conversation::{Sender, SenderSource, UserMessage};
+        use pu_core::types::{TriggerCheckpoint, TriggerState};
+
+        // Set up the durable state at the point an idle-trigger injection has
+        // entered FIFO, independently of the gate's idle-state admission tests.
+        let chat = engine.live_chat(agent).unwrap();
+        let request_id = format!("trigger:{}", pu_core::id::session_id());
+        let message = UserMessage {
+            text: text.into(),
+            sender: Some(Sender::from_source(SenderSource::Trigger)),
+            ..Default::default()
+        };
+        let receipt = chat
+            .submit_tracked(
+                &request_id,
+                message.submission_fingerprint(None, false),
+                message,
+                mode,
+            )
+            .await
+            .unwrap();
+        pu_core::manifest::update_manifest(Path::new(project), |mut manifest| {
+            let entry = manifest.find_agent_mut(agent).unwrap();
+            entry.trigger_state = Some(TriggerState::Active);
+            entry.trigger_checkpoint = Some(TriggerCheckpoint::Injection {
+                request_id,
+                advance: true,
+            });
+            manifest
+        })
+        .unwrap();
+        receipt
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3959,9 +4028,7 @@ sequence:
 name: ordered
 on: agent_idle
 sequence:
-  - gate:
-      run: touch first-gate; while [ ! -f release-gate ]; do sleep 0.02; done
-    inject: INJECTION
+  - inject: INJECTION
   - gate:
       run: touch second-gate
 "#
@@ -3974,7 +4041,7 @@ sequence:
             .handle_request(
                 serde_json::from_value(serde_json::json!({
                     "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
-                    "prompt": "start", "trigger": "ordered",
+                    "prompt": "during-gate", "trigger": "ordered",
                 }))
                 .unwrap(),
             )
@@ -3991,27 +4058,17 @@ sequence:
             .await
             .expect("fixture reached the barrier");
         }
-        wait_for_file(&root.join("first-gate")).await;
-        let response = engine
-            .handle_conversation_send(&agent_id, "during-gate")
-            .await;
-        assert!(
-            matches!(response, Response::ConversationSent { .. }),
-            "{response:?}"
-        );
         wait_for_file(&root.join("user-running")).await;
-        std::fs::write(root.join("release-gate"), "").unwrap();
-        let queued = until(&engine, &agent_id, |s| {
-            s.queued.iter().any(|m| m.text == injection)
-        })
+        let receipt = tracked_trigger_fixture(
+            &engine,
+            &pr,
+            &agent_id,
+            injection,
+            crate::chat::SubmitMode::Fifo,
+        )
         .await;
-        let id = queued
-            .queued
-            .iter()
-            .find(|m| m.text == injection)
-            .unwrap()
-            .id
-            .clone();
+        assert_eq!(receipt.state, pu_core::conversation::DeliveryState::Queued);
+        let id = receipt.message_id;
 
         match outcome {
             InjectionOutcome::Remove => {
@@ -4222,31 +4279,26 @@ sequence:
         let user = follow_up_at_boundary("user-follow-up").await;
         assert_eq!(user.turn.unwrap().id, user_turn);
         std::fs::write(root.join("release-gate"), "").unwrap();
-        let waiting = until(&engine, &agent_id, |s| {
-            s.queued
-                .iter()
-                .any(|message| message.text == "trigger-injection")
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status(&engine, &pr, &agent_id).await.trigger_state != Some(TriggerState::Active)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         })
-        .await;
-        let injection = waiting
-            .queued
-            .iter()
-            .find(|message| message.text == "trigger-injection")
-            .unwrap();
+        .await
+        .unwrap();
+        let waiting = conversation(&engine, &agent_id).await;
         assert_eq!(waiting.turn.unwrap().id, user_turn);
+        assert!(waiting.queued.is_empty());
         assert!(!root.join("second-gate").exists());
 
         std::fs::write(root.join("release-user"), "").unwrap();
         let receiving = until(&engine, &agent_id, |s| {
-            acknowledged(s)
-                && s.items.iter().any(|item| {
-                    item.id == injection.id
-                        && s.turn
-                            .as_ref()
-                            .is_some_and(|turn| item.turn_id.as_deref() == Some(turn.id.as_str()))
-                })
-        })
-        .await;
+            acknowledged(s) && s.items.iter().any(|item| {
+                matches!(&item.body, ItemBody::UserMessage { text, .. } if text == "trigger-injection")
+                    && s.turn.as_ref().is_some_and(|turn| item.turn_id.as_deref() == Some(turn.id.as_str()))
+            })
+        }).await;
         let receiving_turn = receiving.turn.unwrap().id;
         assert_ne!(receiving_turn, user_turn);
 
@@ -4283,7 +4335,7 @@ sequence:
         assert!(root.join("second-gate").exists());
     }
 
-    async fn check_codex_trigger_steer(reply_after_turn: bool) {
+    async fn check_codex_trigger_steer(reply_after_turn: bool, native_follow_up: bool) {
         use pu_core::types::TriggerState;
 
         let (engine, pr, tmp) = project().await;
@@ -4339,9 +4391,7 @@ done
 name: ordered
 on: agent_idle
 sequence:
-  - gate:
-      run: touch first-gate; while [ ! -f release-gate ]; do sleep 0.02; done
-    inject: queued-injection
+  - inject: queued-injection
   - gate:
       run: test -f user-ended && touch second-gate
     max_retries: 0
@@ -4354,7 +4404,7 @@ sequence:
             .handle_request(
                 serde_json::from_value(serde_json::json!({
                     "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
-                    "prompt": "start", "trigger": "ordered",
+                    "prompt": "during-gate", "trigger": "ordered",
                 }))
                 .unwrap(),
             )
@@ -4362,45 +4412,31 @@ sequence:
         let Response::SpawnResult { agent_id, .. } = response else {
             panic!("{response:?}")
         };
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !root.join("first-gate").exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let active = until(&engine, &agent_id, |s| {
+            s.is_running() && s.turn.as_ref().unwrap().acknowledged
+        })
+        .await;
+        let turn_id = active.turn.unwrap().id;
+        let mode = if native_follow_up {
+            crate::chat::SubmitMode::FollowUp {
+                expected_turn: Some(&turn_id),
             }
-        })
-        .await
-        .unwrap();
-
-        let response = engine
-            .handle_conversation_send(&agent_id, "during-gate")
-            .await;
-        let Response::ConversationSent { turn_id, .. } = response else {
-            panic!("{response:?}")
+        } else {
+            crate::chat::SubmitMode::Fifo
         };
-        until(&engine, &agent_id, |s| {
-            s.is_running()
-                && s.turn
-                    .as_ref()
-                    .is_some_and(|turn| turn.id == turn_id && turn.acknowledged)
-        })
-        .await;
-        std::fs::write(root.join("release-gate"), "").unwrap();
-        let waiting = until(&engine, &agent_id, |s| {
-            s.queued.iter().any(|m| m.text == "queued-injection")
-        })
-        .await;
-        let message_id = &waiting
-            .queued
-            .iter()
-            .find(|m| m.text == "queued-injection")
-            .unwrap()
-            .id;
-
-        let steer = engine
-            .handle_conversation_steer_tracked(&agent_id, message_id, Some(&turn_id))
-            .await;
-        let Response::ConversationReceipt { delivery, .. } = steer else {
-            panic!("{steer:?}");
-        };
+        let original =
+            tracked_trigger_fixture(&engine, &pr, &agent_id, "queued-injection", mode).await;
+        let message_id = &original.message_id;
+        if !native_follow_up {
+            let steer = engine
+                .handle_conversation_steer_tracked(&agent_id, message_id, Some(&turn_id))
+                .await;
+            let Response::ConversationReceipt { delivery, .. } = steer else {
+                panic!("{steer:?}")
+            };
+            assert_eq!(delivery.request_id, original.request_id);
+            assert_eq!(delivery.turn_id, original.turn_id);
+        }
         let delivered = |s: &Snapshot| {
             s.items.iter().any(|item| {
                 item.id == *message_id && item.turn_id.as_deref() == Some(turn_id.as_str())
@@ -4421,14 +4457,14 @@ sequence:
             delivered(snapshot)
                 && snapshot
                     .deliveries
-                    .get(&delivery.request_id)
+                    .get(&original.request_id)
                     .is_some_and(|receipt| {
                         receipt.steer_outcome
                             == Some(pu_core::conversation::SteerOutcome::JoinedRunningTurn)
                     })
         })
         .await;
-        let receipt = &settled.deliveries[&delivery.request_id];
+        let receipt = &settled.deliveries[&original.request_id];
         assert_eq!(receipt.effective_turn_id(), turn_id);
         assert_ne!(receipt.turn_id, turn_id);
         let report = tokio::time::timeout(Duration::from_secs(5), async {
@@ -4451,12 +4487,107 @@ sequence:
 
     #[tokio::test]
     async fn given_a_codex_steered_trigger_injection_should_wait_for_the_receiving_turn() {
-        check_codex_trigger_steer(false).await;
+        check_codex_trigger_steer(false, false).await;
     }
 
     #[tokio::test]
     async fn given_a_codex_steer_reply_after_turn_end_should_complete_the_trigger() {
-        check_codex_trigger_steer(true).await;
+        check_codex_trigger_steer(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn given_native_follow_up_should_advance_only_after_its_exact_receiving_turn() {
+        check_codex_trigger_steer(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_restarted_trigger_should_dispatch_a_held_injection_once() {
+        use pu_core::conversation::DeliveryState;
+        use pu_core::types::TriggerState;
+
+        let (first, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        let fixture = crate::chat::FAKE_ACP_TURNS.replace(
+            r#"case "$line" in *slow*) sleep 1 ;; esac"#,
+            r#"case "$line" in *original-turn*) touch running; sleep 30 ;; *held-trigger*) printf 'one\n' >> injections ;; esac"#,
+        );
+        std::fs::write(tmp.path().join("agent.sh"), fixture).unwrap();
+        let triggers = pu_core::paths::triggers_dir(root);
+        std::fs::create_dir_all(&triggers).unwrap();
+        std::fs::write(
+            triggers.join("restart.yaml"),
+            r#"
+name: restart
+on: agent_idle
+sequence:
+  - gate:
+      run: exit 3
+    inject: held-trigger
+  - gate:
+      run: printf 'one\n' >> gates
+"#,
+        )
+        .unwrap();
+        let response = first
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+                    "prompt": "original-turn", "trigger": "restart",
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        until(&first, &agent_id, Snapshot::is_running).await;
+        let original = tracked_trigger_fixture(
+            &first,
+            &pr,
+            &agent_id,
+            "held-trigger",
+            crate::chat::SubmitMode::Fifo,
+        )
+        .await;
+        assert_eq!(original.state, DeliveryState::Queued);
+        first.stop_all_chats(Duration::from_secs(5)).await;
+
+        let restarted = std::sync::Arc::new(Engine::new());
+        restarted
+            .handle_request(Request::Init {
+                project_root: pr.clone(),
+            })
+            .await;
+        restarted.start_scheduler();
+        restarted.start_chat_recovery();
+        let settled = until(&restarted, &agent_id, |snapshot| {
+            snapshot
+                .deliveries
+                .get(&original.request_id)
+                .is_some_and(|delivery| delivery.state == DeliveryState::Completed)
+        })
+        .await;
+        let delivered = &settled.deliveries[&original.request_id];
+        assert_eq!(delivered.message_id, original.message_id);
+        assert_eq!(delivered.effective_turn_id(), original.turn_id);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status(&restarted, &pr, &agent_id).await.trigger_state
+                != Some(TriggerState::Completed)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("injections")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("gates")).unwrap(),
+            "one\n"
+        );
+        restarted.stop_all_chats(Duration::from_secs(5)).await;
     }
 
     #[tokio::test]

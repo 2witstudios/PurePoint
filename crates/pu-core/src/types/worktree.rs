@@ -82,6 +82,7 @@ mod tests {
                 trigger_state: None,
                 trigger_total: None,
                 gate_attempts: None,
+                trigger_checkpoint: None,
                 no_trigger: false,
                 trigger_name: None,
                 signal: None,

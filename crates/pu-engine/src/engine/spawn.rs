@@ -128,6 +128,7 @@ impl Engine {
                 .map(|_| pu_core::types::TriggerState::Active),
             trigger_total,
             gate_attempts: trigger_name.as_ref().map(|_| 0),
+            trigger_checkpoint: None,
             no_trigger,
             bare_launch,
             has_chat_launch_args: !extra_args.is_empty(),
@@ -884,6 +885,7 @@ impl Engine {
         let pid = handle.pid;
 
         if let Some(observation) = observation {
+            handle.signal_launch_id = Some(observation.launch_id());
             observation
                 .with_output(handle.output_buffer.clone())
                 .activate_with_sources(
@@ -933,6 +935,7 @@ impl Engine {
                 .map(|_| pu_core::types::TriggerState::Active),
             trigger_total,
             gate_attempts: trigger_name.as_ref().map(|_| 0),
+            trigger_checkpoint: None,
             no_trigger,
             bare_launch: no_auto,
             has_chat_launch_args: false,
