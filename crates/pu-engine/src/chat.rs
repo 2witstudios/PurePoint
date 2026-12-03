@@ -2198,6 +2198,7 @@ impl ChatSession {
                         Self::attach_message_parts(&mut effects, &entry.ids.message_id, &message);
                         Self::remember(inner, &entry.ids.turn_id, message);
                     }
+                    self.resolve_native_goal_reads(inner, &mut effects).await;
                     self.run(inner, effects);
                 }
                 Err(e) if mine == Some(entry.ids.message_id.as_str()) => {
@@ -2778,6 +2779,7 @@ impl ChatSession {
                 agent_version: self.launch.version.clone(),
                 restore_only: restoring || start == Start::List,
                 import_history: start == Start::Switch && resuming,
+                persist_fresh: start == Start::Switch && !resuming,
             },
         );
         let mut args = self.launch.args.clone();
@@ -3062,31 +3064,7 @@ impl ChatSession {
         while let Some(effect) = effects.pop_front() {
             match effect {
                 Effect::NativeHistory(_) => {}
-                Effect::NativeGoalRead { source, turn_id } => {
-                    let (goal_effects, error) =
-                        self.read_goal_effects(inner, source, Some(&turn_id));
-                    if let Some(error) = error {
-                        for effect in &mut effects {
-                            if let Effect::Event(event) = effect
-                                && let Event::TurnEnded {
-                                    turn_id: id,
-                                    status,
-                                    failure,
-                                    error: detail,
-                                    ..
-                                } = event.as_mut()
-                                && id == &turn_id
-                            {
-                                *status = TurnStatus::Failed;
-                                *failure = Some(pu_core::conversation::FailureKind::Other);
-                                *detail = Some(error.clone());
-                            }
-                        }
-                    }
-                    for effect in goal_effects.into_iter().rev() {
-                        effects.push_front(effect);
-                    }
-                }
+                Effect::NativeGoalRead { .. } => {}
                 Effect::NativeSessions { request_id, result } => {
                     if inner
                         .native_list
@@ -3370,6 +3348,7 @@ impl ChatSession {
             }
             driver::GoalSource::OpenCodePlugin => {
                 frame["result"]["stopReason"].is_string()
+                    || (frame.get("id").is_some() && frame["error"].is_object())
                     || frame["params"]["update"]["sessionUpdate"] == "available_commands_update"
             }
         });
@@ -3402,6 +3381,8 @@ impl ChatSession {
                 .initialized
                 .send_if_modified(|ready| !std::mem::replace(ready, true));
         }
+        self.resolve_native_goal_reads(&mut inner, &mut effects)
+            .await;
         let ended = if first_native_id {
             // Persist the exact backend identity before it can receive the first prompt.
             let (writes, events): (Vec<_>, Vec<_>) = effects
@@ -3423,7 +3404,7 @@ impl ChatSession {
             self.run(&mut inner, effects)
         };
         if let Some(source) = goal_source {
-            let (effects, _) = self.read_goal_effects(&inner, source, None);
+            let (effects, _) = self.read_goal_effects(&mut inner, source, None).await;
             if !effects.is_empty() {
                 self.run(&mut inner, effects);
             }
@@ -3506,6 +3487,7 @@ impl ChatSession {
         // `Child::id()` is `None`, and its process group may still need a signal.
         let pid = child.id().unwrap_or(0);
         let mut tick = tokio::time::interval(Duration::from_secs(60));
+        let mut goal_poll = tokio::time::interval(Duration::from_secs(3));
         let mut stopped = false;
         let mut failed_open = false;
         let mut exit: Option<Option<i32>> = None;
@@ -3588,6 +3570,20 @@ impl ChatSession {
                         drop(process);
                         let _ = done.send(true);
                         return;
+                    }
+                }
+                _ = goal_poll.tick(), if self.launch.kind == DriverKind::Acp => {
+                    let mut inner = self.inner.lock().await;
+                    if inner.generation == generation
+                        && inner.process.as_ref().and_then(|process| process.driver.goal_source())
+                            == Some(driver::GoalSource::OpenCodePlugin)
+                        && inner.conversation.snapshot().session.goal.as_ref()
+                            .is_some_and(|goal| goal.current.is_some())
+                    {
+                        let (effects, _) = self.read_goal_effects(&mut inner, driver::GoalSource::OpenCodePlugin, None).await;
+                        if !effects.is_empty() {
+                            self.run(&mut inner, effects);
+                        }
                     }
                 }
                 _ = tick.tick() => {

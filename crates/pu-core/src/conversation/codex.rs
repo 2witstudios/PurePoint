@@ -69,6 +69,7 @@ enum Call {
     },
     OpenThread,
     VerifyResumeScope,
+    PersistFresh,
     ListSessions(String),
     History,
     Goal {
@@ -1022,6 +1023,14 @@ impl CodexDriver {
                     out.push(self.open_thread());
                 }
             }
+            Call::PersistFresh => {
+                if let Some(error) = error {
+                    self.open_failed(
+                        format!("Codex could not save the new session: {error}"),
+                        out,
+                    );
+                }
+            }
             Call::ListSessions(request_id) => {
                 let result = match (error, result["data"].as_array()) {
                     (Some(error), _) => Err(error),
@@ -1330,6 +1339,18 @@ impl CodexDriver {
                     turns,
                 )));
             }
+        }
+        if self.options.persist_fresh && self.options.resume.is_none() {
+            // Codex has no rollout to resume until its first persisted operation.
+            // A native title materializes the thread without writing a message.
+            out.push(self.call(
+                Call::PersistFresh,
+                "thread/name/set",
+                json!({
+                    "threadId": self.thread_id,
+                    "name": "New session",
+                }),
+            ));
         }
         let approval = result["approvalPolicy"].as_str().unwrap_or("");
         if self.options.permission != PermissionMode::Plan {
@@ -2246,7 +2267,10 @@ impl Driver for CodexDriver {
             || self.calls.values().any(|call| {
                 matches!(
                     call,
-                    Call::OpenThread | Call::VerifyResumeScope | Call::ProbeSandbox { .. }
+                    Call::OpenThread
+                        | Call::VerifyResumeScope
+                        | Call::PersistFresh
+                        | Call::ProbeSandbox { .. }
                 )
             })
     }
@@ -2519,7 +2543,7 @@ impl Driver for CodexDriver {
             && !self
                 .calls
                 .values()
-                .any(|call| matches!(call, Call::History))
+                .any(|call| matches!(call, Call::History | Call::PersistFresh))
     }
 
     fn native_cwd(&self) -> Option<&str> {

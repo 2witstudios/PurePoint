@@ -2,6 +2,10 @@
 
 The versions below ran in disposable homes and working directories on an arm64 Mac. A loopback fixture supplied inference responses. The release binaries handled session creation, transcript persistence, command dispatch and goals.
 
+A separate candidate-daemon run used the same providers on an isolated IPC socket. For each provider it observed the original two transcript items, created a second native identity, restarted the daemon, selected the first ID from the scoped picker, and compared the exact ordered transcript. It also verified that a stale send and an unknown exact ID left the selected session intact.
+
+Codex 0.173.0 keeps an untouched thread in memory after thread/start. PurePoint uses thread/name/set with the title “New session” to commit an explicitly opened empty thread without creating a message. A fresh app-server could resume the named empty thread. Claude Code can launch an assigned UUID immediately and adds it to its native transcript index once it records session history.
+
 | Provider | Session identity and history | Goal controls |
 | --- | --- | --- |
 | Codex 0.173.0 | Two distinct thread/start IDs. A fresh app-server listed sessions in the working directory, resumed the original ID, and returned the exact user message and answer from thread/turns/list. | The paused objective survived a new app-server process. Native thread/goal get, set and clear returned provider state. |

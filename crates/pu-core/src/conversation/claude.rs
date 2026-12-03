@@ -236,6 +236,9 @@ impl ClaudeDriver {
             return Err(DriverError::InvalidDecision("/goal takes text only".into()));
         }
         let (mut outgoing, item) = Self::prepare_message(ids, message, attachments)?;
+        if slash_command(&message.text).0 == Some("goal") {
+            outgoing.content[0]["text"] = message.text.trim().into();
+        }
         let mut out = vec![Effect::event(Event::Item { item })];
         outgoing.queued = self.busy();
         if outgoing.queued {

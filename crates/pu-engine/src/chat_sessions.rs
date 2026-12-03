@@ -70,9 +70,9 @@ impl ChatSession {
         Ok(())
     }
 
-    pub(super) fn read_goal_effects(
+    pub(super) async fn read_goal_effects(
         &self,
-        inner: &Inner,
+        inner: &mut Inner,
         source: driver::GoalSource,
         turn_id: Option<&str>,
     ) -> (Vec<Effect>, Option<String>) {
@@ -81,14 +81,35 @@ impl ChatSession {
             .as_ref()
             .and_then(|process| process.provider_paths.as_deref())
             .unwrap_or(&self.launch.env);
-        let state = inner
+        let id = inner
             .conversation
             .snapshot()
             .thread
             .native_session_id
-            .as_deref()
-            .ok_or(crate::read_source::SourceError::IdentityUnavailable)
-            .and_then(|id| crate::read_source::read_native_goal(source, id, &self.launch.cwd, env));
+            .clone();
+        let cwd = self.launch.cwd.clone();
+        let env: Vec<_> = env
+            .iter()
+            .filter(|(key, _)| {
+                matches!(
+                    key.as_str(),
+                    "HOME"
+                        | "USERPROFILE"
+                        | "HOMEDRIVE"
+                        | "HOMEPATH"
+                        | "CLAUDE_CONFIG_DIR"
+                        | "XDG_DATA_HOME"
+                )
+            })
+            .cloned()
+            .collect();
+        let state = tokio::task::spawn_blocking(move || {
+            let id = id.ok_or(crate::read_source::SourceError::IdentityUnavailable)?;
+            crate::read_source::read_native_goal(source, &id, &cwd, &env)
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result.map_err(|error| error.to_string()));
         match state {
             Ok(goal) => {
                 let mut effects = Vec::new();
@@ -109,12 +130,14 @@ impl ChatSession {
                         ),
                     }));
                 }
-                effects.push(Effect::event(Event::SessionInfo {
-                    session: Box::new(pu_core::conversation::SessionInfoUpdate {
-                        goal: Some(goal),
-                        ..Default::default()
-                    }),
-                }));
+                if inner.conversation.snapshot().session.goal.as_ref() != Some(&goal) {
+                    effects.push(Effect::event(Event::SessionInfo {
+                        session: Box::new(pu_core::conversation::SessionInfoUpdate {
+                            goal: Some(goal),
+                            ..Default::default()
+                        }),
+                    }));
+                }
                 (effects, None)
             }
             Err(error) => (
@@ -122,6 +145,47 @@ impl ChatSession {
                 Some(format!("Could not read native goal state: {error}")),
             ),
         }
+    }
+
+    pub(super) async fn resolve_native_goal_reads(
+        &self,
+        inner: &mut Inner,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some((index, source, turn_id)) =
+            effects
+                .iter()
+                .enumerate()
+                .find_map(|(index, effect)| match effect {
+                    Effect::NativeGoalRead { source, turn_id } => {
+                        Some((index, *source, turn_id.clone()))
+                    }
+                    _ => None,
+                })
+        else {
+            return;
+        };
+        let (goal, error) = self.read_goal_effects(inner, source, Some(&turn_id)).await;
+        if let Some(error) = error {
+            for effect in &mut effects[index..] {
+                if let Effect::Event(event) = effect
+                    && let Event::TurnEnded {
+                        turn_id: id,
+                        status,
+                        failure,
+                        error: detail,
+                        ..
+                    } = event.as_mut()
+                    && id == &turn_id
+                {
+                    *status = TurnStatus::Failed;
+                    *failure = Some(pu_core::conversation::FailureKind::Other);
+                    *detail = Some(error);
+                    break;
+                }
+            }
+        }
+        effects.splice(index..=index, goal);
     }
 
     pub(super) fn check_session_switch(&self, inner: &Inner) -> Result<(), ChatError> {
@@ -543,7 +607,7 @@ impl ChatSession {
                     .as_ref()
                     .and_then(|process| process.driver.goal_source())
                 {
-                    let (effects, _) = self.read_goal_effects(inner, source, None);
+                    let (effects, _) = self.read_goal_effects(inner, source, None).await;
                     self.run(inner, effects);
                 }
                 self.run(
@@ -746,11 +810,11 @@ fn native_history_tail<'a>(
     let mut prior = None;
     let mut cut = None;
     for (index, message) in checkpoints.by_ref() {
-        if last.first() == Some(&message) && last.get(1).is_none_or(|second| Some(*second) == prior)
+        if last.first() == Some(&message)
+            && last.get(1).is_none_or(|second| Some(*second) == prior)
+            && cut.replace(index + 1).is_some()
         {
-            if cut.replace(index + 1).is_some() {
-                return &[];
-            }
+            return &[];
         }
         prior = Some(message);
     }
@@ -849,6 +913,7 @@ while IFS= read -r frame; do
     case "$frame" in
         *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"native-%s"}}}\n' "$id" "$count" ;;
+        *'"method":"thread/name/set"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"method":"thread/read"'*'native-1'*)
             printf '{"id":%s,"result":{"thread":{"id":"native-1","cwd":"%s"}}}\n' "$id" "$PWD"
             ;;

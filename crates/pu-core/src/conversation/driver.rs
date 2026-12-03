@@ -139,6 +139,8 @@ pub struct OpenOptions {
     pub restore_only: bool,
     /// Import history when explicitly switching to another native session.
     pub import_history: bool,
+    /// Materialize a user-requested empty session so its identity survives restart.
+    pub persist_fresh: bool,
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,

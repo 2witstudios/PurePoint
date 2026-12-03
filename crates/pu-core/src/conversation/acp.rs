@@ -311,7 +311,7 @@ impl AcpDriver {
         {
             return;
         }
-        if let Some((message, attachments)) = self.unsent.take() {
+        if let Some((mut message, attachments)) = self.unsent.take() {
             if let (Some("goal"), argument) = slash_command(&message.text) {
                 let command = GoalCommand::parse(argument);
                 if !self.goal_actions.is_empty() {
@@ -335,6 +335,7 @@ impl AcpDriver {
                     self.finish_goal(None, out);
                     return;
                 }
+                message.text = format!("/goal {argument}");
             }
             let prompt = self.prompt(&message, &attachments, out);
             let params = json!({"sessionId": session_id, "prompt": prompt});
@@ -767,7 +768,11 @@ impl AcpDriver {
             super::driver::session_commands(&mut self.commands);
         }
         self.commands.retain(|command| {
-            command.name != "goal" || self.opencode_goal_plugin || !self.goal_actions.is_empty()
+            command.name != "goal"
+                || !self.goal_actions.is_empty()
+                || (self.opencode_goal_plugin
+                    && command.description
+                        == "keep working until an objective is met [pause|resume|clear]")
         });
         if !self.goal_actions.is_empty()
             && !self.commands.iter().any(|command| command.name == "goal")
