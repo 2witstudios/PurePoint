@@ -18,9 +18,6 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Callback for showing the command palette for a project+selection context.
     var onShowCommandPalette: ((ProjectState, SidebarSelection?, Bool) -> Void)?
 
-    /// Callback for creating a terminal in a worktree.
-    var onAddTerminal: ((ProjectState, WorktreeModel) -> Void)?
-
     /// Callback for killing every agent in a workspace: (project, workspaceId).
     var onKillWorkspace: ((ProjectState, String) -> Void)?
 
@@ -394,16 +391,14 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         var actions: [NSAccessibilityCustomAction] = []
         switch node.kind {
         case .project(let project):
-            cell.onAdd = { [weak self, weak project] _ in
+            cell.onAdd = { [weak self, weak project] in
                 guard let self, let project else { return }
                 onShowCommandPalette?(project, nil, true)
             }
         case .worktree:
-            cell.onAdd = { [weak self, weak node] anchor in
-                guard let self, let node else { return }
-                let menu = NSMenu()
-                addItems(SidebarMenus.worktreeAddMenu, for: node, to: menu)
-                menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.maxX, y: anchor.bounds.maxY), in: anchor)
+            cell.onAdd = { [weak self, weak node] in
+                guard let node else { return }
+                self?.showWorktreeCommandPalette(for: node)
             }
         case .machine(let machine):
             machineColor = machine.state.sidebarStatusColor
