@@ -518,10 +518,12 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     const carriesFiles = (data: DataTransfer | null): data is DataTransfer =>
       data !== null && (data.types.includes(filePathDragType) || data.types.includes('Files'));
     const over = (event: DragEvent) => {
-      if (!carriesFiles(event.dataTransfer) || !canDrop()) return;
+      if (!carriesFiles(event.dataTransfer)) return;
       event.preventDefault();
-      event.dataTransfer.dropEffect = 'copy';
-      pane.dataset.fileDrop = 'true';
+      const allowed = canDrop();
+      event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+      if (allowed) pane.dataset.fileDrop = 'true';
+      else delete pane.dataset.fileDrop;
     };
     const leave = (event: DragEvent) => {
       if (!(event.relatedTarget instanceof Node) || !pane.contains(event.relatedTarget)) {
