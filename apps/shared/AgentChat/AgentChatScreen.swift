@@ -9,6 +9,7 @@ import SwiftUI
 @MainActor
 struct AgentChatActions {
     var send: (String, [ConversationAttachment], [ConversationMention]) async -> Bool
+    var queueNextTurn: ((String, [ConversationAttachment], [ConversationMention]) async -> Bool)?
     var steer: ((String, [ConversationAttachment], [ConversationMention], String) async -> Bool)?
     var interrupt: () -> Void
     var respond: (ConversationRequest, ConversationDecision) -> Void
@@ -24,6 +25,7 @@ struct AgentChatActions {
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
+        queueNextTurn: ((String, [ConversationAttachment], [ConversationMention]) async -> Bool)? = nil,
         steer: ((String, [ConversationAttachment], [ConversationMention], String) async -> Bool)? = nil,
         interrupt: @escaping () -> Void,
         respond: @escaping (ConversationRequest, ConversationDecision) -> Void,
@@ -34,6 +36,7 @@ struct AgentChatActions {
         listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil
     ) {
         self.send = send
+        self.queueNextTurn = queueNextTurn
         self.steer = steer
         self.interrupt = interrupt
         self.respond = respond
@@ -52,6 +55,9 @@ struct AgentChatActions {
     init(controls: some AgentConversationControls, allowRetry: Bool = true) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
+            queueNextTurn: { [weak controls] in
+                await controls?.queueNextTurn(text: $0, attachments: $1, mentions: $2) ?? false
+            },
             steer: { [weak controls] text, attachments, mentions, turn in
                 await controls?.steer(text: text, attachments: attachments, mentions: mentions, expectedTurnId: turn) ?? false
             },

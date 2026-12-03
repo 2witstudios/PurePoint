@@ -232,6 +232,14 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        /// Prefer non-interrupting delivery to the running turn.
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        follow_up: bool,
+        /// Bind follow-up to the turn the composer displayed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        follow_up_turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         sender_agent_id: Option<String>,

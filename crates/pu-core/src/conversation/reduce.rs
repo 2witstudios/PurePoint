@@ -52,10 +52,7 @@ impl Conversation {
             {
                 delivery.steer_outcome = Some(super::SteerOutcome::QueuedForNextTurn);
             }
-            if matches!(
-                delivery.state,
-                super::DeliveryState::Starting | super::DeliveryState::Accepted
-            ) {
+            if delivery.pending() && delivery.state != super::DeliveryState::Queued {
                 if !snapshot
                     .items
                     .iter()

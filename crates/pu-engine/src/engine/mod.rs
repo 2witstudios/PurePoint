@@ -743,6 +743,8 @@ impl Engine {
                 self.handle_conversation_message(&agent_id, message).await
             }
             Request::ConversationSubmit {
+                follow_up,
+                follow_up_turn_id,
                 agent_id,
                 request_id,
                 text,
@@ -762,7 +764,13 @@ impl Engine {
                     },
                     sender_agent_id,
                     ui,
-                    crate::chat::SubmitMode::Fifo,
+                    if follow_up || follow_up_turn_id.is_some() {
+                        crate::chat::SubmitMode::FollowUp {
+                            expected_turn: follow_up_turn_id.as_deref(),
+                        }
+                    } else {
+                        crate::chat::SubmitMode::Fifo
+                    },
                 )
                 .await
             }

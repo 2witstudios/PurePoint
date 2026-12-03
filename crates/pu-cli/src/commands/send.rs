@@ -14,6 +14,7 @@ pub struct SendOptions {
     pub keys: Option<String>,
     pub request_id: Option<String>,
     pub steer: bool,
+    pub queue: bool,
     pub json: bool,
 }
 
@@ -28,6 +29,7 @@ pub async fn run(
         keys,
         request_id,
         steer,
+        queue,
         json,
     } = options;
     daemon_ctrl::ensure_daemon(socket).await?;
@@ -51,6 +53,8 @@ pub async fn run(
             }
         } else {
             Request::ConversationSubmit {
+                follow_up: !queue,
+                follow_up_turn_id: None,
                 agent_id: agent_id.to_owned(),
                 request_id: request_id.clone(),
                 text: text.to_owned(),
@@ -136,7 +140,7 @@ pub async fn run(
                         }
                         return Ok(());
                     }
-                    response if not_chat(&response) => {}
+                    response if !queue && not_chat(&response) => {}
                     response => {
                         output::check_response(response, json)?;
                         return Err(CliError::Other(
@@ -145,7 +149,7 @@ pub async fn run(
                     }
                 }
             }
-            response if !steer && !explicit_id && not_chat(&response) => {}
+            response if !steer && !queue && !explicit_id && not_chat(&response) => {}
             Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
                 return Err(reconciliation_error(&message));
             }
@@ -199,7 +203,7 @@ async fn await_steer_outcome(socket: &Path, agent_id: &str, delivery: &mut Deliv
         turn_id: None,
     };
     let _ = tokio::time::timeout(Duration::from_secs(12), async {
-        while delivery.steer_outcome == Some(SteerOutcome::Pending) && delivery.state.pending() {
+        while delivery.steer_outcome == Some(SteerOutcome::Pending) && delivery.pending() {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if let Ok(Response::ConversationReceipt {
                 agent_id: target,

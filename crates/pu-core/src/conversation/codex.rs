@@ -1939,6 +1939,7 @@ impl Driver for CodexDriver {
             set_mode: true,
             attachments: self.takes_images(),
             steer: true,
+            native_follow_up: true,
             compact: true,
             cost: false,
         }
@@ -2028,6 +2029,10 @@ impl Driver for CodexDriver {
         self.send_with_paths(ids, message, private_paths(message, attachments)?)
     }
 
+    fn can_follow_up(&self, message: &UserMessage) -> bool {
+        !message.text.trim_start().starts_with(['/', '!']) && self.can_steer(message)
+    }
+
     fn can_steer(&self, message: &UserMessage) -> bool {
         let (command, rest) = slash_command(&message.text);
         let native_control = message.attachments.is_empty()
@@ -2036,6 +2041,18 @@ impl Driver for CodexDriver {
         self.steer_target().is_some()
             && !native_control
             && (message.attachments.is_empty() || self.takes_images())
+    }
+
+    fn follow_up_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        if !self.can_follow_up(message) {
+            return Ok(None);
+        }
+        self.steer_prepared(ids, message, attachments)
     }
 
     fn steer_prepared(

@@ -33,6 +33,42 @@ fn options() -> OpenOptions {
 }
 
 #[test]
+fn given_an_acp_steering_handshake_should_enable_only_known_managed_adapters() {
+    // given
+    for (name, extension, point_guard, expected) in [
+        ("OpenCode", true, false, true),
+        ("openma-pi-acp", true, false, true),
+        ("pi-acp", true, false, true),
+        ("@rivet-dev/pi-acp", false, false, false),
+        ("OpenCode", false, false, false),
+        ("custom-acp", true, false, false),
+        ("openma-pi-acp", true, true, false),
+    ] {
+        let mut h = Harness::new(OpenOptions {
+            require_exact_resume: point_guard,
+            ..options()
+        });
+        let init = h.last_write()["id"].clone();
+
+        // when
+        h.feed(json!({"jsonrpc": "2.0", "id": init, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": name},
+            "agentCapabilities": {"loadSession": true},
+            "_meta": {"steering": {"supported": extension}}
+        }}));
+
+        // then
+        assert_eq!(
+            h.snapshot().capabilities.native_follow_up,
+            expected,
+            "{name}"
+        );
+        assert!(!h.snapshot().capabilities.steer);
+    }
+}
+
+#[test]
 fn given_an_acp_handshake_should_send_workspace_context_once_only_to_supported_opencode() {
     let note = "You are Guard (ag-example).";
     for (name, version, embedded, supported) in [
@@ -181,7 +217,7 @@ impl Harness {
     fn absorb(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } => {}
+                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -521,6 +557,7 @@ fn given_opencode_startup_should_report_commands_models_modes_usage_cost_and_tur
             set_mode: true,
             attachments: true,
             steer: false,
+            native_follow_up: false,
             compact: true,
             cost: true,
         }

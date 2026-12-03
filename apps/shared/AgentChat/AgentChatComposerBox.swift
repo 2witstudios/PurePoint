@@ -120,13 +120,20 @@ struct AgentChatComposerBox: View {
                         label: AgentChatComposerGating.modelLabel(current: session.currentModel, options: session.models),
                         systemImage: nil, filled: false, choose: setModel)
                 }
-                if hasContent, let label = snapshot?.steeringActionLabel,
-                    let turnId = snapshot?.turn?.id, let steer = actions.steer
+                if hasContent, let snapshot, snapshot.isRunning,
+                    (snapshot.nativeFollowUpTurnId != nil && actions.queueNextTurn != nil)
+                        || (snapshot.steeringActionLabel != nil && actions.steer != nil)
                 {
                     Menu {
-                        Button(label) {
-                            submit { text, attachments, mentions in
-                                await steer(text, attachments, mentions, turnId)
+                        if snapshot.nativeFollowUpTurnId != nil, let queue = actions.queueNextTurn {
+                            Button("Queue for next turn") { submit(using: queue) }
+                        }
+                        if let label = snapshot.steeringActionLabel,
+                           let turnId = snapshot.turn?.id, let steer = actions.steer {
+                            Button(label) {
+                                submit { text, attachments, mentions in
+                                    await steer(text, attachments, mentions, turnId)
+                                }
                             }
                         }
                     } label: {
@@ -188,6 +195,10 @@ struct AgentChatComposerBox: View {
             .buttonStyle(.plain)
             .disabled(!canSend)
             .accessibilityLabel("Send message")
+            .accessibilityHint({
+                guard snapshot?.isRunning == true else { return "" }
+                return snapshot?.nativeFollowUpTurnId == nil ? "Queues for the next turn" : "Follows up in the current turn when available"
+            }())
         }
     }
 

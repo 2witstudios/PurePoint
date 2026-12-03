@@ -444,9 +444,7 @@ impl Engine {
                             .filter_map(|agent| {
                                 let has_queue = std::fs::read(Self::chat_store(root, &agent.id))
                                     .ok()
-                                    .and_then(|bytes| {
-                                        serde_json::from_slice::<StoredConversation>(&bytes).ok()
-                                    })
+                                    .and_then(|bytes| StoredConversation::decode(&bytes).ok())
                                     .is_some_and(|stored| stored.has_held_message());
                                 let intent = if has_queue {
                                     Restore::Queued
@@ -629,7 +627,7 @@ impl Engine {
         let stored =
             tokio::task::spawn_blocking(move || -> std::io::Result<Option<StoredConversation>> {
                 match std::fs::read(store) {
-                    Ok(bytes) => serde_json::from_slice(&bytes)
+                    Ok(bytes) => StoredConversation::decode(&bytes)
                         .map(Some)
                         .map_err(std::io::Error::other),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -904,6 +902,15 @@ impl Engine {
                 fingerprint.push(':');
                 fingerprint.push_str(turn);
             }
+        }
+        // An unbound follow-up is the ordinary text submission. Preserve its
+        // fingerprint so a CLI retry can reconcile a receipt from an older daemon.
+        if let crate::chat::SubmitMode::FollowUp {
+            expected_turn: Some(turn),
+        } = mode
+        {
+            fingerprint.push_str(":follow-up:");
+            fingerprint.push_str(turn);
         }
         message.sender = Some(match sender_agent_id {
             Some(id) => {
@@ -2850,6 +2857,8 @@ done
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);
         let Response::ConversationReceipt { delivery, .. } = engine
             .handle_request(Request::ConversationSubmit {
+                follow_up: false,
+                follow_up_turn_id: None,
                 agent_id: agent_id.clone(),
                 request_id: "tracked".into(),
                 text: tracked_text.clone(),
@@ -4070,6 +4079,208 @@ sequence:
     #[tokio::test]
     async fn given_a_rejected_trigger_injection_should_fail_the_step() {
         check_queued_trigger_injection(InjectionOutcome::Reject).await;
+    }
+
+    #[tokio::test]
+    async fn given_native_follow_ups_and_tool_boundaries_should_wait_for_the_trigger_injection_turn()
+     {
+        use pu_core::conversation::SteerOutcome;
+        use pu_core::types::TriggerState;
+
+        let (engine, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        let config = root.join(".pu/config.yaml");
+        let codex = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("driver: acp", "driver: codex");
+        std::fs::write(config, codex).unwrap();
+        std::fs::write(tmp.path().join("agent.sh"), r#"
+end_turn() {
+  printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"%s","status":"completed"}}}\n' "$1"
+}
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"thread/start"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"thread"},"model":"test"}}\n' "$id" ;;
+    *'"turn/start"'*)
+      case "$line" in
+        *during-gate*) turn=user ;;
+        *trigger-injection*) turn=injection ;;
+        *) turn=initial ;;
+      esac
+      printf '{"id":%s,"result":{"turn":{"id":"%s"}}}\n' "$id" "$turn"
+      printf '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"%s"}}}\n' "$turn"
+      if [ "$turn" = initial ]; then end_turn "$turn"; fi ;;
+    *'"turn/steer"'*)
+      case "$line" in
+        *'"expectedTurnId":"user"'*user-follow-up*|*'"expectedTurnId":"injection"'*injection-follow-up*) ;;
+        *) exit 3 ;;
+      esac
+      printf '{"id":%s,"result":{"turnId":"%s"}}\n' "$id" "$turn"
+      printf '{"method":"item/completed","params":{"threadId":"thread","turnId":"%s","item":{"type":"commandExecution","id":"tool-%s","command":"tool-boundary","status":"completed"}}}\n' "$turn" "$turn"
+      while [ ! -f "release-$turn" ]; do sleep 0.02; done
+      touch "$turn-ended"
+      end_turn "$turn" ;;
+    *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#).unwrap();
+
+        let triggers = pu_core::paths::triggers_dir(root);
+        std::fs::create_dir_all(&triggers).unwrap();
+        std::fs::write(
+            triggers.join("ordered.yaml"),
+            r#"
+name: ordered
+on: agent_idle
+sequence:
+  - gate:
+      run: touch first-gate; while [ ! -f release-gate ]; do sleep 0.02; done
+    inject: trigger-injection
+  - gate:
+      run: touch second-gate; test -f injection-ended
+    max_retries: 0
+"#,
+        )
+        .unwrap();
+        let engine = std::sync::Arc::new(engine);
+        engine.start_scheduler();
+        let response = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+                    "prompt": "start", "trigger": "ordered",
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("{response:?}");
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !root.join("first-gate").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("trigger reached the first gate");
+
+        let response = engine
+            .handle_conversation_send(&agent_id, "during-gate")
+            .await;
+        let Response::ConversationSent {
+            turn_id: user_turn, ..
+        } = response
+        else {
+            panic!("{response:?}");
+        };
+
+        let acknowledged =
+            |s: &Snapshot| s.is_running() && s.turn.as_ref().is_some_and(|turn| turn.acknowledged);
+        until(&engine, &agent_id, acknowledged).await;
+
+        let follow_up_at_boundary = |request_id: &'static str| {
+            let (engine, agent_id) = (&engine, &agent_id);
+            async move {
+                let response = engine
+                    .handle_request(Request::ConversationSubmit {
+                        agent_id: agent_id.clone(),
+                        request_id: request_id.into(),
+                        text: request_id.into(),
+                        sender_agent_id: None,
+                        attachments: vec![],
+                        mentions: vec![],
+                        ui: false,
+                        follow_up: true,
+                        follow_up_turn_id: None,
+                    })
+                    .await;
+                assert!(
+                    matches!(response, Response::ConversationReceipt { .. }),
+                    "{response:?}"
+                );
+                until(engine, agent_id, |s| {
+                    let Some(turn) = &s.turn else {
+                        return false;
+                    };
+                    let joined = s.deliveries.get(request_id).is_some_and(|receipt| {
+                        receipt.steer_outcome == Some(SteerOutcome::JoinedRunningTurn)
+                            && receipt.effective_turn_id() == turn.id
+                    });
+                    let tool_completed = s.items.iter().any(|item| {
+                        item.turn_id.as_deref() == Some(turn.id.as_str())
+                            && item.status == pu_core::conversation::ItemStatus::Completed
+                            && matches!(&item.body, ItemBody::Command { command, .. } if command == "tool-boundary")
+                    });
+                    s.is_running() && joined && tool_completed
+                })
+                .await
+            }
+        };
+
+        let user = follow_up_at_boundary("user-follow-up").await;
+        assert_eq!(user.turn.unwrap().id, user_turn);
+        std::fs::write(root.join("release-gate"), "").unwrap();
+        let waiting = until(&engine, &agent_id, |s| {
+            s.queued
+                .iter()
+                .any(|message| message.text == "trigger-injection")
+        })
+        .await;
+        let injection = waiting
+            .queued
+            .iter()
+            .find(|message| message.text == "trigger-injection")
+            .unwrap();
+        assert_eq!(waiting.turn.unwrap().id, user_turn);
+        assert!(!root.join("second-gate").exists());
+
+        std::fs::write(root.join("release-user"), "").unwrap();
+        let receiving = until(&engine, &agent_id, |s| {
+            acknowledged(s)
+                && s.items.iter().any(|item| {
+                    item.id == injection.id
+                        && s.turn
+                            .as_ref()
+                            .is_some_and(|turn| item.turn_id.as_deref() == Some(turn.id.as_str()))
+                })
+        })
+        .await;
+        let receiving_turn = receiving.turn.unwrap().id;
+        assert_ne!(receiving_turn, user_turn);
+
+        let at_boundary = follow_up_at_boundary("injection-follow-up").await;
+        assert_eq!(at_boundary.turn.unwrap().id, receiving_turn);
+        let report = status(&engine, &pr, &agent_id).await;
+        assert_eq!(report.trigger_state, Some(TriggerState::Active));
+        assert_eq!(report.trigger_seq_index, Some(0));
+        assert!(!root.join("second-gate").exists());
+
+        std::fs::write(root.join("release-injection"), "").unwrap();
+        until(&engine, &agent_id, |s| {
+            finished(s)
+                && s.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.id == receiving_turn)
+        })
+        .await;
+        let report = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let report = status(&engine, &pr, &agent_id).await;
+                if matches!(
+                    report.trigger_state,
+                    Some(TriggerState::Completed | TriggerState::Failed)
+                ) {
+                    break report;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the receiving turn released the next step");
+        assert_eq!(report.trigger_state, Some(TriggerState::Completed));
+        assert!(root.join("second-gate").exists());
     }
 
     async fn check_codex_trigger_steer(reply_after_turn: bool) {

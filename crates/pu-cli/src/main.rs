@@ -324,6 +324,9 @@ enum Commands {
         /// Try to steer the current chat turn. Falls back to the next turn in FIFO order.
         #[arg(long, requires = "text", conflicts_with_all = ["keys", "no_enter"])]
         steer: bool,
+        /// Queue chat text for the next turn.
+        #[arg(long, requires = "text", conflicts_with_all = ["steer", "keys", "no_enter"])]
+        queue: bool,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1252,6 +1255,7 @@ async fn async_main() {
             keys,
             request_id,
             steer,
+            queue,
             json,
         } => {
             commands::send::run(
@@ -1263,6 +1267,7 @@ async fn async_main() {
                     keys,
                     request_id,
                     steer,
+                    queue,
                     json,
                 },
             )

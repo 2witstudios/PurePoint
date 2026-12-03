@@ -163,6 +163,14 @@ export type Request =
       agent_id: string;
       request_id: string;
       text: string;
+      /**
+       * Prefer non-interrupting delivery to the running turn.
+       */
+      follow_up?: boolean;
+      /**
+       * Bind follow-up to the turn the composer displayed.
+       */
+      follow_up_turn_id?: string;
       sender_agent_id?: string;
       attachments?: Array<Attachment>;
       mentions?: Array<Mention>;

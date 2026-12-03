@@ -1529,6 +1529,42 @@ describe('AgentChatView: composer', () => {
     });
   });
 
+  it('uses the observed turn for ordinary Send and offers a strict next-turn choice', async () => {
+    const { client, sent } = daemon(() => ({
+      ...snapshot,
+      requests: [],
+      capabilities: { ...snapshot.capabilities, steer: true, native_follow_up: true },
+    }));
+    renderChat(client);
+    const draft = await screen.findByRole('combobox', { name: 'Message Claude' });
+    fireEvent.change(draft, { target: { value: 'Follow up during the tool' } });
+    fireEvent.keyDown(draft, { key: 'Enter' });
+    await waitFor(() => {
+      expect(draft).toHaveValue('');
+    });
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        type: 'conversation_submit',
+        text: 'Follow up during the tool',
+        follow_up_turn_id: 't1',
+        ui: true,
+      }),
+    );
+
+    fireEvent.change(draft, { target: { value: 'Wait until it finishes' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Queue for next turn' }));
+    await waitFor(() => {
+      expect(draft).toHaveValue('');
+    });
+    const queued = sent.find(
+      (request) =>
+        request.type === 'conversation_submit' && request.text === 'Wait until it finishes',
+    );
+    expect(queued).toBeDefined();
+    expect(queued).not.toHaveProperty('follow_up_turn_id');
+  });
+
   it('offers the negotiated Claude action and shows the resulting deferral', async () => {
     const { client, sent } = daemon(
       () => ({

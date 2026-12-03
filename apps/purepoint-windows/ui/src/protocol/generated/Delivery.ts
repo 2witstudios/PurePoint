@@ -17,6 +17,10 @@ export type Delivery = {
    */
   accepted_turn_id?: string;
   steer_outcome?: SteerOutcome;
+  /**
+   * The provider accepted the input into its inbox without identifying a receiving turn.
+   */
+  native_inbox_accepted?: boolean;
   state: DeliveryState;
   acknowledged: boolean;
   error?: string;

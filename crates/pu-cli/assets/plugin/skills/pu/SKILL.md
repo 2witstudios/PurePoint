@@ -54,7 +54,7 @@ Open the `pu` skill or `/pu` in your adapter’s skill or slash-command picker w
 - `pu status` — see agents and worktrees in the current project
 - `pu read <agent_id>` — read the exact agent conversation; `--json` returns records and cursor
 - `pu logs <agent_id>` — deprecated raw terminal diagnostics
-- `pu send <agent_id> "message"` — queue a chat message or submit terminal text
+- `pu send <agent_id> "message"` — follow up in a chat or submit terminal text. Use `--queue` for a distinct next chat turn
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
 - `pu machine list` / `pu --machine <name> <command>` — work with a daemon on another computer over SSH (project commands need `--project <remote root>`; never auto-starts it)

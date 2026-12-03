@@ -132,13 +132,20 @@ final class PhoneConversation: AgentConversationControls {
         canAct ? lastSteeringReceipt?.steeringStatus(in: snapshot) : nil
     }
 
+    private enum TrackedSendMode: Equatable {
+        case followUp
+        case queueNext
+        case steer
+    }
+
     private struct SteeringSubmission: Equatable {
         let text: String
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
+        let mode: TrackedSendMode
     }
     @ObservationIgnored private var pendingSteering:
-        [(submission: SteeringSubmission, requestId: String, expectedTurnId: String)] = []
+        [(submission: SteeringSubmission, requestId: String, expectedTurnId: String?)] = []
     private(set) var readFailure: String?
     var draft: String {
         didSet { if draft != oldValue { onDraftChange(draft) } }
@@ -294,6 +301,23 @@ final class PhoneConversation: AgentConversationControls {
     // MARK: - Actions (AgentConversationControls)
 
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        let submission = SteeringSubmission(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            attachments: attachments, mentions: mentions, mode: .followUp)
+        if let turnId = pendingSteering.first(where: { $0.submission == submission })?.expectedTurnId
+            ?? snapshot?.nativeFollowUpTurnId {
+            return await submitSteering(text: text, attachments: attachments, mentions: mentions,
+                expectedTurnId: turnId, mode: .followUp)
+        }
+        return await sendLegacy(text: text, attachments: attachments, mentions: mentions)
+    }
+
+    func queueNextTurn(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        await submitSteering(text: text, attachments: attachments, mentions: mentions,
+            expectedTurnId: nil, mode: .queueNext)
+    }
+
+    private func sendLegacy(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAct, !sending, !text.isEmpty || !attachments.isEmpty else { return false }
         sending = true
@@ -318,11 +342,19 @@ final class PhoneConversation: AgentConversationControls {
     func steer(
         text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
     ) async -> Bool {
+        await submitSteering(text: text, attachments: attachments, mentions: mentions,
+            expectedTurnId: expectedTurnId, mode: .steer)
+    }
+
+    private func submitSteering(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention],
+        expectedTurnId: String?, mode: TrackedSendMode
+    ) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canAct, !sending, !text.isEmpty || !attachments.isEmpty else { return false }
         sending = true
         defer { sending = false }
-        let submission = SteeringSubmission(text: text, attachments: attachments, mentions: mentions)
+        let submission = SteeringSubmission(text: text, attachments: attachments, mentions: mentions, mode: mode)
         let pending = pendingSteering.first(where: { $0.submission == submission })
             ?? (submission: submission, requestId: UUID().uuidString, expectedTurnId: expectedTurnId)
         if !pendingSteering.contains(where: { $0.requestId == pending.requestId }) {
@@ -331,13 +363,19 @@ final class PhoneConversation: AgentConversationControls {
         do {
             var fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
             fields["request_id"] = pending.requestId
-            fields["expected_turn_id"] = pending.expectedTurnId
-            let reply = try await relay("conversation_submit_steered", fields)
+            fields[mode == .steer ? "expected_turn_id" : "follow_up_turn_id"] = pending.expectedTurnId
+            let reply = try await relay(mode == .steer ? "conversation_submit_steered" : "conversation_submit", fields)
             guard canAct else { return false }
             let delivery = try steeringReceipt(reply)
             guard delivery.requestId == pending.requestId else { throw unexpectedSteeringReply }
             pendingSteering.removeAll { $0.requestId == pending.requestId }
-            acceptSteeringReceipt(delivery)
+            if mode == .queueNext {
+                lastSteeringReceipt = nil
+                actionFailure = delivery.error
+                refresh()
+            } else {
+                acceptSteeringReceipt(delivery)
+            }
             return true
         } catch {
             if canAct { actionFailure = error.localizedDescription }

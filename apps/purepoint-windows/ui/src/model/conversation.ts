@@ -50,6 +50,7 @@ export function deliveryLabel(delivery: Delivery | undefined): string | undefine
 }
 
 export function steeringLabel(delivery: Delivery | undefined): string | undefined {
+  if (delivery?.native_inbox_accepted) return 'Accepted by native inbox';
   switch (delivery?.steer_outcome) {
     case 'pending':
       return 'Awaiting steering acknowledgement';
