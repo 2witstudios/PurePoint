@@ -174,6 +174,15 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
             }
+            if let snapshot, snapshot.queueCount > 0 {
+                AgentChatQueue(
+                    messages: snapshot.queued,
+                    total: snapshot.queueCount,
+                    maxHeight: max(52, min(188, size.height / 4)),
+                    sendNow: canAct && snapshot.capabilities.steer ? actions.sendNow : nil,
+                    unqueue: canAct ? actions.unqueue : nil)
+                .id(snapshot.agentId)
+            }
             if canAct {
                 AgentChatComposerBox(
                     snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions,

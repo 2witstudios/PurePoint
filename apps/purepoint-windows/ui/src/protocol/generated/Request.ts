@@ -126,8 +126,15 @@ export type Request =
        * Limit the page to items strictly older than this item.
        */
       before_item_id?: string;
+      queue_preview?: boolean;
     }
-  | { type: 'conversation_poll'; agent_id: string; after_revision: number; limit?: number | null }
+  | {
+      type: 'conversation_poll';
+      agent_id: string;
+      after_revision: number;
+      limit?: number | null;
+      queue_preview?: boolean;
+    }
   | { type: 'agent_health'; project_root: string }
   | {
       type: 'conversation_subscribe';

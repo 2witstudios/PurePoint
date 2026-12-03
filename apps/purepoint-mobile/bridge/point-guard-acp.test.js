@@ -81,6 +81,9 @@ test("paired and owner connections resolve the same local Point Guard while live
   let authority;
   let block;
   let started;
+  let queue;
+  let queueEvents;
+  let oversizedGet = false;
   const waiting = () =>
     new Promise((resolve) => {
       started = resolve;
@@ -101,17 +104,31 @@ test("paired and owner connections resolve the same local Point Guard while live
         started();
         await pending;
       }
-      if (frame.request.type === "conversation_get")
+      if (frame.request.type === "conversation_poll" && queueEvents)
+        return {
+          type: "conversation_updates",
+          revision: 2,
+          events: queueEvents,
+        };
+      if (frame.request.type === "conversation_get") {
+        if (oversizedGet) {
+          oversizedGet = false;
+          throw Object.assign(new Error("Daemon frame too large"), {
+            frameTooLarge: true,
+          });
+        }
         return {
           type: "conversation",
           snapshot: {
             agent_id: frame.session,
-            revision: 1,
+            revision: queueEvents ? 2 : 1,
+            ...(queue ? { queued: queue } : {}),
             items: [],
             requests: [],
             turn: null,
           },
         };
+      }
       return { type: "ok" };
     },
   });
@@ -325,6 +342,60 @@ test("paired and owner connections resolve the same local Point Guard while live
     }
     assert.equal(frames.length, before);
   }
+  await trust.setTerminals(phone.deviceId, "view");
+  queue = Array.from({ length: 65 }, (_, i) => ({
+    id: `q${i}`,
+    text: "x".repeat(1024),
+    state: "held",
+  }));
+  const queueReads = frames.length;
+  const initial = await onPhone("point_guard_get", scoped);
+  assert.equal(initial.ok, true);
+  assert.equal(initial.data.snapshot.queued_total, 65);
+  assert.equal(initial.data.snapshot.queued.length, 64);
+  assert.equal(initial.data.snapshot.queued.at(-1).id, "q63");
+  assert.ok(initial.data.snapshot.queued[0].text.endsWith("…"));
+
+  // An older daemon ignores the projection flag and sends a queue delta.
+  queue = queue.slice(1);
+  queueEvents = [{ type: "unqueued", id: "q0" }];
+  oversizedGet = true;
+  const afterRemoval = await onPhone("point_guard_poll", {
+    ...scoped,
+    after_revision: initial.data.snapshot.revision,
+    limit: 8,
+  });
+  assert.equal(afterRemoval.ok, true);
+  assert.equal(afterRemoval.data.type, "conversation");
+  assert.equal(afterRemoval.data.snapshot.queued_total, 64);
+  assert.deepEqual(
+    afterRemoval.data.snapshot.queued.map(({ id }) => id),
+    queue.map(({ id }) => id),
+  );
+  const reads = frames.slice(queueReads);
+  assert.deepEqual(
+    reads.map(({ request }) => [
+      request.type,
+      request.limit,
+      request.queue_preview,
+    ]),
+    [
+      ["conversation_get", 200, true],
+      ["conversation_poll", 8, true],
+      ["conversation_get", 8, true],
+      ["conversation_get", 2, true],
+    ],
+  );
+  assert.ok(
+    reads.every(({ authorization }) => authorization === readAuthorization),
+  );
+  const beforeDenied = frames.length;
+  assert.equal(
+    (await onPhone("point_guard_send", { ...scoped, text: "read-only" })).ok,
+    false,
+  );
+  assert.equal(frames.length, beforeDenied);
+
   const closed = once(paired, "close");
   await trust.revokeDevice(phone.deviceId);
   assert.equal((await closed)[0], 4001);

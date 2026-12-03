@@ -32,6 +32,7 @@ impl Conversation {
             requests: Vec::new(),
             session: Default::default(),
             queued: Vec::new(),
+            queued_total: None,
             deliveries: Default::default(),
             omitted_items: 0,
         })

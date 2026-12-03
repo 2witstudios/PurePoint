@@ -5,7 +5,7 @@ import AppKit
 import UIKit
 #endif
 
-// The composer (CHAT-3.6, Main/Conversation/Composer.dc.html): queue chips, the `/` and `@`
+// The composer (CHAT-3.6, Main/Conversation/Composer.dc.html): the `/` and `@`
 // menus, attachment chips, the text view, and attach, mode, model and send/stop controls.
 
 struct AgentChatComposerBox: View {
@@ -52,9 +52,6 @@ struct AgentChatComposerBox: View {
         let groups = self.groups
         let rows = AgentChatMenu.rows(groups)
         VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
-            if let queued = snapshot?.queued, !queued.isEmpty {
-                ForEach(queued) { message in queueChip(message) }
-            }
             if !rows.isEmpty {
                 menu(groups, rows: rows)
             }
@@ -311,41 +308,6 @@ struct AgentChatComposerBox: View {
         }
     }
 
-    // MARK: - Queue
-
-    private func queueChip(_ message: ConversationQueuedMessage) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "clock").font(.system(size: 12))
-            if let sender = message.sender?.label {
-                Text(sender).lineLimit(1).foregroundStyle(AgentChatTheme.textSecondary)
-            }
-            if message.state == "handed_over" {
-                Text("Awaiting agent").foregroundStyle(AgentChatTheme.textSecondary)
-            }
-            Text("“\(message.text.replacingOccurrences(of: "\n", with: " "))”").lineLimit(1).truncationMode(.tail)
-            if gating.sendNow, let sendNow = actions.sendNow {
-                Button("Send now") { sendNow(message.id) }
-                    .buttonStyle(.plain)
-                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatControlsStyle.buttonText)
-                    .padding(.horizontal, 10).padding(.vertical, 3)
-                    .background(AgentChatTheme.chip, in: Capsule())
-            }
-            if let unqueue = actions.unqueue {
-                Button { unqueue(message.id) } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(AgentChatControlsStyle.muted).frame(width: 22, height: 22).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove queued message")
-            }
-        }
-        .font(.system(size: 12.5))
-        .foregroundStyle(AgentChatTheme.textSecondary)
-        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
-        .background(AgentChatTheme.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(AgentChatTheme.border))
-    }
-
     // MARK: - Attachments
 
     private func attachmentChip(_ attachment: AgentChatPendingAttachment) -> some View {
@@ -432,5 +394,93 @@ struct AgentChatThumbnail: View {
         #else
         UIImage(contentsOfFile: url.path).map { Image(uiImage: $0) }
         #endif
+    }
+}
+
+struct AgentChatQueue: View {
+    let messages: [ConversationQueuedMessage]
+    let total: Int
+    let maxHeight: CGFloat
+    var sendNow: ((String) -> Void)?
+    var unqueue: ((String) -> Void)?
+
+    @State private var expanded = false
+    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 52
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+            Button {
+                expanded.toggle()
+            } label: {
+                Label("Queued · \(total)", systemImage: expanded ? "chevron.down" : "chevron.right")
+                    .font(AgentChatTheme.captionFont)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(AgentChatTheme.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AgentChatTheme.border))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            if expanded {
+                if !messages.isEmpty {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(messages) { message in
+                                row(message).frame(height: rowHeight)
+                            }
+                        }
+                        .padding(.horizontal, AgentChatTheme.space8)
+                    }
+                    .frame(height: min(maxHeight, CGFloat(messages.count) * rowHeight))
+                    .background(AgentChatTheme.surface, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+                    .accessibilityLabel("Queued messages")
+                }
+                if messages.count < total {
+                    Text("Showing \(messages.count) of \(total)")
+                        .font(AgentChatTheme.captionFont)
+                        .foregroundStyle(AgentChatTheme.textSecondary)
+                }
+            }
+        }
+    }
+
+    private func row(_ message: ConversationQueuedMessage) -> some View {
+        let prefix = message.text.prefix(160)
+        let preview = prefix.replacingOccurrences(of: "\n", with: " ")
+        let suffix = prefix.endIndex == message.text.endIndex ? "" : "…"
+        return HStack(spacing: AgentChatTheme.space8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(message.senderLabel) · \(message.state == "handed_over" ? "Awaiting agent" : "Queued")")
+                    .foregroundStyle(AgentChatTheme.textSecondary)
+                    .lineLimit(1)
+                Text("“\(preview)\(suffix)”").lineLimit(1)
+            }
+            .font(AgentChatTheme.captionFont)
+            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let sendNow {
+                Button { sendNow(message.id) } label: {
+                    Text("Send now")
+                        .font(AgentChatTheme.captionFont)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(AgentChatTheme.chip, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            if let unqueue {
+                Button { unqueue(message.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove queued message")
+            }
+        }
     }
 }

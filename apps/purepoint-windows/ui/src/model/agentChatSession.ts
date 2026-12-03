@@ -372,5 +372,7 @@ export function planSteps(text: string): string[] | null {
 
 /** A queued message on one line, in quotes: “Also update the Linux guide”. */
 export function queuedChipText(text: string): string {
-  return `“${text.replace(/\s+/g, ' ').trim()}”`;
+  const prefix = text.match(/^[\s\S]{0,160}/u)?.[0] ?? '';
+  const suffix = prefix.length < text.length ? '…' : '';
+  return `“${prefix.replace(/\s+/g, ' ').trim()}${suffix}”`;
 }

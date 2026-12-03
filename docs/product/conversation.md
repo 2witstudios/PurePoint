@@ -135,6 +135,8 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `conversation_retry {agent_id}` | `conversation_sent {agent_id, turn_id}`: the last failed or interrupted turn's message again (CONV-032). `INVALID_STATE` when the last turn completed or there is none. |
 | `agent_health {project_root}` | `agent_health_report {agents}`: per configured agent, `installed`, `version`, `signed_in` (absent when the agent has no quick way to tell), `chat` (`supported`, `unsupported`, `unknown`, `none`) and `tested_version` when the installed program is older than the one chats were tested with. |
 
+Phone queue projection uses `queue_preview: true` on `conversation_get` and `conversation_poll`. It returns the oldest 64 rows at most, with no more than 512 UTF-8 text bytes per row before the truncation ellipsis and a 256 KiB serialized queue array budget. The snapshot's additive `queued_total` reports the full count, including rows outside the preview. Rows retain their daemon IDs and state. A projected poll that crosses a queue mutation returns a fresh projected snapshot, including newly exposed rows. Other polls can continue to return incremental changes. Previewing leaves the submitted payload and its durable receipt in the daemon.
+
 Conversation revisions are ordered integers within JavaScript's exact range. The daemon reserves a new range before startup, so polling a revision from an earlier daemon returns a full snapshot.
 
 Events: `thread`, `turn_started`, `turn_acknowledged`, `turn_ended {status, error?, failure?, retry_at_ms?}`, `capabilities`, `item`, `text_delta`, `request`, and (17) `session_info {info}` (each field present replaces that field; an absent field leaves it as it was) and `queue {queued}` (the whole queue).

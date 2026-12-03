@@ -1232,8 +1232,7 @@ button.agent-chat-tool-line:focus-visible {
   gap: 8px;
 }
 
-.agent-chat-chip,
-.agent-chat-queue-chip {
+.agent-chat-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1248,6 +1247,41 @@ button.agent-chat-tool-line:focus-visible {
 
 .agent-chat-chip {
   padding: 6px 12px;
+}
+
+.agent-chat-queue {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  flex-basis: 100%;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ac-text-2);
+}
+
+.agent-chat-queue-list {
+  align-self: stretch;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+  border: 1px solid var(--ac-border);
+  border-radius: 10px;
+  background: var(--ac-surface);
+}
+
+.agent-chat-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.agent-chat-queue-copy {
+  flex: 1;
+  min-width: 0;
 }
 
 .agent-chat-send-now {
