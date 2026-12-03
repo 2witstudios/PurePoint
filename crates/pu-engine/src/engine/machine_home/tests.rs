@@ -153,13 +153,20 @@ async fn given_home_is_also_a_git_project_should_keep_its_shell_when_the_project
     let home = sandbox.path().join("home");
     std::fs::create_dir(&home).unwrap();
     git(&home, &["init", "--quiet"]);
-    let engine = engine_for(sandbox.path(), &home);
+    let mut engine = Engine::with_project_registry(sandbox.path().join("projects.json")).unwrap();
+    let project = home.canonicalize().unwrap();
+    // Load the same entry a legacy installation could have registered before Home was guarded.
+    engine.home = None;
+    let initialized = request(&engine, json!({"type":"init","project_root":project})).await;
+    assert!(
+        matches!(initialized, Response::InitResult { .. }),
+        "{initialized:?}"
+    );
+    assert_eq!(engine.registered_projects().len(), 1);
+    engine.home = Some(home.clone());
     let info =
         serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
     let scope = &info["scope"];
-    let project = home.canonicalize().unwrap();
-    let initialized = request(&engine, json!({"type":"init","project_root":project})).await;
-    assert!(matches!(initialized, Response::InitResult { .. }));
 
     let launch = request(
         &engine,
