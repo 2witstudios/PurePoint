@@ -331,6 +331,7 @@ pub async fn show(socket: &Path, agent_id: &str, json: bool) -> Result<(), CliEr
     let response = request(
         socket,
         &Request::ConversationGet {
+            queue_preview: false,
             before_item_id: None,
             limit: Default::default(),
             agent_id: agent_id.to_owned(),
@@ -378,6 +379,7 @@ async fn pending(
     let response = request(
         socket,
         &Request::ConversationGet {
+            queue_preview: false,
             before_item_id: None,
             limit: Default::default(),
             agent_id: agent_id.to_owned(),

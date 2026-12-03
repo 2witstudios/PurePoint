@@ -189,6 +189,34 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(bridge.ops().count, 2)
     }
 
+    func testGivenAProjectedQueueShouldKeepTheCountAndUseItsOriginalActionIDs() async throws {
+        let bridge = Bridge()
+        let projected = Self.snapshotFixture.replacingOccurrences(
+            of: #""queued":[]"#,
+            with: #""queued_total":64,"queued":[{"id":"original-id","text":"preview…","state":"held"}]"#)
+        let reply = try Self.json(projected)
+        let conversation = conversation(bridge, access: .read)
+        bridge.answer("conversation_get", reply)
+        await conversation.pollOnce()
+        XCTAssertEqual(conversation.snapshot?.queueCount, 64)
+        XCTAssertEqual(conversation.snapshot?.queued.map(\.id), ["original-id"])
+        conversation.sendNow(queuedId: "original-id")
+        conversation.unqueue(queuedId: "original-id")
+        await settle()
+        XCTAssertEqual(bridge.ops(), ["conversation_get"])
+
+        conversation.setAccess(.act)
+        let queuedId = try XCTUnwrap(conversation.snapshot?.queued.first?.id)
+        bridge.answer("conversation_steer", try Self.json(#"{"type":"ok"}"#))
+        bridge.answer("conversation_unqueue", try Self.json(#"{"type":"ok"}"#))
+        conversation.sendNow(queuedId: queuedId)
+        conversation.unqueue(queuedId: queuedId)
+        await settle()
+        for op in ["conversation_steer", "conversation_unqueue"] {
+            XCTAssertEqual(bridge.calls.first { $0.op == op }?.fields["queued_id"] as? String, "original-id")
+        }
+    }
+
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))

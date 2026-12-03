@@ -7,7 +7,7 @@
  * `{op: "conversation_send", machine, agent_id, text, ...}`; the bridge drops
  * the envelope (`op`, `id`, `version`, `clientId`, `machine`), sends the rest
  * to that machine's daemon as `{type: op, ...}` and returns the daemon's reply
- * frame unchanged for ordinary reads and actions. The bridge checks the
+ * frame, with a bounded queue preview for reads. The bridge checks the
  * daemon protocol before dispatching conversation requests.
  */
 import { daemonRequest } from "./daemon.js";
@@ -82,6 +82,9 @@ export const conversationReplyBytes = 3 * 1024 * 1024;
 export const conversationFrameBytes = 16 * 1024 * 1024;
 /** A string kept in a single item too large to send whole. */
 const itemStringBytes = 64 * 1024;
+const queuePreviewBytes = 256 * 1024;
+const queuePreviewRows = 64;
+const queueTextBytes = 512;
 export const conversationProtocolVersion = 17;
 const loginCommands = new Map([
   ["claude", "claude auth login"],
@@ -90,12 +93,20 @@ const loginCommands = new Map([
 ]);
 const envelope = new Set([
   "op", "id", "version", "clientId", "machine",
-  "include_health",
+  "include_health", "queue_preview",
   // The ordinary relay never carries Point Guard launch or authorization fields.
   "authorization", "backend_scope", "session", "command", "args", "cwd", "request",
 ]);
 const agentPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+
+/** Queue deltas from older daemons cannot refill a projected queue or update its total. */
+export function conversationPollNeedsSnapshot(reply) {
+  return reply.type === "conversation_updates" && (
+    reply.events?.some(({ type }) => type === "queued" || type === "unqueued") ||
+    bytes(reply) > conversationReplyBytes
+  );
+}
 
 /** Cut every long string in an item, so one huge tool output still shows. */
 function shortened(value) {
@@ -111,12 +122,41 @@ function shortened(value) {
   return value;
 }
 
+function previewText(text, projected) {
+  if (typeof text !== "string" || Buffer.byteLength(text) <= queueTextBytes + (projected ? 3 : 0))
+    return text;
+  const data = Buffer.from(text);
+  let end = queueTextBytes;
+  while ((data[end] & 0xc0) === 0x80) end--;
+  return `${data.subarray(0, end).toString("utf8")}…`;
+}
+
+/** Also accept older daemons that ignore the opt-in and return their full queue. */
+function projectQueue(reply, limit) {
+  const snapshot = reply.snapshot;
+  if (!Array.isArray(snapshot?.queued) || !snapshot.queued.length) return reply;
+  const queued_total = Number.isSafeInteger(snapshot.queued_total)
+    ? Math.max(snapshot.queued_total, snapshot.queued.length)
+    : snapshot.queued.length;
+  const queued = [];
+  let used = 2; // JSON array brackets
+  for (const message of snapshot.queued.slice(0, queuePreviewRows)) {
+    const entry = { ...message, text: previewText(message.text, snapshot.queued_total !== undefined) };
+    const entryBytes = bytes(entry) + Number(queued.length > 0);
+    if (used + entryBytes > Math.min(queuePreviewBytes, limit)) break;
+    used += entryBytes;
+    queued.push(entry);
+  }
+  return { ...reply, snapshot: { ...snapshot, queued, queued_total } };
+}
+
 /**
  * A snapshot reply within `limit` bytes: the oldest items go first and are
  * counted in `omitted_items`, the way the daemon's own `limit` reports them;
  * a last item still too large has its long strings cut.
  */
 export function fitConversation(reply, limit = conversationReplyBytes) {
+  reply = projectQueue(reply, limit);
   if (bytes(reply) <= limit) return reply;
   const snapshot = reply.snapshot;
   if (!snapshot || !Array.isArray(snapshot.items))
@@ -267,7 +307,10 @@ export async function relayConversation(r, { daemons, signal, check }) {
     throw new Error("Conversation requires machine and agent_id");
   const payload = Object.fromEntries(Object.entries(r).filter(([key]) => !envelope.has(key)));
   const reads = r.op === "conversation_get" || r.op === "conversation_poll";
-  if (reads && payload.limit === undefined) payload.limit = conversationPolling.itemLimit;
+  if (reads) {
+    payload.queue_preview = true;
+    if (payload.limit === undefined) payload.limit = conversationPolling.itemLimit;
+  }
   const request = { ...payload, type: r.op };
   if (bytes(request) > conversationRequestBytes)
     throw new Error(`Conversation requests are at most ${conversationRequestBytes} bytes; attach files instead`);
@@ -315,9 +358,9 @@ export async function relayConversation(r, { daemons, signal, check }) {
   } catch (error) {
     if (!error.frameTooLarge) throw error;
   }
-  // Changes too large to send whole: start over from a snapshot, which a poll
-  // may answer with anyway and the phone already replaces its copy with.
-  if (!reply || (reply.type === "conversation_updates" && bytes(reply) > conversationReplyBytes)) {
+  if (!reply || conversationPollNeedsSnapshot(
+    r.include_health === true ? { ...reply, signed_in: false, can_sign_in: false } : reply,
+  )) {
     /** @type {number} */
     let limit = Number.isSafeInteger(payload.limit) && payload.limit > 0
       ? payload.limit
@@ -330,7 +373,7 @@ export async function relayConversation(r, { daemons, signal, check }) {
     for (;;) {
       try {
         reply = await ask({
-          type: "conversation_get", agent_id: agentId, limit,
+          type: "conversation_get", agent_id: agentId, limit, queue_preview: true,
           ...(payload.before_item_id === undefined ? {} : { before_item_id: payload.before_item_id }),
         });
         break;

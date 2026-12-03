@@ -189,13 +189,15 @@ impl Engine {
             Request::ConversationGet {
                 limit,
                 before_item_id,
+                queue_preview,
                 ..
-            } => conversation_page(&session, limit, before_item_id.as_deref()).await,
+            } => conversation_page(&session, limit, before_item_id.as_deref(), queue_preview).await,
             Request::ConversationPoll {
                 after_revision,
                 limit,
+                queue_preview,
                 ..
-            } => conversation_updates(&session, after_revision, limit).await,
+            } => conversation_updates(&session, after_revision, limit, queue_preview).await,
             Request::ConversationSend {
                 text,
                 attachments,
@@ -440,6 +442,7 @@ done
 
         fn get(&self) -> Request {
             Request::ConversationGet {
+                queue_preview: false,
                 agent_id: self.id.clone(),
                 limit: None,
                 before_item_id: None,
@@ -706,6 +709,7 @@ done
             .request(
                 &engine,
                 Request::ConversationPoll {
+                    queue_preview: false,
                     agent_id: case.id.clone(),
                     after_revision: snapshot.revision,
                     limit: Some(5),
@@ -753,6 +757,7 @@ done
                 authorization: "1".repeat(64),
                 session: foreign.clone(),
                 request: Box::new(Request::ConversationGet {
+                    queue_preview: false,
                     agent_id: foreign,
                     limit: None,
                     before_item_id: None,

@@ -6,7 +6,7 @@ import { AdminError } from "./admin.js";
 import {
   conversationFrameBytes,
   conversationPolling,
-  conversationReplyBytes,
+  conversationPollNeedsSnapshot,
   conversationRequestBytes,
   fitConversation,
 } from "./conversations.js";
@@ -195,6 +195,7 @@ export function pointGuardAcp({
         type: "conversation_get",
         agent_id: id,
         limit: 1,
+        queue_preview: true,
       },
       allowed,
     );
@@ -321,6 +322,7 @@ export function pointGuardAcp({
       switch (r.op) {
         case "point_guard_get":
         case "point_guard_poll":
+          request.queue_preview = true;
           request.limit = Number.isSafeInteger(r.limit)
             ? Math.min(Math.max(r.limit, 1), 400)
             : conversationPolling.itemLimit;
@@ -376,11 +378,7 @@ export function pointGuardAcp({
         check();
         if (!reading || !error.frameTooLarge) throw error;
       }
-      if (
-        !response ||
-        (response.type === "conversation_updates" &&
-          Buffer.byteLength(JSON.stringify(response)) > conversationReplyBytes)
-      ) {
+      if (!response || conversationPollNeedsSnapshot(response)) {
         for (
           let limit = request.limit;
           ;
@@ -394,6 +392,7 @@ export function pointGuardAcp({
                 agent_id: id,
                 limit,
                 before_item_id: request.before_item_id,
+                queue_preview: true,
               },
               check,
             );

@@ -767,7 +767,9 @@ impl ChatSession {
 
     /// The changes after `revision`, or `None` when they are no longer held
     /// and the caller needs a whole snapshot.
-    pub async fn updates_since(&self, revision: u64) -> Option<Vec<Update>> {
+    /// A queue mutation also requires a snapshot when returning a bounded
+    /// preview. The snapshot refills rows and pairs them with the exact total.
+    pub async fn updates_since(&self, revision: u64, queue_preview: bool) -> Option<Vec<Update>> {
         let inner = self.inner.lock().await;
         let current = inner.conversation.snapshot().revision;
         if revision == current {
@@ -777,14 +779,15 @@ impl ChatSession {
         if revision > current || revision + 1 < oldest {
             return None;
         }
-        Some(
-            inner
-                .recent
-                .iter()
-                .filter(|u| u.revision > revision)
-                .cloned()
-                .collect(),
-        )
+        let updates = inner.recent.iter().filter(|u| u.revision > revision);
+        if queue_preview
+            && updates
+                .clone()
+                .any(|update| matches!(update.event, Event::Queued { .. } | Event::Unqueued { .. }))
+        {
+            return None;
+        }
+        Some(updates.cloned().collect())
     }
 
     /// Resolves once a snapshot at or past `revision` is on disk.

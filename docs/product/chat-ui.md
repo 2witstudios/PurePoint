@@ -15,7 +15,7 @@ Snapshot (conversation.md)          Client
                                      code blocks · file changes · subagent lines · compaction dividers
   requests      ───────────────►    Approval, question and plan cards (inline, at the end of the transcript)
   turn          ───────────────►    Status pill · Stop · banners (usage limit, lost connection, sign-in)
-  queued        ───────────────►    Queue chips above the composer (Send now, remove)
+  queued        ───────────────►    Queued · N above the composer (Send now, remove)
   capabilities  ───────────────►    Which controls exist at all
 ```
 
@@ -107,7 +107,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-043: Given a command or skill chosen from the `/` menu, should insert "/{name} " into the message; given a saved prompt, should insert its text.
 - REQ-CHATUI-044: Given "@" typed after a space or at the start, should open the file menu listing project files from the file index that match the text after "@" (name, then its folder dimmed); choosing one inserts the path as an accent-coloured mention and sends it in `mentions`.
 - REQ-CHATUI-045: Given a turn running and an empty composer, should show Stop (square, label "Stop {Agent}") in place of send; given text, should show send, which queues the message.
-- REQ-CHATUI-046: Given queued messages, should show each above the composer as a chip with the quoted text truncated to one line, "Send now" when the agent supports `steer`, and a remove button ("Remove queued message") that sends `conversation_unqueue`.
+- REQ-CHATUI-046: Given queued messages, should show one collapsed "Queued · N" disclosure above the composer with the full queue count. Opening it shows a height-capped, independently scrolling list, oldest first, with sender, a one-line text preview, and "Queued" or "Awaiting agent". A device that can act shows "Send now" when the agent supports `steer` and "Remove queued message" for each visible entry. A phone preview with fewer entries than the total reports "Showing M of N".
 - REQ-CHATUI-047: Given "Send now", should send `conversation_steer` for that message.
 - REQ-CHATUI-048: Given the agent is not signed in, should keep the composer usable; the message fails with the sign-in banner.
 
@@ -128,7 +128,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-055 (macOS): Given a chat agent pane, should render the shared views with an NSTextView composer, the plan panel at the side when the pane is at least 1040 wide, Esc to stop (when the composer is empty), the app's other shortcuts unchanged, and "Open" in diff cards opening the file in the app's editor.
 - REQ-CHATUI-056 (iPad): Given a chat agent, should render the shared views (`purepoint-ipad` target) with a UITextView composer, hardware-keyboard shortcuts as on macOS, pointer hover states, and the narrow layout in compact width and Slide Over.
 - REQ-CHATUI-057 (Windows): Given a chat agent, should render the React port in `apps/purepoint-windows/ui/src/views/chat/` from the same tokens (`tokens.css`, checked by `tokens.test.ts`), polling `conversation_poll` (CONV-016), with Esc to stop when the composer is empty.
-- REQ-CHATUI-058 (iPhone): Given a chat agent, should open it in the shared views instead of a terminal, reached through the Point Guard bridge (CONV-033): the header shows the title and status pill, and the ring and cost move into the usage sheet opened from the header; the plan panel is a chip and sheet; diff cards have no "Open"; attachments come from Photos and Files; with the View only grant the composer, approval buttons, chips and queue controls are not drawn and the transcript is read-only.
+- REQ-CHATUI-058 (iPhone): Given a chat agent, should open it in the shared views instead of a terminal, reached through the Point Guard bridge (CONV-033): the header shows the title and status pill, and the ring and cost move into the usage sheet opened from the header; the plan panel is a chip and sheet; diff cards have no "Open"; attachments come from Photos and Files; with the View only grant the transcript and queue previews are read-only. The composer, approval buttons and queue actions require control.
 - REQ-CHATUI-059 (all): Given light appearance, should use the app's light theme colours on the same scale; the design's colours are the dark appearance.
 
 ### Point Guard (CONV-014)
@@ -147,7 +147,7 @@ From the design. Apple: constants beside the existing theme (`Theme`); Windows: 
 | Radius | 6 inline code and small chips · 8 small buttons · 10 buttons, chips, menus rows · 12 code blocks · 14 cards, popover, plan panel · 18 user bubble (6 on its tail corner) · 20 composer · full (999) pills, Send now |
 | Column | transcript max 720; composer max 760; plan panel 240–260; gap between them 32; transcript padding 32 top, 24 sides |
 | Type family | Inter where bundled, else the system UI font; monospace: the platform's (SF Mono, Cascadia Mono), JetBrains Mono in the design |
-| Type sizes | 30 welcome heading (600, −0.02em) · 15 messages (user 1.55, assistant 1.65 line height) · 14 header title (600), banners · 13.5 card buttons · 13 secondary text, activity summary, menu rows · 12.5 monospace rows, queue chip · 12 meta, header subtitle, pills, code header · 11.5 smallest labels |
+| Type sizes | 30 welcome heading (600, −0.02em) · 15 messages (user 1.55, assistant 1.65 line height) · 14 header title (600), banners · 13.5 card buttons · 13 secondary text, activity summary, menu rows · 12.5 monospace rows, queue rows · 12 meta, header subtitle, pills, code header · 11.5 smallest labels |
 | Background | #141416 |
 | Surfaces | #1B1B1F, #1E1E23 (composer, raised), #1A1A1E (card headers, welcome ring), #17171A (card bodies), #19191D (plan panel), #101012 (code), #26262C (user bubble, chips, Send now), #222227 (inline code), #2C2C33 (highlighted menu row) |
 | Borders | #232328 (header rule, code), #26262C (cards), #2E2E35 (composer, choices), #33333B (outline buttons) |
@@ -168,7 +168,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Status pill | "Ready" · "Working · 0:48" |
 | Composer | placeholder "Message {Agent}" · labels "Attach files or images", "Send message", "Stop {Agent}", "Remove {file}" |
 | Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" |
-| Queue | the quoted message · "Send now" · label "Remove queued message" |
+| Queue | "Queued · N" · sender · one-line preview · "Queued" / "Awaiting agent" · "Send now" · label "Remove queued message" |
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought 8s, read 4 files, searched 2" · "Edited agentChat.css +2" · "Edited 3 files +214 −31, ran 2, 1 failed" · "Created", "Deleted" · "Ran npm test" · "Running cargo test 0:14" · "Explore agent, map the browser code, 2m 14s" · "Open" · "N more lines" · "Copy" · "Earlier messages summarized" |
 | Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
@@ -213,7 +213,7 @@ Per agent this gives (CHAT-1.1): Claude — everything above. Codex — everythi
 | Hundreds of commands and skills (plugins) | The `/` menu shows the best 8 per group for the typed text and scrolls; typing narrows it. |
 | A command and a skill with the same name | Both listed, each in its group. |
 | No `/` or `@` match | The menu closes; the text stays as typed. |
-| A queued message is started by the daemon while its chip is visible | The chip disappears and the message appears as the next turn's bubble; a late remove or Send now is ignored (`NOT_FOUND`). |
+| A queued message is started by the daemon while its row is visible | The row disappears and the message appears as the next turn's bubble; a late remove or Send now is ignored (`NOT_FOUND`). |
 | A model change confirmed after the person picked another | Claude and ACP show the last confirmed value. Codex keeps the newest selection staged for the next turn. |
 | A diff with thousands of lines | The line starts closed. After the reader opens it, "N more lines" expands the preview up to 400 lines. |
 | A very long command or path in an activity row | Truncated in the middle with the full text on hover (macOS, iPad pointer, Windows) or long-press (iPhone). |

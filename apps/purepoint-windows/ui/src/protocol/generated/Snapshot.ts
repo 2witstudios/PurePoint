@@ -31,6 +31,10 @@ export type Snapshot = {
    * Messages waiting for the running turn to end, oldest first.
    */
   queued?: Array<QueuedMessage>;
+  /**
+   * Total number of queued messages when returning a bounded queue preview.
+   */
+  queued_total?: number;
   deliveries?: { [key in string]: Delivery };
   /**
    * Older items left out because the client asked for the newest only.

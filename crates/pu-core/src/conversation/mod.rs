@@ -892,6 +892,10 @@ pub struct Snapshot {
     /// Messages waiting for the running turn to end, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<QueuedMessage>,
+    /// Total number of queued messages when returning a bounded queue preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub queued_total: Option<usize>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[cfg_attr(
         feature = "ts",

@@ -273,6 +273,7 @@ done
     let Response::Conversation { snapshot } = send(
         &socket,
         &Request::ConversationGet {
+            queue_preview: false,
             agent_id: running.clone(),
             limit: None,
             before_item_id: None,
