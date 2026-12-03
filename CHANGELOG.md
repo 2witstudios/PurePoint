@@ -67,6 +67,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 
 ### Fixed
 - Sending the first message or sending from idle in a managed chat no longer flashes **Queued** while the agent starts. Messages waiting behind earlier work still appear in the queue.
+- The worktree **+** on macOS and iPad opens the command palette directly. Choose an agent or Terminal to launch it in that worktree.
 - **Remove Project** now persists across reconnects and daemon restarts for every device connected to the owning machine. The checkout, Git data, worktrees and layouts are kept for explicit reopen. Point Guard chat keeps its working folder independently.
 - A paired phone can launch and manage agents in an available project even when another project on the same machine is unavailable. The workspace lists the affected projects, and you can review an uncertain launch in the project where it was started.
 - `pu send` reports whether a chat message is queued, awaiting acknowledgement, accepted, or has reached an outcome. Scripts can read the receipt's `state` alongside `status: "ok"`. Older daemons report legacy chat sends as untracked and refuse explicit tracked requests.

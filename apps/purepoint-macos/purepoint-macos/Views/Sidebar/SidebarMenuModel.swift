@@ -24,8 +24,6 @@ enum SidebarMenuAction: Equatable {
     case removeProject
     case moveProjectUp
     case moveProjectDown
-    case newAgentInWorktree
-    case newTerminalInWorktree
 }
 
 /// One line of a sidebar menu.
@@ -46,12 +44,6 @@ enum SidebarMenus {
         case .sectionHeader: return []
         }
     }
-
-    /// The menu behind a worktree row's add button.
-    static let worktreeAddMenu: [SidebarMenuEntry] = [
-        .action("New Agent", .newAgentInWorktree),
-        .action("New Terminal", .newTerminalInWorktree),
-    ]
 
     /// The machine's menu actions, reachable from VoiceOver's actions rotor.
     static func machineAccessibilityActions(_ machine: MachineState) -> [(name: String, action: SidebarMenuAction)] {
