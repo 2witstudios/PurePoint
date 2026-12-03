@@ -188,7 +188,7 @@ export async function projectMetadata(
     metadataStatus: complete ? "complete" : "partial",
     projectListAuthoritative:
       projects.status === "fulfilled" &&
-      (projects.value.complete || projectsAgree),
+      (projects.value.complete || knownUnavailable),
     metadataError: complete
       ? null
       : knownUnavailable

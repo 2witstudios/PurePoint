@@ -141,11 +141,7 @@ impl Engine {
 
     /// The lock covers process creation and removal for one canonical project.
     pub(super) async fn lock_project(&self, root: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let key = if cfg!(windows) {
-            root.to_lowercase()
-        } else {
-            root.to_owned()
-        };
+        let key = project_key(root);
         let lock = {
             let mut locks = self.project_activity.lock().unwrap();
             locks.retain(|_, lock| lock.strong_count() != 0);
@@ -161,12 +157,18 @@ impl Engine {
     }
 
     pub(super) fn project_removed(&self, root: &str) -> Option<Response> {
-        self.project_registry.lock().unwrap().removed.iter().any(|r| same_path(r, root))
-            .then(|| Self::inventory_error(
-                "PROJECT_REMOVED",
-                format!("{root} was removed. Reopen it with an updated PurePoint app or run `pu projects add` with an updated CLI."),
-
-            ))
+        let key = project_key(root);
+        let removed = self
+            .project_registry
+            .lock()
+            .unwrap()
+            .removed
+            .iter()
+            .any(|root| project_key(root) == key);
+        removed.then(|| Self::inventory_error(
+            "PROJECT_REMOVED",
+            format!("{root} was removed. Reopen it with an updated PurePoint app or run `pu projects add` with an updated CLI."),
+        ))
     }
 
     /// Mutate a snapshot, persist it, then publish it. A failed write leaves both
@@ -365,13 +367,12 @@ impl Engine {
             let mut remaining = Vec::new();
             for (id, handle) in handles {
                 let mut exit = handle.exit_rx.clone();
-                if tokio::time::timeout(
+                let _ = tokio::time::timeout(
                     Duration::from_secs(1),
                     exit.wait_for(|code| code.is_some()),
                 )
-                .await
-                .is_err()
-                {
+                .await;
+                if exit.borrow().is_none() {
                     remaining.push(id.clone());
                     // Preserve ownership so a subsequent remove can stop it again.
                     self.sessions.lock().await.insert(id, handle);
@@ -936,6 +937,18 @@ pub(super) fn project_root_not_allowed(root: &str) -> Response {
         message: format!(
             "{root} is /, $HOME or an ancestor of $HOME; register a project directory instead"
         ),
+    }
+}
+
+/// Existing roots were canonicalized at dispatch. Avoid filesystem I/O
+/// while comparing their identities under a registry or activity lock.
+fn project_key(root: &str) -> String {
+    let path = normalize(Path::new(root));
+    let key = path.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        key.to_lowercase()
+    } else {
+        key
     }
 }
 

@@ -388,14 +388,14 @@ final class MachineState: Identifiable {
         do {
             response = try await client.send(.inventory(kind: "projects"))
         } catch {
-            if state.isDaemonRunning {
+            if state.isDaemonRunning, revision == projectListRevision, order == orderRevision {
                 actionError = "Could not list projects on \(machine.name): \(error.localizedDescription)"
             }
             return
         }
         guard state.isDaemonRunning, revision == projectListRevision, order == orderRevision else { return }
         switch response {
-        case .inventory(let report):
+        case .inventory(let report) where report.projectRoot == nil:
             actionError = nil
             let roots = report.projects.map(\.projectRoot)
             setProjects(roots: roots, complete: report.complete)
@@ -409,7 +409,13 @@ final class MachineState: Identifiable {
     func applyRemovedProject(root: String) {
         projectListRevision += 1
         unhideProject(root: root)
-        setProjects(roots: projects.map(\.projectRoot).filter { $0 != root })
+        guard let project = projects.first(where: { $0.projectRoot == root }) else { return }
+        if hasUnsavedTabs(project) {
+            markUnavailable(project)
+        } else {
+            forget(project)
+            projects.removeAll { $0 === project }
+        }
     }
 
     private func setProjects(roots: [String], complete: Bool = true) {

@@ -453,7 +453,7 @@ export class LiveMachineState implements MachineState {
       if (!current()) return;
       if (response.type === 'error') {
         this.actionError = `Could not list projects on ${this.machine.name}: ${response.message}`;
-      } else if (response.type === 'inventory') {
+      } else if (response.type === 'inventory' && response.project_root === null) {
         this.actionError = null;
         const roots = response.projects.map((entry) => entry.project_root);
         if (response.complete) {
@@ -480,9 +480,14 @@ export class LiveMachineState implements MachineState {
   applyRemovedProject(root: string): void {
     this.projectListRevision += 1;
     this.unhideProject(root);
-    this.setProjects(
-      this.projects.map((project) => project.projectRoot).filter((path) => path !== root),
-    );
+    const project = this.projects.find((entry) => entry.projectRoot === root);
+    if (project === undefined) return;
+    if (this.hasUnsavedTabs(project)) {
+      this.markUnavailable(project);
+    } else {
+      this.forget(project);
+      this.set({ projects: this.projects.filter((entry) => entry !== project) });
+    }
   }
 
   private setProjects(roots: readonly string[], complete = true): void {
