@@ -19,6 +19,7 @@ fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
         suspended: false,
         trigger_seq_index: None,
         trigger_state: None,
+        trigger_unsupported: false,
         trigger_total: None,
         placement: None,
     }

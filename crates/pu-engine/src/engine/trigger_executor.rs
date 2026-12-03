@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pu_core::conversation::{DeliveryState, Sender, SenderSource, UserMessage};
+use pu_core::conversation::{Delivery, DeliveryState, Sender, SenderSource, UserMessage};
 use pu_core::manifest;
 use pu_core::signals::{
     OutcomeKind, SignalActivity, SignalConfidence, SignalIdentity, SignalSnapshot,
@@ -31,6 +31,23 @@ enum Observation {
     Waiting,
     Unsupported,
     Stopped,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InjectionProgress {
+    Pending,
+    Completed,
+    Failed,
+    Unsupported,
+}
+
+fn injection_progress(receipt: Option<&Delivery>) -> InjectionProgress {
+    match receipt {
+        Some(receipt) if receipt.native_inbox_accepted => InjectionProgress::Unsupported,
+        Some(receipt) if receipt.pending() => InjectionProgress::Pending,
+        Some(receipt) if receipt.state == DeliveryState::Completed => InjectionProgress::Completed,
+        _ => InjectionProgress::Failed,
+    }
 }
 
 fn is_authoritative_idle(signal: &SignalSnapshot, now: i64) -> bool {
@@ -216,28 +233,24 @@ impl Engine {
                             return;
                         }
                     };
-                    let settled = match receipt
-                        .map(|receipt| (receipt.state, receipt.native_inbox_accepted))
-                    {
-                        Some((_, true)) => TriggerState::Unsupported,
-                        Some((
-                            DeliveryState::Queued
-                            | DeliveryState::Starting
-                            | DeliveryState::Accepted,
-                            false,
-                        )) => return,
-                        Some((DeliveryState::Completed, false)) => {
-                            if !self
+                    match injection_progress(receipt.as_ref()) {
+                        InjectionProgress::Pending => return,
+                        InjectionProgress::Completed => {
+                            if self
                                 .finish_trigger_step(project, &candidate, *advance)
                                 .await
                             {
-                                return;
+                                continue;
                             }
-                            continue;
                         }
-                        _ => TriggerState::Failed,
-                    };
-                    self.stop_trigger(project, &candidate, settled).await;
+                        InjectionProgress::Unsupported => {
+                            self.stop_unsupported_trigger(project, &candidate).await;
+                        }
+                        InjectionProgress::Failed => {
+                            self.stop_trigger(project, &candidate, TriggerState::Failed)
+                                .await;
+                        }
+                    }
                     return;
                 }
                 Some(TriggerCheckpoint::Gate { owner }) if owner == &self.trigger_epoch => return,
@@ -254,8 +267,7 @@ impl Engine {
             let signal = match self.trigger_observation(project, &candidate, chat).await {
                 Observation::Idle(signal) => signal,
                 Observation::Unsupported => {
-                    self.stop_trigger(project, &candidate, TriggerState::Unsupported)
-                        .await;
+                    self.stop_unsupported_trigger(project, &candidate).await;
                     return;
                 }
                 Observation::Stopped if candidate.agent.trigger_checkpoint.is_some() => {
@@ -288,8 +300,7 @@ impl Engine {
                     continue;
                 };
                 let Some(chat) = chat else {
-                    self.stop_trigger(project, &candidate, TriggerState::Unsupported)
-                        .await;
+                    self.stop_unsupported_trigger(project, &candidate).await;
                     return;
                 };
                 let Some(idle_turn) = signal.completed_turn.as_deref() else {
@@ -366,8 +377,7 @@ impl Engine {
             };
 
             if chat.is_none() && action.inject.is_some() {
-                self.stop_trigger(project, &candidate, TriggerState::Unsupported)
-                    .await;
+                self.stop_unsupported_trigger(project, &candidate).await;
                 return;
             }
             if let Some(chat) = chat
@@ -415,8 +425,7 @@ impl Engine {
                                 .unwrap_or(crate::gate::DEFAULT_GATE_MAX_RETRIES) =>
                     {
                         if chat.is_none() {
-                            self.stop_trigger(project, &candidate, TriggerState::Unsupported)
-                                .await;
+                            self.stop_unsupported_trigger(project, &candidate).await;
                             return;
                         }
                         attempts += 1;
@@ -490,6 +499,18 @@ impl Engine {
             .await;
     }
 
+    async fn stop_unsupported_trigger(&self, project: &str, candidate: &Candidate) {
+        self.change_trigger(
+            project,
+            candidate,
+            TriggerState::Failed,
+            Some(TriggerCheckpoint::Unsupported),
+            None,
+            None,
+        )
+        .await;
+    }
+
     async fn change_trigger(
         &self,
         project: &str,
@@ -553,6 +574,34 @@ mod tests {
         SIGNAL_SCHEMA_VERSION, SignalEvent, SignalEventKind, SignalIdentity, SignalLimits,
         SignalReducer,
     };
+
+    #[test]
+    fn given_accepted_receipts_should_wait_only_when_the_receiving_turn_is_tracked() {
+        let mut receipt: Delivery = serde_json::from_value(serde_json::json!({
+            "request_id": "trigger:test",
+            "message_id": "input",
+            "turn_id": "reserved",
+            "state": "accepted",
+            "acknowledged": true
+        }))
+        .unwrap();
+        assert_eq!(
+            injection_progress(Some(&receipt)),
+            InjectionProgress::Pending
+        );
+        receipt.native_inbox_accepted = true;
+        assert_eq!(
+            injection_progress(Some(&receipt)),
+            InjectionProgress::Unsupported
+        );
+        receipt.native_inbox_accepted = false;
+        receipt.accepted_turn_id = Some("actual".into());
+        receipt.state = DeliveryState::Completed;
+        assert_eq!(
+            injection_progress(Some(&receipt)),
+            InjectionProgress::Completed
+        );
+    }
 
     #[test]
     fn given_root_turn_signals_should_distinguish_work_attention_idle_and_staleness() {

@@ -119,7 +119,12 @@ pub(crate) fn print_agent_status(a: &AgentStatusReport) {
     if let (Some(state), Some(idx), Some(total)) =
         (a.trigger_state, a.trigger_seq_index, a.trigger_total)
     {
-        println!("  Trigger: {idx}/{total} ({state:?})");
+        let label = if a.trigger_unsupported {
+            "Unsupported".into()
+        } else {
+            format!("{state:?}")
+        };
+        println!("  Trigger: {idx}/{total} ({label})");
     }
 }
 

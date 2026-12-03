@@ -209,6 +209,10 @@ pub struct AgentStatusReport {
     pub trigger_seq_index: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_state: Option<crate::types::TriggerState>,
+    /// The trigger stopped because its adapter could not prove eligibility or delivery.
+    #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+    pub trigger_unsupported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_total: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

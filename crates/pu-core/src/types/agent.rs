@@ -71,8 +71,8 @@ pub enum TriggerState {
     Active,
     Gating,
     Completed,
+    #[serde(alias = "unsupported")]
     Failed,
-    Unsupported,
 }
 
 /// Durable claim for one idle-trigger step. Conversation storage owns the receipt.
@@ -91,7 +91,7 @@ pub enum TriggerCheckpoint {
         request_id: String,
         advance: bool,
     },
-    /// On-disk marker for an unsupported trigger, stored with a legacy state.
+    /// An unsupported trigger stopped in the legacy Failed state.
     Unsupported,
 }
 

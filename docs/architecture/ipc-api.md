@@ -18,7 +18,7 @@ A `conversation_submit` may carry `follow_up_turn_id` to bind interactive follow
 
 ## Managed Git hook gates
 
-A managed hook uses `evaluate_hook_gate` with the project root, worktree root, Git administrative directory, and phase-specific input. `pre_commit` carries the selected index path and its digest. `pre_push` carries Git's ref update tuples and an optional configured remote name. The request carries no remote URL or ambient environment. The daemon checks repository and worktree ownership and evaluates each request with its own input snapshot. The synchronous `gate_result` applies to that request only. Manual `evaluate_gate` remains available. An upgraded hook cannot downgrade to manual evaluation on an older daemon.
+A managed hook uses `evaluate_hook_gate` with the project root, worktree root, Git administrative directory, and phase-specific input. `pre_commit` carries the selected index path and its digest. `pre_push` carries Git's ref update tuples and an optional configured remote name. The request carries no remote URL or ambient environment. The daemon checks repository and worktree ownership and evaluates each request with its own input snapshot. The synchronous `gate_result` applies to that request only. Manual `evaluate_gate` remains available. Status reports use the existing `failed` trigger state with an optional `trigger_unsupported` flag when the adapter cannot prove eligibility or delivery. An upgraded hook cannot downgrade to manual evaluation on an older daemon.
 
 ## Decisions
 

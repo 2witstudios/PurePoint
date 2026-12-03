@@ -457,7 +457,6 @@ impl Engine {
                                     None
                                 };
                                 (intent.is_some()
-                                    || agent.trigger_checkpoint.is_some()
                                     || matches!(
                                         agent.trigger_state,
                                         Some(
@@ -3774,8 +3773,6 @@ esac
     }
     #[tokio::test]
     async fn given_a_terminal_adapter_without_owned_state_should_report_unsupported() {
-        use pu_core::types::TriggerState;
-
         let (engine, pr, tmp) = project().await;
         let root = Path::new(&pr);
         std::fs::write(tmp.path().join("agent.sh"), "sleep 30").unwrap();
@@ -3807,14 +3804,15 @@ sequence:
             panic!("{response:?}")
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while status(&engine, &pr, &agent_id).await.trigger_state
-                != Some(TriggerState::Unsupported)
-            {
+            while !status(&engine, &pr, &agent_id).await.trigger_unsupported {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
         .expect("terminal observation capability is reported");
+        let report = serde_json::to_value(status(&engine, &pr, &agent_id).await).unwrap();
+        assert_eq!(report["trigger_state"], "failed");
+        assert_eq!(report["trigger_unsupported"], true);
         assert!(!root.join("should-not-run").exists());
         engine.kill_all_sessions(Duration::from_secs(3)).await;
     }

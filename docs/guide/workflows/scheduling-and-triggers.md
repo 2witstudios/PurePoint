@@ -164,7 +164,7 @@ After a daemon restart, held messages remain in FIFO with their original identit
 | `gating` | Evaluating a gate command |
 | `completed` | All actions executed successfully |
 | `failed` | Stopped due to a gate or delivery failure, or because recovery could not confirm the step |
-| `unsupported` | The runtime cannot establish idle or the requested injection has no attributable receiving turn |
+| `unsupported` | The runtime cannot establish idle or the requested injection has no attributable receiving turn. JSON status reports this as `failed` with `trigger_unsupported: true`. |
 
 ### Managing triggers
 

@@ -219,12 +219,16 @@ impl Engine {
             let mut assigned = false;
             manifest::update_manifest(Path::new(&pr2), |mut m| {
                 if let Some(agent) = m.find_agent_mut(&aid2)
-                    && agent.trigger_checkpoint.is_none()
+                    && matches!(
+                        agent.trigger_checkpoint,
+                        None | Some(pu_core::types::TriggerCheckpoint::Unsupported)
+                    )
                     && agent.trigger_state != Some(pu_core::types::TriggerState::Gating)
                 {
                     agent.trigger_name = Some(tn2.clone());
                     agent.no_trigger = false;
                     agent.trigger_state = Some(pu_core::types::TriggerState::Active);
+                    agent.trigger_checkpoint = None;
                     agent.trigger_seq_index = Some(0);
                     agent.trigger_total = Some(sequence_len);
                     agent.gate_attempts = Some(0);

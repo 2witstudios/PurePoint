@@ -24,6 +24,10 @@ export type AgentStatusReport = {
   suspended: boolean;
   trigger_seq_index?: number | null;
   trigger_state?: TriggerState | null;
+  /**
+   * The trigger stopped because its adapter could not prove eligibility or delivery.
+   */
+  trigger_unsupported?: boolean;
   trigger_total?: number | null;
   placement?: SpawnPlacement | null;
   mode?: AgentMode;

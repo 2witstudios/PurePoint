@@ -16,18 +16,14 @@ pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     let mut manifest: Manifest = serde_json::from_str(&content)?;
     for agent in agents_mut(&mut manifest) {
         agent.signal = None;
-        match (&agent.trigger_state, &agent.trigger_checkpoint) {
-            (Some(TriggerState::Failed), Some(TriggerCheckpoint::Unsupported)) => {
-                agent.trigger_state = Some(TriggerState::Unsupported);
-                agent.trigger_checkpoint = None;
-            }
+        if matches!(
+            (&agent.trigger_state, &agent.trigger_checkpoint),
             (
                 Some(TriggerState::Gating),
-                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. }),
-            ) => {
-                agent.trigger_state = Some(TriggerState::Active);
-            }
-            _ => {}
+                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. })
+            ),
+        ) {
+            agent.trigger_state = Some(TriggerState::Active);
         }
     }
     Ok(manifest)
@@ -42,18 +38,14 @@ pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), Pu
     let mut persisted = manifest.clone();
     for agent in agents_mut(&mut persisted) {
         agent.signal = None;
-        match (&agent.trigger_state, &agent.trigger_checkpoint) {
-            (Some(TriggerState::Unsupported), _) => {
-                agent.trigger_state = Some(TriggerState::Failed);
-                agent.trigger_checkpoint = Some(TriggerCheckpoint::Unsupported);
-            }
+        if matches!(
+            (&agent.trigger_state, &agent.trigger_checkpoint),
             (
                 Some(TriggerState::Active),
-                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. }),
-            ) => {
-                agent.trigger_state = Some(TriggerState::Gating);
-            }
-            _ => {}
+                Some(TriggerCheckpoint::Ready { .. } | TriggerCheckpoint::Injection { .. })
+            ),
+        ) {
+            agent.trigger_state = Some(TriggerState::Gating);
         }
     }
     let content = serde_json::to_string_pretty(&persisted)? + "\n";
@@ -146,7 +138,8 @@ mod tests {
             .unwrap()
         };
         let mut unsupported = agent("ag-root");
-        unsupported.trigger_state = Some(TriggerState::Unsupported);
+        unsupported.trigger_state = Some(TriggerState::Failed);
+        unsupported.trigger_checkpoint = Some(TriggerCheckpoint::Unsupported);
         manifest.agents.insert(unsupported.id.clone(), unsupported);
         let mut pending = agent("ag-worktree");
         pending.trigger_state = Some(TriggerState::Active);
@@ -179,9 +172,12 @@ mod tests {
         let restored = read_manifest(root).unwrap();
         assert_eq!(
             restored.agents["ag-root"].trigger_state,
-            Some(TriggerState::Unsupported)
+            Some(TriggerState::Failed)
         );
-        assert_eq!(restored.agents["ag-root"].trigger_checkpoint, None);
+        assert_eq!(
+            restored.agents["ag-root"].trigger_checkpoint,
+            Some(TriggerCheckpoint::Unsupported)
+        );
         let restored_pending = &restored.worktrees["wt-test"].agents["ag-worktree"];
         assert_eq!(restored_pending.trigger_state, Some(TriggerState::Active));
         assert_eq!(
