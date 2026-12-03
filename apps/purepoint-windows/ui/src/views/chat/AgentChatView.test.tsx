@@ -1962,12 +1962,57 @@ describe('AgentChatView: composer', () => {
     fireEvent.drop(screen.getByTestId('agent-chat'), {
       dataTransfer: { types: ['Files'], items: [], files: [file] },
     });
-    await waitFor(() => expect(sent.some((request) => request.type === 'attach_file')).toBe(true));
+    await waitFor(() => {
+      expect(sent.some((request) => request.type === 'attach_file')).toBe(true);
+    });
     await typeInto(box, 'While uploading');
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
     finishUpload({ type: 'attach_file_result', received: 1, path: '/host/notes.txt' });
-    await waitFor(() => expect(box).toHaveValue("While uploading '/host/notes.txt' "));
+    await waitFor(() => {
+      expect(box).toHaveValue("While uploading '/host/notes.txt' ");
+    });
     expect(sent.some((request) => request.type === 'conversation_submit')).toBe(false);
+  });
+
+  it('given a mixed transcript drop should keep a picture and successful path after a failed file', async () => {
+    const { client, sent } = daemon(
+      () => idle({ capabilities: { ...snapshot.capabilities, attachments: true } }),
+      (request) => {
+        if (request.type !== 'attach_file') return undefined;
+        return request.name === 'broken.txt'
+          ? { type: 'error', code: 'INVALID_STATE', message: 'Upload rejected' }
+          : { type: 'attach_file_result', received: 1, path: `/host/${request.name}` };
+      },
+    );
+    const prepareImage = (file: File) =>
+      Promise.resolve({ id: 'img1', name: file.name, mimeType: 'image/png', data: 'AAEC' });
+    renderChat(client, { prepareImage });
+    const box = await screen.findByRole('combobox');
+    const externalFile = (name: string, type: string) => ({
+      name,
+      size: 1,
+      type,
+      arrayBuffer: () => Promise.resolve(new Uint8Array([65]).buffer),
+    });
+    fireEvent.drop(screen.getByTestId('agent-chat-user'), {
+      dataTransfer: {
+        types: ['Files'],
+        items: [],
+        files: [
+          externalFile('broken.txt', 'text/plain'),
+          externalFile('picture.png', 'image/png'),
+          externalFile('notes.txt', 'text/plain'),
+        ],
+      },
+    });
+    expect(await screen.findByRole('button', { name: 'Remove picture.png' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(box).toHaveValue(" '/host/notes.txt' ");
+    });
+    expect(screen.getByText('broken.txt: Upload rejected')).toBeInTheDocument();
+    expect(
+      sent.flatMap((request) => (request.type === 'attach_file' ? [request.name] : [])),
+    ).toEqual(['broken.txt', 'picture.png', 'notes.txt']);
   });
 
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {

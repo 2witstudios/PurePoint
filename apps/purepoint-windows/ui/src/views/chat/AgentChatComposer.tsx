@@ -452,6 +452,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     const upload = props.uploadDroppedFile;
     if (upload === undefined) return;
     const scope = props.dropScope;
+    const isCurrent = () => scope === currentScope() && field.current !== null;
     const original = field.current?.value;
     const selection =
       inField && field.current !== null
@@ -475,12 +476,12 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
             ? items
             : Array.from(data.files, (file) => ({ file, isDirectory: false }));
         for (const { file, isDirectory } of files) {
-          if (scope !== currentScope() || field.current === null) break;
+          if (!isCurrent()) break;
           try {
             if (!isDirectory && attachments !== null && isImageFile(file)) {
               const prepared = await attachments.prepare(file);
               const path = await attachments.upload(prepared);
-              if (scope === currentScope() && field.current !== null) {
+              if (isCurrent()) {
                 setPending((current) => [...current, { file: prepared, path }]);
               }
             } else {
