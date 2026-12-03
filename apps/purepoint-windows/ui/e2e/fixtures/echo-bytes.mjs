@@ -4,8 +4,8 @@
 //
 //   node echo-bytes.mjs echo <log>
 //     Raw stdin; turns on bracketed paste and prints a URL to Ctrl+click. Every chunk it reads
-//     is printed as `RX <hex>` and appended to <log> as one hex line, so the spec can compare
-//     it with what xterm.js encoded.
+//     updates the `RX <hex>` line and is appended to <log> as one hex line, so the spec can
+//     compare it with what xterm.js encoded.
 //     Ctrl+] (0x1d) toggles SGR mouse reporting (`CSI ? 1000 h` + `CSI ? 1006 h`).
 //   node echo-bytes.mjs flood <bytesPerSecond> <totalBytes>
 //     Waits for a key, then prints <totalBytes> of colored text at about <bytesPerSecond>
@@ -21,19 +21,26 @@ function rawStdin() {
   process.stdin.resume();
 }
 
+function writeRow(row, text) {
+  process.stdout.write(`${ESC}[${row};1H${ESC}[2K${text}`);
+}
+
 function echo(log) {
   if (log) writeFileSync(log, '');
   let mouse = false;
   rawStdin();
-  process.stdout.write(`${ESC}[?2004hECHO READY\r\nLINK https://example.com/pu-e2e?x=1\r\n`);
+  process.stdout.write(`${ESC}[?2004h`);
+  writeRow(1, 'ECHO READY');
+  writeRow(2, 'LINK https://example.com/pu-e2e?x=1');
   process.stdin.on('data', (chunk) => {
     const hex = Buffer.from(chunk).toString('hex');
     if (log) appendFileSync(log, `${hex}\n`);
-    process.stdout.write(`RX ${hex}\r\n`);
+    // Keep the click targets stable even when the PTY cursor moves between inputs.
+    writeRow(3, `RX ${hex}`);
     if (chunk.length === 1 && chunk[0] === 0x1d) {
       mouse = !mouse;
       process.stdout.write(mouse ? `${ESC}[?1000h${ESC}[?1006h` : `${ESC}[?1006l${ESC}[?1000l`);
-      process.stdout.write(`MOUSE ${mouse ? 'ON' : 'OFF'}\r\n`);
+      writeRow(4, `MOUSE ${mouse ? 'ON' : 'OFF'}`);
     }
   });
 }

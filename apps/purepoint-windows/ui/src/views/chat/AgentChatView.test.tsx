@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '../../model/piChatDomain.ts';
-import type { Item, Request, Response, Snapshot } from '../../protocol';
+import type { Delivery, Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import * as conversationState from '../../state/agentConversation.ts';
@@ -1656,6 +1656,113 @@ describe('AgentChatView: composer', () => {
     );
     expect(draft).toHaveValue('');
   });
+
+  it.each(['snapshot', 'receipt'] as const)(
+    'shows the sent message and clears pending steering feedback when joined via %s',
+    async (source) => {
+      const pending: Delivery = {
+        request_id: 'follow-up-request',
+        message_id: 'follow-up',
+        turn_id: 'reserved',
+        state: 'starting',
+        acknowledged: false,
+        steer_outcome: 'pending',
+      };
+      let joined: Delivery = {
+        ...pending,
+        accepted_turn_id: 't1',
+        state: 'accepted',
+        acknowledged: true,
+        steer_outcome: 'joined_running_turn',
+      };
+      let current: Snapshot = {
+        ...snapshot,
+        thread: { driver: 'codex' },
+        requests: [],
+        capabilities: { ...snapshot.capabilities, steer: true, native_follow_up: true },
+        queued: [{ id: pending.message_id, text: 'Follow up', state: 'held' }],
+      };
+      const { client } = daemon(
+        () => current,
+        (request) => {
+          if (request.type === 'conversation_poll' && request.after_revision < current.revision) {
+            return { type: 'conversation', snapshot: current };
+          }
+          if (request.type === 'conversation_steer_tracked') {
+            return {
+              type: 'conversation_receipt',
+              agent_id: 'ag-1',
+              requests: [],
+              delivery: pending,
+            };
+          }
+          if (request.type === 'conversation_submit') {
+            joined = {
+              ...joined,
+              request_id: request.request_id,
+              message_id: 'new-follow-up',
+              turn_id: 'new-reserved',
+            };
+            return {
+              type: 'conversation_receipt',
+              agent_id: 'ag-1',
+              requests: [],
+              delivery: joined,
+            };
+          }
+          return undefined;
+        },
+      );
+      renderChat(client);
+      fireEvent.click(await screen.findByRole('button', { name: 'Queued · 1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+      const acknowledgement = await screen.findByText('Awaiting steering acknowledgement');
+      expect(acknowledgement).toHaveAttribute('role', 'status');
+
+      const sentText = source === 'receipt' ? 'Another follow up' : 'Follow up';
+      if (source === 'receipt') {
+        const composer = screen.getByTestId('agent-chat-composer');
+        fireEvent.change(within(composer).getByRole('combobox'), { target: { value: sentText } });
+        fireEvent.click(within(composer).getByRole('button', { name: 'Send message' }));
+        await waitFor(() => {
+          expect(within(composer).getByRole('combobox')).toHaveValue('');
+        });
+        expect(acknowledgement).not.toBeInTheDocument();
+        expect(screen.queryByText('Joined running turn')).not.toBeInTheDocument();
+      }
+
+      current = {
+        ...current,
+        revision: current.revision + 1,
+        deliveries: { [pending.request_id]: pending, [joined.request_id]: joined },
+        queued: source === 'receipt' ? (current.queued ?? []) : [],
+        items: [
+          ...current.items,
+          {
+            id: joined.message_id,
+            turn_id: 't1',
+            type: 'user_message',
+            status: 'completed',
+            text: sentText,
+            sender: { source: 'ui' },
+          },
+        ],
+      };
+      const sent = await within(screen.getByRole('main')).findByText(sentText);
+      expect(sent).toBeInTheDocument();
+      expect(acknowledgement).not.toBeInTheDocument();
+      expect(screen.queryByText('Joined running turn')).not.toBeInTheDocument();
+
+      current = {
+        ...current,
+        revision: current.revision + 1,
+        deliveries: { ...current.deliveries, [joined.request_id]: { ...joined, state: 'failed' } },
+      };
+      expect(
+        await screen.findByText('Turn failed', { selector: '[role="status"]' }),
+      ).toBeInTheDocument();
+    },
+  );
 
   it('given queued senders and no steer capability should show provenance and hide Send now', async () => {
     const { client } = daemon(() => ({
