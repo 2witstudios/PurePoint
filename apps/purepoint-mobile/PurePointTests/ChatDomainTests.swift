@@ -295,7 +295,8 @@ final class ChatDomainTests: XCTestCase {
 }
 
 extension ChatDomainTests {
-    @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() throws {
+    #if DEBUG
+    @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() async throws {
         let suite = "point-guard-presentation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -335,7 +336,8 @@ extension ChatDomainTests {
             }
             .frame(width: 390)
         }
-        capturePointGuard(comparison, width: 781, name: "Bundled Pi Point Guard (left) and ordinary chat (right)")
+        try await capturePointGuard(comparison, width: 781, name: "Bundled Pi Point Guard (left) and ordinary chat (right)",
+                                    expectedMarkdownDocuments: 2)
 
         model.snapshot = Snapshot(
             version: 1, epoch: "fixture", revision: 2, busy: true, runId: "run", sessionId: "pi-fixture",
@@ -346,14 +348,15 @@ extension ChatDomainTests {
         model.applyChatGrant(.read, resync: false)
         XCTAssertEqual(model.snapshot?.queue.first?.id, "next")
         XCTAssertFalse(model.chatGrant.canSend)
-        capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard with View grant and queued message")
+        try await capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard with View grant and queued message")
 
         model.applyChatGrant(.off, resync: false)
         XCTAssertTrue(model.connected)
         XCTAssertNil(model.snapshot)
         XCTAssertTrue(model.transcriptRows.isEmpty)
-        capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard after downgrade to Off")
+        try await capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard after downgrade to Off")
     }
+    #endif
 
     @MainActor func testGivenOffAndASessionSwitchShouldKeepDraftsAndLateImportsScoped() throws {
         let suite = "point-guard-scoped-draft-" + UUID().uuidString
@@ -452,6 +455,7 @@ extension ChatDomainTests {
         XCTAssertEqual(model.attachments.map(\.id), ["B"])
     }
 
+    #if DEBUG
     @MainActor private func pointGuard(_ model: ChatModel) -> some View {
         NavigationStack {
             PointGuardScreen(model: model, showPhotos: .constant(false), showFiles: .constant(false),
@@ -459,24 +463,49 @@ extension ChatDomainTests {
         }
     }
 
-    @MainActor private func capturePointGuard(_ view: some View, width: CGFloat, name: String) {
+    @MainActor private func capturePointGuard(
+        _ view: some View, width: CGFloat, name: String, expectedMarkdownDocuments: Int = 0
+    ) async throws {
+        var documents: [ChatMarkdownRenderedDocument] = []
         let comparison = view
             .frame(width: width, height: 630)
             .environment(\.horizontalSizeClass, .compact)
             .preferredColorScheme(.dark)
+            .onPreferenceChange(ChatMarkdownRenderedDocumentKey.self) { documents = $0 }
         let host = UIHostingController(rootView: comparison)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 630))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
-        host.view.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            host.view.layoutIfNeeded()
+        } while documents.count < expectedMarkdownDocuments && ContinuousClock.now < deadline
+        XCTAssertGreaterThanOrEqual(documents.count, expectedMarkdownDocuments, "Markdown views must finish rendering")
+        if expectedMarkdownDocuments > 0 {
+            XCTAssertEqual(documents.filter(Self.showsRenderedFixtureMarkdown).count, expectedMarkdownDocuments)
+        }
+
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { context in
             window.layer.render(in: context.cgContext)
         }
-        let capture = XCTAttachment(image: image)
-        capture.name = name
-        capture.lifetime = .keepAlways
-        add(capture)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
+
+    private static func showsRenderedFixtureMarkdown(_ document: ChatMarkdownRenderedDocument) -> Bool {
+        guard document.blocks.count == 2,
+              case .paragraph(let source) = document.blocks[0],
+              let prose = document.inlineContent[source],
+              String(prose.characters) == "The fixture is ready.",
+              case .code(language: "swift", text: "let ready = true") = document.blocks[1] else { return false }
+        return prose.runs.contains {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+                && String(prose[$0.range].characters) == "fixture"
+        }
+    }
+    #endif
 }
