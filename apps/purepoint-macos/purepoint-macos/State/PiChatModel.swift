@@ -112,7 +112,24 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         guard canSendPointGuardChat else { return nil }
         return WriteScope(connection: generation, revision: writeRevision)
     }
-    var recoverable: [PiSubmission] { submissions.filter { $0.recoverable } }
+    private var recoveryHost: String {
+        #if os(iOS)
+        return pairedMacs.selected?.id ?? endpoint
+        #else
+        // The local bridge may listen on a different port after it restarts.
+        return URL(string: endpoint)?.host ?? endpoint
+        #endif
+    }
+
+    var recoverable: [PiSubmission] { submissions.filter(canRestore) }
+
+    private func canRestore(_ submission: PiSubmission) -> Bool {
+        let session = snapshot?.sessionId
+        // Older records only have their native session UUID.
+        return canSendPointGuardChat && browsing == nil && session == submission.sessionId
+            && submission.recoverable && submission.status != "Sending"
+            && (submission.originHost == nil || submission.originHost == recoveryHost)
+    }
 
     private(set) var clientId: String
 
@@ -462,7 +479,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             submissions.append(
                 PiSubmission(
                     id: canceled.id, text: canceled.text, sessionId: canceled.sessionId, status: "Canceled by Stop",
-                    recoverable: true))
+                    recoverable: true, originHost: recoveryHost))
             seenCanceledIds.insert(canceled.id)
         }
         // Refresh the current snapshot's IDs in wire order so older history
@@ -622,7 +639,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         submissions.append(
             PiSubmission(
                 id: id, text: text, sessionId: state.sessionId, status: "Sending", recoverable: false,
-                attachments: files));
+                attachments: files, originHost: recoveryHost));
         if fromDraft { draft = ""; attachments = [] }
         Task {
             // Hydration and confirmed persistence precede any transmission, while
@@ -665,16 +682,18 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             submissions[i] = item
         }
     }
-    func restore(_ submission: PiSubmission) {
-        guard submissions.first(where: { $0.id == submission.id })?.status != "Sending" else {
-            error = "Wait for this message's delivery result before restoring it."; return
-        }
-        let files = (submission.attachments ?? []).filter { file in !attachments.contains(where: { $0.id == file.id }) }
+    func restore(_ submission: PiSubmission, within scope: WriteScope) {
+        // Apply and consume together on the main actor, using the current saved receipt.
+        guard writeScope == scope,
+              let saved = submissions.first(where: { $0.id == submission.id }),
+              canRestore(saved)
+        else { return }
+        let files = (saved.attachments ?? []).filter { file in !attachments.contains(where: { $0.id == file.id }) }
         guard attachments.count + files.count <= 4,
             (attachments + files).reduce(0, { $0 + $1.data.count }) <= 512 * 1024
         else { error = "Remove a draft attachment before restoring these files."; return }
-        var state = PiDraftState(text: draft); state.restore(submission.text); draft = state.text; attachments += files;
-        submissions.removeAll { $0.id == submission.id }
+        var state = PiDraftState(text: draft); state.restore(saved.text); draft = state.text; attachments += files
+        submissions.removeAll { $0.id == saved.id }
     }
     func dismissSubmission(_ id: String) {
         guard submissions.first(where: { $0.id == id })?.status != "Sending" else {

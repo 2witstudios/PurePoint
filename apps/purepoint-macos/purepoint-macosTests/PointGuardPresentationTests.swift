@@ -232,6 +232,66 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertEqual(receipt.attachments?.map(\.id), ["A"])
     }
 
+    #endif
+
+    @MainActor func testGivenReceiptFromAnotherSessionShouldRestoreOnlyOnReturnToItsOrigin() throws {
+        let suite = "point-guard-scoped-restore-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
+        #if os(iOS)
+        model.updatePointGuardChatGrant("send")
+        #endif
+        try model.apply(snapshot(session: "A", revision: 1))
+        model.draft = "Draft A"
+        model.addAttachment(file("A"))
+        // A legacy receipt has only its persisted native session ID.
+        let receipt = PiSubmission(id: "saved", text: "Recovered A", sessionId: "A", status: "Canceled by Stop",
+                                   recoverable: true, attachments: [file("saved-A")])
+        let otherHost = PiSubmission(id: "other", text: "Different host", sessionId: "A", status: "Canceled by Stop",
+                                     recoverable: true, originHost: "other-host")
+        model.submissions = [receipt, otherHost]
+        XCTAssertEqual(model.recoverable.map(\.id), ["saved"])
+        let scopeA = try XCTUnwrap(model.writeScope)
+
+        try model.apply(snapshot(session: "B", revision: 2))
+        model.draft = "Draft B"
+        model.addAttachment(file("B"))
+        XCTAssertTrue(model.recoverable.isEmpty)
+        model.restore(receipt, within: scopeA)
+        model.restore(receipt, within: try XCTUnwrap(model.writeScope))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        XCTAssertEqual(model.submissions.map(\.id), ["saved", "other"])
+
+        try model.apply(snapshot(session: "A", revision: 3))
+        #if os(iOS)
+        let priorGrant = try XCTUnwrap(model.writeScope)
+        model.updatePointGuardChatGrant("read")
+        XCTAssertTrue(model.recoverable.isEmpty)
+        model.restore(receipt, within: priorGrant)
+        model.updatePointGuardChatGrant("send")
+        model.restore(receipt, within: priorGrant)
+        #endif
+        let priorConnection = try XCTUnwrap(model.writeScope)
+        model.disconnect()
+        model.restore(receipt, within: priorConnection)
+        XCTAssertEqual(model.draft, "Draft A")
+        XCTAssertEqual(model.submissions.map(\.id), ["saved", "other"])
+
+        model.restore(receipt, within: try XCTUnwrap(model.writeScope))
+        XCTAssertEqual(model.draft, "Draft A\n\nRecovered A")
+        XCTAssertEqual(model.attachments.map(\.id), ["A", "saved-A"])
+        XCTAssertEqual(model.submissions.map(\.id), ["other"])
+        try model.apply(snapshot(session: "B", revision: 4))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+    }
+
     private func snapshot(session: String, revision: Int) -> PiSnapshot {
         PiSnapshot(version: 1, epoch: "fixture", revision: revision, busy: false, sessionId: session,
                    title: session, messages: [], tools: [], queue: [], dialogs: [], notices: [])
@@ -240,6 +300,5 @@ final class PointGuardPresentationTests: XCTestCase {
     private func file(_ id: String) -> PiComposerAttachment {
         PiComposerAttachment(id: id, name: id + ".txt", mimeType: "text/plain", data: Data(id.utf8))
     }
-    #endif
 
 }

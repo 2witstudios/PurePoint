@@ -484,7 +484,9 @@ struct PiPointGuardChatView: View {
                     }
                     HStack {
                         Spacer(minLength: 0)
-                        Button("Restore") { model.restore(receipt) }
+                        if let scope = model.writeScope {
+                            Button("Restore") { model.restore(receipt, within: scope) }
+                        }
                         Button("Dismiss") { model.dismissSubmission(receipt.id) }
                     }
                 }

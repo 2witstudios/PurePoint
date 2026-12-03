@@ -377,7 +377,15 @@ struct PointGuardScreen: View {
                             Text(item.text).font(.callout).lineLimit(3).textSelection(.enabled)
                             if let files = item.attachments, !files.isEmpty { Text(files.map(\.name).joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted) }
                             Text(item.status).font(.caption).foregroundStyle(Theme.muted)
-                            HStack { Button("Restore to draft") { model.restore(item) }.foregroundStyle(Theme.accentText); Spacer(); Button("Dismiss") { model.dismissSubmission(item.id) }.foregroundStyle(Theme.muted) }.font(.footnote.weight(.semibold))
+                            HStack {
+                                if let scope = model.writeScope {
+                                    Button("Restore to draft") { model.restore(item, within: scope) }
+                                        .foregroundStyle(Theme.accentText)
+                                }
+                                Spacer()
+                                Button("Dismiss") { model.dismissSubmission(item.id) }.foregroundStyle(Theme.muted)
+                            }
+                            .font(.footnote.weight(.semibold))
                         }.padding(.vertical, 8)
                     }
                 }

@@ -395,6 +395,63 @@ extension ChatDomainTests {
         XCTAssertEqual(model.attachments.map(\.id), ["A"])
     }
 
+    @MainActor func testGivenReceiptFromAnotherSessionShouldRestoreOnlyOnReturnToItsOrigin() throws {
+        let suite = "point-guard-scoped-restore-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil }, recoveryDirectory: directory)
+        func snapshot(_ session: String, _ revision: Int) -> Snapshot {
+            Snapshot(version: 1, epoch: "fixture", revision: revision, busy: false, sessionId: session,
+                     title: session, messages: [], tools: [], queue: [], dialogs: [], notices: [])
+        }
+        func file(_ id: String) -> ComposerAttachment {
+            ComposerAttachment(id: id, name: id + ".txt", mimeType: "text/plain", data: Data(id.utf8))
+        }
+        try model.apply(snapshot("A", 1))
+        model.draft = "Draft A"
+        model.addAttachment(file("A"))
+        let receipt = Submission(id: "saved", text: "Recovered A", sessionId: "A", status: "Canceled by Stop",
+                                 recoverable: true, attachments: [file("saved-A")])
+        model.submissions = [receipt]
+        XCTAssertEqual(model.recoverable.map(\.id), ["saved"])
+        let scopeA = try XCTUnwrap(model.writeScope)
+
+        try model.apply(snapshot("B", 2))
+        model.draft = "Draft B"
+        model.addAttachment(file("B"))
+        XCTAssertTrue(model.recoverable.isEmpty)
+        model.restore(receipt, within: scopeA)
+        model.restore(receipt, within: try XCTUnwrap(model.writeScope))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        XCTAssertEqual(model.submissions.map(\.id), ["saved"])
+
+        try model.apply(snapshot("A", 3))
+        let priorGrant = try XCTUnwrap(model.writeScope)
+        model.applyChatGrant(.read, resync: false)
+        XCTAssertTrue(model.recoverable.isEmpty)
+        model.restore(receipt, within: priorGrant)
+        model.applyChatGrant(.send, resync: false)
+        model.restore(receipt, within: priorGrant)
+        let priorConnection = try XCTUnwrap(model.writeScope)
+        model.disconnect()
+        model.restore(receipt, within: priorConnection)
+        XCTAssertEqual(model.draft, "Draft A")
+        XCTAssertEqual(model.submissions.map(\.id), ["saved"])
+
+        model.restore(receipt, within: try XCTUnwrap(model.writeScope))
+        XCTAssertEqual(model.draft, "Draft A\n\nRecovered A")
+        XCTAssertEqual(model.attachments.map(\.id), ["A", "saved-A"])
+        XCTAssertTrue(model.submissions.isEmpty)
+        try model.apply(snapshot("B", 4))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+    }
+
     @MainActor private func pointGuard(_ model: ChatModel) -> some View {
         NavigationStack {
             PointGuardScreen(model: model, showPhotos: .constant(false), showFiles: .constant(false),

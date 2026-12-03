@@ -99,7 +99,12 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
     var busy: Bool { snapshot?.busy ?? false }
     var canSend: Bool { connected && chatGrant.canSend && !recoveryFailed && snapshot?.error == nil && (!demo || !busy) && !changingSession && (!busy || attachments.isEmpty) && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty) }
     var draftKey: String { machineKey + ":" + (snapshot?.sessionId ?? machineSessions[machineKey] ?? "local") }
-    var recoverable: [Submission] { submissions.filter { $0.recoverable } }
+    var recoverable: [Submission] { submissions.filter(canRestore) }
+
+    private func canRestore(_ submission: Submission) -> Bool {
+        chatGrant.canSend && browsing == nil && snapshot?.sessionId == submission.sessionId
+            && submission.recoverable && submission.status != "Sending"
+    }
 
     struct WriteScope: Equatable {
         let connection: Int
@@ -694,11 +699,16 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
             saveSubmissions()
         }
     }
-    func restore(_ submission: Submission) {
-        guard let saved = submissions.first(where: { $0.id == submission.id }), saved.status != "Sending" else { error = "Wait for this message's delivery result before restoring it."; return }
+    func restore(_ submission: Submission, within scope: WriteScope) {
+        // The active machine owns this receipt list. Apply and consume in one main-actor turn.
+        guard writeScope == scope,
+              let saved = submissions.first(where: { $0.id == submission.id }),
+              canRestore(saved)
+        else { return }
         let files = (saved.attachments ?? []).filter { file in !attachments.contains(where: { $0.id == file.id }) }
         guard attachments.count + files.count <= 4, (attachments + files).reduce(0, { $0 + $1.data.count }) <= 512 * 1024 else { error = "Remove a draft attachment before restoring these files."; return }
-        var state = DraftState(text: draft); state.restore(saved.text); draft = state.text; attachments += files; submissions.removeAll { $0.id == submission.id }
+        var state = DraftState(text: draft); state.restore(saved.text); draft = state.text; attachments += files
+        submissions.removeAll { $0.id == saved.id }
     }
     func dismissSubmission(_ id: String) {
         guard submissions.first(where: { $0.id == id })?.status != "Sending" else { error = "Wait for this message's delivery result before dismissing it."; return }

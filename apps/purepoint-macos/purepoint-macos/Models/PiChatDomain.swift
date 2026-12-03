@@ -269,6 +269,7 @@ nonisolated struct PiHistory: Codable, Sendable { let sessionId: String; let tit
 nonisolated struct PiSubmission: Codable, Identifiable, Sendable {
     let id: String; let text: String; let sessionId: String; var status: String; var recoverable: Bool;
     var attachments: [PiComposerAttachment]? = nil
+    var originHost: String? = nil
 }
 // Receipts are deliberately independent of transcript rows: acceptance does not imply completion.
 nonisolated enum PiJSONValue: Codable, Sendable {
