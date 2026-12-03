@@ -1,6 +1,6 @@
 // The command palette's view (WIN-7.5): rows, filtering, keyboard navigation and the naming and
 // prompt steps, as CommandPalettePanel.swift and CommandPaletteRowView.swift behave.
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   type CommandPaletteItem,
@@ -20,7 +20,9 @@ import {
   agentContent,
   browserContent,
   focusedSurface,
+  surfaceById,
 } from '../../model/workspace.ts';
+import type { AgentStatusReport, Request, Response } from '../../protocol';
 import { AppState } from '../../state/appState.ts';
 import { ProjectState } from '../../state/projectState.ts';
 import { WorkspaceRegistry } from '../../state/workspaceRegistry.ts';
@@ -29,7 +31,7 @@ import {
   MemoryWorkspacePersistence,
 } from '../../state/workspaceRegistry.fixtures.ts';
 import { CommandPaletteHost, CommandPalettePanel, PROMPT_HINT } from './CommandPalettePanel.tsx';
-import { fillSurface } from './openPalette.ts';
+import { fillSurface, openCommandPalette, showNewAgentPalette } from './openPalette.ts';
 import { MAX_FILE_RESULTS, filterPaletteItems, isSubsequence } from './paletteFilter.ts';
 import {
   dismissPalette,
@@ -411,6 +413,101 @@ describe('CommandPalettePanel naming', () => {
 });
 
 describe('CommandPaletteHost', () => {
+  it.each(['New Agent', 'sidebar New'])(
+    '%s keeps a spawned chat in the workspace that opened the palette',
+    async (entryPoint) => {
+      const root = '/fixture/project';
+      const persistence = new MemoryWorkspacePersistence();
+      const registry = new WorkspaceRegistry({ persistence, scheduler: new ManualScheduler() });
+      const terminal: AgentStatusReport = {
+        id: 'ag-terminal',
+        name: 'Existing terminal',
+        agent_type: 'terminal',
+        mode: 'terminal',
+        status: 'running',
+        pid: null,
+        exit_code: null,
+        idle_seconds: null,
+        worktree_id: null,
+        started_at: '',
+        suspended: false,
+      };
+      const otherTerminal = { ...terminal, id: 'ag-other', name: 'Other workspace' };
+      const spawned = vi.fn<(request: Extract<Request, { type: 'spawn' }>) => void>();
+      const client = {
+        send(request: Request): Promise<Response> {
+          if (request.type !== 'spawn') return Promise.resolve({ type: 'ok' });
+          spawned(request);
+          return Promise.resolve({
+            type: 'spawn_result',
+            worktree_id: null,
+            agent_id: 'ag-chat',
+            status: 'running',
+          });
+        },
+      };
+      const app = new AppState({ registry, client, startProject: () => {}, storage: null });
+      app.openProject(root);
+      const project = app.projectState(root);
+      if (project === null) throw new Error('Expected an open project');
+      project.applyStatusEvent([], [terminal, otherTerminal]);
+      const id = 'ws-ag-terminal';
+      await waitFor(() => {
+        expect(registry.workspace(id)).not.toBeNull();
+      });
+      registry.activate(id);
+      registry.split(id, 0, 'vertical');
+      const split = registry.workspace(id);
+      const originalSplitTab = split === null ? null : focusedSurface(split);
+      if (split === null || originalSplitTab === null) throw new Error('Expected an empty split');
+      const placement = { workspace: id, surface: split.nextSurfaceId };
+      const selection = { kind: 'workspace', id } as const;
+      const otherSelection = { kind: 'workspace', id: 'ws-ag-other' } as const;
+      app.updateActiveProject(selection);
+      render(<CommandPaletteHost />);
+      if (entryPoint === 'New Agent') showNewAgentPalette(app);
+      else openCommandPalette(app, null);
+      await screen.findByRole('combobox', { name: 'Filter' });
+      fireEvent.change(search(), { target: { value: 'Claude' } });
+      key(search(), 'Enter');
+      registry.activate(otherSelection.id);
+      app.updateActiveProject(otherSelection);
+      key(screen.getByRole('textbox', { name: 'Prompt' }), 'Enter');
+
+      await waitFor(() => {
+        expect(spawned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ placement }));
+      });
+      const chat = {
+        ...terminal,
+        id: 'ag-chat',
+        agent_type: 'claude',
+        mode: 'chat',
+        placement,
+      } as const;
+      project.applyStatusEvent([], [terminal, otherTerminal, chat]);
+      await waitFor(() => {
+        expect(project.agent('ag-chat')?.isChat).toBe(true);
+        expect(registry.workspaceIdForAgent('ag-chat')).toBe(id);
+      });
+      expect(registry.activeWorkspaceId).toBe(otherSelection.id);
+      registry.activate(id);
+      registry.saveNow(root);
+      const restored = new WorkspaceRegistry({ persistence, scheduler: new ManualScheduler() });
+      restored.reconcile(root, project.rootAgents, []);
+      expect(restored.workspaces(root).map((workspace) => workspace.id)).toEqual([
+        id,
+        otherSelection.id,
+      ]);
+      const workspace = restored.workspace(id);
+      if (workspace === null) throw new Error('Expected to restore the original workspace');
+      expect(workspace.panes[split.focusedLeafId]?.tabs).toEqual([
+        originalSplitTab,
+        { id: placement.surface, content: agentContent('ag-chat') },
+      ]);
+      expect(surfaceById(workspace, 0)?.content).toEqual(agentContent('ag-terminal'));
+    },
+  );
+
   it('shows the presented palette, dismisses it on a click outside and after a choice', () => {
     const onSelect = vi.fn();
     render(<CommandPaletteHost />);

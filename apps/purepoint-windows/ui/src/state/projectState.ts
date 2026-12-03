@@ -38,7 +38,7 @@ import {
   type AgentModel,
   type WorktreeModel,
 } from '../model/workspaceModel';
-import { containerWorktreeId, surfaceById } from '../model/workspace';
+import { containerWorktreeId, isPointGuard, surfaceById } from '../model/workspace';
 import { daemonLayoutHostIO } from '../services/fs';
 import {
   DaemonClientError,
@@ -625,6 +625,22 @@ export class ProjectState {
     selection: SidebarSelection | null;
     command?: string | null;
   }): void {
+    const registry = this.registry;
+    if (
+      !options.isWorktree &&
+      options.selection?.kind === 'workspace' &&
+      registry !== null &&
+      registry.projectRoot(options.selection.id) === this.projectId
+    ) {
+      const workspace = registry.workspace(options.selection.id);
+      if (workspace !== null && !isPointGuard(workspace)) {
+        const surfaceId = registry.newTab(workspace.id, workspace.focusedLeafId);
+        if (surfaceId !== null) {
+          this.spawnAgentForSurface({ ...options, workspaceId: workspace.id, surfaceId });
+          return;
+        }
+      }
+    }
     const target = resolveSpawnTarget({
       isWorktree: options.isWorktree ?? false,
       selection: options.selection,
@@ -693,25 +709,31 @@ export class ProjectState {
     // nowhere to put it: write the layout first.
     registry.saveNow(root);
     const saver = this.remoteLayoutSaver;
-    if (saver === null) {
-      void (async () => {
-        await this.layout?.flush();
-        this.sendSurfaceSpawn(request, workspaceId, surfaceId);
-      })();
-      return;
-    }
     void (async () => {
-      // A save that met another machine's write merges and queues the merge; write that too.
-      for (let pass = 0; pass < 2; pass += 1) {
-        await saver.flush(5000);
-        if (!registry.hasPendingSave(root)) break;
-        registry.saveNow(root);
+      let layoutFlushed = true;
+      if (saver === null) {
+        await this.layout?.flush();
+      } else {
+        layoutFlushed = await saver.flush(5000);
+        // A save that met another machine's write merges and queues the merge; write that too.
+        if (layoutFlushed && registry.hasPendingSave(root)) {
+          registry.saveNow(root);
+          layoutFlushed = await saver.flush(5000);
+        }
       }
-      // The tab may have been closed, or the project closed, while the layout was written.
+      // The tab may have been closed or filled while the layout was written.
       const current = registry.workspace(workspaceId);
       const surface = current === null ? null : surfaceById(current, surfaceId);
       if (surface?.content.kind !== 'empty') {
         registry.releaseReservation(root, workspaceId, surfaceId);
+        return;
+      }
+      if (
+        saver !== null &&
+        (!layoutFlushed || !registry.hasPersistedEmptySurface(root, workspaceId, surfaceId))
+      ) {
+        registry.releaseReservation(root, workspaceId, surfaceId);
+        this.owner?.showError('Could not save the remote tab before starting the agent.');
         return;
       }
       this.sendSurfaceSpawn(request, workspaceId, surfaceId);

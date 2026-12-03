@@ -1,8 +1,8 @@
 // The command palette (WIN-7.5) against real `terminal` agents: Ctrl+Shift+N opens it over the
 // window with the Mac's rows and closes on Escape; a New Tab opens it for the empty tab, and
 // choosing Terminal spawns into that tab of the current workspace (a `spawn` with `placement`),
-// which shows a live terminal; Ctrl+Shift+N → Terminal spawns an agent whose workspace the app
-// then selects, with its terminal live.
+// which shows a live terminal. Ctrl+Shift+N from the selected workspace also opens the new
+// terminal in a tab of that workspace.
 
 import { browser, $, $$, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
@@ -154,8 +154,9 @@ describe('Command palette', () => {
     await expectLive(spawned, 'palette-tab-ok');
   });
 
-  it('spawns from Ctrl+Shift+N and selects the new agent with a live terminal', async () => {
+  it('spawns from Ctrl+Shift+N into a new tab of the selected workspace', async () => {
     const shown = await shownTerminals();
+    const tabsBefore = await tabCount();
     await openWithShortcut();
     await chooseTerminal();
     let spawned = '';
@@ -166,7 +167,11 @@ describe('Command palette', () => {
       },
       { timeout: 30_000, timeoutMsg: 'the spawned agent was never shown' },
     );
-    await expect(agentRow(spawned)).toBeExisting({ wait: 30_000 });
+    expect(await $('[data-testid="pane-grid"]').getAttribute('data-workspace-id')).toBe(
+      workspaceId,
+    );
+    expect(await tabCount()).toBe(tabsBefore + 1);
+    await expect(agentRow(first)).toBeExisting();
     await expectLive(spawned, 'palette-menu-ok');
   });
 });

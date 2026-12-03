@@ -19,11 +19,18 @@ struct PaneTabBar: View {
     @Environment(\.titlebarClearance) private var titlebarClearance
     @State private var isDropTargeted = false
     @State private var tabStripWidth: CGFloat = 0
+    @State private var paneWidth: CGFloat = .infinity
 
     static let height: CGFloat = 30
 
     private var workspace: Workspace? { registry.workspace(id: workspaceId) }
     private var pane: Pane? { workspace?.panes[leafId] }
+    private var isPointGuard: Bool { pane?.activeTab?.content == .pointGuard }
+
+    private var isCompact: Bool {
+        // Leave room for the action row and a visible part of the tab strip.
+        !isPointGuard && paneWidth - titlebarClearance.leading < 184
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -56,42 +63,53 @@ struct PaneTabBar: View {
                 isDropTargeted = $0
             }
 
-            TabBarButton(icon: "plus", help: "New Tab") { newTab() }
-                .padding(.horizontal, 4)
+            paneButton(icon: "plus", help: "New Tab", action: newTab)
+                .padding(.horizontal, isCompact ? 2 : 4)
                 .fixedSize()
             Spacer(minLength: 0)
             Divider()
             actions
                 .fixedSize(horizontal: true, vertical: false)
         }
-        // Starts past the traffic lights in the top-left pane while the left sidebar is hidden.
-        .padding(.leading, titlebarClearance.leading)
+        // In a narrow top-left pane the window controls need their own row.
+        .padding(.leading, isCompact ? 0 : titlebarClearance.leading)
         .frame(height: Self.height)
+        .padding(.top, isCompact ? titlebarClearance.height : 0)
+        .frame(minWidth: isPointGuard ? nil : 0, maxWidth: isPointGuard ? nil : .infinity)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            paneWidth = $0
+        }
         .background(isDropTargeted ? Color.accentColor.opacity(0.12) : Color(nsColor: Theme.tabBarBackground))
         .overlay(alignment: .bottom) { Divider() }
         .environment(\.colorScheme, .dark)
     }
 
     private var actions: some View {
-        HStack(spacing: 2) {
-            if pane?.activeTab?.content == .pointGuard {
+        HStack(spacing: isCompact ? 0 : 2) {
+            if isPointGuard {
                 PointGuardPaneControls(model: appState.pointGuardChat)
             }
             if let workspace, workspace.root.canSplit(axis: .vertical) {
-                TabBarButton(icon: "rectangle.split.2x1", help: "Split Right") { split(.vertical) }
+                paneButton(icon: "rectangle.split.2x1", help: "Split Right") { split(.vertical) }
             }
             if let workspace, workspace.root.canSplit(axis: .horizontal) {
-                TabBarButton(icon: "rectangle.split.1x2", help: "Split Below") { split(.horizontal) }
+                paneButton(icon: "rectangle.split.1x2", help: "Split Below") { split(.horizontal) }
             }
             if (workspace?.paneCount ?? 1) > 1 {
-                TabBarButton(icon: "xmark.rectangle", help: "Close Pane") { closePane() }
+                paneButton(icon: "xmark.rectangle", help: "Close Pane", action: closePane)
             }
             // The hidden workspace sidebar reopens from the strip's trailing end, where its header sat.
             if showsWorkspaceSidebarToggle, workspace?.root.topTrailingLeafId == leafId {
                 WorkspaceSidebarToggle()
             }
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, isCompact ? 2 : 4)
+    }
+
+    private func paneButton(icon: String, help: String, action: @escaping () -> Void) -> TabBarButton {
+        TabBarButton(icon: icon, help: help, width: isCompact ? 18 : 24, action: action)
     }
 
     private func newTab() {
@@ -285,13 +303,14 @@ private struct PaneTab: View {
 struct TabBarButton: View {
     let icon: String
     let help: String
+    var width: CGFloat = 24
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11))
-                .frame(width: 24, height: 22)
+                .frame(width: width, height: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -134,6 +134,50 @@ private func expectHealth(_ response: DaemonResponse) {
 
 struct DaemonTransportTests {
 
+    @MainActor @Test func spawningFromWorkspaceSelectionAddsATabToTheFocusedPane() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-tabs-\(UUID())")
+        let registry = WorkspaceRegistry()
+        defer {
+            registry.forgetProject(root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let terminal = AgentModel(
+            id: "ag-terminal", name: "Terminal", agentType: "terminal", status: .running, prompt: "", startedAt: "")
+        let worktree = WorktreeModel(
+            id: "wt-1", name: "Worktree", path: root.appendingPathComponent("worktree").path, branch: "pu/worktree",
+            status: "active", agents: [terminal])
+        registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [worktree])
+        let id = try #require(registry.workspaceId(forAgent: terminal.id))
+        registry.split(workspaceId: id, leafId: 0, axis: .horizontal)
+        let split = try #require(registry.workspace(id: id))
+        let original = try #require(split.focusedSurface)
+        let transport = InMemoryTransport { server in
+            let line = try await DaemonLineReader(stream: server).readLine()
+            let request = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+            let placement = try #require(request["placement"] as? [String: Any])
+            #expect(request["type"] as? String == "spawn")
+            #expect(request["root"] == nil)  // A worktree spawn omits the root flag on the wire.
+            #expect(request["worktree"] as? String == worktree.id)
+            #expect(placement["workspace"] as? String == id)
+            #expect(placement["surface"] as? Int == split.nextSurfaceId)
+            let reply = #"{"type":"spawn_result","agent_id":"ag-chat","status":"running"}"#
+            try await server.send(Data(reply.utf8) + [0x0A])
+        }
+        let project = DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
+            ProjectState(
+                projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry,
+                endpoint: .local, host: LocalProjectHost.shared)
+        }
+        project.createAgent(agent: "claude", prompt: "", selection: .workspace(id))
+
+        await waitUntil { registry.workspaceId(forAgent: "ag-chat") == id }
+        let workspace = try #require(registry.workspace(id: id))
+        #expect(workspace.panes[split.focusedLeafId]?.tabs.map(\.content) == [.empty, .agent("ag-chat")])
+        #expect(workspace.surface(id: original.id)?.content == .empty)
+        #expect(workspace.panes[0]?.activeTab?.content == .agent(terminal.id))
+        #expect(registry.workspaces(forProject: root.path).map(\.id) == [id])
+    }
+
     @Test func sendRoundTripsRequestAndResponseOverTransport() async throws {
         let client = DaemonClient(transport: InMemoryTransport(serve: healthDaemon))
         expectHealth(try await client.send(.health))

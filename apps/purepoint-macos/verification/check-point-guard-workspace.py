@@ -29,12 +29,17 @@ let package = Package(
         "Models/Workspace.swift", "Models/WorkspaceModel.swift", "Models/AgentStatus.swift",
         "Models/ManifestModel.swift", "Models/ChannelModel.swift", "Views/PaneGrid/PaneSplitNode.swift",
         "State/AppState.swift", "Services/WorkspaceService.swift", "Services/DaemonProtocol.swift",
+        "Models/Conversation.swift", "Services/DaemonProtocol+Browser.swift",
+        "Models/ProjectOrder.swift", "Services/MachineConnectivity.swift", "Services/MachineNetworkWatcher.swift",
         "Views/PaneGrid/WorkspacePersistence.swift", "State/WorkspaceRegistry.swift",
         "Views/Chat/PointGuardView.swift", "Theme/Theme.swift",
         "Models/ProjectKey.swift", "Models/Machine.swift",
         "Models/AgentSignalSnapshot.swift", "Models/AgentSignalRouting.swift", "Models/AgentSignalPolicy.swift"
     ]:
         shutil.copyfile(source / name, sources / Path(name).name)
+    shutil.copyfile(
+        app.parent / "shared/AgentChat/AgentConversationControls.swift", sources / "AgentConversationControls.swift"
+    )
 
     shutil.copyfile(app / "verification/PointGuardRoutingStubs.swift", sources / "RoutingStubs.swift")
     project = (source / "State/ProjectState.swift").read_text()
@@ -45,6 +50,15 @@ let package = Package(
     hex_code = connection[connection.index("nonisolated private let hexDigits"):
                           connection.index("// MARK: - Errors")]
     (sources / "DataHex.swift").write_text("import Foundation\n" + hex_code)
+    # Keep these production definitions without pulling in the app's transport or chat session.
+    for path, name, imports in [
+        ("Services/DaemonConnection.swift", "DaemonLog", "import Foundation\nimport OSLog\n"),
+        ("State/AgentConversation.swift", "AgentChatPreference", "import Foundation\n"),
+    ]:
+        contents = (source / path).read_text()
+        start = contents.index(f"nonisolated enum {name} {{")
+        end = contents.index("\n}", start) + len("\n}")
+        (sources / f"{name}.swift").write_text(imports + contents[start:end] + "\n")
     shutil.copyfile(app / "verification/PointGuardSpawnRoutingChecks.swift", tests / "PointGuardSpawnRoutingChecks.swift")
     # File editor/watchers are outside these tests; registry/pane/persistence code is real.
     (sources / "FileTabStoreStub.swift").write_text('''import Foundation

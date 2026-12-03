@@ -580,6 +580,37 @@ describe('ProjectState', () => {
     await until(() => registry.workspaceIdForAgent('ag-2') === 'ws-ag-1');
   });
 
+  it.each(['closed', 'repurposed'])(
+    'cancels a workspace launch when its reserved tab is %s during the local layout flush',
+    async (change) => {
+      const initial = report('ag-1');
+      const { project, registry, layout, requests } = setup(() => ({ type: 'ok' }));
+      await layout.open(root);
+      const id = 'ws-ag-1';
+      project.applyStatusEvent([], [initial]);
+      await until(() => registry.workspace(id) !== null);
+      let finishFlush = () => {};
+      const flush = vi.spyOn(layout, 'flush').mockReturnValue(
+        new Promise<void>((resolve) => {
+          finishFlush = resolve;
+        }),
+      );
+      project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
+      expect(flush).toHaveBeenCalledOnce();
+      const surfaceId = registry.workspace(id)?.panes[0]?.activeTabId;
+      if (surfaceId == null || surfaceId === 0) throw new Error('Expected the reserved tab');
+
+      if (change === 'closed') registry.closeTab(id, surfaceId);
+      else registry.openFile(id, surfaceId, 'README.md');
+      finishFlush();
+      await tick();
+
+      expect(requests.filter((request) => request.type === 'spawn')).toEqual([]);
+      project.applyStatusEvent([], [initial, report('ag-2')]);
+      await until(() => registry.workspaceIdForAgent('ag-2') === 'ws-ag-2');
+    },
+  );
+
   it('stops watching: unwatches the manifest and stops the subscriptions', async () => {
     const { project, calls } = setup((request) =>
       request.type === 'status' ? status() : { type: 'init_result', created: false },
@@ -594,6 +625,75 @@ describe('ProjectState', () => {
 
 describe('ProjectState remote projects', () => {
   const machineId = '6f1c2b3a-1111-4222-8333-944455556666';
+
+  it.each(['timed out', 'failed', 'saved'])(
+    'only spawns into a remote tab after its layout write is confirmed (%s)',
+    async (outcome) => {
+      const registry = new WorkspaceRegistry({
+        persistence: new MemoryWorkspacePersistence(),
+        scheduler: new ManualScheduler(),
+      });
+      const { client, requests } = daemon(() => ({ type: 'ok' }));
+      let finishWrite = () => {};
+      const blocked = new Promise<number>((resolve) => {
+        finishWrite = () => {
+          resolve(5);
+        };
+      });
+      const host: LayoutHostIO = {
+        ...memoryHost(),
+        write: () => {
+          if (outcome === 'timed out') return blocked;
+          if (outcome === 'failed') return Promise.reject(new Error('write failed'));
+          return Promise.resolve(5);
+        },
+      };
+      const project = new ProjectState({
+        projectRoot: '/srv/app',
+        machineId,
+        client,
+        registry,
+        layoutHost: host,
+      });
+      const projectOwner = owner();
+      projectOwner.project = project;
+      project.owner = projectOwner;
+      const saver = project.remoteLayoutSaver;
+      if (saver === null) throw new Error('Expected a remote layout saver');
+      await ProjectState.restoreRemoteLayout({
+        projectRoot: project.projectRoot,
+        projectId: project.projectId,
+        host,
+        registry,
+        saver,
+        isCancelled: () => false,
+        sleep: () => Promise.resolve(),
+      });
+      project.applyStatusEvent([], [report('ag-1')]);
+      const id = 'ws-ag-1';
+      await until(() => registry.workspace(id) !== null);
+      vi.useFakeTimers();
+      try {
+        project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(requests.filter((request) => request.type === 'spawn')).toHaveLength(
+          outcome === 'saved' ? 1 : 0,
+        );
+        expect(projectOwner.toasts).toEqual(
+          outcome === 'saved' ? [] : ['Could not save the remote tab before starting the agent.'],
+        );
+        expect(projectOwner.errors).toEqual([]);
+        if (outcome !== 'saved') {
+          project.applyStatusEvent([], [report('ag-1'), report('ag-other')]);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(registry.workspaceIdForAgent('ag-other')).toBe('ws-ag-other');
+        }
+      } finally {
+        finishWrite();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('restores the remote layout through the host, retrying a failed read', async () => {
     const registry = new WorkspaceRegistry({
