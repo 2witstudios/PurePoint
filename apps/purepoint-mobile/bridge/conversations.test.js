@@ -857,10 +857,18 @@ test("the bridge expects the daemon protocol version shipped in this source tree
   assert.equal(conversationProtocolVersion, Number(source.match(/PROTOCOL_VERSION: u32 = (\d+);/)?.[1]));
 });
 
+test("continues to read chat from a protocol 17 daemon", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  f.studio.state.version = 17;
+  await c.request({ ...sample("conversation_get"), machine: "studio" });
+  assert.ok(f.studio.requests.some((request) => request.type === "conversation_get"));
+});
+
 test("refuses incompatible daemons before dispatching a conversation read or action", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);
-  for (const version of [conversationProtocolVersion - 1, conversationProtocolVersion + 1]) {
+  for (const version of [16, conversationProtocolVersion + 1]) {
     f.studio.state.version = version;
     for (const op of ["conversation_get", "conversation_send"]) {
       await assert.rejects(c.request({ ...sample(op), machine: "studio" }), /protocol.*(update|incompatible)/i);

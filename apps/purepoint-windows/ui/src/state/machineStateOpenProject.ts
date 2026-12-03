@@ -2,7 +2,7 @@
 // with the folder-browsing request of the iPad's remote folder picker (`DaemonRequest.fsBrowse`,
 // RemoteFolderPicker+iOS.swift), which the Windows Open Remote Project picker uses too.
 
-import type { Request } from '../protocol';
+import type { Request, Response } from '../protocol';
 import { projectKey, projectKeyId } from '../model/projectKey';
 import { isDaemonRunning } from '../model/sidebarItem';
 import type { DaemonRequester } from '../services/daemonConnection';
@@ -23,6 +23,7 @@ export interface OpenProjectMachine {
   readonly state: MachineConnectionState;
   readonly appState: MachineStateOwner;
   unhideProject(root: string): void;
+  applyRemovedProject(root: string): void;
   refreshProjects(): Promise<void>;
 }
 
@@ -51,9 +52,24 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+export async function sendProjectRegistration(
+  client: DaemonRequester,
+  root: string,
+): Promise<Response> {
+  const reply = await client.send({ type: 'reopen_project', project_root: root });
+  if (
+    reply.type === 'error' &&
+    reply.code === 'PARSE_ERROR' &&
+    reply.message.startsWith('unknown variant `reopen_project`')
+  ) {
+    // A legacy daemon rejected the request before it could change the registry.
+    return client.send({ type: 'init', project_root: root });
+  }
+  return reply;
+}
+
 /**
- * Open a folder on a machine as a project: register it with the machine's daemon (`init`, the
- * request a local open sends), then re-read the daemon's projects so it joins the sidebar under
+ * Explicitly register a folder with its daemon, then re-read the project list so it joins the sidebar under
  * the machine. Rejects with the daemon's message when it refuses the folder.
  */
 export async function openMachineProject(
@@ -63,7 +79,7 @@ export async function openMachineProject(
   sleep: (ms: number) => Promise<void> = delay,
 ): Promise<void> {
   for (let attempt = 0; ;) {
-    const response = await client.send({ type: 'init', project_root: root });
+    const response = await sendProjectRegistration(client, root);
     if (response.type === 'init_result') break;
     if (response.type === 'error') {
       // At its connection limit: transient, so back off and retry, as the local open does.
@@ -105,7 +121,6 @@ export async function removeMachineProject(
   if (response.type !== 'project_removed') {
     throw new MachineOpenProjectError(`${machine.machine.name} did not remove ${root}.`);
   }
-  // Nothing left to hide: a later open shows it again everywhere.
-  machine.unhideProject(root);
+  machine.applyRemovedProject(response.project_root);
   if (isDaemonRunning(machine.state)) await machine.refreshProjects();
 }

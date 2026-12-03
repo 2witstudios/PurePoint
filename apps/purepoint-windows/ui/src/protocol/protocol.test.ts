@@ -40,7 +40,7 @@ const wrongTag: GridCommand = { type: 'get_layout' };
 
 describe('generated protocol types', () => {
   it('match the pu-core protocol version', () => {
-    expect(PROTOCOL_VERSION).toBe(17);
+    expect(PROTOCOL_VERSION).toBe(18);
   });
 
   it('carry samples for every direction', () => {

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, SendIds, Snapshot, TurnStatus,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus,
     UserMessage,
 };
 use pu_core::protocol::Response;
@@ -482,7 +482,9 @@ impl Engine {
                 }
                 match intent {
                     Some(intent) => {
-                        if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await {
+                        if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await
+                            && let Ok(_activity) = engine.lock_chat(&session).await
+                        {
                             session.restore_process(intent).await;
                         }
                     }
@@ -536,27 +538,14 @@ impl Engine {
             .cloned()
     }
 
-    /// Find a chat agent's manifest entry in any registered project.
-    async fn find_chat_entry(
-        &self,
-        agent_id: &str,
-    ) -> Option<(String, AgentEntry, String, Option<String>)> {
+    /// Find the registered project that owns the agent.
+    async fn find_chat_project(&self, agent_id: &str) -> Option<String> {
         let roots = self.registered_projects();
         let agent_id = agent_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            roots.into_iter().find_map(|root| {
-                let manifest = pu_core::manifest::read_manifest(Path::new(&root)).ok()?;
-                match manifest.find_agent(&agent_id)? {
-                    AgentLocation::Root(agent) => {
-                        Some((root.clone(), agent.clone(), root.clone(), None))
-                    }
-                    AgentLocation::Worktree { worktree, agent } => Some((
-                        root.clone(),
-                        agent.clone(),
-                        worktree.path.clone(),
-                        Some(worktree.id.clone()),
-                    )),
-                }
+            roots.into_iter().find(|root| {
+                pu_core::manifest::read_manifest(Path::new(root))
+                    .is_ok_and(|manifest| manifest.find_agent(&agent_id).is_some())
             })
         })
         .await
@@ -580,11 +569,28 @@ impl Engine {
         if restoring.is_none()
             && let Some(session) = self.live_chat(agent_id)
         {
+            let _activity = self.lock_chat(&session).await?;
             return Ok(session);
         }
-        let Some((project_root, entry, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
-        else {
+        let Some(project_root) = self.find_chat_project(agent_id).await else {
             return Err(Self::agent_not_found(agent_id));
+        };
+        let _activity = self.lock_project(&project_root).await;
+        if let Some(error) = self.project_removed(&project_root) {
+            return Err(error);
+        }
+        // The initial lookup only establishes ownership. Reload under the lock
+        // to respect a suspension that completed while this request waited.
+        let manifest = self
+            .read_manifest_async(&project_root)
+            .await
+            .map_err(|error| Self::error_response(&error))?;
+        let (entry, cwd, worktree_id) = match manifest.find_agent(agent_id) {
+            Some(AgentLocation::Root(agent)) => (agent, project_root.as_str(), None),
+            Some(AgentLocation::Worktree { agent, worktree }) => {
+                (agent, worktree.path.as_str(), Some(worktree.id.as_str()))
+            }
+            None => return Err(Self::agent_not_found(agent_id)),
         };
         if !entry.mode.is_chat() {
             return Err(not_chat(agent_id));
@@ -617,14 +623,7 @@ impl Engine {
             Vec::new()
         };
         let launch = self
-            .chat_launch(
-                &project_root,
-                agent_cfg,
-                &entry,
-                &cwd,
-                worktree_id.as_deref(),
-                &args,
-            )
+            .chat_launch(&project_root, agent_cfg, entry, cwd, worktree_id, &args)
             .await?;
         if let Some(intent) = restoring
             && (entry.suspended
@@ -668,6 +667,43 @@ impl Engine {
             stored,
             entry.trigger_name.is_some(),
         )
+    }
+
+    pub(super) async fn lock_chat(
+        &self,
+        session: &Arc<ChatSession>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, Response> {
+        let activity = self.lock_project(&session.project_root).await;
+        if let Some(error) = self.project_removed(&session.project_root) {
+            return Err(error);
+        }
+        if !self
+            .live_chat(&session.agent_id)
+            .is_some_and(|current| Arc::ptr_eq(&current, session))
+        {
+            return Err(Self::agent_not_found(&session.agent_id));
+        }
+        Ok(activity)
+    }
+
+    pub(super) fn project_chats(&self, root: &str) -> Vec<Arc<ChatSession>> {
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|chat| pu_core::canon::same_path(&chat.project_root, root))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) async fn retire_project_chats(&self, root: &str) {
+        for chat in self.project_chats(root) {
+            chat.retire().await;
+            self.chats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&chat.agent_id);
+        }
     }
 
     /// Stop chat agents' processes, keeping their conversations.
@@ -881,17 +917,15 @@ impl Engine {
             Ok(session) => session,
             Err(e) => return e,
         };
-        let result = self.send_chat_message(&session, message).await;
-        sent_or_error(agent_id, result.map(|ids| ids.turn_id))
-    }
-
-    pub(super) async fn send_chat_message(
-        &self,
-        session: &Arc<ChatSession>,
-        message: UserMessage,
-    ) -> Result<SendIds, ChatError> {
-        self.wake_chat(session).await;
-        session.submit_message(message).await
+        let _activity = match self.lock_chat(&session).await {
+            Ok(activity) => activity,
+            Err(error) => return error,
+        };
+        self.wake_chat(&session).await;
+        sent_or_error(
+            agent_id,
+            session.submit_message(message).await.map(|ids| ids.turn_id),
+        )
     }
 
     pub(super) async fn handle_conversation_submit(
@@ -953,6 +987,10 @@ impl Engine {
                 SenderSource::Cli
             }),
         });
+        let _activity = match self.lock_chat(&session).await {
+            Ok(activity) => activity,
+            Err(error) => return error,
+        };
         self.wake_chat(&session).await;
         match session
             .submit_tracked(request_id, fingerprint, message, mode)
@@ -1017,8 +1055,8 @@ impl Engine {
         agent_id: &str,
         model: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.set_model(model).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.set_model(model).await),
             Err(e) => e,
         }
     }
@@ -1028,8 +1066,8 @@ impl Engine {
         agent_id: &str,
         mode: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.set_mode(mode).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.set_mode(mode).await),
             Err(e) => e,
         }
     }
@@ -1039,8 +1077,8 @@ impl Engine {
         agent_id: &str,
         queued_id: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.steer(queued_id).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.steer(queued_id).await),
             Err(e) => e,
         }
     }
@@ -1051,8 +1089,8 @@ impl Engine {
         queued_id: &str,
         expected_turn_id: Option<&str>,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => match session
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => match session
                 .steer_queued(queued_id, true, expected_turn_id)
                 .await
             {
@@ -1072,15 +1110,15 @@ impl Engine {
         agent_id: &str,
         queued_id: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.unqueue(queued_id).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.unqueue(queued_id).await),
             Err(e) => e,
         }
     }
 
     pub(super) async fn handle_conversation_compact(&self, agent_id: &str) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
+        let session = match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => session,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
@@ -1088,12 +1126,21 @@ impl Engine {
     }
 
     pub(super) async fn handle_conversation_retry(&self, agent_id: &str) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
+        let session = match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => session,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
         sent_or_error(agent_id, session.retry().await)
+    }
+
+    async fn chat_for_activation(
+        &self,
+        agent_id: &str,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<ChatSession>), Response> {
+        let session = self.chat(agent_id).await?;
+        let activity = self.lock_chat(&session).await?;
+        Ok((activity, session))
     }
 
     /// A message to a benched chat agent puts it back in play.
@@ -3307,6 +3354,42 @@ done
         let done = until(&engine, &agent_id, finished).await;
         assert_eq!(done.turn.unwrap().status, TurnStatus::Completed);
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_removed_project_should_stop_chat_and_reject_stale_activation() {
+        let (engine, project, _fixture) = project().await;
+        let root = engine.registered_projects()[0].clone();
+        let agent_id = spawned(&engine, &project, "sleep").await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        let running = until(&engine, &agent_id, |snapshot| snapshot.is_running()).await;
+        saved(&engine, &agent_id, &running).await;
+
+        let remove = engine.handle_remove_project(&root, true);
+        let activation = engine.lock_chat(&chat);
+        let gate = engine.lock_project(&root).await;
+        tokio::pin!(remove, activation);
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(remove.as_mut().poll(cx).is_pending());
+            assert!(activation.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(gate);
+        let (removed, activation) = tokio::join!(remove, activation);
+        assert!(
+            matches!(&removed, Response::ProjectRemoved { removed: true, suspended, .. }
+            if suspended == std::slice::from_ref(&agent_id)),
+            "{removed:?}"
+        );
+        assert!(
+            matches!(activation, Err(Response::Error { code, .. }) if code == "PROJECT_REMOVED")
+        );
+        assert!(!chat.has_live_process().await);
+        assert!(chat.send("stale").await.is_err());
+        assert!(engine.live_chat(&agent_id).is_none());
+        assert!(Engine::chat_store(Path::new(&root), &agent_id).exists());
     }
 
     #[tokio::test]

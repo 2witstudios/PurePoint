@@ -2,14 +2,14 @@ import Foundation
 
 extension MachineState {
     /// Open a folder on this machine as a project: register it with the machine's daemon
-    /// (`init`, the request the Mac sends when it opens a local project), then re-read the
+    /// (`reopen_project`), then re-read the
     /// daemon's projects so it joins the sidebar under this machine. Throws the daemon's
     /// message when it refuses the folder. `client` defaults to the machine's daemon.
     func openProject(root: String, client: DaemonClient? = nil) async throws {
         let client = client ?? endpoint.makeClient()
         var attempt = 0
         while true {
-            let response = try await client.send(.initProject(projectRoot: root))
+            let response = try await client.reopenProject(root: root)
             switch response {
             case .initResult:
                 break
@@ -40,13 +40,23 @@ extension MachineState {
     func removeProject(root: String, suspendAgents: Bool, client: DaemonClient? = nil) async throws {
         try await (client ?? endpoint.makeClient()).removeProject(
             root: root, suspendAgents: suspendAgents, daemonName: machine.name)
-        // Nothing left to hide: a later open shows it again everywhere.
-        unhideProject(root: root)
+        applyRemovedProject(root: root)
         if state.isDaemonRunning { await refreshProjects() }
     }
 }
 
 extension DaemonClient {
+    func reopenProject(root: String) async throws -> DaemonResponse {
+        let reply = try await send(.reopenProject(projectRoot: root))
+        if case .error("PARSE_ERROR", let message) = reply,
+            message.hasPrefix("unknown variant `reopen_project`")
+        {
+            // A v17 daemon rejected the request before it could mutate anything.
+            return try await send(.initProject(projectRoot: root))
+        }
+        return reply
+    }
+
     /// Ask this daemon to forget a project (`remove_project`), throwing its refusal.
     func removeProject(root: String, suspendAgents: Bool, daemonName: String) async throws {
         switch try await send(.removeProject(projectRoot: root, suspendAgents: suspendAgents)) {

@@ -149,6 +149,8 @@ actor DaemonProjectsSubscription {
         self.registry = registry
     }
     var keepsSuspendedAgentsOnNextOpen = false
+    var registrationRequest: DaemonRequest?
+    var isRegistering = false
     func startWatching() {}
     func stopWatching() {}
     func agent(byId id: String) -> AgentModel? { allAgents.first { $0.id == id } }

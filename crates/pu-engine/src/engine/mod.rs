@@ -111,7 +111,8 @@ pub struct Engine {
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
     /// Projects added with `Init` and not removed since — scheduler scans these —
     /// in the order clients show them.
-    registered_projects: Arc<std::sync::Mutex<Vec<String>>>,
+    project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
+    project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
     /// Signalled whenever a project is added, removed or reordered in the registry.
     projects_changed: tokio::sync::broadcast::Sender<()>,
     /// False from loading a registry until its removed projects are dropped.
@@ -256,7 +257,8 @@ impl Engine {
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             grid_channels: Arc::new(Mutex::new(HashMap::new())),
             status_channels: Arc::new(Mutex::new(HashMap::new())),
-            registered_projects: Arc::new(std::sync::Mutex::new(Vec::new())),
+            project_registry: Arc::default(),
+            project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
             registry_ready: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
@@ -379,9 +381,9 @@ impl Engine {
     }
 
     pub fn registered_projects(&self) -> Vec<String> {
-        self.registered_projects
+        self.project_registry
             .lock()
-            .map(|p| p.clone())
+            .map(|p| p.registered.clone())
             .unwrap_or_default()
     }
 
@@ -567,21 +569,9 @@ impl Engine {
                 Err(response) => response,
             },
             Request::Health => self.handle_health().await,
-            Request::Init { project_root } => {
-                if fs_ops::is_too_broad_project_root(
-                    std::path::Path::new(&project_root),
-                    self.home.as_deref(),
-                ) {
-                    return inventory::project_root_not_allowed(&project_root);
-                }
-                let response = self.handle_init(&project_root).await;
-                if matches!(response, Response::InitResult { .. })
-                    && let Err(e) = self.register_project(&project_root).await
-                {
-                    return e;
-                }
-                response
-            }
+            Request::Init { project_root } => self.open_project(&project_root, false).await,
+            Request::ReopenProject { project_root } => self.open_project(&project_root, true).await,
+
             Request::RemoveProject {
                 project_root,
                 suspend_agents,
@@ -1198,6 +1188,20 @@ impl Engine {
                 .filter(|handle| handle.exit_rx.borrow().is_none())
                 .count(),
         }
+    }
+
+    async fn open_project(&self, root: &str, explicit: bool) -> Response {
+        let _activity = self.lock_project(root).await;
+        if !explicit && let Some(error) = self.project_removed(root) {
+            return error;
+        }
+        let response = self.handle_init(root).await;
+        if matches!(response, Response::InitResult { .. })
+            && let Err(error) = self.register_project(root).await
+        {
+            return error;
+        }
+        response
     }
 
     async fn handle_init(&self, project_root: &str) -> Response {

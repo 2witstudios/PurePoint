@@ -98,7 +98,7 @@ pub fn classify(response: Result<Response, DaemonError>) -> HealthProbe {
     match response {
         Ok(Response::HealthReport {
             protocol_version, ..
-        }) if protocol_version == PROTOCOL_VERSION => HealthProbe::Running {
+        }) if matches!(protocol_version, PROTOCOL_VERSION | 17) => HealthProbe::Running {
             legacy_relay: false,
         },
         Ok(Response::HealthReport {
@@ -725,6 +725,12 @@ mod tests {
         };
         assert_eq!(
             classify(Ok(report(PROTOCOL_VERSION))),
+            HealthProbe::Running {
+                legacy_relay: false
+            }
+        );
+        assert_eq!(
+            classify(Ok(report(17))),
             HealthProbe::Running {
                 legacy_relay: false
             }

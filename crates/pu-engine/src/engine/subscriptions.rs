@@ -74,10 +74,6 @@ impl Engine {
         self.projects_changed.subscribe()
     }
 
-    pub(super) fn notify_projects_changed(&self) {
-        let _ = self.projects_changed.send(());
-    }
-
     // --- Status Push ---
 
     pub(super) async fn handle_subscribe_status(&self, project_root: &str) -> Response {

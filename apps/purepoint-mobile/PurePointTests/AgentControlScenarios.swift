@@ -25,6 +25,7 @@ import Foundation
             case "permissions": return try Self.permissionJSON()
             case "workspace.spawn": return try await withCheckedThrowingContinuation { launches.append($0) }
             case "workspace.removeWorktreeLocal": return worktreeRemovalReceipt
+            case "workspace.removeProject": return try AgentControlScenarios.json(#"{"operationId":"remove-project","state":"succeeded"}"#)
             case "workspace.rename": return try AgentControlScenarios.json(#"{"operationId":"operation-one","state":"succeeded"}"#)
             case "workspace.operation": return try await withCheckedThrowingContinuation { managementStatuses.append($0) }
             case "workspace.inventory":
@@ -570,6 +571,35 @@ extension AgentControlScenarios {
 }
 
 extension AgentControlScenarios {
+    static func removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects() async throws {
+        let (model, bridge, defaults, suite) = try await setup()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let both = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true},{"id":"/other","name":"Other","available":true}],"worktrees":[]}]}"#
+        bridge.inventory = both
+        _ = await model.refresh()
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/repo", "/other"], "The fleet starts with both projects")
+
+        bridge.holdInventory = true
+        let flight = Task { await model.refresh() }
+        try await wait { !bridge.inventories.isEmpty }
+        let receipt = try await model.workspaceRequest("workspace.removeProject", fields: [
+            "operationId": "remove-project", "machine": "local", "projectId": "/repo", "confirm": true,
+        ])
+        try check(receipt.state == "succeeded", "The daemon confirmed removal")
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "Removal immediately invalidates only the target")
+        bridge.inventories.removeFirst().resume(returning: try json(both))
+        _ = await flight.value
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "A stale reply cannot resurrect the target")
+
+        bridge.holdInventory = false
+        bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","projectListAuthoritative":false,"agents":[],"projects":[],"worktrees":[]}]}"#
+        _ = await model.refresh()
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "An incomplete membership read keeps unrelated projects")
+        bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","projectListAuthoritative":true,"agents":[],"projects":[],"worktrees":[]}]}"#
+        _ = await model.refresh()
+        try check(model.machines.first?.registeredProjects?.isEmpty == true, "An authoritative registry can evict a project even when other metadata is partial")
+    }
+
     static func duplicateInventoryKeepsFirstScopedIdentity() async throws {
         let (model, bridge, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }

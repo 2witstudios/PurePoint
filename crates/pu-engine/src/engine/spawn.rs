@@ -336,6 +336,10 @@ impl Engine {
             placement,
             mode,
         } = params;
+        let _activity = self.lock_project(&project_root).await;
+        if let Some(error) = self.project_removed(&project_root) {
+            return error;
+        }
         let root_path = Path::new(&project_root);
 
         // Ensure initialized

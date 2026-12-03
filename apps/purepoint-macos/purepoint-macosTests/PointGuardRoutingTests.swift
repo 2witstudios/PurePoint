@@ -310,7 +310,7 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
-    @Test func pointGuardFolderRemovedElsewhereIsRegisteredAgain() throws {
+    @Test func pointGuardFolderRemovedElsewhereStaysRemovedUntilExplicitlyReopened() throws {
         var started: [String] = []
         let root = NSTemporaryDirectory() + "point-guard-reregister-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
@@ -330,9 +330,11 @@ private struct PointGuardRoutingService: WorkspaceService {
         state.applyLocalProjects([canonical])
         started.removeAll()
         state.applyLocalProjects([])
-        #expect(started == [root])
+        #expect(started.isEmpty)
+        #expect(state.projects.isEmpty)
+        #expect(state.pointGuardRoot == root)
+        #expect(state.projectState(forRoot: root) != nil)
+        state.applyLocalProjects([canonical])
         #expect(state.projects.map(\.projectRoot) == [root])
-        // The agents the removal suspended stay paused.
-        #expect(state.projectState(forRoot: root)?.keepsSuspendedAgentsOnNextOpen == true)
     }
 }

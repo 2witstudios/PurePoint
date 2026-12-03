@@ -171,6 +171,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
             project_root: r.project_root,
             removed: true,
             suspended: [],
+            killed: ["/fixture-agent"],
           });
         else if (r.type === "reorder_projects")
           send({ type: "project_order", project_roots: r.project_roots });
@@ -1379,9 +1380,15 @@ test("project removal needs confirmation and a daemon that can forget projects f
   assert.match(old.message, /Update the machine's daemon/);
   assert.equal(f.requests.filter((r) => r.type === "remove_project").length, 0);
 
+  assert.equal(
+    (await projectMetadata(await f.daemons.resolve("local")))
+      .projectListAuthoritative,
+    true,
+  );
   f.protocolVersion(13);
   const removed = await remove("remove-0003", { confirm: true });
   assert.equal(removed.state, "succeeded");
+  assert.match(removed.message, /Stopped 1 session/);
   // Partial worktree metadata (an unreadable manifest) does not block removal.
   f.partial(true);
   assert.equal(

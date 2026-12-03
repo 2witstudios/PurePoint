@@ -105,7 +105,8 @@ Alternatives considered:
 - REQ-IPAD-006: Given review changes, should render the same diffs and inline code as the Mac (APP-010, APP-015).
 - REQ-IPAD-007: Given multiple iPad windows, should give each window its own shell, as each Mac window has.
 - REQ-IPAD-008: Given a Mac action that opens something locally (Reveal in Finder, Open Local Copy, open in default app), should present a share sheet or Quick Look of the fetched local copy. "Reveal in Finder" itself is not offered.
-- REQ-IPAD-009: Given Open Project, should pick a machine and browse its folders through daemon `fs_list` in folder-browsing mode (`directories_only`, `machines.md`), then open the chosen folder as a project root on that machine with the daemon's `init`, the request the Mac sends when it opens a local project. The picker follows the Mac open panel: back/forward, a folder pop-up and path bar, a show-hidden toggle, Cancel/Open, and the panel's keys. It offers no New Folder, because the daemon creates no directories on request. `/`, the home folder and its ancestors cannot be opened, matching the daemon's rule.
+- REQ-IPAD-009: Given Open Project, should pick a machine and browse its folders through daemon `fs_list` in folder-browsing mode (`directories_only`, `machines.md`), then open the chosen folder as a project root on that machine with the daemon's `reopen_project` request. The picker follows the Mac open panel: back/forward, a folder pop-up and path bar, a show-hidden toggle, Cancel/Open, and the panel's keys. It offers no New Folder, because the daemon creates no directories on request. `/`, the home folder and its ancestors cannot be opened, matching the daemon's rule.
+- REQ-IPAD-042: Given Remove Project, should unregister the project on its machine for every connected device. The checkout, Git data, worktrees, layouts and `.pu/` are kept for explicit Open Project. Refresh and reconnect follow the machine's registry and keep unrelated projects when metadata is partial. The local Hide action and paired Point Guard chat are independent.
 - REQ-IPAD-010: Given Agents Hub, Schedule, Triggers or agent settings, should act on the daemon of the machine that owns the current selection and name that machine (IPAD-012).
 - REQ-IPAD-011: Given the app moving to the background, should pause polling and save the workspace layouts and selection a Mac quit saves, since iOS may end a suspended app without notice. Given it returning to the foreground, should refresh state and resume streams. Stream reconnect loops wait for the foreground rather than spend their retries while suspended.
 
@@ -118,7 +119,7 @@ Alternatives considered:
 - REQ-IPAD-016: Given a relay that exits with the "no daemon" status, should show the machine as connected with the daemon stopped, and should offer Start daemon. It should never start a daemon automatically (MACH-003).
 - REQ-IPAD-017: Given Start daemon, should run the Mac's start command (`machines.md`) as an SSH exec with a 60 s limit, then probe health again.
 - REQ-IPAD-018: Given `pu` missing on the machine (exit 127), should report an actionable error that names the machine and says PurePoint must be installed there.
-- REQ-IPAD-019: Given a daemon with a different protocol version, should show the machine as incompatible and make no other requests (as on the Mac).
+- REQ-IPAD-019: Given a daemon with an unsupported protocol version, should show the machine as incompatible and make no other requests (as on the Mac).
 
 ### SSH identity and host-key pinning
 
