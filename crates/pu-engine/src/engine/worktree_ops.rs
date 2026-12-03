@@ -638,8 +638,16 @@ mod tests {
 
     #[tokio::test]
     async fn given_incompatible_parent_requests_should_preserve_existing_branches_and_checkouts() {
-        let (engine, root, parent, _temp) = worktree_fixture().await;
+        let (engine, root, parent, temp) = worktree_fixture().await;
         let project = Path::new(&root);
+        let mut cross_project = create_child(&root, &parent, "wrong-project", None);
+        if let Request::NestedWorktree { request, .. } = &mut cross_project {
+            *request.project_root_mut().unwrap() = temp.path().to_string_lossy().into_owned();
+        }
+        assert!(matches!(
+            engine.handle_request(cross_project).await,
+            Response::Error { code, .. } if code == "INVALID_ARGUMENT"
+        ));
         git(project, &["branch", "pu/already"]);
         for (name, base, expected) in [
             ("mismatch", Some("HEAD"), "INVALID_ARGUMENT"),
