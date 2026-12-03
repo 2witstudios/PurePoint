@@ -218,22 +218,23 @@ function usePinnedScroll(snapshot: Snapshot | null, loadOlder: AgentConversation
   };
 }
 
-/** The pane's width, to choose between the plan panel and the plan chip. */
-function useWidth() {
+/** The pane's dimensions, for the plan panel and the queue's scroll area. */
+function usePaneSize() {
   const element = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const [size, setSize] = useState({ width: 0, height: 0 });
   useEffect(() => {
     const target = element.current;
     if (target === null || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
-      setWidth(entries[0]?.contentRect.width ?? 0);
+      const rect = entries[0]?.contentRect;
+      if (rect !== undefined) setSize({ width: rect.width, height: rect.height });
     });
     observer.observe(target);
     return () => {
       observer.disconnect();
     };
   }, []);
-  return { element, width };
+  return { element, ...size };
 }
 
 export function AgentChatView({
@@ -263,7 +264,7 @@ export function AgentChatView({
     snapshot,
     conversation.loadOlder,
   );
-  const { element: frame, width } = useWidth();
+  const { element: frame, width, height } = usePaneSize();
   const wide = width >= PLAN_PANEL_MIN_WIDTH;
   const projectRoot = host.projectRoot ?? null;
   const root = host.root ?? projectRoot;
@@ -470,6 +471,7 @@ export function AgentChatView({
       modelChip={modelChip}
       queued={snapshot?.queued ?? []}
       queueCount={snapshot?.queued_total ?? snapshot?.queued?.length ?? 0}
+      queueMaxHeight={Math.max(44, Math.min(188, height / 4))}
       onSendNow={steer}
       onUnqueue={(id) => {
         void conversation.unqueue(id);

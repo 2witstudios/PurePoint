@@ -1262,7 +1262,6 @@ button.agent-chat-tool-line:focus-visible {
 
 .agent-chat-queue-list {
   align-self: stretch;
-  max-height: min(188px, 25vh);
   overflow-y: auto;
   overscroll-behavior: contain;
   margin: 0;

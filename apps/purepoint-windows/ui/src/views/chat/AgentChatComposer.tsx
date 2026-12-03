@@ -64,6 +64,7 @@ export interface AgentChatComposerProps {
   readonly modelChip: ComposerChip | null;
   readonly queued: readonly QueuedMessage[];
   readonly queueCount: number;
+  readonly queueMaxHeight: number;
   readonly onSendNow?: ((id: string) => void) | undefined;
   readonly onUnqueue?: ((id: string) => void) | undefined;
   readonly plan: PlanProgress | null;
@@ -133,9 +134,13 @@ function QueueRow({
 function QueueDisclosure({
   queued,
   queueCount,
+  queueMaxHeight,
   onSendNow,
   onUnqueue,
-}: Pick<AgentChatComposerProps, 'queued' | 'queueCount' | 'onSendNow' | 'onUnqueue'>) {
+}: Pick<
+  AgentChatComposerProps,
+  'queued' | 'queueCount' | 'queueMaxHeight' | 'onSendNow' | 'onUnqueue'
+>) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="agent-chat-queue">
@@ -151,7 +156,11 @@ function QueueDisclosure({
       {expanded && (
         <>
           {queued.length > 0 && (
-            <ul className="agent-chat-queue-list" aria-label="Queued messages">
+            <ul
+              className="agent-chat-queue-list"
+              aria-label="Queued messages"
+              style={{ maxHeight: queueMaxHeight }}
+            >
               {queued.map((message) => (
                 <QueueRow
                   key={message.id}
@@ -493,6 +502,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
             <QueueDisclosure
               queued={props.queued}
               queueCount={props.queueCount}
+              queueMaxHeight={props.queueMaxHeight}
               onSendNow={props.onSendNow}
               onUnqueue={props.onUnqueue}
             />
