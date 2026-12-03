@@ -277,8 +277,13 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
 
   let menu: MenuState | null = null;
   if (trigger !== null && triggerKey !== dismissed) {
-    if (trigger.kind === 'command') {
-      const groups = slashMenu(props.commands, templates ?? [], trigger.query);
+    if (trigger.kind === 'command' || trigger.kind === 'skill') {
+      const groups = slashMenu(
+        props.commands,
+        templates ?? [],
+        trigger.query,
+        trigger.kind === 'skill',
+      );
       const rows = groups.flatMap((group) => group.rows);
       if (rows.length > 0) menu = { kind: 'slash', groups, rows };
     } else if (files !== null) {
@@ -317,6 +322,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
       return;
     }
     const result = applyComposerTrigger(trigger, `/${row.name}`, draft);
+    if (trigger.kind === 'skill') setDismissed(triggerKey);
     edit(result.text, result.cursor);
   };
 
@@ -466,7 +472,9 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           className="agent-chat-completion"
           id={listId}
           role="listbox"
-          aria-label={menu.kind === 'slash' ? 'Commands' : 'Files'}
+          aria-label={
+            menu.kind === 'files' ? 'Files' : trigger?.kind === 'skill' ? 'Skills' : 'Commands'
+          }
         >
           {menu.kind === 'slash'
             ? menu.groups.map((group, groupIndex) => {

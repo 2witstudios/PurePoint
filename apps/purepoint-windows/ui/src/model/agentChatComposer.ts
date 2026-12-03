@@ -65,15 +65,15 @@ export function chatComposerKeyAction(event: ChatComposerKeyEvent): ChatComposer
 
 /** An open `/` or `@` completion (Swift `ChatComposerTrigger`). Ranges are UTF-16 offsets. */
 export interface ChatComposerTrigger {
-  readonly kind: 'command' | 'mention';
+  readonly kind: 'command' | 'skill' | 'mention';
   readonly query: string;
   readonly range: TextRange;
 }
 
+const trailingPunctuation = /[.,;!?)\]}]/u;
+
 /**
- * The trigger the cursor is in. `/` opens only at the very start of the message; `@` at the start
- * or after whitespace (not inside an email address). The query runs from the trigger to the
- * cursor and holds no whitespace.
+ * Both triggers open at the start of a word. A second slash or backslash makes it a path.
  */
 export function findComposerTrigger(text: string, cursor: number): ChatComposerTrigger | null {
   if (cursor <= 0 || cursor > text.length) return null;
@@ -83,7 +83,15 @@ export function findComposerTrigger(text: string, cursor: number): ChatComposerT
   const range = { start, end: cursor };
   const query = text.slice(start + 1, cursor);
   const first = text.charAt(start);
-  if (first === '/' && start === 0) return { kind: 'command', query, range };
+  if (first === '/') {
+    let end = cursor;
+    while (end < text.length && !/\s/u.test(text.charAt(end))) end += 1;
+    if (/[/\\]/u.test(text.slice(start + 1, end))) return null;
+    if (start === 0) return { kind: 'command', query, range };
+    while (end > start + 1 && trailingPunctuation.test(text.charAt(end - 1))) end -= 1;
+    if (cursor > end) return null;
+    return { kind: 'skill', query, range: { start, end } };
+  }
   if (first === '@') return { kind: 'mention', query, range };
   return null;
 }
@@ -98,7 +106,14 @@ export function applyComposerTrigger(
   text: string,
 ): { text: string; cursor: number } {
   if (trigger.range.end > text.length) return { text, cursor: text.length };
-  const result = insertCompletion(text, trigger.range, `${replacement} `);
+  let range = trigger.range;
+  let insertion = `${replacement} `;
+  if (trigger.kind === 'skill') {
+    const next = text.charAt(range.end);
+    if (next === ' ') range = { ...range, end: range.end + 1 };
+    if (trailingPunctuation.test(next)) insertion = replacement;
+  }
+  const result = insertCompletion(text, range, insertion);
   return { text: result.text, cursor: result.caret };
 }
 
@@ -160,6 +175,7 @@ export function slashMenu(
   commands: readonly SessionCommand[],
   templates: readonly TemplateInfo[],
   query: string,
+  skillsOnly = false,
 ): MenuGroup<SlashRow>[] {
   const of = (kind: 'command' | 'skill') =>
     commands
@@ -170,6 +186,8 @@ export function slashMenu(
         name: command.name,
         detail: command.description ?? '',
       }));
+  const skills = { label: 'Skills', rows: best(of('skill'), query) };
+  if (skillsOnly) return skills.rows.length === 0 ? [] : [skills];
   const prompts = templates.map((template): SlashRow => ({
     kind: 'prompt',
     id: `prompt:${template.name}`,
@@ -180,7 +198,7 @@ export function slashMenu(
   const match = (rows: SlashRow[]) => best(rows, query);
   return [
     { label: 'Commands', rows: match(of('command')) },
-    { label: 'Skills', rows: match(of('skill')) },
+    skills,
     { label: 'Saved prompts', rows: match(prompts) },
   ].filter((group) => group.rows.length > 0);
 }

@@ -86,13 +86,32 @@ describe('chatComposerKeyAction', () => {
 describe('findComposerTrigger', () => {
   const find = (text: string, cursor?: number) => findComposerTrigger(text, cursor ?? text.length);
 
-  it('given / should open only at the start of the message', () => {
+  it('opens command completion at the start and skill completion later', () => {
     expect(find('/')).toEqual({ kind: 'command', query: '', range: { start: 0, end: 1 } });
     expect(find('/rev')?.query).toBe('rev');
     expect(find('/rev')?.kind).toBe('command');
-    expect(find('see /rev')).toBeNull();
+    expect(find('see /')).toEqual({ kind: 'skill', query: '', range: { start: 4, end: 5 } });
+    expect(find('see /rev')?.query).toBe('rev');
+    expect(find('see\n/rev')?.kind).toBe('skill');
+    expect(find('see /src/main.rs', 7)).toBeNull();
     expect(find('a/b')).toBeNull();
     expect(find('/review now')).toBeNull();
+  });
+
+  it('replaces an inline skill at the caret and preserves the surrounding text', () => {
+    const draft = 'Use /revie, then /sim on the diff';
+    const first = find(draft, 8);
+    expect(first).not.toBeNull();
+    if (first === null) return;
+    const completed = applyComposerTrigger(first, '/review', draft);
+    expect(completed).toEqual({ text: 'Use /review, then /sim on the diff', cursor: 11 });
+    const second = find(completed.text, 22);
+    expect(second).not.toBeNull();
+    if (second === null) return;
+    expect(applyComposerTrigger(second, '/simplify', completed.text)).toEqual({
+      text: 'Use /review, then /simplify on the diff',
+      cursor: 28,
+    });
   });
 
   it('given @ should open at the start of a word', () => {

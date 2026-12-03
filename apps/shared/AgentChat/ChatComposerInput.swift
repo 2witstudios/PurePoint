@@ -66,6 +66,8 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
     nonisolated enum Kind: Equatable, Sendable {
         /// `/` at the start of the message: commands, skills and saved prompts.
         case command
+        /// `/` later in the message: skills.
+        case skill
         /// `@` at the start of a word: files.
         case mention
     }
@@ -76,8 +78,7 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
 
     /// The trigger the cursor is in, if any. `cursor` is a UTF-16 offset, as text views report it.
     ///
-    /// `/` only opens at the very start of the message (a slash later is a path or a fraction);
-    /// `@` opens at the start of the message or after whitespace (not inside an email address).
+    /// Both triggers open at the start of a word. A second slash or backslash makes it a path.
     /// The query runs from the trigger to the cursor and must not contain whitespace.
     static func find(in text: String, cursor: Int) -> ChatComposerTrigger? {
         let string = text as NSString
@@ -89,7 +90,16 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
         let range = NSRange(location: start, length: cursor - start)
         let query = string.substring(with: NSRange(location: start + 1, length: cursor - start - 1))
         switch string.character(at: start) {
-        case slash where start == 0: return ChatComposerTrigger(kind: .command, query: query, range: range)
+        case slash:
+            var end = start + 1
+            while end < string.length, !isWhitespace(string.character(at: end)) { end += 1 }
+            let token = string.substring(with: NSRange(location: start + 1, length: end - start - 1))
+            guard !token.contains("/"), !token.contains("\\") else { return nil }
+            if start == 0 { return ChatComposerTrigger(kind: .command, query: query, range: range) }
+            while end > start + 1, isTrailingPunctuation(string.character(at: end - 1)) { end -= 1 }
+            guard cursor <= end else { return nil }
+            return ChatComposerTrigger(
+                kind: .skill, query: query, range: NSRange(location: start, length: end - start))
         case at: return ChatComposerTrigger(kind: .mention, query: query, range: range)
         default: return nil
         }
@@ -99,12 +109,27 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
     func applying(_ replacement: String, to text: String) -> (text: String, cursor: Int) {
         let string = text as NSString
         guard NSMaxRange(range) <= string.length else { return (text, string.length) }
-        let result = string.replacingCharacters(in: range, with: replacement)
-        return (result, range.location + (replacement as NSString).length)
+        var replacedRange = range
+        var insertion = replacement
+        if kind == .skill, insertion.hasSuffix(" "), NSMaxRange(range) < string.length {
+            let next = string.character(at: NSMaxRange(range))
+            if next == 32 {
+                replacedRange.length += 1
+            } else if Self.isTrailingPunctuation(next) {
+                insertion.removeLast()
+            }
+        }
+        let result = string.replacingCharacters(in: replacedRange, with: insertion)
+        return (result, range.location + (insertion as NSString).length)
     }
 
     private static let slash = UInt16(UInt8(ascii: "/"))
     private static let at = UInt16(UInt8(ascii: "@"))
+
+    private static func isTrailingPunctuation(_ unit: UInt16) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return false }
+        return ".,;!?)]}".unicodeScalars.contains(scalar)
+    }
 
     private static func isWhitespace(_ unit: UInt16) -> Bool {
         guard let scalar = Unicode.Scalar(unit) else { return false }

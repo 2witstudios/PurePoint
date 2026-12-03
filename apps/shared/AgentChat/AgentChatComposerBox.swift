@@ -33,9 +33,10 @@ struct AgentChatComposerBox: View {
     private var groups: [AgentChatMenuGroup] {
         guard !composerDraft.isSending, let trigger, dismissedAt != trigger.range.location else { return [] }
         switch trigger.kind {
-        case .command:
+        case .command, .skill:
             return AgentChatMenu.slashGroups(
-                query: trigger.query, commands: snapshot?.session.commands ?? [], savedPrompts: prompts ?? [])
+                query: trigger.query, commands: snapshot?.session.commands ?? [], savedPrompts: prompts ?? [],
+                skillsOnly: trigger.kind == .skill)
         case .mention:
             return AgentChatMenu.fileGroups(query: trigger.query, files: files ?? [])
         }
@@ -58,7 +59,10 @@ struct AgentChatComposerBox: View {
             box(menuOpen: !rows.isEmpty, rows: rows)
         }
         .onChange(of: trigger?.kind) { _, kind in loadMenuSource(kind) }
-        .onChange(of: trigger?.query) { _, _ in selection = 0 }
+        .onChange(of: trigger) { previous, current in
+            selection = 0
+            if previous?.range.location != current?.range.location { dismissedAt = nil }
+        }
         .onChange(of: draft) { _, text in
             if text.isEmpty { composerDraft.mentions = [] }
         }

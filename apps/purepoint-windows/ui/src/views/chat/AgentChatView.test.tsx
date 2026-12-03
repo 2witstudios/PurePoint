@@ -1350,6 +1350,46 @@ describe('AgentChatView: composer', () => {
     });
   });
 
+  it('offers only skills inline and submits multiple selections in one draft', async () => {
+    const { client, sent } = daemon(() =>
+      idle({
+        session: {
+          commands: [
+            { name: 'compact', kind: 'command' },
+            { name: 'review', kind: 'skill' },
+            { name: 'simplify', kind: 'skill' },
+          ],
+        },
+      }),
+    );
+    renderChat(client);
+    const box = await screen.findByRole('combobox', { name: 'Message Claude' });
+
+    await typeInto(box, 'Use /');
+    const menu = await screen.findByRole('listbox', { name: 'Skills' });
+    expect(
+      within(menu)
+        .getAllByRole('option')
+        .map((row) => row.textContent),
+    ).toEqual(['/review', '/simplify']);
+    expect(sent).not.toContainEqual(expect.objectContaining({ type: 'list_templates' }));
+    fireEvent.keyDown(box, { key: 'Tab' });
+    expect(box).toHaveValue('Use /review ');
+
+    await typeInto(box, 'Use /review then /si');
+    expect(await screen.findByRole('option', { name: '/simplify' })).toBeInTheDocument();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box).toHaveValue('Use /review then /simplify ');
+    await typeInto(box, 'Use /review then /simplify on the diff');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        type: 'conversation_submit',
+        text: 'Use /review then /simplify on the diff',
+      }),
+    );
+  });
+
   it('keeps a refused draft when an earlier saved prompt finishes loading', async () => {
     let finishTemplate!: (value: Response) => void;
     const template = new Promise<Response>((resolve) => {
