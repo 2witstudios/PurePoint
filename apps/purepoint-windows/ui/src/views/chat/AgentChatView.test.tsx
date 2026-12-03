@@ -1479,6 +1479,56 @@ describe('AgentChatView: composer', () => {
     expect(bubble).toHaveTextContent('Delivery or outcome uncertain');
   });
 
+  it('uses the daemon queue projection while an idle send is being admitted', async () => {
+    vi.useFakeTimers();
+    const start = idle({
+      deliveries: {
+        first: {
+          request_id: 'first',
+          message_id: 'm-first',
+          turn_id: 't-first',
+          state: 'queued',
+          acknowledged: false,
+        },
+      },
+    });
+    const { client, sent } = daemon(
+      () => start,
+      (request) => {
+        if (request.type !== 'conversation_poll' || request.after_revision !== start.revision) {
+          return undefined;
+        }
+        return {
+          type: 'conversation_updates',
+          agent_id: 'ag-1',
+          revision: start.revision + 1,
+          events: [
+            { type: 'queued', message: { id: 'm-second', text: 'Wait my turn', state: 'held' } },
+          ],
+        };
+      },
+    );
+    await act(async () => {
+      renderChat(client);
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Queued/ })).not.toBeInTheDocument();
+
+    // The previous turn is still idle while a real backlog waits.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(conversationState.CONVERSATION_POLL_IDLE_MS);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Queued · 1' }));
+    expect(screen.getByRole('list', { name: 'Queued messages' })).toHaveTextContent('Wait my turn');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove queued message' }));
+    expect(sent).toContainEqual({
+      type: 'conversation_unqueue',
+      agent_id: 'ag-1',
+      queued_id: 'm-second',
+    });
+  });
+
   it('given a burst should start collapsed and expose the last row actions without replacing chat', async () => {
     const { client, sent } = daemon(() => ({
       ...snapshot,
