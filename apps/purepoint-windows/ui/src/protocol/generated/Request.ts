@@ -150,7 +150,7 @@ export type Request =
       agent_id: string;
       text: string;
       /**
-       * Bind the submission to the native session the composer displayed.
+       * Bind to the displayed native ID. An empty string binds to no native ID.
        */
       expected_session_id?: string;
       /**
