@@ -25,6 +25,7 @@ assert settings["Release"].get("ONLY_ACTIVE_ARCH") == "NO", "Release must retain
 for target in (value for value in objects.values() if value.get("isa") == "PBXNativeTarget"):
     for key in objects[target["buildConfigurationList"]]["buildConfigurations"]:
         config = objects[key]
+        assert config["buildSettings"].get("TARGETED_DEVICE_FAMILY") == "1,2"
         assert config["buildSettings"].get("ONLY_ACTIVE_ARCH", settings[config["name"]]["ONLY_ACTIVE_ARCH"]) == settings[config["name"]]["ONLY_ACTIVE_ARCH"]
 print("Xcode SwiftTerm product/framework graph and app/test architecture checks passed")
 

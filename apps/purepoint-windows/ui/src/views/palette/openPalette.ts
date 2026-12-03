@@ -272,6 +272,10 @@ export function showNewAgentPalette(app: AppState): void {
     app.newPointGuardTab();
     return;
   }
+  if (selection === null && workspace === null) {
+    showMachinePalette(app, 'local');
+    return;
+  }
   const active = app.activeProjectRoot;
   const project = active === null ? (app.projects[0] ?? null) : app.projectState(active);
   if (project === null) {
