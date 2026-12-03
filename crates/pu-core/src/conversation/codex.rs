@@ -72,6 +72,8 @@ enum Call {
     Steer {
         waiting: Box<Waiting>,
         turn_id: String,
+        expected_native: String,
+        host_fallback: bool,
     },
     Compact,
     Read(Read),
@@ -350,6 +352,45 @@ impl CodexDriver {
             .any(|call| matches!(call, Call::Steer { .. }))
     }
 
+    fn steer_target(&self) -> Option<(String, String, String)> {
+        if !self.turns.acknowledged()
+            || self.turns.interrupting
+            || self.compacting
+            || self.steering()
+        {
+            return None;
+        }
+        Some((
+            self.turn()?,
+            self.thread_id.clone()?,
+            self.native_turn.clone()?,
+        ))
+    }
+
+    fn steer_rpc(
+        &mut self,
+        waiting: Waiting,
+        (turn_id, thread_id, native): (String, String, String),
+        host_fallback: bool,
+    ) -> Effect {
+        let Work::Message { message, paths } = &waiting.work else {
+            unreachable!("checked before steering");
+        };
+        let params = json!({
+            "threadId": thread_id, "expectedTurnId": native, "input": self.input(message, paths)
+        });
+        self.call(
+            Call::Steer {
+                waiting: Box::new(waiting),
+                turn_id,
+                expected_native: native,
+                host_fallback,
+            },
+            "turn/steer",
+            params,
+        )
+    }
+
     /// Give a message this driver still holds to the running turn
     /// (`turn/steer`), or send it next when no turn is running. Refused
     /// while the running turn cannot take it yet; the message stays held.
@@ -361,38 +402,22 @@ impl CodexDriver {
             .ok_or_else(|| DriverError::UnknownQueued(queued_id.to_owned()))?;
         self.waiting[at].tracked = true;
         let mut out = Vec::new();
-        let Some(turn_id) = self.turn() else {
+        if self.turn().is_none() {
             let waiting = self.waiting.remove(at).expect("found above");
             self.waiting.push_front(waiting);
             self.pump(&mut out);
             return Ok(out);
-        };
-        let steerable = matches!(self.waiting[at].work, Work::Message { .. })
-            && self.turns.acknowledged()
-            && !self.turns.interrupting
-            && !self.compacting
-            && !self.steering();
-        let (Some(thread_id), Some(native), true) =
-            (self.thread_id.clone(), self.native_turn.clone(), steerable)
+        }
+        let Some(target) = self
+            .steer_target()
+            .filter(|_| matches!(self.waiting[at].work, Work::Message { .. }))
         else {
             return Err(DriverError::InvalidDecision(
                 "the running turn cannot take a message now".into(),
             ));
         };
         let waiting = self.waiting.remove(at).expect("found above");
-        let Work::Message { message, paths } = &waiting.work else {
-            unreachable!("checked above")
-        };
-        let input = self.input(message, paths);
-        let params = json!({"threadId": thread_id, "expectedTurnId": native, "input": input});
-        out.push(self.call(
-            Call::Steer {
-                waiting: Box::new(waiting),
-                turn_id,
-            },
-            "turn/steer",
-            params,
-        ));
+        out.push(self.steer_rpc(waiting, target, false));
         Ok(out)
     }
 
@@ -938,15 +963,35 @@ impl CodexDriver {
                     self.pump(out);
                 }
             },
-            Call::Steer { waiting, turn_id } => {
-                if error.is_some() {
-                    // The turn could not take it. Keep the message visible for the next turn.
-                    self.waiting.push_front(*waiting);
-                } else {
+            Call::Steer {
+                waiting,
+                turn_id,
+                expected_native,
+                host_fallback,
+            } => {
+                if frame["error"].is_object() && frame.get("result").is_none() {
+                    if host_fallback {
+                        out.push(Effect::Steer {
+                            message_id: waiting.ids.message_id,
+                            outcome: super::SteerOutcome::QueuedForNextTurn,
+                            fallback: true,
+                        });
+                    } else {
+                        self.waiting.push_front(*waiting);
+                    }
+                } else if result["turnId"].as_str() == Some(expected_native.as_str()) {
                     out.extend(waiting.unqueued());
                     let mut item = waiting.item();
                     item.turn_id = Some(turn_id);
                     out.push(Effect::event(Event::Item { item }));
+                } else if host_fallback {
+                    out.push(Effect::Steer {
+                        message_id: waiting.ids.message_id,
+                        outcome: super::SteerOutcome::Uncertain,
+                        fallback: false,
+                    });
+                } else {
+                    out.extend(waiting.unqueued());
                 }
                 self.pump(out);
             }
@@ -1980,21 +2025,46 @@ impl Driver for CodexDriver {
         message: &UserMessage,
         attachments: &[PreparedAttachment],
     ) -> Result<Vec<Effect>, DriverError> {
-        if message.attachments.len() != attachments.len() {
-            return Err(DriverError::InvalidDecision(
-                "attachment content is missing".into(),
-            ));
-        }
-        let paths = attachments
-            .iter()
-            .map(|attachment| match attachment {
-                PreparedAttachment::PrivatePath(path) => Ok(path.clone()),
-                _ => Err(DriverError::InvalidDecision(
-                    "attachment needs a private local path".into(),
-                )),
-            })
-            .collect::<Result<_, _>>()?;
-        self.send_with_paths(ids, message, paths)
+        self.send_with_paths(ids, message, private_paths(message, attachments)?)
+    }
+
+    fn can_steer(&self, message: &UserMessage) -> bool {
+        let (command, rest) = slash_command(&message.text);
+        let native_control = message.attachments.is_empty()
+            && message.mentions.is_empty()
+            && (command == Some("review") || (command == Some("compact") && rest.is_empty()));
+        self.steer_target().is_some()
+            && !native_control
+            && (message.attachments.is_empty() || self.takes_images())
+    }
+
+    fn steer_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        let Some(target) = self.steer_target().filter(|_| self.can_steer(message)) else {
+            return Ok(None);
+        };
+        let waiting = Waiting {
+            ids,
+            work: Work::Message {
+                message: message.clone(),
+                paths: private_paths(message, attachments)?,
+            },
+            tracked: true,
+        };
+        Ok(Some(vec![self.steer_rpc(waiting, target, true)]))
+    }
+
+    fn abandon_steer(&mut self, message_id: &str) {
+        self.calls.retain(|_, call| {
+            !matches!(
+                call, Call::Steer { waiting, host_fallback: true, .. }
+                    if waiting.ids.message_id == message_id
+            )
+        });
     }
 
     fn set_model(&mut self, model: &str) -> Result<Vec<Effect>, DriverError> {
@@ -2112,7 +2182,12 @@ impl Driver for CodexDriver {
         };
         self.open_error = Some(error.clone());
         for (_, call) in self.calls.drain() {
-            if let Call::Steer { waiting, .. } = call {
+            if let Call::Steer {
+                waiting,
+                host_fallback: false,
+                ..
+            } = call
+            {
                 self.waiting.push_front(*waiting);
             }
         }
@@ -2137,6 +2212,26 @@ impl Driver for CodexDriver {
     fn broken(&self) -> bool {
         self.open_error.is_some()
     }
+}
+
+fn private_paths(
+    message: &UserMessage,
+    attachments: &[PreparedAttachment],
+) -> Result<Vec<String>, DriverError> {
+    if message.attachments.len() != attachments.len() {
+        return Err(DriverError::InvalidDecision(
+            "attachment content is missing".into(),
+        ));
+    }
+    attachments
+        .iter()
+        .map(|attachment| match attachment {
+            PreparedAttachment::PrivatePath(path) => Ok(path.clone()),
+            _ => Err(DriverError::InvalidDecision(
+                "attachment needs a private local path".into(),
+            )),
+        })
+        .collect()
 }
 
 fn slash_command(text: &str) -> (Option<&str>, &str) {

@@ -80,6 +80,7 @@ impl Replay {
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
+                Effect::Steer { .. } => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -220,10 +221,21 @@ impl Replay {
                     self.send(msg);
                 }
                 Some("steer") => {
-                    self.text(line["text"].as_str().unwrap());
-                    assert!(self.writes.is_empty(), "the message must wait for a turn");
-                    let queued = self.driver.waiting.back().unwrap().ids.message_id.clone();
-                    let effects = self.driver.send_now(&queued).unwrap();
+                    let effects = self
+                        .driver
+                        .steer_prepared(
+                            SendIds {
+                                message_id: "explicit-steer".into(),
+                                turn_id: "reserved".into(),
+                            },
+                            &UserMessage {
+                                text: line["text"].as_str().unwrap().into(),
+                                ..Default::default()
+                            },
+                            &[],
+                        )
+                        .unwrap()
+                        .expect("the recorded turn is steerable");
                     self.apply(effects);
                 }
                 Some("compact") => {

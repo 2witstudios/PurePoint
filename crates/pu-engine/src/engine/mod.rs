@@ -754,6 +754,34 @@ impl Engine {
                     },
                     sender_agent_id,
                     ui,
+                    crate::chat::SubmitMode::Fifo,
+                )
+                .await
+            }
+            Request::ConversationSubmitSteered {
+                agent_id,
+                request_id,
+                text,
+                attachments,
+                mentions,
+                sender_agent_id,
+                ui,
+                expected_turn_id,
+            } => {
+                self.handle_conversation_submit(
+                    &agent_id,
+                    &request_id,
+                    pu_core::conversation::UserMessage {
+                        text,
+                        attachments,
+                        mentions,
+                        sender: None,
+                    },
+                    sender_agent_id,
+                    ui,
+                    crate::chat::SubmitMode::Steer {
+                        expected_turn: expected_turn_id.as_deref(),
+                    },
                 )
                 .await
             }
@@ -793,6 +821,18 @@ impl Engine {
                 agent_id,
                 queued_id,
             } => self.handle_conversation_steer(&agent_id, &queued_id).await,
+            Request::ConversationSteerTracked {
+                agent_id,
+                queued_id,
+                expected_turn_id,
+            } => {
+                self.handle_conversation_steer_tracked(
+                    &agent_id,
+                    &queued_id,
+                    expected_turn_id.as_deref(),
+                )
+                .await
+            }
             Request::ConversationUnqueue {
                 agent_id,
                 queued_id,

@@ -71,6 +71,11 @@ struct Outgoing {
     /// Whether the person's message item was shown (a compaction has none).
     shown: bool,
     queued: bool,
+    /// For a host-owned steer, publish the item only when Claude starts it.
+    steered_item: Option<Item>,
+    interrupted_previous: bool,
+    cancel_requested: bool,
+    native_started: bool,
 }
 
 impl Outgoing {
@@ -211,6 +216,29 @@ impl ClaudeDriver {
         message: &UserMessage,
         attachments: &[PreparedAttachment],
     ) -> Result<Vec<Effect>, DriverError> {
+        let (mut outgoing, item) = Self::prepare_message(ids, message, attachments)?;
+        let mut out = vec![Effect::event(Event::Item { item })];
+        outgoing.queued = self.busy();
+        if outgoing.queued {
+            out.push(Effect::event(Event::Queued {
+                message: QueuedMessage {
+                    id: outgoing.ids.message_id.clone(),
+                    text: outgoing.text.clone(),
+                    state: QueueState::Held,
+                    sender: message.sender.clone(),
+                },
+            }));
+        }
+        self.held.push_back(outgoing);
+        self.pump(&mut out);
+        Ok(out)
+    }
+
+    fn prepare_message(
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<(Outgoing, Item), DriverError> {
         let text = with_mentions(&message.text, &message.mentions);
         if text.trim().is_empty() && message.attachments.is_empty() {
             return Err(DriverError::EmptyMessage);
@@ -248,27 +276,26 @@ impl ClaudeDriver {
             },
         );
         item.sender.clone_from(&message.sender);
-        let mut out = vec![Effect::event(Event::Item { item })];
-        let queued = self.busy();
-        if queued {
-            out.push(Effect::event(Event::Queued {
-                message: QueuedMessage {
-                    id: ids.message_id.clone(),
-                    text: text.clone(),
-                    state: QueueState::Held,
-                    sender: message.sender.clone(),
-                },
-            }));
-        }
-        self.held.push_back(Outgoing {
+        let outgoing = Outgoing {
             ids,
             text,
             content: Value::Array(content),
             shown: true,
-            queued,
-        });
-        self.pump(&mut out);
-        Ok(out)
+            queued: false,
+            steered_item: None,
+            interrupted_previous: false,
+            cancel_requested: false,
+            native_started: false,
+        };
+        Ok((outgoing, item))
+    }
+
+    fn hand_off_now(&mut self, message: Outgoing) -> Effect {
+        let mut frame = message.frame();
+        frame["uuid"] = json!(message.ids.message_id);
+        frame["priority"] = json!("now");
+        self.handed.push(message);
+        Effect::Write(frame)
     }
 
     /// Ask Claude to switch models (`claude-controls:24–27`). The snapshot
@@ -294,10 +321,6 @@ impl ClaudeDriver {
         let mut out = Vec::new();
         if let Some(at) = self.held.iter().position(|m| m.ids.message_id == queued_id) {
             let message = self.held.remove(at).expect("found above");
-            let mut frame = message.frame();
-            frame["uuid"] = json!(queued_id);
-            frame["priority"] = json!("now");
-            out.push(Effect::Write(frame));
             out.push(Effect::event(Event::Queued {
                 message: QueuedMessage {
                     id: queued_id.to_owned(),
@@ -306,7 +329,7 @@ impl ClaudeDriver {
                     sender: None,
                 },
             }));
-            self.handed.push(message);
+            out.insert(0, self.hand_off_now(message));
             return Ok(out);
         }
         if self.handed.iter().any(|m| m.ids.message_id == queued_id) {
@@ -333,12 +356,17 @@ impl ClaudeDriver {
             }
             return Ok(out);
         }
-        if self.handed.iter().any(|m| m.ids.message_id == queued_id) {
+        if let Some(message) = self
+            .handed
+            .iter_mut()
+            .find(|m| m.ids.message_id == queued_id)
+        {
             if !self.steer {
                 return Err(DriverError::Unsupported(
                     "cancelling a message queued by Claude",
                 ));
             }
+            message.cancel_requested = true;
             return Ok(vec![self.control(
                 "cancel_async_message",
                 json!({"message_uuid": queued_id}),
@@ -359,6 +387,10 @@ impl ClaudeDriver {
             content: json!([{"type": "text", "text": COMPACT}]),
             shown: false,
             queued: false,
+            steered_item: None,
+            interrupted_previous: false,
+            cancel_requested: false,
+            native_started: false,
         });
         let mut out = Vec::new();
         self.pump(&mut out);
@@ -771,25 +803,21 @@ impl ClaudeDriver {
             return;
         };
         match str_at(frame, "state") {
-            "started" => {
-                let message = self.handed.remove(at);
-                out.push(Effect::event(Event::Unqueued {
-                    id: uuid.to_owned(),
-                }));
-                if self.turns.current().is_none()
-                    && let Some(turn_id) = self.open_turn(&message)
-                {
-                    out.push(Effect::event(Event::TurnStarted {
-                        turn_id,
-                        started_at_ms: None,
-                    }));
-                    if let Some((event, _)) = self.turns.acknowledge() {
-                        out.push(event);
-                    }
-                }
+            "started" if self.turns.current().is_some() => {
+                self.handed[at].native_started = true;
             }
+            "started" => self.start_handed(at, out),
             "cancelled" => {
                 let message = self.handed.remove(at);
+                if message.steered_item.is_some() && !message.cancel_requested {
+                    out.push(Effect::Steer {
+                        message_id: uuid.to_owned(),
+                        outcome: super::SteerOutcome::QueuedForNextTurn,
+                        fallback: true,
+                    });
+                    self.pump(out);
+                    return;
+                }
                 out.push(Effect::event(Event::Unqueued {
                     id: uuid.to_owned(),
                 }));
@@ -797,6 +825,34 @@ impl ClaudeDriver {
                 self.pump(out);
             }
             _ => {}
+        }
+    }
+
+    fn start_handed(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let mut message = self.handed.remove(at);
+        let id = message.ids.message_id.clone();
+        if let Some(item) = message.steered_item.take() {
+            let outcome = if message.interrupted_previous {
+                super::SteerOutcome::InterruptedAndSentNext
+            } else {
+                super::SteerOutcome::QueuedForNextTurn
+            };
+            out.push(Effect::Steer {
+                message_id: id.clone(),
+                outcome,
+                fallback: false,
+            });
+            out.push(Effect::event(Event::Item { item }));
+        }
+        out.push(Effect::event(Event::Unqueued { id }));
+        if let Some(turn_id) = self.open_turn(&message) {
+            out.push(Effect::event(Event::TurnStarted {
+                turn_id,
+                started_at_ms: None,
+            }));
+            if let Some((event, _)) = self.turns.acknowledge() {
+                out.push(event);
+            }
         }
     }
 
@@ -1397,6 +1453,12 @@ impl ClaudeDriver {
         let steered = !self.handed.is_empty()
             && frame.get("stop_reason").is_some_and(Value::is_null)
             && frame["duration_api_ms"].as_u64() == Some(0);
+        if steered
+            && !self.turns.interrupting
+            && let Some(message) = self.handed.first_mut()
+        {
+            message.interrupted_previous = true;
+        }
         let interrupted = self.turns.interrupting || steered;
         let Some(turn_id) = self.turns.finish() else {
             return;
@@ -1450,6 +1512,13 @@ impl ClaudeDriver {
             error,
             usage: turn_usage,
         }));
+        if let Some(at) = self
+            .handed
+            .iter()
+            .position(|message| message.native_started)
+        {
+            self.start_handed(at, out);
+        }
         self.pump(out);
     }
 }
@@ -1640,6 +1709,26 @@ impl Driver for ClaudeDriver {
     fn send_now(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
         ClaudeDriver::send_now(self, id)
     }
+    fn can_steer(&self, _message: &UserMessage) -> bool {
+        self.steer
+            && self.turns.current().is_some()
+            && self.turns.acknowledged()
+            && !self.turns.interrupting
+            && self.handed.is_empty()
+    }
+    fn steer_prepared(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+        attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        if !self.can_steer(message) {
+            return Ok(None);
+        }
+        let (mut outgoing, item) = Self::prepare_message(ids, message, attachments)?;
+        outgoing.steered_item = Some(item);
+        Ok(Some(vec![self.hand_off_now(outgoing)]))
+    }
     fn cancel_queued(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
         ClaudeDriver::cancel_queued(self, id)
     }
@@ -1751,6 +1840,9 @@ impl Driver for ClaudeDriver {
         // started: say so, rather than leave them looking as if they will run.
         let mut unsent: Vec<(String, Option<String>)> = Vec::new();
         for message in self.handed.drain(..) {
+            if message.steered_item.is_some() {
+                continue;
+            }
             unsent.push((message.ids.turn_id, Some(message.ids.message_id)));
         }
         for message in self.held.drain(..) {
