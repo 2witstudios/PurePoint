@@ -5,7 +5,7 @@ use pu_core::canon::{canonicalize, same_path};
 use pu_core::manifest;
 use pu_core::protocol::{InventoryKind, Request, Response};
 
-use crate::{client, commands, error::CliError, output};
+use crate::{client, commands, daemon_ctrl, error::CliError, output};
 
 pub(super) fn project() -> Result<String, CliError> {
     let route = commands::project_root_string()?;
@@ -105,6 +105,7 @@ pub async fn base(
         kind: InventoryKind::Worktrees,
         state: None,
     };
+    daemon_ctrl::ensure_daemon(socket).await?;
     let response = output::check_response(client::send_request(socket, &request).await?, json)?;
     let Response::Inventory(report) = response else {
         return Err(CliError::Other(

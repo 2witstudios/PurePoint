@@ -12,6 +12,7 @@ use crate::types::{Manifest, WORKTREE_MANIFEST_VERSION};
 use super::{lock_manifest, read_manifest, write_atomic};
 
 type Object = IndexMap<String, Box<RawValue>>;
+const LEGACY_GUARD_TARGET: &str = ".manifest-v1-disabled";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +67,9 @@ pub fn migrate_worktrees(
             return Err(PuError::InvalidArgument(
                 "worktree parent overrides require a version 1 manifest".into(),
             ));
+        }
+        if apply && backup_path.try_exists()? {
+            install_legacy_guard(&legacy_path)?;
         }
         return Ok(report);
     }
@@ -144,6 +148,13 @@ pub fn migrate_worktrees(
     serde_json::from_str::<Manifest>(&migrated)?.validate_worktrees()?;
 
     if apply {
+        let target = paths::pu_dir(project_root).join(LEGACY_GUARD_TARGET);
+        if target.symlink_metadata().is_ok() {
+            return Err(PuError::InvalidArgument(format!(
+                "the reserved migration guard target {} already exists",
+                target.display()
+            )));
+        }
         if legacy_exists {
             // Old creation code checks only for the legacy pathname before
             // touching Git. Withdraw that pathname before publishing v2.
@@ -163,12 +174,57 @@ pub fn migrate_worktrees(
                 Err(error) => return Err(error.into()),
             }
         }
+        install_legacy_guard(&legacy_path)?;
         // An interrupted migration can resume from the backup alone.
         write_atomic(&current, migrated.as_bytes())?;
         report.applied = true;
         report.backup = Some(backup_path);
     }
     Ok(report)
+}
+
+fn install_legacy_guard(legacy: &Path) -> Result<(), PuError> {
+    // An existing pathname that resolves to no file stops both old mutation
+    // paths: create/spawn use Path::exists and init uses open(create_new).
+    match std::fs::read_link(legacy) {
+        Ok(target)
+            if target
+                .file_name()
+                .is_some_and(|name| name == LEGACY_GUARD_TARGET)
+                && !legacy.exists() =>
+        {
+            return Ok(());
+        }
+        Ok(_) => return Err(PuError::ManifestLegacyConflict),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let target = legacy.with_file_name(LEGACY_GUARD_TARGET);
+    if target.symlink_metadata().is_ok() {
+        return Err(PuError::ManifestLegacyConflict);
+    }
+    create_inactive_link(legacy, &target).map_err(|error| {
+        PuError::Io(std::io::Error::new(
+            error.kind(),
+            format!("could not install the v1 manifest guard: {error}. The v1 backup is available for retry or rollback"),
+        ))
+    })
+}
+
+#[cfg(unix)]
+fn create_inactive_link(legacy: &Path, _target: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(LEGACY_GUARD_TARGET, legacy)
+}
+
+#[cfg(windows)]
+fn create_inactive_link(legacy: &Path, target: &Path) -> std::io::Result<()> {
+    junction::create(target, legacy).inspect_err(|error| {
+        // The junction API may have made an empty directory before its
+        // reparse-point call failed. Leave unrelated or nonempty paths intact.
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_dir(legacy);
+        }
+    })
 }
 
 fn field<T: serde::de::DeserializeOwned>(document: &Object, name: &str) -> Result<T, PuError> {
@@ -314,7 +370,16 @@ mod tests {
         );
 
         let applied = migrate_worktrees(path, true, &BTreeMap::new()).unwrap();
-        assert!(!paths::legacy_manifest_path(path).exists());
+        let legacy = paths::legacy_manifest_path(path);
+        assert!(!legacy.exists());
+        assert!(std::fs::read_link(&legacy).is_ok());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&legacy)
+                .is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(applied.backup.unwrap()).unwrap(),
             original
@@ -395,6 +460,10 @@ mod tests {
         assert_eq!(applied.backup.as_deref(), Some(backup.as_path()));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
         assert!(!paths::legacy_manifest_path(path).exists());
+        #[cfg(unix)]
+        std::fs::remove_file(paths::legacy_manifest_path(path)).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(paths::legacy_manifest_path(path)).unwrap();
         std::fs::write(paths::legacy_manifest_path(path), original).unwrap();
         assert!(matches!(
             read_manifest(path),

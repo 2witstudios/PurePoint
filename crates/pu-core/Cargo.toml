@@ -33,6 +33,7 @@ ts = ["dep:ts-rs"]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+junction = "2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

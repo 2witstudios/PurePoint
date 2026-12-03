@@ -50,11 +50,12 @@ worktree at the project level.
 
 When the preview looks right, run the same command with `--apply`. The command
 moves version 1 to `.pu/manifest.v1.json.bak` and publishes
-`.pu/manifest-v2.json`. Agent IDs, worktree paths and checkout contents stay
+`.pu/manifest-v2.json`. A guard link reserves the old filename so a previous
+release cannot reinitialize the project. Agent IDs, worktree paths and checkout contents stay
 intact. Restart clients and the daemon on the same release. An interrupted
 migration can resume from the backup by repeating `--apply`.
 
-To roll back before doing any v2 work, stop all versions, move
-`.pu/manifest-v2.json` aside and restore the backup as `.pu/manifest.json`
-before launching the older app or running its `init` command. The backup only
+To roll back before doing any v2 work, stop all versions and move
+`.pu/manifest-v2.json` aside. Remove the guard link at `.pu/manifest.json`
+and restore the backup to that path before launching the older app. The backup
 contains pre-upgrade state.

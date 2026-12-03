@@ -6,9 +6,9 @@ All fields use camelCase JSON serialization. The daemon requires version 2. Run
 `pu migrate-worktrees` to preview and `pu migrate-worktrees --apply` to convert
 from version 1. Stop the project's writers before applying. Migration moves
 `.pu/manifest.json` to `.pu/manifest.v1.json.bak` before publishing the new file.
-With the legacy pathname absent, legacy create and spawn requests refuse before
-acting on Git. A retry can finish from the backup after an interrupted conversion.
-The updated daemon refuses an independently recreated legacy manifest alongside v2.
+An inactive link at the legacy pathname resolves to no file, so v1 create and
+spawn requests refuse before acting on Git and v1 init cannot recreate the old
+manifest. A retry can finish from the backup after an interrupted conversion.
 
 ## Root object
 
@@ -103,7 +103,7 @@ The updated daemon refuses an independently recreated legacy manifest alongside 
 ## Persistence
 
 - **Writes**: Atomic via temp file, fsync, rename
-- **Locking**: Advisory exclusive lock via `fs4` during updates
+- **Locking**: Advisory exclusive lock at `.pu/manifest.json.lock` via `fs4` during updates and migration
 - **Watching**: macOS app uses GCD `DispatchSource` with 50ms debounce
 
 ## Backward Compatibility

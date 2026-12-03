@@ -138,6 +138,21 @@ pub(crate) async fn worktree_branch_tip(
     path: &Path,
     branch: &str,
 ) -> std::io::Result<String> {
+    let path = linked_checkout(root, path).await?;
+    let expected = format!("refs/heads/{branch}");
+    if read_worktree_ref(&["symbolic-ref", "HEAD"], &path).await? != expected {
+        return Err(std::io::Error::other(format!(
+            "worktree no longer checks out {branch}"
+        )));
+    }
+    read_worktree_ref(
+        &["rev-parse", "--verify", &format!("{expected}^{{commit}}")],
+        &path,
+    )
+    .await
+}
+
+async fn linked_checkout(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
     let (top, dir, common) = hook_location(path).await?;
     let (_, _, root_common) = hook_location(root).await?;
     let path = pu_core::canon::canonicalize(path)?;
@@ -150,17 +165,7 @@ pub(crate) async fn worktree_branch_tip(
         ));
     }
 
-    let expected = format!("refs/heads/{branch}");
-    if read_worktree_ref(&["symbolic-ref", "HEAD"], &path).await? != expected {
-        return Err(std::io::Error::other(format!(
-            "worktree no longer checks out {branch}"
-        )));
-    }
-    read_worktree_ref(
-        &["rev-parse", "--verify", &format!("{expected}^{{commit}}")],
-        &path,
-    )
-    .await
+    Ok(path)
 }
 
 async fn read_worktree_ref(args: &[&str], path: &Path) -> std::io::Result<String> {
@@ -182,28 +187,93 @@ pub(crate) async fn create_child_worktree(
     branch: &str,
     commit: &str,
 ) -> std::io::Result<()> {
-    let path_arg = path.to_string_lossy();
-    let created = run_git(&["worktree", "add", "-b", branch, &path_arg, commit], root).await;
-    // A post-checkout hook can fail after Git creates the checkout. The
-    // destination is unique to this attempt, so only undo a verified checkout.
-    let (result, own_checkout) = match created {
-        Ok(_) => (
-            worktree_branch_tip(root, path, branch).await.map(|_| ()),
-            true,
-        ),
-        Err(error) => (
-            Err(error),
-            worktree_branch_tip(root, path, branch)
-                .await
-                .as_deref()
-                .ok()
-                == Some(commit),
-        ),
-    };
-    if result.is_err() && own_checkout && remove_worktree(root, path).await.is_ok() {
-        let _ = delete_local_branch(root, branch).await;
+    if path_present(path).await? || registered_checkout(root, path).await? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("worktree destination already exists: {}", path.display()),
+        ));
     }
-    result
+    // Reserve the branch first. This fails atomically if that branch already
+    // exists, so a later checkout failure cannot roll back someone else's ref.
+    run_git(&["branch", "--no-track", branch, commit], root).await?;
+    let path_arg = path.to_string_lossy();
+    let result = match run_git(
+        &["worktree", "add", "--no-guess-remote", &path_arg, branch],
+        root,
+    )
+    .await
+    {
+        Ok(_) => match worktree_branch_tip(root, path, branch).await {
+            Ok(tip) if tip == commit => Ok(()),
+            Ok(_) => Err(std::io::Error::other(
+                "child branch changed during checkout",
+            )),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        return match rollback_child_worktree(root, path, branch, commit).await {
+            Ok(()) => Err(error),
+            Err(rollback) => Err(std::io::Error::other(format!(
+                "{error}. Could not finish rolling back {branch} at {}: {rollback}",
+                path.display()
+            ))),
+        };
+    }
+    Ok(())
+}
+
+async fn rollback_child_worktree(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+    commit: &str,
+) -> std::io::Result<()> {
+    // Worktree add can leave a registered checkout behind after a failing
+    // post-checkout hook. Verify that checkout even if the hook detached HEAD.
+    if registered_checkout(root, path).await? {
+        linked_checkout(root, path).await?;
+        remove_worktree(root, path).await?;
+    } else if path_present(path).await? {
+        return Err(std::io::Error::other("unregistered checkout path remains"));
+    }
+    let reference = format!("refs/heads/{branch}");
+    let entries = worktree_entries(root).await?;
+    if entries
+        .split('\0')
+        .any(|field| field.strip_prefix("branch ") == Some(reference.as_str()))
+    {
+        return Err(std::io::Error::other("child branch is still checked out"));
+    }
+    // Only undo the exact branch tip this attempt created.
+    run_git(
+        &["update-ref", "--no-deref", "-d", &reference, commit],
+        root,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn registered_checkout(root: &Path, path: &Path) -> std::io::Result<bool> {
+    let path = pu_core::canon::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let entries = worktree_entries(root).await?;
+    Ok(entries
+        .split('\0')
+        .filter_map(|field| field.strip_prefix("worktree "))
+        .any(|registered| pu_core::canon::same_path(registered, &path)))
+}
+
+async fn worktree_entries(root: &Path) -> std::io::Result<String> {
+    run_git(&["worktree", "list", "--porcelain", "-z"], root).await
+}
+
+async fn path_present(path: &Path) -> std::io::Result<bool> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Install into Git's effective default hooks directory. Linked worktrees
@@ -665,6 +735,54 @@ mod tests {
         let result = create_worktree(tmp.path(), &wt_path, "pu/test-branch", "HEAD").await;
         assert!(result.is_ok(), "create_worktree failed: {result:?}");
         assert!(wt_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn given_a_failing_post_checkout_hook_should_roll_back_a_detached_child() {
+        let fixture = TempDir::new().unwrap();
+        let root = fixture.path().join("project");
+        let hooks = fixture.path().join("hooks");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&hooks).unwrap();
+        init_git_repo(&root);
+        run_git(
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+            &root,
+        )
+        .await
+        .unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ngit -c core.hooksPath=/dev/null checkout --detach --quiet HEAD || exit 39\nprintf 'detached then failed\\n' >&2\nexit 37\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let prior = worktree_entries(&root).await.unwrap();
+        let commit = run_git(&["rev-parse", "HEAD"], &root).await.unwrap();
+        let path = root.join("failed-child");
+
+        let error = create_child_worktree(&root, &path, "pu/will-fail", &commit)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("detached then failed"),
+            "{error}"
+        );
+        assert!(
+            !error.to_string().contains("Could not finish rolling back"),
+            "{error}"
+        );
+        assert!(!path.exists());
+        assert_eq!(worktree_entries(&root).await.unwrap(), prior);
+        assert_eq!(
+            run_git(&["branch", "--list", "pu/will-fail"], &root)
+                .await
+                .unwrap(),
+            ""
+        );
+        assert_eq!(run_git(&["status", "--short"], &root).await.unwrap(), "");
     }
 
     #[tokio::test]
