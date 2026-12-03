@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use pu_core::canon::CanonicalPath;
 use pu_core::protocol::{PROTOCOL_VERSION, Response};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -8,7 +9,7 @@ use tokio::net::UnixListener;
 #[tokio::test]
 async fn given_old_daemon_local_only_clean_should_refuse_without_falling_back() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let root = temp.path().canonical().unwrap();
     let socket = root.join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let (observed, mut requests) = tokio::sync::mpsc::unbounded_channel();

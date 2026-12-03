@@ -146,7 +146,7 @@ async fn given_manifest_should_be_readable_by_macos_app() {
 
 enum TestServer {
     Task(tokio::task::JoinHandle<()>),
-    Child(tokio::process::Child),
+    Child(Box<tokio::process::Child>),
 }
 
 /// Test harness that handles server setup, project init, and shutdown.
@@ -228,7 +228,7 @@ impl TestHarness {
             _tmp: tmp,
             sock,
             project,
-            server: TestServer::Child(child),
+            server: TestServer::Child(Box::new(child)),
         };
         assert!(matches!(
             h.send(&Request::Init {
