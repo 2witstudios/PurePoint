@@ -21,7 +21,7 @@ tracing-subscriber = "0.3"
 vt100 = "0.16.2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 base64 = { workspace = true }
-notify = "8"
+notify = "9"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 tempfile = "3"
 fs4 = "1.1"
