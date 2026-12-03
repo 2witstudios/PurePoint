@@ -116,7 +116,9 @@ describe('Point Guard', () => {
     await newChat.click();
     await expect($('[data-testid="pg-court"]')).toBeDisplayed();
     const receipt = $('[data-testid="pg-receipt"]');
-    await expect(receipt).not.toBeExisting();
+    await expect(receipt).toHaveText(expect.stringContaining('Queued follow-up'));
+    await expect(receipt.$('button=Restore')).not.toBeExisting();
+    await expect(receipt.$('button=Dismiss')).toBeDisplayed();
 
     const rail = $('[data-testid="pg-conversations"]');
     if (!(await rail.isDisplayed())) {

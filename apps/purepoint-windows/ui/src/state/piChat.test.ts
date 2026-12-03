@@ -315,7 +315,7 @@ describe('PiChatModel submission recovery', () => {
 
       bridge.push({ type: 'snapshot', ...snapshot({ revision: 3, sessionId: 's2' }) });
       chat.setDraft('Draft B');
-      expect(chat.recoverable).toEqual([]);
+      expect(chat.recoverable).toEqual([receipt]);
       chat.restore(receipt);
       expect(chat.draft).toBe('Draft B');
 
@@ -325,6 +325,30 @@ describe('PiChatModel submission recovery', () => {
       chat.restore(receipt);
       expect(chat.draft).toBe('Saved from A');
       expect(chat.recoverable).toEqual([]);
+    } finally {
+      chat.disconnect();
+    }
+  });
+
+  it('keeps a failed first message dismissible after leaving the empty session', async () => {
+    const { chat, bridge } = await connected();
+    try {
+      chat.setDraft('A first message');
+      const sending = chat.submit('send');
+      await vi.waitFor(() => {
+        expect(bridge.last('send')).toBeDefined();
+      });
+      bridge.receipt(bridge.last('send')?.id ?? '', null, false, 'Rejected before delivery');
+      await sending;
+
+      bridge.push({ type: 'snapshot', ...snapshot({ revision: 2, sessionId: 'new' }) });
+      const receipt = chat.recoverable.find((item) => item.text === 'A first message');
+      if (receipt === undefined) throw new Error('Expected the original receipt to be dismissible');
+
+      chat.restore(receipt);
+      expect(chat.draft).toBe('');
+      chat.dismissSubmission(receipt.id);
+      expect(chat.submissions).toEqual([]);
     } finally {
       chat.disconnect();
     }

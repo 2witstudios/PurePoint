@@ -743,7 +743,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         if demo {
             browsing = PiHistory(
                 sessionId: conversation.id, title: conversation.title,
-                messages: [PiChatMessage(id: "old", role: "assistant", text: "There is room here for a fresh idea.")]);
+                messages: [PiChatMessage(id: "old", role: "assistant", text: "There is room here for a fresh idea.")])
             return
         }
         do {

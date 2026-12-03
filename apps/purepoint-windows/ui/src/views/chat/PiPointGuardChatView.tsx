@@ -852,15 +852,17 @@ function Composer({
           <div className="pg-receipt-text">{receipt.text}</div>
           <div className="pg-setup-row">
             <span className="pg-spacer" />
-            <button
-              type="button"
-              className="pg-button"
-              onClick={() => {
-                chat.restore(receipt);
-              }}
-            >
-              Restore
-            </button>
+            {chat.canRestore(receipt) && (
+              <button
+                type="button"
+                className="pg-button"
+                onClick={() => {
+                  chat.restore(receipt);
+                }}
+              >
+                Restore
+              </button>
+            )}
             <button
               type="button"
               className="pg-button"

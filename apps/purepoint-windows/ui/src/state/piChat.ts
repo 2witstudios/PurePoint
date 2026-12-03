@@ -382,10 +382,10 @@ export class PiChatModel {
     return endpoint + ':' + (this.s.snapshot?.sessionId ?? 'local');
   }
   get recoverable(): PiSubmission[] {
-    return this.s.submissions.filter((receipt) => this.canRestore(receipt));
+    return this.s.submissions.filter((receipt) => receipt.recoverable);
   }
 
-  private canRestore(receipt: PiSubmission): boolean {
+  canRestore(receipt: PiSubmission): boolean {
     return (
       this.s.browsing === null &&
       receipt.sessionId === this.s.snapshot?.sessionId &&
