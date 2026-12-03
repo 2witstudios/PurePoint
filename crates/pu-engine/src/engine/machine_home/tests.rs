@@ -59,6 +59,15 @@ async fn given_a_gitless_daemon_should_track_home_agents_outside_project_invento
     )
     .unwrap();
     assert_eq!(status["agents"][0]["id"], first["agent_id"]);
+    let resolved = request(
+        &restarted,
+        json!({"type":"resolve_agent","agent_id":first["agent_id"]}),
+    )
+    .await;
+    assert!(
+        matches!(resolved, Response::AgentResolved { project_root: Some(root), .. }
+        if root == scope.as_str().unwrap())
+    );
 }
 
 fn engine_for(state: &Path, home: &Path) -> Engine {

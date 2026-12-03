@@ -522,16 +522,8 @@ export class AppState implements ProjectStateOwner {
     };
   }
 
-  /** Local daemons report bare roots; the status stream names the project by root. */
-  private localProject(root: string): ProjectState | null {
-    return this.localManagedProjects.find((project) => project.projectRoot === root) ?? null;
-  }
-
-  /** The project an event names: a machine's when it carries a machine id, else a local one. */
   private eventProject(root: string, machineId: string | null | undefined): ProjectState | null {
-    if (machineId === null || machineId === undefined) return this.localProject(root);
-    const machine = this.machines.find((candidate) => candidate.machine.id === machineId);
-    return machine?.projects.find((project) => project.projectRoot === root) ?? null;
+    return this.projectState(projectKeyId(projectKey(root, machineId ?? null)));
   }
 
   handleStatusEvent(event: StatusEvent): void {
@@ -555,7 +547,7 @@ export class AppState implements ProjectStateOwner {
   }
 
   handleManifestChanged(event: ManifestChanged): void {
-    this.localProject(event.projectRoot)?.handleManifestChanged();
+    this.projectState(event.projectRoot)?.handleManifestChanged();
   }
 
   handleProjectsChanged(event: ProjectsChanged): void {
