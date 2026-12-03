@@ -168,6 +168,20 @@ export type Request =
       mentions?: Array<Mention>;
       ui?: boolean;
     }
+  | {
+      type: 'conversation_submit_steered';
+      agent_id: string;
+      request_id: string;
+      text: string;
+      /**
+       * A composer can bind the action to the turn the person saw.
+       */
+      expected_turn_id?: string;
+      sender_agent_id?: string;
+      attachments?: Array<Attachment>;
+      mentions?: Array<Mention>;
+      ui?: boolean;
+    }
   | { type: 'conversation_delivery'; agent_id: string; request_id?: string; turn_id?: string }
   | {
       type: 'conversation_attachment_read';
@@ -179,6 +193,12 @@ export type Request =
   | { type: 'conversation_set_model'; agent_id: string; model: string }
   | { type: 'conversation_set_mode'; agent_id: string; mode: string }
   | { type: 'conversation_steer'; agent_id: string; queued_id: string }
+  | {
+      type: 'conversation_steer_tracked';
+      agent_id: string;
+      queued_id: string;
+      expected_turn_id?: string;
+    }
   | { type: 'conversation_unqueue'; agent_id: string; queued_id: string }
   | { type: 'conversation_compact'; agent_id: string }
   | { type: 'conversation_retry'; agent_id: string }

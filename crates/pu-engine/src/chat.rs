@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use pu_core::conversation::{
     CodexSandbox, Conversation, Decision, Delivery, DeliveryState, Driver, DriverError, DriverKind,
     Effect, Event, ItemBody, ItemStatus, NoticeLevel, OpenOptions, PermissionMode, QueueState,
-    QueuedMessage, RuntimeRequest, SendIds, Snapshot, Thread, TurnStatus, UserMessage, driver,
+    QueuedMessage, RuntimeRequest, SendIds, Snapshot, SteerOutcome, Thread, TurnStatus,
+    UserMessage, driver,
 };
 #[cfg(all(test, unix))]
 use pu_core::{canon::CanonicalPath, conversation::PreparedAttachment};
@@ -87,6 +88,12 @@ pub struct Launch {
 pub struct Update {
     pub revision: u64,
     pub event: Event,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SubmitMode<'a> {
+    Fifo,
+    Steer { expected_turn: Option<&'a str> },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -196,6 +203,7 @@ struct Process {
     opened: bool,
     /// No person has asked this process to send a turn or change its settings.
     background: bool,
+    stopping: bool,
     initialized: watch::Sender<bool>,
     prompted: bool,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
@@ -947,6 +955,7 @@ impl ChatSession {
         request_id: &str,
         fingerprint: String,
         mut message: UserMessage,
+        mode: SubmitMode<'_>,
     ) -> Result<Delivery, ChatError> {
         if request_id.is_empty()
             || request_id.len() > 128
@@ -973,6 +982,11 @@ impl ChatSession {
             self.persist_delivery(&mut inner).await?;
             return Ok(delivery);
         }
+        if self.point_guard_login.is_some() && Self::busy(&inner) {
+            return Err(ChatError::InvalidState(
+                "Point Guard is already working. Try again when the current turn ends.".into(),
+            ));
+        }
         if message.text.trim().is_empty()
             && message.attachments.is_empty()
             && message.mentions.is_empty()
@@ -994,6 +1008,8 @@ impl ChatSession {
             message_id: entry.ids.message_id.clone(),
             turn_id: entry.ids.turn_id.clone(),
             accepted_turn_id: None,
+            steer_outcome: matches!(mode, SubmitMode::Steer { .. })
+                .then_some(SteerOutcome::Pending),
             state: DeliveryState::Queued,
             acknowledged: false,
             error: None,
@@ -1015,12 +1031,18 @@ impl ChatSession {
             self.fail_submission(&mut inner, request_id, &error.to_string());
             return Err(error);
         }
-        if let Err(error) = self.pump(&mut inner).await {
+        let dispatched = match mode {
+            SubmitMode::Fifo => self.pump(&mut inner).await,
+            SubmitMode::Steer { expected_turn } => {
+                self.try_steer(&mut inner, request_id, expected_turn).await
+            }
+        };
+        if let Err(error) = dispatched {
             self.fail_submission(&mut inner, request_id, &error.to_string());
             self.persist_delivery(&mut inner).await?;
         }
         let delivery = inner.conversation.snapshot().deliveries[request_id].clone();
-        if !delivery.state.pending() {
+        if !delivery.state.pending() || delivery.steer_outcome.is_some() {
             self.persist_delivery(&mut inner).await?;
         }
         Ok(delivery)
@@ -1058,7 +1080,7 @@ impl ChatSession {
         } else {
             Vec::new()
         };
-        if !delivery.state.pending() {
+        if !delivery.state.pending() || delivery.steer_outcome.is_some() {
             self.persist_delivery(&mut inner).await?;
         }
         Ok(Some((delivery, requests)))
@@ -1121,6 +1143,9 @@ impl ChatSession {
             .clone();
         delivery.state = state;
         delivery.error = error;
+        if !state.pending() && delivery.steer_outcome == Some(SteerOutcome::Pending) {
+            delivery.steer_outcome = None;
+        }
         Some(Self::delivery_event(delivery))
     }
 
@@ -1178,92 +1203,284 @@ impl ChatSession {
     /// Hand a queued message to the agent now (CONV-028): into the running
     /// turn where the agent takes it, as the next turn where there is none.
     pub async fn steer(self: &Arc<Self>, queued_id: &str) -> Result<(), ChatError> {
+        self.steer_queued(queued_id, false, None).await.map(|_| ())
+    }
+
+    pub(crate) async fn steer_queued(
+        self: &Arc<Self>,
+        queued_id: &str,
+        tracked: bool,
+        expected_turn: Option<&str>,
+    ) -> Result<Delivery, ChatError> {
         let mut inner = self.inner.lock().await;
-        if !inner.conversation.snapshot().capabilities.steer {
+        let snapshot = inner.conversation.snapshot();
+        if !tracked && !snapshot.capabilities.steer {
             return Err(ChatError::Unsupported("sending a queued message now"));
         }
-        let Some(at) = inner
-            .queue
-            .iter()
-            .position(|q| q.ids.message_id == queued_id)
-        else {
-            // One the daemon already handed to the agent's own queue.
-            if Self::handed_over(&inner, queued_id)
-                && let Some(process) = inner.process.as_mut()
+        if tracked
+            && let Some(mut delivery) = snapshot
+                .deliveries
+                .values()
+                .find(|delivery| {
+                    delivery.message_id == queued_id
+                        && (delivery.steer_outcome.is_some()
+                            || delivery.state != DeliveryState::Queued)
+                })
+                .cloned()
+        {
+            if delivery.steer_outcome.is_none()
+                && matches!(
+                    delivery.state,
+                    DeliveryState::Starting | DeliveryState::Accepted | DeliveryState::Completed
+                )
             {
-                let effects = process.driver.send_now(queued_id)?;
-                self.run(&mut inner, effects);
-                return Ok(());
+                delivery.steer_outcome = Some(SteerOutcome::QueuedForNextTurn);
+                self.run(&mut inner, vec![Self::delivery_event(delivery.clone())]);
             }
+            self.persist_delivery(&mut inner).await?;
+            return Ok(delivery);
+        }
+        let Some(entry) = inner
+            .queue
+            .iter_mut()
+            .find(|entry| entry.ids.message_id == queued_id)
+        else {
             return Err(ChatError::NotQueued(queued_id.to_owned()));
         };
-        if !Self::busy(&inner) {
-            // No turn to steer into: it simply goes next.
-            let entry = inner.queue.remove(at).expect("found above");
-            inner.queue.push_front(entry);
-            return self.pump(&mut inner).await;
-        }
-        let Work::Message(mut message) = inner.queue[at].work.clone() else {
+        if !matches!(entry.work, Work::Message(_)) {
             return Err(ChatError::InvalidState(
                 "a compaction waits for the running turn".into(),
             ));
-        };
-        let prepared = match &inner.queue[at].prepared {
-            Some(prepared) => prepared.clone(),
-            None => self.prepare_attachments(&mut message)?,
-        };
-        let ids = inner.queue[at].ids.clone();
-        let prepared = crate::chat_attachments::cache_for_delivery(
-            self.launch.kind,
-            &self.agent_id,
-            &ids.message_id,
-            &message,
-            prepared,
-        )?;
-        let entry = inner.queue[at].clone();
-        if let Err(error) = self.mark_dispatch(&mut inner, &entry).await {
-            if let Some(request_id) = &entry.request_id {
-                self.fail_submission(&mut inner, request_id, &error.to_string());
-            }
+        }
+        let request_id = entry
+            .request_id
+            .get_or_insert_with(|| format!("steer-{}", pu_core::id::session_id()))
+            .clone();
+        let turn_id = entry.ids.turn_id.clone();
+        let mut delivery = inner
+            .conversation
+            .snapshot()
+            .deliveries
+            .get(&request_id)
+            .cloned()
+            .unwrap_or_else(|| Delivery {
+                request_id: request_id.clone(),
+                message_id: queued_id.to_owned(),
+                turn_id,
+                accepted_turn_id: None,
+                steer_outcome: None,
+                state: DeliveryState::Queued,
+                acknowledged: false,
+                error: None,
+                stop_reason: None,
+            });
+        if delivery.state != DeliveryState::Queued {
+            return Ok(delivery);
+        }
+        delivery.steer_outcome = Some(SteerOutcome::Pending);
+        self.run(&mut inner, vec![Self::delivery_event(delivery)]);
+        if let Err(error) = self.try_steer(&mut inner, &request_id, expected_turn).await {
+            self.fail_submission(&mut inner, &request_id, &error.to_string());
             return Err(error);
         }
-        let process = inner.process.as_mut().expect("busy implies a process");
-        let mut effects = match process
-            .driver
-            .send_prepared(ids.clone(), &message, &prepared)
-        {
-            Ok(effects) => effects,
-            Err(error) => {
-                if let Some(request_id) = &entry.request_id {
-                    self.fail_submission(&mut inner, request_id, &error.to_string());
-                }
-                return Err(error.into());
-            }
+        self.persist_delivery(&mut inner).await?;
+        Ok(inner.conversation.snapshot().deliveries[&request_id].clone())
+    }
+
+    /// Keep the entry in its original position until native evidence settles
+    /// the attempt. A confirmed refusal can then restore the held row in place.
+    async fn try_steer(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        request_id: &str,
+        expected_turn: Option<&str>,
+    ) -> Result<(), ChatError> {
+        let entry = inner
+            .queue
+            .iter()
+            .find(|entry| entry.request_id.as_deref() == Some(request_id))
+            .expect("steering a held message")
+            .clone();
+        let Work::Message(mut message) = entry.work.clone() else {
+            unreachable!("only messages can be steered");
         };
-        // Should the agent refuse it now, the driver still holds the
-        // message and sends it next: never lost.
-        match process.driver.send_now(&ids.message_id) {
-            Ok(more) => effects.extend(more),
-            Err(e) => {
-                tracing::warn!(agent = %self.agent_id, "send now fell back to next turn: {e}")
+        inner.dispatch_queue = true;
+        let matches_turn = expected_turn.is_none_or(|expected| {
+            inner
+                .conversation
+                .snapshot()
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.id == expected && turn.status == TurnStatus::Running)
+        });
+        let can_steer = matches_turn
+            && inner.process.as_ref().is_some_and(|process| {
+                !process.stopping && !process.driver.broken() && process.driver.can_steer(&message)
+            });
+        if can_steer {
+            let prepared = match &entry.prepared {
+                Some(prepared) => prepared.clone(),
+                None => self.prepare_attachments(&mut message)?,
+            };
+            let prepared = crate::chat_attachments::cache_for_delivery(
+                self.launch.kind,
+                &self.agent_id,
+                &entry.ids.message_id,
+                &message,
+                prepared,
+            )?;
+            self.mark_dispatch(inner, &entry).await?;
+            let process = inner.process.as_mut().expect("checked above");
+            if let Some(effects) =
+                process
+                    .driver
+                    .steer_prepared(entry.ids.clone(), &message, &prepared)?
+            {
+                process.background = false;
+                Self::remember(inner, &entry.ids.turn_id, message);
+                let handed = Effect::event(Event::Queued {
+                    message: entry.shown_as(QueueState::HandedOver),
+                });
+                self.run(inner, std::iter::once(handed).chain(effects).collect());
+                self.expire_steer(inner.generation, request_id.to_owned());
+                return Ok(());
             }
         }
-        let kind = process.driver.kind();
-        let entry = inner.queue.remove(at).expect("found above");
-        if kind == DriverKind::Codex {
-            // Codex owns the input until it acknowledges the steering RPC or
-            // starts a fallback turn. Its Unqueued event retires the chip.
-            effects.insert(
-                0,
-                Effect::event(Event::Queued {
-                    message: entry.shown_as(QueueState::HandedOver),
-                }),
-            );
+        let effects = Self::steer_effects(
+            inner,
+            &entry.ids.message_id,
+            SteerOutcome::QueuedForNextTurn,
+            true,
+        );
+        self.run(inner, effects);
+        self.persist_delivery(inner).await?;
+        self.pump(inner).await
+    }
+
+    fn expire_steer(self: &Arc<Self>, generation: u64, request_id: String) {
+        let chat = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let Some(chat) = chat.upgrade() else { return };
+            chat.resolve_expired_steer(generation, &request_id).await;
+        });
+    }
+
+    async fn resolve_expired_steer(self: &Arc<Self>, generation: u64, request_id: &str) {
+        let mut inner = self.inner.lock().await;
+        if inner.generation != generation {
+            return;
         }
-        Self::attach_message_parts(&mut effects, &ids.message_id, &message);
-        Self::remember(&mut inner, &ids.turn_id, message);
+        let Some(delivery) = inner
+            .conversation
+            .snapshot()
+            .deliveries
+            .get(request_id)
+            .filter(|delivery| {
+                delivery.state == DeliveryState::Starting
+                    && delivery.steer_outcome == Some(SteerOutcome::Pending)
+            })
+        else {
+            return;
+        };
+        let message_id = delivery.message_id.clone();
+        let effects = Self::steer_effects(&mut inner, &message_id, SteerOutcome::Uncertain, false);
         self.run(&mut inner, effects);
-        Ok(())
+
+        if self.launch.kind == DriverKind::Claude {
+            // Claude could still be holding the prompt. Reopen its session
+            // before giving it any other queued work.
+            if let Some(process) = inner.process.as_mut() {
+                process.stopping = true;
+            }
+            let stopped = self.request_process_stop(Some(generation));
+            drop(inner);
+            if let Some(mut done) = stopped
+                && matches!(
+                    tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await,
+                    Ok(Ok(_))
+                )
+            {
+                let mut inner = self.inner.lock().await;
+                if inner.generation == generation
+                    && inner.dispatch_queue
+                    && !inner.shutting_down
+                    && let Err(error) = self.pump(&mut inner).await
+                {
+                    self.fail_queue(&mut inner, &error.to_string());
+                }
+            }
+        } else {
+            if let Some(process) = inner.process.as_mut() {
+                process.driver.abandon_steer(&message_id);
+            }
+            let _ = self.hand_over(&mut inner, None).await;
+        }
+    }
+
+    fn steer_effects(
+        inner: &mut Inner,
+        message_id: &str,
+        outcome: SteerOutcome,
+        fallback: bool,
+    ) -> Vec<Effect> {
+        let Some(mut delivery) = inner
+            .conversation
+            .snapshot()
+            .deliveries
+            .values()
+            .find(|delivery| {
+                delivery.message_id == message_id
+                    && delivery.steer_outcome == Some(SteerOutcome::Pending)
+            })
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        delivery.steer_outcome = Some(outcome);
+        let mut effects = Vec::new();
+        if fallback {
+            delivery.state = DeliveryState::Queued;
+            if let Some(entry) = inner
+                .queue
+                .iter()
+                .find(|entry| entry.ids.message_id == message_id)
+            {
+                effects.push(Effect::event(Event::Queued {
+                    message: entry.shown_as(QueueState::Held),
+                }));
+            }
+        } else {
+            let entry = inner
+                .queue
+                .iter()
+                .position(|entry| entry.ids.message_id == message_id)
+                .and_then(|at| inner.queue.remove(at));
+            if outcome == SteerOutcome::Uncertain {
+                delivery.state = DeliveryState::Uncertain;
+                delivery.error =
+                    Some("The agent did not confirm the result of the steering request.".into());
+                effects.push(Effect::event(Event::Unqueued {
+                    id: message_id.to_owned(),
+                }));
+                if let Some(entry) = entry {
+                    let preview: String = entry.text().chars().take(160).collect();
+                    effects.push(Effect::event(Event::Item {
+                        item: pu_core::conversation::Item::new(
+                            format!("steer-uncertain:{message_id}"),
+                            None,
+                            ItemStatus::Completed,
+                            ItemBody::Notice {
+                                level: NoticeLevel::Warning,
+                                text: format!("Steering outcome uncertain for “{preview}”"),
+                            },
+                        ),
+                    }));
+                }
+            }
+        }
+        effects.push(Self::delivery_event(delivery));
+        effects
     }
 
     /// Remove a queued message so it is never sent (CONV-028).
@@ -1272,7 +1489,7 @@ impl ChatSession {
         if let Some(at) = inner
             .queue
             .iter()
-            .position(|q| q.ids.message_id == queued_id)
+            .position(|q| q.ids.message_id == queued_id && !Self::handed_over(&inner, queued_id))
         {
             let entry = inner.queue.remove(at).expect("found above");
             if entry.shown {
@@ -1407,7 +1624,10 @@ impl ChatSession {
     /// True while a turn runs or the driver holds a message.
     fn busy(inner: &Inner) -> bool {
         inner.conversation.snapshot().is_running()
-            || inner.process.as_ref().is_some_and(|p| p.driver.busy())
+            || inner
+                .process
+                .as_ref()
+                .is_some_and(|p| p.stopping || p.driver.busy())
     }
 
     fn handed_over(inner: &Inner, queued_id: &str) -> bool {
@@ -1852,6 +2072,7 @@ impl ChatSession {
     async fn stop_process(&self, shutdown: bool) {
         let mut inner = self.inner.lock().await;
         inner.allow_background_start = false;
+        inner.dispatch_queue = false;
         inner.shutting_down |= shutdown;
         if !shutdown {
             self.record_stopped(&mut inner);
@@ -1936,21 +2157,20 @@ impl ChatSession {
 
     /// [`stop`](Self::stop), only if the running process is still `generation`.
     async fn stop_generation(&self, generation: Option<u64>) {
-        let done = {
-            let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(control) = control
-                .as_mut()
-                .filter(|c| generation.is_none_or(|g| g == c.generation))
-            else {
-                return;
-            };
-            if let Some(stop) = control.stop.take() {
-                let _ = stop.send(());
-            }
-            control.done.clone()
-        };
-        let mut done = done;
-        let _ = tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await;
+        if let Some(mut done) = self.request_process_stop(generation) {
+            let _ = tokio::time::timeout(STOP_GRACE * 3, done.wait_for(|d| *d)).await;
+        }
+    }
+
+    fn request_process_stop(&self, generation: Option<u64>) -> Option<watch::Receiver<bool>> {
+        let mut control = self.control.lock().unwrap_or_else(|e| e.into_inner());
+        let control = control
+            .as_mut()
+            .filter(|c| generation.is_none_or(|g| g == c.generation))?;
+        if let Some(stop) = control.stop.take() {
+            let _ = stop.send(());
+        }
+        Some(control.done.clone())
     }
 
     /// The agent was killed: delete its saved conversation for good.
@@ -2220,6 +2440,7 @@ impl ChatSession {
             start,
             opened: false,
             background,
+            stopping: false,
             initialized: watch::Sender::new(false),
             prompted: inner
                 .recovery
@@ -2292,6 +2513,9 @@ impl ChatSession {
                 Event::Item { item } if item.id == next.message_id => {
                     if item.status == ItemStatus::Cancelled {
                         next.state = DeliveryState::Withdrawn;
+                        if next.steer_outcome == Some(SteerOutcome::Pending) {
+                            next.steer_outcome = None;
+                        }
                     } else if let Some(turn_id) = &item.turn_id {
                         let steered = next.turn_id != *turn_id;
                         next.accepted_turn_id = steered.then(|| turn_id.clone());
@@ -2302,6 +2526,7 @@ impl ChatSession {
                             // Codex can acknowledge a steer just after the receiving
                             // turn ended. The driver's pending steer holds the next turn.
                             next.acknowledged = true;
+                            next.steer_outcome = Some(SteerOutcome::JoinedRunningTurn);
                             next.state = match turn.status {
                                 TurnStatus::Running => DeliveryState::Accepted,
                                 TurnStatus::Completed => DeliveryState::Completed,
@@ -2364,6 +2589,16 @@ impl ChatSession {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
+                Effect::Steer {
+                    message_id,
+                    outcome,
+                    fallback,
+                } => {
+                    let updates = Self::steer_effects(inner, &message_id, outcome, fallback);
+                    for update in updates.into_iter().rev() {
+                        effects.push_front(update);
+                    }
+                }
                 Effect::Write(frame) => {
                     let Some(process) = inner.process.as_mut() else {
                         continue;
@@ -2421,6 +2656,11 @@ impl ChatSession {
                         message.sender.clone_from(&earlier.sender);
                     }
                     let event = inner.conversation.stamp(event, now_ms);
+                    if let Event::Unqueued { id } = &event
+                        && Self::handed_over(inner, id)
+                    {
+                        inner.queue.retain(|entry| entry.ids.message_id != *id);
+                    }
                     if !inner.conversation.apply(&event, now_ms) {
                         continue;
                     }
@@ -2619,7 +2859,11 @@ impl ChatSession {
             *failed_open = true;
             return false;
         }
-        if can_dispatch && ended && inner.dispatch_queue && !inner.queue.is_empty() {
+        if can_dispatch
+            && (ended || !Self::busy(&inner))
+            && inner.dispatch_queue
+            && !inner.queue.is_empty()
+        {
             let _ = self.hand_over(&mut inner, None).await;
         }
         true
@@ -2870,6 +3114,22 @@ impl ChatSession {
                     OpenPlan::Fresh { new_id: false } if id_taken => Some(OpenPlan::Resume),
                     OpenPlan::Fresh { .. } => None,
                 };
+            }
+            let pending_steers: Vec<_> = inner
+                .conversation
+                .snapshot()
+                .deliveries
+                .values()
+                .filter(|delivery| {
+                    delivery.state == DeliveryState::Starting
+                        && delivery.steer_outcome == Some(SteerOutcome::Pending)
+                })
+                .map(|delivery| delivery.message_id.clone())
+                .collect();
+            for message_id in pending_steers {
+                let effects =
+                    Self::steer_effects(&mut inner, &message_id, SteerOutcome::Uncertain, false);
+                self.run(&mut inner, effects);
             }
             let uncertain = inner
                 .conversation
@@ -4041,7 +4301,8 @@ done
             name: Some("Sender".into()),
             worktree_id: Some("wt-sender".into()),
         });
-        chat.submit_tracked(id, fingerprint, message).await
+        chat.submit_tracked(id, fingerprint, message, SubmitMode::Fifo)
+            .await
     }
 
     #[tokio::test]
@@ -4398,6 +4659,314 @@ done
         chat.unqueue(&id).await.unwrap();
         assert!(chat.snapshot().await.queued.is_empty());
         assert_eq!(user_texts(&chat.snapshot().await), ["starting"]);
+    }
+
+    const STEERING_CODEX: &str = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -En 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
+  case "$frame" in
+    *'"thread/start"'*|*'"thread/resume"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"thread"},"model":"test"}}\n' "$id" ;;
+    *'"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"native-%s"}}}\n' "$id" "$id"
+      printf '{"method":"turn/started","params":{"threadId":"thread","turn":{"id":"native-%s"}}}\n' "$id"
+      case "$frame" in
+        *'"first turn"'*) first_id=$id ;;
+        *) printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"native-%s","status":"completed"}}}\n' "$id" ;;
+      esac ;;
+    *'"turn/steer"'*)
+      touch steer-written
+      while [ ! -f release-steer ]; do sleep 0.02; done
+      [ ! -f exit-before-steer-reply ] || exit 1
+      printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"native-%s","status":"completed"}}}\n' "$first_id"
+      printf '{"id":%s,"error":{"message":"stale expectedTurnId"}}\n' "$id" ;;
+    *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
+  esac
+done
+"#;
+
+    async fn steering_codex(dir: &Path) -> (Arc<ChatSession>, broadcast::Receiver<Update>) {
+        let mut launch = fake_launch(dir, STEERING_CODEX);
+        launch.kind = DriverKind::Codex;
+        let chat = ChatSession::new(
+            "ag-test",
+            &dir.display().to_string(),
+            launch,
+            None,
+            Some(dir.join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first turn").await.unwrap();
+        until(&mut updates, |event| {
+            matches!(event, Event::TurnAcknowledged { .. })
+        })
+        .await;
+        (chat, updates)
+    }
+
+    async fn submit_steer(chat: &Arc<ChatSession>, id: &str, text: &str) -> Delivery {
+        let message = UserMessage {
+            text: text.into(),
+            ..Default::default()
+        };
+        let fingerprint = format!("{}:steer", message.submission_fingerprint(None, false));
+        chat.submit_tracked(
+            id,
+            fingerprint,
+            message,
+            SubmitMode::Steer {
+                expected_turn: None,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_refusal_after_turn_end_should_restore_the_original_fifo_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates) = steering_codex(dir.path()).await;
+        let older = submit(&chat, "older", "older queued message")
+            .await
+            .unwrap();
+        let steering = submit_steer(&chat, "steer", "steered message").await;
+        let newer = submit(&chat, "newer", "newer queued message")
+            .await
+            .unwrap();
+        assert_eq!(steering.steer_outcome, Some(SteerOutcome::Pending));
+        std::fs::write(dir.path().join("release-steer"), "").unwrap();
+        until(&mut updates, |event| matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == newer.request_id && delivery.state == DeliveryState::Completed)).await;
+        let snapshot = chat.snapshot().await;
+        let receipt = &snapshot.deliveries["steer"];
+        assert_eq!(receipt.message_id, steering.message_id);
+        assert_eq!(receipt.turn_id, steering.turn_id);
+        assert_eq!(receipt.accepted_turn_id, None);
+        assert_eq!(receipt.steer_outcome, Some(SteerOutcome::QueuedForNextTurn));
+        assert_eq!(receipt.state, DeliveryState::Completed);
+        let seen: Vec<_> = snapshot
+            .items
+            .iter()
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+            .skip(1)
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(
+            seen,
+            [older.message_id, steering.message_id, newer.message_id]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_restart_with_an_unanswered_steer_should_replay_only_held_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _) = steering_codex(dir.path()).await;
+        let held = submit(&chat, "held", "held message").await.unwrap();
+        let steering = submit_steer(&chat, "steer", "steered message").await;
+        let stored: StoredConversation =
+            serde_json::from_slice(&std::fs::read(dir.path().join("conversation.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            stored.snapshot.deliveries["steer"].state,
+            DeliveryState::Starting
+        );
+        chat.stop().await;
+        let restored = ChatSession::from_store(
+            "ag-test",
+            &dir.path().display().to_string(),
+            chat.launch.clone(),
+            Some(stored),
+            Some(dir.path().join("restored.json")),
+            Arc::new(|| {}),
+            None,
+        );
+        let (snapshot, mut updates) = restored.subscribe().await;
+        assert_eq!(
+            snapshot
+                .queued
+                .iter()
+                .map(|item| &item.id)
+                .collect::<Vec<_>>(),
+            [&held.message_id]
+        );
+        let repeated = submit_steer(&restored, "steer", "steered message").await;
+        assert_eq!(repeated.message_id, steering.message_id);
+        assert_eq!(repeated.steer_outcome, Some(SteerOutcome::Uncertain));
+        assert_eq!(repeated.state, DeliveryState::Uncertain);
+        restored.resume_queue().await;
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == "held" && delivery.state == DeliveryState::Completed)
+        })
+        .await;
+        let dispatched =
+            std::fs::read_to_string(dir.path().join("restored.frames.ndjson")).unwrap();
+        assert!(dispatched.contains("held message"));
+        assert!(!dispatched.contains("steered message"));
+        restored.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_an_acp_steer_should_keep_the_existing_queue_order_and_report_deferral() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), FAKE_ACP);
+        submit(&chat, "first", "request permission").await.unwrap();
+        let plain = submit(&chat, "plain", "ordinary next").await.unwrap();
+        let steering = submit_steer(&chat, "steer", "steer if possible").await;
+        assert_eq!(steering.state, DeliveryState::Queued);
+        assert_eq!(
+            steering.steer_outcome,
+            Some(SteerOutcome::QueuedForNextTurn)
+        );
+        assert_eq!(
+            chat.snapshot()
+                .await
+                .queued
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>(),
+            [plain.message_id, steering.message_id]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_stale_composer_turn_should_leave_the_newer_turn_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _) = steering_codex(dir.path()).await;
+        let message = UserMessage {
+            text: "for the turn I saw".into(),
+            ..Default::default()
+        };
+        let delivery = chat
+            .submit_tracked(
+                "from-composer",
+                "composer-payload".into(),
+                message,
+                SubmitMode::Steer {
+                    expected_turn: Some("an-older-turn"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(delivery.state, DeliveryState::Queued);
+        assert_eq!(
+            delivery.steer_outcome,
+            Some(SteerOutcome::QueuedForNextTurn)
+        );
+        assert!(
+            !outgoing_frames(dir.path())
+                .iter()
+                .any(|frame| frame["method"] == "turn/steer")
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_codex_exits_before_replying_should_retire_the_input_as_uncertain() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates) = steering_codex(dir.path()).await;
+        let steering = submit_steer(&chat, "steer", "steered message").await;
+        std::fs::write(dir.path().join("exit-before-steer-reply"), "").unwrap();
+        std::fs::write(dir.path().join("release-steer"), "").unwrap();
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == "steer" && delivery.state == DeliveryState::Uncertain)
+        })
+        .await;
+        let repeated = submit_steer(&chat, "steer", "steered message").await;
+        assert_eq!(repeated.message_id, steering.message_id);
+        assert_eq!(repeated.steer_outcome, Some(SteerOutcome::Uncertain));
+        assert!(chat.snapshot().await.queued.is_empty());
+        assert_eq!(
+            outgoing_frames(dir.path())
+                .iter()
+                .filter(|frame| frame["method"] == "turn/steer")
+                .count(),
+            1
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_claude_loses_a_lifecycle_reply_should_resume_only_held_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r frame; do
+  id=$(printf '%s\n' "$frame" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$frame" in
+    *'"initialize"'*)
+      printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
+    *'"priority":"now"'*)
+      touch handed-without-reply ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"claude-session","capabilities":["interrupt_send_now_v1","interrupt_cancel_queued_v1"]}'
+      echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"response"}}}'
+      case "$frame" in
+        *'"first turn"'*) ;;
+        *) echo '{"type":"result","subtype":"success","is_error":false}' ;;
+      esac ;;
+  esac
+done
+"#;
+        let mut launch = fake_launch(dir.path(), script);
+        launch.kind = DriverKind::Claude;
+        let chat = ChatSession::new(
+            "ag-test",
+            &dir.path().display().to_string(),
+            launch,
+            None,
+            Some(dir.path().join("conversation.json")),
+            Arc::new(|| {}),
+        );
+        let (_, mut updates) = chat.subscribe().await;
+        submit(&chat, "first", "first turn").await.unwrap();
+        until(&mut updates, |event| {
+            matches!(event, Event::TurnAcknowledged { .. })
+        })
+        .await;
+        let held = submit(&chat, "held", "held message").await.unwrap();
+        let steering = submit_steer(&chat, "steer", "steered message").await;
+        assert_eq!(steering.steer_outcome, Some(SteerOutcome::Pending));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !dir.path().join("handed-without-reply").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let generation = chat.inner.lock().await.generation;
+        chat.resolve_expired_steer(generation, "steer").await;
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == held.request_id && delivery.state == DeliveryState::Completed)
+        })
+        .await;
+        let snapshot = chat.snapshot().await;
+        assert_eq!(
+            snapshot.deliveries["steer"].steer_outcome,
+            Some(SteerOutcome::Uncertain)
+        );
+        assert_eq!(snapshot.deliveries["steer"].message_id, steering.message_id);
+        assert!(!user_texts(&snapshot).contains(&"steered message".to_owned()));
+        let frames = outgoing_frames(dir.path());
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["priority"] == "now")
+                .count(),
+            1
+        );
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| frame["type"] == "user")
+                .count(),
+            3
+        );
+        chat.stop().await;
     }
 
     #[tokio::test]

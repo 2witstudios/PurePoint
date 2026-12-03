@@ -47,6 +47,11 @@ impl Conversation {
             turn.status = TurnStatus::Interrupted;
         }
         for delivery in snapshot.deliveries.values_mut() {
+            if delivery.state == super::DeliveryState::Queued
+                && delivery.steer_outcome == Some(super::SteerOutcome::Pending)
+            {
+                delivery.steer_outcome = Some(super::SteerOutcome::QueuedForNextTurn);
+            }
             if matches!(
                 delivery.state,
                 super::DeliveryState::Starting | super::DeliveryState::Accepted
@@ -74,6 +79,9 @@ impl Conversation {
                     snapshot.items.push(item);
                 }
                 delivery.state = super::DeliveryState::Uncertain;
+                if delivery.steer_outcome == Some(super::SteerOutcome::Pending) {
+                    delivery.steer_outcome = Some(super::SteerOutcome::Uncertain);
+                }
                 delivery.error =
                     Some("The daemon restarted before the outcome was recorded.".into());
             }

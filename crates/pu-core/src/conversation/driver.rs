@@ -105,6 +105,12 @@ pub enum Effect {
     /// One frame for the agent's stdin.
     Write(Value),
     Event(Box<Event>),
+    /// Native disposition of a steer whose fallback queue is owned by the host.
+    Steer {
+        message_id: String,
+        outcome: super::SteerOutcome,
+        fallback: bool,
+    },
 }
 
 impl Effect {
@@ -232,6 +238,21 @@ pub trait Driver: Send {
     fn send_now(&mut self, _queued_id: &str) -> Result<Vec<Effect>, DriverError> {
         Err(DriverError::Unsupported("sending a queued message now"))
     }
+    /// Try joining or interrupting an acknowledged turn. An absent result
+    /// leaves the original message in the host's FIFO.
+    fn can_steer(&self, _message: &UserMessage) -> bool {
+        false
+    }
+    fn steer_prepared(
+        &mut self,
+        _ids: SendIds,
+        _message: &UserMessage,
+        _attachments: &[PreparedAttachment],
+    ) -> Result<Option<Vec<Effect>>, DriverError> {
+        Ok(None)
+    }
+    /// Release a timed-out RPC without resending its input.
+    fn abandon_steer(&mut self, _message_id: &str) {}
     /// Drop a message the driver holds or has handed to the agent's own queue.
     fn cancel_queued(&mut self, _queued_id: &str) -> Result<Vec<Effect>, DriverError> {
         Err(DriverError::Unsupported("removing a queued message"))

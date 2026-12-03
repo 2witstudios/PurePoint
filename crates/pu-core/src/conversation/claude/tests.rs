@@ -60,6 +60,7 @@ struct Live {
     driver: ClaudeDriver,
     conversation: Conversation,
     events: Vec<Event>,
+    steering: Vec<super::super::SteerOutcome>,
     writes: Vec<Value>,
     /// Frames written and not yet matched to a recorded one.
     unmatched: VecDeque<Value>,
@@ -89,6 +90,7 @@ impl Live {
             driver,
             conversation,
             events: Vec::new(),
+            steering: Vec::new(),
             writes: Vec::new(),
             unmatched: VecDeque::new(),
             deferred: Vec::new(),
@@ -105,6 +107,7 @@ impl Live {
     fn absorb(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
+                Effect::Steer { outcome, .. } => self.steering.push(outcome),
                 Effect::Write(frame) => {
                     self.writes.push(frame.clone());
                     if let Some(at) = self.deferred.iter().position(|d| *d == frame) {
@@ -177,25 +180,27 @@ impl Live {
             attachments: images,
             mentions: Vec::new(),
         };
+        if out["priority"] == "now" {
+            let effects = self
+                .driver
+                .steer_prepared(ids, &message, &prepared)
+                .unwrap()
+                .expect("the recorded turn is steerable");
+            self.absorb(effects);
+            return;
+        }
         let effects = self
             .driver
             .send_message_with_ids(ids.clone(), &message, &prepared)
             .expect("send accepted");
         self.absorb(effects);
-        match (uuid, out["priority"].as_str()) {
-            (Some(uuid), Some("now")) => {
-                let effects = self.driver.send_now(&uuid).expect("send now accepted");
-                self.absorb(effects);
-            }
-            (Some(uuid), _) => {
-                // Handed to Claude's queue by the recorded client; held here.
-                self.drop_next_out();
-                let mut later = out.clone();
-                later.as_object_mut().unwrap().remove("uuid");
-                self.deferred.push(later.clone());
-                self.held.push((uuid, later));
-            }
-            _ => {}
+        if let Some(uuid) = uuid {
+            // Handed to Claude's queue by the recorded client; held here.
+            self.drop_next_out();
+            let mut later = out.clone();
+            later.as_object_mut().unwrap().remove("uuid");
+            self.deferred.push(later.clone());
+            self.held.push((uuid, later));
         }
     }
 
@@ -845,14 +850,10 @@ fn given_the_steer_capture_should_send_the_queued_message_now_and_run_it_as_the_
 
     // then
     let uuid = "8bb21902-3578-46e8-b5bf-b27845fdd4b1";
-    let handed = live.events.iter().position(|e| {
-        matches!(e, Event::Queued { message } if message.id == uuid && message.state == QueueState::HandedOver)
-    });
-    let started = live
-        .events
-        .iter()
-        .position(|e| matches!(e, Event::Unqueued { id } if id == uuid));
-    assert!(handed.unwrap() < started.unwrap());
+    assert_eq!(
+        live.steering,
+        [super::super::SteerOutcome::InterruptedAndSentNext]
+    );
     assert_eq!(
         live.turn_ends(),
         [

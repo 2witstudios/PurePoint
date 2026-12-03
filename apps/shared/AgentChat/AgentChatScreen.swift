@@ -9,6 +9,7 @@ import SwiftUI
 @MainActor
 struct AgentChatActions {
     var send: (String, [ConversationAttachment], [ConversationMention]) async -> Bool
+    var steer: ((String, [ConversationAttachment], [ConversationMention], String) async -> Bool)?
     var interrupt: () -> Void
     var respond: (ConversationRequest, ConversationDecision) -> Void
     var setModel: ((String) -> Void)?
@@ -23,6 +24,7 @@ struct AgentChatActions {
 
     init(
         send: @escaping (String, [ConversationAttachment], [ConversationMention]) async -> Bool,
+        steer: ((String, [ConversationAttachment], [ConversationMention], String) async -> Bool)? = nil,
         interrupt: @escaping () -> Void,
         respond: @escaping (ConversationRequest, ConversationDecision) -> Void,
         setModel: ((String) -> Void)? = nil, setMode: ((String) -> Void)? = nil, sendNow: ((String) -> Void)? = nil,
@@ -32,6 +34,7 @@ struct AgentChatActions {
         listSavedPrompts: (() async -> [ConversationSavedPrompt])? = nil
     ) {
         self.send = send
+        self.steer = steer
         self.interrupt = interrupt
         self.respond = respond
         self.setModel = setModel
@@ -49,6 +52,9 @@ struct AgentChatActions {
     init(controls: some AgentConversationControls, allowRetry: Bool = true) {
         self.init(
             send: { [weak controls] in await controls?.send(text: $0, attachments: $1, mentions: $2) ?? false },
+            steer: { [weak controls] text, attachments, mentions, turn in
+                await controls?.steer(text: text, attachments: attachments, mentions: mentions, expectedTurnId: turn) ?? false
+            },
             interrupt: { [weak controls] in controls?.interrupt() },
             respond: { [weak controls] in controls?.respond(to: $0, decision: $1) },
             setModel: { [weak controls] in controls?.setModel($0) },
@@ -86,6 +92,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             snapshot: controls.snapshot,
             draft: Binding(get: { controls.draft }, set: { controls.draft = $0 }),
             error: controls.error,
+            steeringFeedback: controls.steeringFeedback,
             answering: controls.answering,
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls, allowRetry: allowRetry),
@@ -101,6 +108,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     @Binding var draft: String
     /// Why the conversation cannot be shown or the last action failed.
     var error: String? = nil
+    var steeringFeedback: String? = nil
     var answering: Set<String> = []
     var canAct = true
     let actions: AgentChatActions
@@ -174,11 +182,21 @@ struct AgentChatScreenContent<Transcript: View>: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
             }
+            if canAct, let steeringFeedback {
+                Text(steeringFeedback)
+                    .font(AgentChatTheme.captionFont)
+                    .foregroundStyle(AgentChatTheme.textSecondary)
+            }
             if let snapshot, snapshot.queueCount > 0 {
                 AgentChatQueue(
                     messages: snapshot.queued,
                     total: snapshot.queueCount,
                     maxHeight: max(52, min(188, size.height / 4)),
+                    steeringByMessage: snapshot.deliveries.values.reduce(into: [:]) { byMessage, delivery in
+                        if let label = delivery.steeringLabel { byMessage[delivery.messageId] = label }
+                    },
+                    sendNowLabel: snapshot.steeringActionLabel == "Interrupt and send next"
+                        ? "Interrupt and send next" : "Send now",
                     sendNow: canAct && snapshot.capabilities.steer ? actions.sendNow : nil,
                     unqueue: canAct ? actions.unqueue : nil)
                 .id(snapshot.agentId)

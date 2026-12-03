@@ -818,6 +818,9 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub accepted_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub steer_outcome: Option<SteerOutcome>,
     pub state: DeliveryState,
     #[serde(default)]
     pub acknowledged: bool,
@@ -827,6 +830,18 @@ pub struct Delivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub stop_reason: Option<String>,
+}
+
+/// Evidence for an explicit steering request, independent of the turn result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SteerOutcome {
+    Pending,
+    JoinedRunningTurn,
+    InterruptedAndSentNext,
+    QueuedForNextTurn,
+    Uncertain,
 }
 
 impl Delivery {

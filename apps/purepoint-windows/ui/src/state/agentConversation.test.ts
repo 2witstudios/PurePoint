@@ -40,7 +40,10 @@ function daemon(
           events: [],
         });
       }
-      if (request.type === 'conversation_submit') {
+      if (
+        request.type === 'conversation_submit' ||
+        request.type === 'conversation_submit_steered'
+      ) {
         return Promise.resolve({
           type: 'conversation_receipt',
           agent_id: request.agent_id,
@@ -50,6 +53,24 @@ function daemon(
             turn_id: 't2',
             state: 'starting',
             acknowledged: false,
+            ...(request.type === 'conversation_submit_steered'
+              ? { steer_outcome: 'queued_for_next_turn' as const }
+              : {}),
+          },
+          requests: [],
+        });
+      }
+      if (request.type === 'conversation_steer_tracked') {
+        return Promise.resolve({
+          type: 'conversation_receipt',
+          agent_id: request.agent_id,
+          delivery: {
+            request_id: 'queue-action',
+            message_id: request.queued_id,
+            turn_id: 't2',
+            state: 'queued',
+            acknowledged: false,
+            steer_outcome: 'queued_for_next_turn',
           },
           requests: [],
         });
@@ -96,7 +117,7 @@ describe('useAgentConversation controls', () => {
     expect(actions()).toEqual([
       { type: 'conversation_set_model', agent_id: 'ag-1', model: 'opus' },
       { type: 'conversation_set_mode', agent_id: 'ag-1', mode: 'acceptEdits' },
-      { type: 'conversation_steer', agent_id: 'ag-1', queued_id: 'user-1' },
+      { type: 'conversation_steer_tracked', agent_id: 'ag-1', queued_id: 'user-1' },
       { type: 'conversation_unqueue', agent_id: 'ag-1', queued_id: 'user-2' },
       { type: 'conversation_compact', agent_id: 'ag-1' },
       { type: 'conversation_retry', agent_id: 'ag-1' },
@@ -170,7 +191,7 @@ describe('useAgentConversation controls', () => {
 
   it('given a control the agent does not support, should resolve false and show why', async () => {
     const { client } = daemon((request) =>
-      request.type === 'conversation_steer'
+      request.type === 'conversation_steer_tracked'
         ? {
             type: 'error',
             code: 'NOT_SUPPORTED',
@@ -189,6 +210,29 @@ describe('useAgentConversation controls', () => {
     expect(hook.result.current.error).toBe(
       'this agent does not support sending a queued message now',
     );
+  });
+
+  it('reconciles a steered draft against its original request and turn after a lost reply', async () => {
+    let first = true;
+    const { client, actions } = daemon((request) => {
+      if (request.type === 'conversation_submit_steered' && first) {
+        first = false;
+        return Promise.reject(new Error('Connection lost'));
+      }
+      return undefined;
+    });
+    const hook = await mounted(client);
+    await act(async () => {
+      expect(await hook.result.current.send('same draft', [], [], 'old-turn')).toBe(false);
+      expect(await hook.result.current.send('same draft', [], [], 'new-turn')).toBe(true);
+    });
+    const submissions = actions().filter(
+      (request) => request.type === 'conversation_submit_steered',
+    );
+    expect(submissions).toHaveLength(2);
+    expect(submissions[0]).toEqual(submissions[1]);
+    expect(submissions[1]?.expected_turn_id).toBe('old-turn');
+    expect(hook.result.current.steeringFeedback).toBe('Queued for next turn');
   });
 });
 

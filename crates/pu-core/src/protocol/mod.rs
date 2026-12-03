@@ -245,6 +245,28 @@ pub enum Request {
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         ui: bool,
     },
+    /// Explicitly steer a durable submission, falling back to its FIFO slot.
+    ConversationSubmitSteered {
+        agent_id: String,
+        request_id: String,
+        text: String,
+        /// A composer can bind the action to the turn the person saw.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_turn_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        sender_agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        attachments: Vec<crate::conversation::Attachment>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        mentions: Vec<crate::conversation::Mention>,
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        ui: bool,
+    },
     /// Look up a receipt after reconnecting. Select by request or turn ID.
     ConversationDelivery {
         agent_id: String,
@@ -277,6 +299,14 @@ pub enum Request {
     ConversationSteer {
         agent_id: String,
         queued_id: String,
+    },
+    /// Send Now for a queued message, returning its durable delivery receipt.
+    ConversationSteerTracked {
+        agent_id: String,
+        queued_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_turn_id: Option<String>,
     },
     /// Remove a queued message so it is never sent.
     ConversationUnqueue {

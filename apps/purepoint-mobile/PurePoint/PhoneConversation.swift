@@ -127,6 +127,18 @@ final class PhoneConversation: AgentConversationControls {
     /// The last action's failure, else why the conversation could not be read.
     var error: String? { actionFailure ?? readFailure }
     private(set) var actionFailure: String?
+    private var lastSteeringReceipt: ConversationDelivery?
+    var steeringFeedback: String? {
+        canAct ? lastSteeringReceipt?.steeringStatus(in: snapshot) : nil
+    }
+
+    private struct SteeringSubmission: Equatable {
+        let text: String
+        let attachments: [ConversationAttachment]
+        let mentions: [ConversationMention]
+    }
+    @ObservationIgnored private var pendingSteering:
+        [(submission: SteeringSubmission, requestId: String, expectedTurnId: String)] = []
     private(set) var readFailure: String?
     var draft: String {
         didSet { if draft != oldValue { onDraftChange(draft) } }
@@ -293,10 +305,42 @@ final class PhoneConversation: AgentConversationControls {
                 throw AgentControlFailure(message: "The computer sent an unexpected conversation reply.")
             }
             actionFailure = nil
+            lastSteeringReceipt = nil
             refresh()
             return true
         } catch {
             actionFailure = error.localizedDescription
+            refresh()
+            return false
+        }
+    }
+
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard canAct, !sending, !text.isEmpty || !attachments.isEmpty else { return false }
+        sending = true
+        defer { sending = false }
+        let submission = SteeringSubmission(text: text, attachments: attachments, mentions: mentions)
+        let pending = pendingSteering.first(where: { $0.submission == submission })
+            ?? (submission: submission, requestId: UUID().uuidString, expectedTurnId: expectedTurnId)
+        if !pendingSteering.contains(where: { $0.requestId == pending.requestId }) {
+            pendingSteering.append(pending)
+        }
+        do {
+            var fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
+            fields["request_id"] = pending.requestId
+            fields["expected_turn_id"] = pending.expectedTurnId
+            let reply = try await relay("conversation_submit_steered", fields)
+            guard canAct else { return false }
+            let delivery = try steeringReceipt(reply)
+            guard delivery.requestId == pending.requestId else { throw unexpectedSteeringReply }
+            pendingSteering.removeAll { $0.requestId == pending.requestId }
+            acceptSteeringReceipt(delivery)
+            return true
+        } catch {
+            if canAct { actionFailure = error.localizedDescription }
             refresh()
             return false
         }
@@ -362,7 +406,41 @@ final class PhoneConversation: AgentConversationControls {
 
     func setModel(_ model: String) { perform("conversation_set_model", ["model": model]) }
     func setMode(_ mode: String) { perform("conversation_set_mode", ["mode": mode]) }
-    func sendNow(queuedId: String) { perform("conversation_steer", ["queued_id": queuedId]) }
+    func sendNow(queuedId: String) {
+        guard canAct else { return }
+        var fields: [String: Any] = ["queued_id": queuedId]
+        fields["expected_turn_id"] = snapshot?.turn?.id
+        Task { [weak self] in
+            guard let self, self.canAct else { return }
+            do {
+                let reply = try await self.relay("conversation_steer_tracked", fields)
+                guard self.canAct else { return }
+                let delivery = try self.steeringReceipt(reply)
+                guard delivery.messageId == queuedId else { throw self.unexpectedSteeringReply }
+                self.acceptSteeringReceipt(delivery)
+            } catch {
+                if self.canAct { self.actionFailure = error.localizedDescription }
+                self.refresh()
+            }
+        }
+    }
+
+    private var unexpectedSteeringReply: AgentControlFailure {
+        AgentControlFailure(message: "The computer sent an unexpected steering receipt.")
+    }
+
+    private func steeringReceipt(_ reply: JSONValue) throws -> ConversationDelivery {
+        guard reply["type"].text == "conversation_receipt", reply["agent_id"].text == scope.agent else {
+            throw unexpectedSteeringReply
+        }
+        return try reply["delivery"].decode(ConversationDelivery.self)
+    }
+
+    private func acceptSteeringReceipt(_ delivery: ConversationDelivery) {
+        lastSteeringReceipt = delivery
+        actionFailure = delivery.error
+        refresh()
+    }
     func unqueue(queuedId: String) { perform("conversation_unqueue", ["queued_id": queuedId]) }
     func compact() { perform("conversation_compact", [:]) }
     func retry() { perform("conversation_retry", [:]) }

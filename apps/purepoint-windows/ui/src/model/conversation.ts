@@ -45,8 +45,32 @@ export function deliveryLabel(delivery: Delivery | undefined): string | undefine
     case 'withdrawn':
       return 'Withdrawn';
     default:
+      return steeringLabel(delivery);
+  }
+}
+
+export function steeringLabel(delivery: Delivery | undefined): string | undefined {
+  switch (delivery?.steer_outcome) {
+    case 'pending':
+      return 'Awaiting steering acknowledgement';
+    case 'joined_running_turn':
+      return 'Joined running turn';
+    case 'interrupted_and_sent_next':
+      return 'Interrupted and sent next';
+    case 'queued_for_next_turn':
+      return 'Queued for next turn';
+    case 'uncertain':
+      return 'Steering outcome uncertain';
+    default:
       return undefined;
   }
+}
+
+export function steeringActionLabel(snapshot: Snapshot | null): string | undefined {
+  if (snapshot?.capabilities.steer !== true) return undefined;
+  if (snapshot.thread.driver === 'claude') return 'Interrupt and send next';
+  if (snapshot.thread.driver === 'codex') return 'Steer current turn';
+  return undefined;
 }
 
 const CHAT_PREFERENCE_KEY = 'PP_openAgentsAsChat';

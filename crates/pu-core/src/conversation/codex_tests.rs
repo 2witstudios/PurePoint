@@ -80,6 +80,7 @@ impl Replay {
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
+                Effect::Steer { .. } => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -220,10 +221,21 @@ impl Replay {
                     self.send(msg);
                 }
                 Some("steer") => {
-                    self.text(line["text"].as_str().unwrap());
-                    assert!(self.writes.is_empty(), "the message must wait for a turn");
-                    let queued = self.driver.waiting.back().unwrap().ids.message_id.clone();
-                    let effects = self.driver.send_now(&queued).unwrap();
+                    let effects = self
+                        .driver
+                        .steer_prepared(
+                            SendIds {
+                                message_id: "explicit-steer".into(),
+                                turn_id: "reserved".into(),
+                            },
+                            &UserMessage {
+                                text: line["text"].as_str().unwrap().into(),
+                                ..Default::default()
+                            },
+                            &[],
+                        )
+                        .unwrap()
+                        .expect("the recorded turn is steerable");
                     self.apply(effects);
                 }
                 Some("compact") => {
@@ -562,6 +574,56 @@ fn given_late_and_rejected_steering_should_send_the_message_next_without_a_dupli
         "third"
     );
     assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_a_steer_reply_for_a_different_turn_should_record_uncertainty_without_resending() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread = replay.snapshot().thread.native_session_id.unwrap();
+    replay.text("first");
+    let start = replay.writes.pop_front().unwrap();
+    replay.feed(json!({"id": start["id"], "result": {"turn": {"id": "active"}}}));
+    replay.feed(json!({"method": "turn/started", "params": {
+        "threadId": thread, "turn": {"id": "active"}
+    }}));
+    let effects = replay
+        .driver
+        .steer_prepared(
+            SendIds {
+                message_id: "steered".into(),
+                turn_id: "reserved".into(),
+            },
+            &UserMessage {
+                text: "explicit steer".into(),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    replay.apply(effects);
+    let steer = replay.writes.pop_front().unwrap();
+    let effects = replay.driver.handle(&json!({
+        "id": steer["id"], "result": {"turnId": "different-native-turn"},
+    }));
+    assert_eq!(
+        effects,
+        [Effect::Steer {
+            message_id: "steered".into(),
+            outcome: super::super::SteerOutcome::Uncertain,
+            fallback: false,
+        }]
+    );
+    replay.apply(effects);
+    assert!(replay.writes.is_empty());
+    assert!(
+        replay
+            .snapshot()
+            .items
+            .iter()
+            .all(|item| item.id != "steered")
+    );
 }
 
 #[test]

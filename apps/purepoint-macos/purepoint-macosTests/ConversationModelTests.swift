@@ -158,6 +158,14 @@ struct ConversationModelTests {
              ["type": "conversation_set_mode", "agent_id": "ag-1", "mode": "acceptEdits"]),
             (.conversationSteer(agentId: "ag-1", queuedId: "user-1"),
              ["type": "conversation_steer", "agent_id": "ag-1", "queued_id": "user-1"]),
+            (.conversationSteerTracked(agentId: "ag-1", queuedId: "user-1", expectedTurnId: "turn-known"),
+             ["type": "conversation_steer_tracked", "agent_id": "ag-1", "queued_id": "user-1",
+              "expected_turn_id": "turn-known"]),
+            (.conversationSubmitSteered(
+                agentId: "ag-1", requestId: "req-1", text: "steer", attachments: [],
+                mentions: [], expectedTurnId: "turn-known"),
+             ["type": "conversation_submit_steered", "agent_id": "ag-1", "request_id": "req-1",
+              "text": "steer", "expected_turn_id": "turn-known", "ui": true]),
             (.conversationUnqueue(agentId: "ag-1", queuedId: "user-2"),
              ["type": "conversation_unqueue", "agent_id": "ag-1", "queued_id": "user-2"]),
             (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),
@@ -167,6 +175,13 @@ struct ConversationModelTests {
         for (request, expected) in cases {
             #expect(try wire(request) == expected)
         }
+    }
+
+    @Test func givenASteeringReceiptShouldShowItsOutcomeAndEffectiveTurn() throws {
+        let receipt = try JSONDecoder().decode(ConversationDelivery.self, from: Data(
+            #"{"request_id":"req","message_id":"user-1","turn_id":"reserved","accepted_turn_id":"active","state":"accepted","steer_outcome":"joined_running_turn"}"#.utf8))
+        #expect(receipt.steeringLabel == "Joined running turn")
+        #expect(receipt.effectiveTurnId == "active")
     }
 
     @MainActor

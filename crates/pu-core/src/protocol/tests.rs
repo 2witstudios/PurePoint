@@ -2997,6 +2997,18 @@ fn given_each_conversation_control_should_round_trip_with_its_wire_name() {
             "conversation_steer",
         ),
         (
+            r#"{"type":"conversation_steer_tracked","agent_id":"ag-1","queued_id":"user-1","expected_turn_id":"active"}"#,
+            "conversation_steer_tracked",
+        ),
+        (
+            r#"{"type":"conversation_submit_steered","agent_id":"ag-1","request_id":"req","text":"hi","expected_turn_id":"active"}"#,
+            "conversation_submit_steered",
+        ),
+        (
+            r#"{"type":"conversation_submit","agent_id":"ag-1","request_id":"req","text":"hi"}"#,
+            "legacy conversation_submit",
+        ),
+        (
             r#"{"type":"conversation_unqueue","agent_id":"ag-1","queued_id":"user-1"}"#,
             "conversation_unqueue",
         ),

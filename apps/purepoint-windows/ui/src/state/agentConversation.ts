@@ -4,8 +4,13 @@
 // the person does. Each answer is the events since then, folded with the same reducer the macOS
 // app uses on its stream, or a whole snapshot when the daemon no longer holds that far back.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { applyConversationEvent, isConversationRunning } from '../model/conversation.ts';
-import type { Attachment, Decision, Mention, Request, Snapshot } from '../protocol';
+import {
+  applyConversationEvent,
+  deliveryLabel,
+  isConversationRunning,
+  steeringLabel,
+} from '../model/conversation.ts';
+import type { Attachment, Decision, Delivery, Mention, Request, Snapshot } from '../protocol';
 import type { DaemonRequester } from '../services/daemonConnection.ts';
 
 export const CONVERSATION_POLL_RUNNING_MS = 400;
@@ -18,6 +23,7 @@ export interface AgentConversation {
   snapshot: Snapshot | null;
   /** Why the conversation cannot be shown or the last action failed. */
   error: string | null;
+  steeringFeedback: string | undefined;
   /** Requests being answered, until the daemon confirms. */
   answering: ReadonlySet<string>;
   /** Load the next older page. The callback runs immediately before the transcript is prepended. */
@@ -26,7 +32,12 @@ export interface AgentConversation {
    * Submit a message, with files uploaded by `attach_file` and files named with `@`.
    * It waits in `snapshot.queued` while a turn runs. Resolves false when nothing was sent.
    */
-  send: (text: string, attachments?: Attachment[], mentions?: Mention[]) => Promise<boolean>;
+  send: (
+    text: string,
+    attachments?: Attachment[],
+    mentions?: Mention[],
+    expectedTurnId?: string,
+  ) => Promise<boolean>;
   interrupt: () => void;
   respond: (requestId: string, decision: Decision) => void;
   /** Change the model (`capabilities.set_model`); the snapshot shows it once the agent confirms. */
@@ -58,6 +69,9 @@ export function useAgentConversation(
 ): AgentConversation {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [lastSteering, setLastSteering] = useState<{ agentId: string; receipt: Delivery } | null>(
+    null,
+  );
   const [answering, setAnswering] = useState<ReadonlySet<string>>(new Set());
   const refreshRef = useRef<() => Promise<void>>(noRefresh);
   const loadOlderRef = useRef<AgentConversation['loadOlder']>(noRefresh);
@@ -257,7 +271,8 @@ export function useAgentConversation(
           return false;
         }
         if (
-          request.type === 'conversation_submit' &&
+          (request.type === 'conversation_submit' ||
+            request.type === 'conversation_submit_steered') &&
           !(
             legacySubmit &&
             response.type === 'conversation_sent' &&
@@ -269,6 +284,24 @@ export function useAgentConversation(
         ) {
           setError('PurePoint sent an unexpected chat receipt.');
           return false;
+        }
+        if (
+          request.type === 'conversation_steer_tracked' &&
+          (response.type !== 'conversation_receipt' ||
+            response.agent_id !== request.agent_id ||
+            response.delivery.message_id !== request.queued_id)
+        ) {
+          setError('PurePoint sent an unexpected steering receipt.');
+          return false;
+        }
+        if (
+          response.type === 'conversation_receipt' &&
+          (request.type === 'conversation_submit_steered' ||
+            request.type === 'conversation_steer_tracked')
+        ) {
+          setLastSteering({ agentId: response.agent_id, receipt: response.delivery });
+        } else if (request.type === 'conversation_submit' || request.type === 'conversation_send') {
+          setLastSteering(null);
         }
         setError(
           response.type === 'conversation_receipt' ? (response.delivery.error ?? null) : null,
@@ -283,26 +316,48 @@ export function useAgentConversation(
     [client],
   );
 
-  const pendingSubmissions = useRef(new Map<string, string>());
+  const pendingSubmissions = useRef(
+    new Map<string, { requestId: string; expectedTurnId: string | undefined }>(),
+  );
   const send = useCallback(
-    async (text: string, attachments: Attachment[] = [], mentions: Mention[] = []) => {
+    async (
+      text: string,
+      attachments: Attachment[] = [],
+      mentions: Mention[] = [],
+      expectedTurnId?: string,
+    ) => {
       const message = {
         agent_id: agentId,
         text,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(mentions.length > 0 ? { mentions } : {}),
       };
-      if (directSend) return perform({ type: 'conversation_send', ...message });
+      if (directSend) {
+        return expectedTurnId === undefined && perform({ type: 'conversation_send', ...message });
+      }
 
-      const payload = JSON.stringify([agentId, text, attachments, mentions]);
-      const requestId = pendingSubmissions.current.get(payload) ?? crypto.randomUUID();
-      pendingSubmissions.current.set(payload, requestId);
-      const sent = await perform({
-        type: 'conversation_submit',
-        ...message,
-        request_id: requestId,
-        ui: true,
-      });
+      const payload = JSON.stringify([
+        agentId,
+        text,
+        attachments,
+        mentions,
+        expectedTurnId !== undefined,
+      ]);
+      const pending = pendingSubmissions.current.get(payload) ?? {
+        requestId: crypto.randomUUID(),
+        expectedTurnId,
+      };
+      pendingSubmissions.current.set(payload, pending);
+      const submission = { ...message, request_id: pending.requestId, ui: true };
+      const sent = await perform(
+        pending.expectedTurnId === undefined
+          ? { type: 'conversation_submit', ...submission }
+          : {
+              type: 'conversation_submit_steered',
+              ...submission,
+              expected_turn_id: pending.expectedTurnId,
+            },
+      );
       if (sent) pendingSubmissions.current.delete(payload);
       return sent;
     },
@@ -317,9 +372,20 @@ export function useAgentConversation(
     [agentId, perform],
   );
   const sendNow = useCallback(
-    (queuedId: string) =>
-      perform({ type: 'conversation_steer', agent_id: agentId, queued_id: queuedId }),
-    [agentId, perform],
+    (queuedId: string) => {
+      const target = { agent_id: agentId, queued_id: queuedId };
+      const expected = snapshot?.turn?.id;
+      return perform(
+        directSend
+          ? { type: 'conversation_steer', ...target }
+          : {
+              type: 'conversation_steer_tracked',
+              ...target,
+              ...(expected === undefined ? {} : { expected_turn_id: expected }),
+            },
+      );
+    },
+    [agentId, directSend, perform, snapshot?.turn?.id],
   );
   const unqueue = useCallback(
     (queuedId: string) =>
@@ -357,9 +423,17 @@ export function useAgentConversation(
     [agentId, perform],
   );
 
+  const initialSteering = lastSteering?.agentId === agentId ? lastSteering.receipt : undefined;
+  const latestSteering =
+    initialSteering === undefined ? undefined : snapshot?.deliveries?.[initialSteering.request_id];
+  const receipt =
+    latestSteering?.steer_outcome === 'pending' && initialSteering?.steer_outcome !== 'pending'
+      ? initialSteering
+      : (latestSteering ?? initialSteering);
   return {
     snapshot,
     error,
+    steeringFeedback: steeringLabel(receipt) ?? deliveryLabel(receipt),
     answering,
     loadOlder,
     send,

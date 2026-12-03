@@ -1509,14 +1509,64 @@ describe('AgentChatView: composer', () => {
     if (row === undefined) throw new Error('Missing the last queue row');
     expect(row).toHaveTextContent('Builder · Awaiting agent');
     expect(row).toHaveTextContent('“Also update the Linux guide”');
-    fireEvent.click(within(row).getByRole('button', { name: 'Send now' }));
-    expect(sent).toContainEqual({ type: 'conversation_steer', agent_id: 'ag-1', queued_id: 'q64' });
+    expect(
+      within(row).queryByRole('button', { name: 'Interrupt and send next' }),
+    ).not.toBeInTheDocument();
+    const held = rows[62];
+    if (held === undefined) throw new Error('Missing a held row');
+    fireEvent.click(within(held).getByRole('button', { name: 'Interrupt and send next' }));
+    expect(sent).toContainEqual({
+      type: 'conversation_steer_tracked',
+      agent_id: 'ag-1',
+      queued_id: 'q63',
+      expected_turn_id: 't1',
+    });
     fireEvent.click(within(row).getByRole('button', { name: 'Remove queued message' }));
     expect(sent).toContainEqual({
       type: 'conversation_unqueue',
       agent_id: 'ag-1',
       queued_id: 'q64',
     });
+  });
+
+  it('offers the negotiated Claude action and shows the resulting deferral', async () => {
+    const { client, sent } = daemon(
+      () => ({
+        ...snapshot,
+        requests: [],
+        capabilities: { ...snapshot.capabilities, steer: true },
+      }),
+      (request) => {
+        if (request.type !== 'conversation_submit_steered') return undefined;
+        return {
+          type: 'conversation_receipt',
+          agent_id: request.agent_id,
+          requests: [],
+          delivery: {
+            request_id: request.request_id,
+            message_id: 'user-2',
+            turn_id: 'reserved',
+            state: 'queued',
+            acknowledged: false,
+            steer_outcome: 'queued_for_next_turn',
+          },
+        };
+      },
+    );
+    renderChat(client);
+    const draft = await screen.findByRole('combobox', { name: 'Message Claude' });
+    fireEvent.change(draft, { target: { value: 'Follow a different plan' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Interrupt and send next' }));
+    expect(await screen.findByText('Queued for next turn')).toBeInTheDocument();
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        type: 'conversation_submit_steered',
+        text: 'Follow a different plan',
+        expected_turn_id: 't1',
+      }),
+    );
+    expect(draft).toHaveValue('');
   });
 
   it('given queued senders and no steer capability should show provenance and hide Send now', async () => {

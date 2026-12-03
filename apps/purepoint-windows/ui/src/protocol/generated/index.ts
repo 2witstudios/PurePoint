@@ -101,6 +101,7 @@ export type * from './SignalSnapshot';
 export type * from './Snapshot';
 export type * from './SourceKind';
 export type * from './SpawnPlacement';
+export type * from './SteerOutcome';
 export type * from './SuspendTarget';
 export type * from './SwarmDefInfo';
 export type * from './SwarmRosterEntryPayload';

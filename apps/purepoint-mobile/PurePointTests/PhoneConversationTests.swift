@@ -59,6 +59,17 @@ final class PhoneConversationTests: XCTestCase {
                     return .object(["type": .string("conversation_sent"),
                                     "agent_id": .string(fields["agent_id"] as? String ?? "")])
                 }
+                if op == "conversation_steer_tracked" || op == "conversation_submit_steered" {
+                    return .object([
+                        "type": .string("conversation_receipt"), "agent_id": .string(fields["agent_id"] as? String ?? ""),
+                        "delivery": .object([
+                            "request_id": .string(fields["request_id"] as? String ?? "req"),
+                            "message_id": .string(fields["queued_id"] as? String ?? "message"),
+                            "turn_id": .string("reserved"), "state": .string("queued"),
+                            "steer_outcome": .string("queued_for_next_turn"),
+                        ]),
+                    ])
+                }
                 return .object(["type": .string("ok")])
             }
             let next = queue.removeFirst()
@@ -207,14 +218,34 @@ final class PhoneConversationTests: XCTestCase {
 
         conversation.setAccess(.act)
         let queuedId = try XCTUnwrap(conversation.snapshot?.queued.first?.id)
-        bridge.answer("conversation_steer", try Self.json(#"{"type":"ok"}"#))
         bridge.answer("conversation_unqueue", try Self.json(#"{"type":"ok"}"#))
         conversation.sendNow(queuedId: queuedId)
         conversation.unqueue(queuedId: queuedId)
         await settle()
-        for op in ["conversation_steer", "conversation_unqueue"] {
+        for op in ["conversation_steer_tracked", "conversation_unqueue"] {
             XCTAssertEqual(bridge.calls.first { $0.op == op }?.fields["queued_id"] as? String, "original-id")
         }
+    }
+
+    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraft() async {
+        let bridge = Bridge()
+        let chat = conversation(bridge, access: .read)
+        let readOnly = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
+        XCTAssertFalse(readOnly)
+        XCTAssertTrue(bridge.calls.isEmpty)
+
+        chat.setAccess(.act)
+        bridge.fail("conversation_submit_steered", "Connection lost")
+        let lost = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
+        XCTAssertFalse(lost)
+        let retried = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "newer")
+        XCTAssertTrue(retried)
+        let attempts = bridge.calls.filter { $0.op == "conversation_submit_steered" }
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertNotNil(attempts.first?.fields["request_id"] as? String)
+        XCTAssertEqual(attempts.first?.fields["request_id"] as? String, attempts.last?.fields["request_id"] as? String)
+        XCTAssertEqual(attempts.last?.fields["expected_turn_id"] as? String, "active")
+        XCTAssertEqual(chat.steeringFeedback, "Queued for next turn")
     }
 
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
@@ -232,7 +263,7 @@ final class PhoneConversationTests: XCTestCase {
             ("conversation_respond", { conversation.respond(to: request, decision: ConversationDecision(optionId: "allow")) }),
             ("conversation_set_model", { conversation.setModel("sonnet") }),
             ("conversation_set_mode", { conversation.setMode("plan") }),
-            ("conversation_steer", { conversation.sendNow(queuedId: "q1") }),
+            ("conversation_steer_tracked", { conversation.sendNow(queuedId: "q1") }),
             ("conversation_unqueue", { conversation.unqueue(queuedId: "q1") }),
             ("conversation_compact", { conversation.compact() }),
             ("conversation_retry", { conversation.retry() }),
@@ -256,7 +287,7 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(bridge.calls[0].fields["model"] as? String, "opus")
         conversation.sendNow(queuedId: "q9")
         await settle()
-        XCTAssertEqual(bridge.calls.first { $0.op == "conversation_steer" }?.fields["queued_id"] as? String, "q9")
+        XCTAssertEqual(bridge.calls.first { $0.op == "conversation_steer_tracked" }?.fields["queued_id"] as? String, "q9")
         conversation.respond(to: request, decision: ConversationDecision(optionId: "deny"))
         await settle()
         let decision = bridge.calls.first { $0.op == "conversation_respond" }?.fields["decision"] as? [String: Any]

@@ -363,6 +363,9 @@ nonisolated enum DaemonRequest: Encodable {
     case conversationSubmit(
         agentId: String, requestId: String, text: String,
         attachments: [ConversationAttachment], mentions: [ConversationMention])
+    case conversationSubmitSteered(
+        agentId: String, requestId: String, text: String,
+        attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String)
     case conversationInterrupt(agentId: String)
     /// Needs `capabilities.setModel`; the snapshot shows the model once the agent confirms it.
     case conversationSetModel(agentId: String, model: String)
@@ -370,6 +373,7 @@ nonisolated enum DaemonRequest: Encodable {
     case conversationSetMode(agentId: String, mode: String)
     /// Send a queued message now. Needs `capabilities.steer`.
     case conversationSteer(agentId: String, queuedId: String)
+    case conversationSteerTracked(agentId: String, queuedId: String, expectedTurnId: String?)
     /// Remove a queued message so it is never sent.
     case conversationUnqueue(agentId: String, queuedId: String)
     /// Needs `capabilities.compact`.
@@ -564,6 +568,15 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(true, forKey: .key("ui"))
             if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
             if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
+        case .conversationSubmitSteered(let agentId, let requestId, let text, let attachments, let mentions, let expectedTurnId):
+            try container.encode("conversation_submit_steered", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(text, forKey: .key("text"))
+            try container.encode(expectedTurnId, forKey: .key("expected_turn_id"))
+            try container.encode(true, forKey: .key("ui"))
+            if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
+            if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
         case .conversationInterrupt(let agentId):
             try container.encode("conversation_interrupt", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
@@ -579,6 +592,11 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("conversation_steer", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(queuedId, forKey: .key("queued_id"))
+        case .conversationSteerTracked(let agentId, let queuedId, let expectedTurnId):
+            try container.encode("conversation_steer_tracked", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(queuedId, forKey: .key("queued_id"))
+            try container.encodeIfPresent(expectedTurnId, forKey: .key("expected_turn_id"))
         case .conversationUnqueue(let agentId, let queuedId):
             try container.encode("conversation_unqueue", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))

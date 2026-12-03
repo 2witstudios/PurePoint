@@ -160,6 +160,9 @@ nonisolated struct ConversationSender: Decodable, Equatable, Sendable {
 nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
     let requestId: String
     let messageId: String
+    let turnId: String?
+    let acceptedTurnId: String?
+    let steerOutcome: String?
     let state: String
     let error: String?
     let stopReason: String?
@@ -168,7 +171,31 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
         case state, error
         case requestId = "request_id"
         case messageId = "message_id"
+        case turnId = "turn_id"
+        case acceptedTurnId = "accepted_turn_id"
+        case steerOutcome = "steer_outcome"
         case stopReason = "stop_reason"
+    }
+
+    var effectiveTurnId: String? { acceptedTurnId ?? turnId }
+
+    var steeringLabel: String? {
+        switch steerOutcome {
+        case "pending": return "Awaiting steering acknowledgement"
+        case "joined_running_turn": return "Joined running turn"
+        case "interrupted_and_sent_next": return "Interrupted and sent next"
+        case "queued_for_next_turn": return "Queued for next turn"
+        case "uncertain": return "Steering outcome uncertain"
+        default: return nil
+        }
+    }
+
+    func steeringStatus(in snapshot: ConversationSnapshot?) -> String? {
+        let latest = snapshot?.deliveries[requestId] ?? self
+        if latest.steerOutcome == "pending", steerOutcome != "pending" {
+            return steeringLabel ?? label
+        }
+        return latest.steeringLabel ?? latest.label
     }
 
     var label: String? {
@@ -180,7 +207,7 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
         case "failed": return "Turn failed"
         case "interrupted": return "Turn stopped"
         case "withdrawn": return "Withdrawn"
-        default: return nil
+        default: return steeringLabel
         }
     }
 }

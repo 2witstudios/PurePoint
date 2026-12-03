@@ -887,6 +887,7 @@ impl Engine {
         mut message: UserMessage,
         sender_agent_id: Option<String>,
         ui: bool,
+        mode: crate::chat::SubmitMode<'_>,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if self.sessions.lock().await.contains_key(agent_id) {
@@ -896,7 +897,14 @@ impl Engine {
             Ok(session) => session,
             Err(error) => return error,
         };
-        let fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        let mut fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        if let crate::chat::SubmitMode::Steer { expected_turn } = mode {
+            fingerprint.push_str(":steer");
+            if let Some(turn) = expected_turn {
+                fingerprint.push(':');
+                fingerprint.push_str(turn);
+            }
+        }
         message.sender = Some(match sender_agent_id {
             Some(id) => {
                 let root = session.project_root.clone();
@@ -924,7 +932,7 @@ impl Engine {
         });
         self.wake_chat(&session).await;
         match session
-            .submit_tracked(request_id, fingerprint, message)
+            .submit_tracked(request_id, fingerprint, message, mode)
             .await
         {
             Ok(delivery) => Response::ConversationReceipt {
@@ -1011,6 +1019,28 @@ impl Engine {
         match self.chat(agent_id).await {
             Ok(session) => ok_or_error(session.steer(queued_id).await),
             Err(e) => e,
+        }
+    }
+
+    pub(super) async fn handle_conversation_steer_tracked(
+        &self,
+        agent_id: &str,
+        queued_id: &str,
+        expected_turn_id: Option<&str>,
+    ) -> Response {
+        match self.chat(agent_id).await {
+            Ok(session) => match session
+                .steer_queued(queued_id, true, expected_turn_id)
+                .await
+            {
+                Ok(delivery) => Response::ConversationReceipt {
+                    agent_id: agent_id.to_owned(),
+                    delivery: Box::new(delivery),
+                    requests: Vec::new(),
+                },
+                Err(error) => chat_error(error),
+            },
+            Err(error) => error,
         }
     }
 
@@ -4155,9 +4185,11 @@ sequence:
             .id;
 
         let steer = engine
-            .handle_conversation_steer(&agent_id, message_id)
+            .handle_conversation_steer_tracked(&agent_id, message_id, Some(&turn_id))
             .await;
-        assert!(matches!(steer, Response::Ok), "{steer:?}");
+        let Response::ConversationReceipt { delivery, .. } = steer else {
+            panic!("{steer:?}");
+        };
         let delivered = |s: &Snapshot| {
             s.items.iter().any(|item| {
                 item.id == *message_id && item.turn_id.as_deref() == Some(turn_id.as_str())
@@ -4174,7 +4206,20 @@ sequence:
         assert!(!root.join("second-gate").exists());
         std::fs::write(root.join("release-steer"), "").unwrap();
 
-        until(&engine, &agent_id, delivered).await;
+        let settled = until(&engine, &agent_id, |snapshot| {
+            delivered(snapshot)
+                && snapshot
+                    .deliveries
+                    .get(&delivery.request_id)
+                    .is_some_and(|receipt| {
+                        receipt.steer_outcome
+                            == Some(pu_core::conversation::SteerOutcome::JoinedRunningTurn)
+                    })
+        })
+        .await;
+        let receipt = &settled.deliveries[&delivery.request_id];
+        assert_eq!(receipt.effective_turn_id(), turn_id);
+        assert_ne!(receipt.turn_id, turn_id);
         let report = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let report = status(&engine, &pr, &agent_id).await;

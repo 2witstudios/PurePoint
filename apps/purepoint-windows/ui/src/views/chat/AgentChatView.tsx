@@ -28,7 +28,7 @@ import {
 } from '../../model/agentChatSession.ts';
 import { isWelcome, latestPlan, transcriptSections } from '../../model/agentChatTranscript.ts';
 import type { PaletteFileEntry } from '../../model/commandPalette.ts';
-import { isConversationRunning } from '../../model/conversation.ts';
+import { steeringActionLabel, isConversationRunning } from '../../model/conversation.ts';
 import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
 import type { AgentHealth, Snapshot, TemplateInfo } from '../../protocol';
@@ -450,6 +450,8 @@ export function AgentChatView({
     openFile: host.openFile,
     loadImage,
   };
+  const steerLabel = running && !directSend ? steeringActionLabel(snapshot) : undefined;
+  const runningTurnId = snapshot?.turn?.id;
   const steer =
     capabilities?.steer === true
       ? (id: string) => {
@@ -470,6 +472,14 @@ export function AgentChatView({
       modeChip={modeChip}
       modelChip={modelChip}
       queued={snapshot?.queued ?? []}
+      deliveriesByMessage={context.deliveriesByMessage}
+      queuedSteerLabel={steerLabel === 'Interrupt and send next' ? steerLabel : 'Send now'}
+      steering={
+        steerLabel === undefined || runningTurnId === undefined
+          ? undefined
+          : { label: steerLabel, turnId: runningTurnId }
+      }
+      steeringFeedback={conversation.steeringFeedback}
       queueCount={snapshot?.queued_total ?? snapshot?.queued?.length ?? 0}
       queueMaxHeight={Math.max(44, Math.min(188, height / 4))}
       onSendNow={steer}

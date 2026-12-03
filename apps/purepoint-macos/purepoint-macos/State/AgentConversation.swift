@@ -13,6 +13,7 @@ final class AgentConversation {
     var draft = ""
     /// Requests being answered, so their buttons disable until the daemon confirms.
     private(set) var answering: Set<String> = []
+    private var lastSteeringReceipt: ConversationDelivery?
 
     @ObservationIgnored private var subscription: DaemonConversationSubscription?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -21,6 +22,12 @@ final class AgentConversation {
         let text: String
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
+        let expectedTurnId: String?
+
+        func matches(_ other: Submission) -> Bool {
+            text == other.text && attachments == other.attachments && mentions == other.mentions
+                && (expectedTurnId == nil) == (other.expectedTurnId == nil)
+        }
     }
     @ObservationIgnored private var pendingSubmissions: [String: Submission] = [:]
     /// Where the agent works, for the composer's files, saved prompts and uploads.
@@ -42,6 +49,7 @@ final class AgentConversation {
     var omittedItems: Int { snapshot?.omittedItems ?? 0 }
     var canInterrupt: Bool { isRunning && (snapshot?.capabilities.interrupt ?? false) }
     var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var steeringFeedback: String? { lastSteeringReceipt?.steeringStatus(in: snapshot) }
 
     /// Follow the conversation on `client`. Safe to call again; a second call
     /// with the same daemon does nothing.
@@ -111,24 +119,48 @@ final class AgentConversation {
     /// Submit a message with files uploaded by `attach_file` and files named with `@`.
     /// It waits in `snapshot.queued` while a turn runs.
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
+        await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: nil)
+    }
+
+    func steer(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String
+    ) async -> Bool {
+        await submit(text: text, attachments: attachments, mentions: mentions, expectedTurnId: expectedTurnId)
+    }
+
+    private func submit(
+        text: String, attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String?
+    ) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return false }
         guard let client else {
             error = "Not connected to PurePoint."
             return false
         }
-        let submission = Submission(text: text, attachments: attachments, mentions: mentions)
-        let requestId = pendingSubmissions.first(where: { $0.value == submission })?.key ?? UUID().uuidString
-        pendingSubmissions[requestId] = submission
-        let request = DaemonRequest.conversationSubmit(
-            agentId: agentId, requestId: requestId, text: text, attachments: attachments, mentions: mentions)
+        let submission = Submission(
+            text: text, attachments: attachments, mentions: mentions, expectedTurnId: expectedTurnId)
+        let previous = pendingSubmissions.first { $0.value.matches(submission) }
+        let requestId = previous?.key ?? UUID().uuidString
+        let pending = previous?.value ?? submission
+        pendingSubmissions[requestId] = pending
+        let request: DaemonRequest
+        if let expectedTurnId = pending.expectedTurnId {
+            request = .conversationSubmitSteered(
+                agentId: agentId, requestId: requestId, text: text, attachments: attachments,
+                mentions: mentions, expectedTurnId: expectedTurnId)
+        } else {
+            request = .conversationSubmit(
+                agentId: agentId, requestId: requestId, text: text, attachments: attachments, mentions: mentions)
+        }
         do {
             switch try await client.send(request) {
             case .conversationReceipt(let id, let receipt) where id == agentId && receipt.requestId == requestId:
                 pendingSubmissions.removeValue(forKey: requestId)
+                lastSteeringReceipt = pending.expectedTurnId == nil ? nil : receipt
                 error = receipt.error
                 return true
-            case .error("PARSE_ERROR", let message) where message.contains("unknown variant `conversation_submit`"):
+            case .error("PARSE_ERROR", let message)
+                where pending.expectedTurnId == nil && message.contains("unknown variant `conversation_submit`"):
                 let legacy = DaemonRequest.conversationSend(
                     agentId: agentId, text: text, attachments: attachments, mentions: mentions)
                 guard case .conversationSent(let id, _)? = await transmit(legacy, via: client), id == agentId else {
@@ -163,7 +195,23 @@ final class AgentConversation {
 
     /// Hand a queued message to the agent now (`capabilities.steer`).
     func sendNow(queuedId: String) {
-        perform(.conversationSteer(agentId: agentId, queuedId: queuedId))
+        guard let client else {
+            error = "Not connected to PurePoint."
+            return
+        }
+        let request = DaemonRequest.conversationSteerTracked(
+            agentId: agentId, queuedId: queuedId, expectedTurnId: snapshot?.turn?.id)
+        Task { [weak self] in
+            guard let self, let response = await self.transmit(request, via: client) else { return }
+            guard case .conversationReceipt(let id, let receipt) = response,
+                id == self.agentId, receipt.messageId == queuedId
+            else {
+                self.error = "PurePoint sent an unexpected chat receipt."
+                return
+            }
+            self.lastSteeringReceipt = receipt
+            self.error = receipt.error
+        }
     }
 
     /// Remove a queued message so it is never sent.

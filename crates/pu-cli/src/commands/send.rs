@@ -3,39 +3,64 @@ use crate::client;
 use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
+use pu_core::conversation::{Delivery, SteerOutcome};
 use pu_core::protocol::{Request, Response};
 use pu_core::types::AgentMode;
 use std::path::Path;
+use std::time::Duration;
+
+pub struct SendOptions {
+    pub no_enter: bool,
+    pub keys: Option<String>,
+    pub request_id: Option<String>,
+    pub steer: bool,
+    pub json: bool,
+}
 
 pub async fn run(
     socket: &Path,
     agent_id: &str,
     text: Option<String>,
-    no_enter: bool,
-    keys: Option<String>,
-    request_id: Option<String>,
-    json: bool,
+    options: SendOptions,
 ) -> Result<(), CliError> {
+    let SendOptions {
+        no_enter,
+        keys,
+        request_id,
+        steer,
+        json,
+    } = options;
     daemon_ctrl::ensure_daemon(socket).await?;
 
     if let (Some(text), None) = (text.as_deref(), keys.as_deref()) {
         let explicit_id = request_id.is_some();
         let request_id = request_id.unwrap_or_else(pu_core::id::session_id);
-        let result = client::send_request(
-            socket,
-            &Request::ConversationSubmit {
+        let sender_agent_id = std::env::var("PU_AGENT_ID")
+            .ok()
+            .filter(|id| !id.is_empty());
+        let request = if steer {
+            Request::ConversationSubmitSteered {
                 agent_id: agent_id.to_owned(),
                 request_id: request_id.clone(),
                 text: text.to_owned(),
-                sender_agent_id: std::env::var("PU_AGENT_ID")
-                    .ok()
-                    .filter(|id| !id.is_empty()),
+                expected_turn_id: None,
+                sender_agent_id,
                 attachments: vec![],
                 mentions: vec![],
                 ui: false,
-            },
-        )
-        .await;
+            }
+        } else {
+            Request::ConversationSubmit {
+                agent_id: agent_id.to_owned(),
+                request_id: request_id.clone(),
+                text: text.to_owned(),
+                sender_agent_id,
+                attachments: vec![],
+                mentions: vec![],
+                ui: false,
+            }
+        };
+        let result = client::send_request(socket, &request).await;
         let reconciliation_error = |error: &str| {
             if json {
                 println!(
@@ -53,7 +78,15 @@ pub async fn run(
         };
         let result = result.map_err(|error| reconciliation_error(&error.to_string()))?;
         match result {
-            Response::ConversationReceipt { delivery, .. } if delivery.request_id == request_id => {
+            Response::ConversationReceipt {
+                agent_id: ref target,
+                delivery,
+                ..
+            } if target == agent_id && delivery.request_id == request_id => {
+                let mut delivery = *delivery;
+                if steer {
+                    await_steer_outcome(socket, agent_id, &mut delivery).await;
+                }
                 if json {
                     let mut receipt = serde_json::to_value(&delivery)?;
                     receipt["status"] = serde_json::json!("ok");
@@ -66,6 +99,18 @@ pub async fn run(
                     );
                 }
                 return Ok(());
+            }
+            response
+                if steer && missing_receipt_route(&response, "conversation_submit_steered") =>
+            {
+                return output::check_response(
+                    Response::Error {
+                        code: "NOT_SUPPORTED".into(),
+                        message: "This daemon does not support chat steering receipts.".into(),
+                    },
+                    json,
+                )
+                .map(|_| ());
             }
             response if missing_receipt_route(&response, "conversation_submit") => {
                 if explicit_id {
@@ -100,7 +145,7 @@ pub async fn run(
                     }
                 }
             }
-            response if !explicit_id && not_chat(&response) => {}
+            response if !steer && !explicit_id && not_chat(&response) => {}
             Response::Error { code, message } if code == "DELIVERY_STORE_ERROR" => {
                 return Err(reconciliation_error(&message));
             }
@@ -145,6 +190,30 @@ pub async fn run(
         println!("Sent to {agent_id}");
     }
     Ok(())
+}
+
+async fn await_steer_outcome(socket: &Path, agent_id: &str, delivery: &mut Delivery) {
+    let request = Request::ConversationDelivery {
+        agent_id: agent_id.to_owned(),
+        request_id: Some(delivery.request_id.clone()),
+        turn_id: None,
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(12), async {
+        while delivery.steer_outcome == Some(SteerOutcome::Pending) && delivery.state.pending() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Ok(Response::ConversationReceipt {
+                agent_id: target,
+                delivery: next,
+                ..
+            }) = client::send_request(socket, &request).await
+                && target == agent_id
+                && next.request_id == delivery.request_id
+            {
+                *delivery = *next;
+            }
+        }
+    })
+    .await;
 }
 
 fn not_chat(response: &Response) -> bool {
