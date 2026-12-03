@@ -451,7 +451,7 @@ struct AgentChatQueue: View {
         let suffix = prefix.endIndex == message.text.endIndex ? "" : "…"
         return HStack(spacing: AgentChatTheme.space8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(message.sender?.label ?? "You") · \(message.state == "handed_over" ? "Awaiting agent" : "Queued")")
+                Text("\(message.senderLabel) · \(message.state == "handed_over" ? "Awaiting agent" : "Queued")")
                     .foregroundStyle(AgentChatTheme.textSecondary)
                     .lineLimit(1)
                 Text("“\(preview)\(suffix)”").lineLimit(1)

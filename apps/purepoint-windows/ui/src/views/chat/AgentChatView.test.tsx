@@ -1519,16 +1519,21 @@ describe('AgentChatView: composer', () => {
     });
   });
 
-  it('given no steer capability should not offer Send now', async () => {
+  it('given queued senders and no steer capability should show provenance and hide Send now', async () => {
     const { client } = daemon(() => ({
       ...snapshot,
       requests: [],
-      queued: [{ id: 'q1', text: 'later', state: 'held' }],
+      queued: [
+        { id: 'q1', text: 'legacy', state: 'held' },
+        { id: 'q2', text: 'from UI', state: 'held', sender: { source: 'ui' } },
+      ],
     }));
     renderChat(client);
-    fireEvent.click(await screen.findByRole('button', { name: 'Queued · 1' }));
-    const chip = screen.getByTestId('agent-chat-queued');
-    expect(within(chip).queryByRole('button', { name: 'Send now' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Queued · 2' }));
+    const list = within(screen.getByRole('list', { name: 'Queued messages' }));
+    expect(list.getByText('Unattributed · Queued')).toBeInTheDocument();
+    expect(list.getByText('You · Queued')).toBeInTheDocument();
+    expect(list.queryByRole('button', { name: 'Send now' })).not.toBeInTheDocument();
   });
 
   it('given the mode and model capabilities should show the confirmed values and change them', async () => {

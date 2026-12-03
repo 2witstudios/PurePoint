@@ -700,6 +700,11 @@ nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable
 
     let sender: ConversationSender?
 
+    var senderLabel: String {
+        if sender?.source == "ui" { return "You" }
+        return sender?.label ?? "Unattributed"
+    }
+
     private enum CodingKeys: String, CodingKey { case id, text, state, sender }
 
     init(from decoder: Decoder) throws {
