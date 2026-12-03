@@ -139,6 +139,7 @@ async function daemon(t, socketPath, label) {
               agent_id: r.agent_id,
               revision: 3,
               machine: label,
+              ...(state.queued ? { queued: state.queued } : {}),
               ...(state.items
                 ? {
                     items: state.items.slice(0, r.before_item_id ? state.items.findIndex((item) => item.id === r.before_item_id) : state.items.length).slice(-r.limit),
@@ -323,7 +324,7 @@ test("grant access: View only reads, Terminals only and Full act, No access has 
   assert.ok(conversationPolling.activeMs < conversationPolling.idleMs);
 });
 
-test("relays each op by name with its payload unchanged and returns the daemon reply unchanged", async (t) => {
+test("relays each op by name and forces queue previews for conversation reads", async (t) => {
   const f = await fixture(t),
     c = client(f);
   t.after(c.connection.dispose);
@@ -332,7 +333,10 @@ test("relays each op by name with its payload unchanged and returns the daemon r
     const { op: _, machine, ...payload } = sample(op);
     f.local.requests.length = 0;
     const reply = await c.request({ version: 1, id: op, clientId: "c", ...sample(op) });
-    assert.deepEqual(f.local.requests.filter(conversation), [{ ...payload, type: op }], op);
+    const queue_preview = op === "conversation_get" || op === "conversation_poll"
+      ? { queue_preview: true }
+      : {};
+    assert.deepEqual(f.local.requests.filter(conversation), [{ ...payload, ...queue_preview, type: op }], op);
     assert.ok(reply && typeof reply.type === "string", op);
   }
   assert.deepEqual(
@@ -662,6 +666,41 @@ test("a snapshot too large for the phone drops its oldest items, counted as omit
     () => fitConversation({ type: "conversation", snapshot: { blob: "x".repeat(500) } }, 100),
     /message size/,
   );
+});
+
+test("an empty transcript with 64 large queued messages fits and keeps its action IDs", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  f.local.state.items = [];
+  f.local.state.queued = Array.from({ length: 64 }, (_, i) => ({
+    id: `q${i}`,
+    text: "🙂".repeat(16 * 1024),
+    state: i === 0 ? "handed_over" : "held",
+    sender: { source: "managed_agent", name: "Builder" },
+  }));
+  f.local.state.events = f.local.state.queued.map((message) => ({ type: "queued", message }));
+  for (const op of ["conversation_get", "conversation_poll"]) {
+    const reply = await c.request(sample(op));
+    assert.equal(reply.type, "conversation");
+    assert.ok(size(reply) < 256 * 1024);
+    assert.deepEqual(reply.snapshot.items, []);
+    assert.equal(reply.snapshot.queued_total, 64);
+    assert.deepEqual(reply.snapshot.queued.map(({ id }) => id), f.local.state.queued.map(({ id }) => id));
+    const first = reply.snapshot.queued[0];
+    assert.match(first.text, /^🙂+…$/u);
+    assert.equal(first.state, "handed_over");
+    assert.equal(first.sender.name, "Builder");
+  }
+  assert.equal(Buffer.byteLength(f.local.state.queued[0].text), 64 * 1024);
+  assert.ok(f.local.requests.filter(conversation).every((r) => r.queue_preview === true));
+});
+
+test("a bounded queue retains the exact total when rows are outside the preview", () => {
+  const queued = Array.from({ length: 65 }, (_, i) => ({ id: `q${i}`, text: "later", state: "held" }));
+  const reply = { type: "conversation", snapshot: { items: [], queued, queued_total: 100 } };
+  const preview = fitConversation(reply);
+  assert.equal(preview.snapshot.queued_total, 100);
+  assert.deepEqual(preview.snapshot.queued, queued.slice(0, 64));
 });
 
 test("relays conversations larger than the old 2 MiB daemon frame, trimmed to the phone's message size", async (t) => {

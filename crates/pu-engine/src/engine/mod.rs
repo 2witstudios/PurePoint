@@ -702,23 +702,31 @@ impl Engine {
                 agent_id,
                 limit,
                 before_item_id,
+                queue_preview,
             } => {
-                self.handle_conversation_get(&agent_id, limit, before_item_id.as_deref())
-                    .await
+                self.handle_conversation_get(
+                    &agent_id,
+                    limit,
+                    before_item_id.as_deref(),
+                    queue_preview,
+                )
+                .await
             }
             Request::ConversationPoll {
                 agent_id,
                 after_revision,
                 limit,
+                queue_preview,
             } => {
-                self.handle_conversation_poll(&agent_id, after_revision, limit)
+                self.handle_conversation_poll(&agent_id, after_revision, limit, queue_preview)
                     .await
             }
             Request::AgentHealth { project_root } => self.handle_agent_health(&project_root).await,
             // The IPC server answers this itself so the snapshot and the
             // stream that follows it have no gap; here it only validates.
             Request::ConversationSubscribe { agent_id, limit } => {
-                self.handle_conversation_get(&agent_id, limit, None).await
+                self.handle_conversation_get(&agent_id, limit, None, false)
+                    .await
             }
             Request::ConversationSend {
                 agent_id,

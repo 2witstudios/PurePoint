@@ -724,6 +724,8 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var session: ConversationSessionInfo
     /// Messages waiting for the running turn to end, oldest first.
     var queued: [ConversationQueuedMessage]
+    private var queuedTotal: Int?
+    var queueCount: Int { max(queuedTotal ?? 0, queued.count) }
     var deliveries: [String: ConversationDelivery]
     /// Older items not in `items`: the daemon was asked for only the newest.
     var omittedItems: Int
@@ -732,6 +734,7 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
         case revision, thread, capabilities, turn, items, requests, session, queued, deliveries
         case agentId = "agent_id"
         case omittedItems = "omitted_items"
+        case queuedTotal = "queued_total"
     }
 
     init(from decoder: Decoder) throws {
@@ -745,6 +748,7 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
         requests = try c.decode([ConversationRequest].self, forKey: .requests)
         session = (try? c.decodeIfPresent(ConversationSessionInfo.self, forKey: .session)) ?? ConversationSessionInfo()
         queued = (try? c.decodeIfPresent([ConversationQueuedMessage].self, forKey: .queued)) ?? []
+        queuedTotal = try c.decodeIfPresent(Int.self, forKey: .queuedTotal)
         deliveries = (try? c.decodeIfPresent([String: ConversationDelivery].self, forKey: .deliveries)) ?? [:]
         omittedItems = (try? c.decodeIfPresent(Int.self, forKey: .omittedItems)) ?? 0
     }

@@ -310,11 +310,13 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
     ...allows.filter((option) => option !== primary),
     ...options.filter(isDeny),
   ];
-  const buttons = ordered.map((option): ApprovalButton => ({
-    option,
-    label: buttonLabel(kind, option),
-    role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
-  }));
+  const buttons = ordered.map(
+    (option): ApprovalButton => ({
+      option,
+      label: buttonLabel(kind, option),
+      role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
+    }),
+  );
   let title: string;
   switch (kind) {
     case 'command':
@@ -372,5 +374,7 @@ export function planSteps(text: string): string[] | null {
 
 /** A queued message on one line, in quotes: “Also update the Linux guide”. */
 export function queuedChipText(text: string): string {
-  return `“${text.replace(/\s+/g, ' ').trim()}”`;
+  const prefix = text.match(/^[\s\S]{0,160}/u)?.[0] ?? '';
+  const suffix = prefix.length < text.length ? '…' : '';
+  return `“${prefix.replace(/\s+/g, ' ').trim()}${suffix}”`;
 }

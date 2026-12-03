@@ -75,6 +75,7 @@ pub(super) async fn conversation_page(
     session: &ChatSession,
     limit: Option<usize>,
     before_item_id: Option<&str>,
+    queue_preview: bool,
 ) -> Response {
     let mut snapshot = session.snapshot().await;
     if let Some(id) = before_item_id {
@@ -85,6 +86,9 @@ pub(super) async fn conversation_page(
             };
         };
         snapshot.items.truncate(index);
+    }
+    if queue_preview {
+        project_queue(&mut snapshot);
     }
     Response::Conversation {
         snapshot: Box::new(match limit {
@@ -98,8 +102,9 @@ pub(super) async fn conversation_updates(
     session: &ChatSession,
     after_revision: u64,
     limit: Option<usize>,
+    queue_preview: bool,
 ) -> Response {
-    match session.updates_since(after_revision).await {
+    match session.updates_since(after_revision, queue_preview).await {
         Some(updates) => Response::ConversationUpdates {
             agent_id: session.agent_id.clone(),
             revision: updates
@@ -107,8 +112,35 @@ pub(super) async fn conversation_updates(
                 .map_or(after_revision, |update| update.revision),
             events: updates.into_iter().map(|update| update.event).collect(),
         },
-        None => conversation_page(session, limit, None).await,
+        None => conversation_page(session, limit, None, queue_preview).await,
     }
+}
+
+const QUEUE_PREVIEW_ROWS: usize = 64;
+const QUEUE_TEXT_BYTES: usize = 512;
+const QUEUE_PREVIEW_BYTES: usize = 256 * 1024;
+
+fn project_queue(snapshot: &mut Snapshot) {
+    snapshot.queued_total = Some(snapshot.queued.len());
+    snapshot.queued.truncate(QUEUE_PREVIEW_ROWS);
+    let mut bytes = 2; // JSON array brackets
+    let mut count = 0;
+    for message in &mut snapshot.queued {
+        if message.text.len() > QUEUE_TEXT_BYTES {
+            let end = message.text.floor_char_boundary(QUEUE_TEXT_BYTES);
+            message.text.truncate(end);
+            message.text.push('…');
+        }
+        let row_bytes = serde_json::to_vec(message)
+            .expect("queue preview rows serialize to JSON")
+            .len();
+        bytes += row_bytes + usize::from(count > 0);
+        if bytes > QUEUE_PREVIEW_BYTES {
+            break;
+        }
+        count += 1;
+    }
+    snapshot.queued.truncate(count);
 }
 
 fn not_chat(agent_id: &str) -> Response {
@@ -781,9 +813,10 @@ impl Engine {
         agent_id: &str,
         limit: Option<usize>,
         before_item_id: Option<&str>,
+        queue_preview: bool,
     ) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => conversation_page(&session, limit, before_item_id).await,
+            Ok(session) => conversation_page(&session, limit, before_item_id, queue_preview).await,
             Err(error) => error,
         }
     }
@@ -794,9 +827,12 @@ impl Engine {
         agent_id: &str,
         after_revision: u64,
         limit: Option<usize>,
+        queue_preview: bool,
     ) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => conversation_updates(&session, after_revision, limit).await,
+            Ok(session) => {
+                conversation_updates(&session, after_revision, limit, queue_preview).await
+            }
             Err(error) => error,
         }
     }
@@ -1690,6 +1726,7 @@ mod tests {
     async fn conversation(engine: &Engine, agent_id: &str) -> Snapshot {
         match engine
             .handle_request(Request::ConversationGet {
+                queue_preview: false,
                 before_item_id: None,
                 limit: Default::default(),
                 agent_id: agent_id.into(),
@@ -2410,6 +2447,7 @@ mod tests {
         assert!(!store.exists());
         let response = engine
             .handle_request(Request::ConversationGet {
+                queue_preview: false,
                 before_item_id: None,
                 limit: Default::default(),
                 agent_id: agent_id.clone(),
@@ -2768,6 +2806,129 @@ done
     }
 
     #[tokio::test]
+    async fn given_a_large_queue_should_bound_phone_frames_and_keep_full_tracked_inputs() {
+        let (engine, project, _tmp) = project().await;
+        let agent_id = spawned(&engine, &project, "list the files").await;
+        let waiting = until(&engine, &agent_id, |s| !s.requests.is_empty()).await;
+        // Each input is 64 KiB. Its escaped JSON representation exceeds the
+        // bridge's 16 MiB receive cap across the burst, even without transcript items.
+        let text = "\0".repeat(64 * 1024);
+        let Response::ConversationReceipt { delivery, .. } = engine
+            .handle_request(Request::ConversationSubmit {
+                agent_id: agent_id.clone(),
+                request_id: "tracked".into(),
+                text: text.clone(),
+                sender_agent_id: None,
+                attachments: vec![],
+                mentions: vec![],
+                ui: true,
+            })
+            .await
+        else {
+            panic!("expected tracked receipt");
+        };
+        for _ in 1..66 {
+            assert!(matches!(
+                engine
+                    .handle_request(Request::ConversationSend {
+                        agent_id: agent_id.clone(),
+                        text: text.clone(),
+                        attachments: vec![],
+                        mentions: vec![],
+                    })
+                    .await,
+                Response::ConversationSent { .. }
+            ));
+        }
+        let full = conversation(&engine, &agent_id).await;
+        let ids: Vec<_> = full.queued.iter().map(|row| row.id.as_str()).collect();
+
+        let get = engine
+            .handle_request(Request::ConversationGet {
+                agent_id: agent_id.clone(),
+                limit: Some(0),
+                before_item_id: None,
+                queue_preview: true,
+            })
+            .await;
+        let poll = engine
+            .handle_request(Request::ConversationPoll {
+                agent_id: agent_id.clone(),
+                after_revision: waiting.revision,
+                limit: Some(0),
+                queue_preview: true,
+            })
+            .await;
+        let mut revision = waiting.revision;
+        for response in [get, poll] {
+            assert!(serde_json::to_vec(&response).unwrap().len() < 256 * 1024);
+            let Response::Conversation { snapshot } = response else {
+                panic!("expected a snapshot");
+            };
+            assert_eq!(snapshot.items.len(), 0);
+            assert_eq!(snapshot.queued_total, Some(66));
+            assert_eq!(
+                snapshot
+                    .queued
+                    .iter()
+                    .map(|row| row.id.as_str())
+                    .collect::<Vec<_>>(),
+                ids[..64]
+            );
+            assert_eq!(snapshot.queued[0].text, format!("{}…", &text[..512]));
+            revision = snapshot.revision;
+        }
+
+        assert_eq!(full.queued_total, None);
+        assert_eq!(full.queued[0].text, text);
+        assert_eq!(ids[0], delivery.message_id);
+        assert_eq!(&full.deliveries["tracked"], delivery.as_ref());
+        saved(&engine, &agent_id, &full).await;
+        let stored: super::StoredConversation = serde_json::from_slice(
+            &std::fs::read(Engine::chat_store(Path::new(&project), &agent_id)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stored.snapshot.queued[0].text, text);
+        assert_eq!(&stored.snapshot.deliveries["tracked"], delivery.as_ref());
+
+        assert!(matches!(
+            engine
+                .handle_request(Request::ConversationUnqueue {
+                    agent_id: agent_id.clone(),
+                    queued_id: ids[0].into(),
+                })
+                .await,
+            Response::Ok
+        ));
+        let Response::Conversation { snapshot } = engine
+            .handle_request(Request::ConversationPoll {
+                agent_id: agent_id.clone(),
+                after_revision: revision,
+                limit: Some(0),
+                queue_preview: true,
+            })
+            .await
+        else {
+            panic!("removal should refill the queue preview");
+        };
+        assert_eq!(snapshot.queued_total, Some(65));
+        assert_eq!(snapshot.queued.first().unwrap().id, ids[1]);
+        assert_eq!(snapshot.queued.last().unwrap().id, ids[64]);
+
+        let response = engine
+            .handle_request(Request::ConversationPoll {
+                agent_id,
+                after_revision: snapshot.revision,
+                limit: Some(0),
+                queue_preview: true,
+            })
+            .await;
+        assert!(
+            matches!(response, Response::ConversationUpdates { events, .. } if events.is_empty())
+        );
+    }
+
+    #[tokio::test]
     async fn given_a_finished_turn_should_serve_only_the_changes_since_a_revision() {
         // given: a client holding the conversation as it was while waiting
         let (engine, pr, _tmp) = project().await;
@@ -2779,6 +2940,7 @@ done
         // when
         let response = engine
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id: agent_id.clone(),
                 after_revision: waiting.revision,
                 limit: None,
@@ -2816,6 +2978,7 @@ done
         // when
         let response = engine
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id,
                 after_revision: done.revision,
                 limit: None,
@@ -2844,6 +3007,7 @@ done
         // when
         let response = engine
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id,
                 after_revision: done.revision + 1_000,
                 limit: None,
@@ -2869,6 +3033,7 @@ done
         // when
         let response = engine
             .handle_request(Request::ConversationGet {
+                queue_preview: false,
                 before_item_id: None,
                 agent_id,
                 limit: Some(1),
@@ -2949,6 +3114,7 @@ done
         assert_eq!(delivered.revision, on_disk.revision + 1);
         let response = first
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id: agent_id.clone(),
                 after_revision: on_disk.revision,
                 limit: None,
@@ -2972,6 +3138,7 @@ done
             .unwrap();
         let reply = restarted
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id,
                 after_revision: delivered.revision,
                 limit: None,
@@ -3005,6 +3172,7 @@ done
             .await;
         let reply = reader
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id: agent_id.clone(),
                 after_revision: running.revision,
                 limit: None,
@@ -3023,6 +3191,7 @@ done
         saved(&reader, &agent_id, &snapshot).await;
         let reply = reader
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id,
                 after_revision: snapshot.revision,
                 limit: None,
@@ -3181,6 +3350,7 @@ done
             .await;
         reader
             .handle_request(Request::ConversationPoll {
+                queue_preview: false,
                 agent_id: agent_id.clone(),
                 after_revision: 0,
                 limit: None,

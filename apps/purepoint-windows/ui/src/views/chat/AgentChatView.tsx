@@ -469,6 +469,7 @@ export function AgentChatView({
       modeChip={modeChip}
       modelChip={modelChip}
       queued={snapshot?.queued ?? []}
+      queueCount={snapshot?.queued_total ?? snapshot?.queued?.length ?? 0}
       onSendNow={steer}
       onUnqueue={(id) => {
         void conversation.unqueue(id);

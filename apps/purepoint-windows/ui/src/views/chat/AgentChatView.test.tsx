@@ -1477,25 +1477,45 @@ describe('AgentChatView: composer', () => {
     expect(bubble).toHaveTextContent('Delivery or outcome uncertain');
   });
 
-  it('given queued messages should show each with Send now and remove', async () => {
+  it('given a burst should start collapsed and expose the last row actions without replacing chat', async () => {
     const { client, sent } = daemon(() => ({
       ...snapshot,
       requests: [],
       capabilities: { ...snapshot.capabilities, steer: true },
-      queued: [{ id: 'q1', text: 'Also update the Linux guide', state: 'held' }],
+      queued: Array.from({ length: 64 }, (_, index) => ({
+        id: `q${index + 1}`,
+        text: index === 63 ? 'Also update the Linux guide' : 'a'.repeat(64 * 1024),
+        state: index === 63 ? 'handed_over' : 'held',
+        sender: { source: 'managed_agent', name: 'Builder' },
+      })),
     }));
 
     renderChat(client);
 
-    const chip = await screen.findByTestId('agent-chat-queued');
-    expect(chip).toHaveTextContent('“Also update the Linux guide”');
-    fireEvent.click(within(chip).getByRole('button', { name: 'Send now' }));
-    expect(sent).toContainEqual({ type: 'conversation_steer', agent_id: 'ag-1', queued_id: 'q1' });
-    fireEvent.click(within(chip).getByRole('button', { name: 'Remove queued message' }));
+    const toggle = await screen.findByRole('button', { name: 'Queued · 64' });
+    const composer = screen.getByTestId('agent-chat-composer');
+    const transcript = screen.getByRole('main');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('list', { name: 'Queued messages' })).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const list = screen.getByRole('list', { name: 'Queued messages' });
+    const rows = within(list).getAllByRole('listitem');
+    expect(rows).toHaveLength(64);
+    expect(rows[0]?.textContent?.length).toBeLessThan(260);
+    expect(screen.getByTestId('agent-chat-composer')).toBe(composer);
+    expect(screen.getByRole('main')).toBe(transcript);
+    const row = rows[63];
+    if (row === undefined) throw new Error('Missing the last queue row');
+    expect(row).toHaveTextContent('Builder · Awaiting agent');
+    expect(row).toHaveTextContent('“Also update the Linux guide”');
+    fireEvent.click(within(row).getByRole('button', { name: 'Send now' }));
+    expect(sent).toContainEqual({ type: 'conversation_steer', agent_id: 'ag-1', queued_id: 'q64' });
+    fireEvent.click(within(row).getByRole('button', { name: 'Remove queued message' }));
     expect(sent).toContainEqual({
       type: 'conversation_unqueue',
       agent_id: 'ag-1',
-      queued_id: 'q1',
+      queued_id: 'q64',
     });
   });
 
@@ -1506,7 +1526,8 @@ describe('AgentChatView: composer', () => {
       queued: [{ id: 'q1', text: 'later', state: 'held' }],
     }));
     renderChat(client);
-    const chip = await screen.findByTestId('agent-chat-queued');
+    fireEvent.click(await screen.findByRole('button', { name: 'Queued · 1' }));
+    const chip = screen.getByTestId('agent-chat-queued');
     expect(within(chip).queryByRole('button', { name: 'Send now' })).not.toBeInTheDocument();
   });
 

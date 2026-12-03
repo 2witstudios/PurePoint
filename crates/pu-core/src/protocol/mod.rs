@@ -182,6 +182,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         before_item_id: Option<String>,
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        queue_preview: bool,
     },
     /// What changed after a revision the client already holds, for clients
     /// that poll instead of subscribing. Replies with `conversation_updates`,
@@ -192,6 +195,9 @@ pub enum Request {
         after_revision: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
+        #[cfg_attr(feature = "ts", ts(optional = nullable))]
+        queue_preview: bool,
     },
     /// Whether each configured agent is installed, signed in and usable as a
     /// chat. Runs only quick, passive commands: it never opens a session.

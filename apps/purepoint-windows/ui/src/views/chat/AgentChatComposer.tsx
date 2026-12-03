@@ -63,6 +63,7 @@ export interface AgentChatComposerProps {
   readonly modeChip: ComposerChip | null;
   readonly modelChip: ComposerChip | null;
   readonly queued: readonly QueuedMessage[];
+  readonly queueCount: number;
   readonly onSendNow?: ((id: string) => void) | undefined;
   readonly onUnqueue?: ((id: string) => void) | undefined;
   readonly plan: PlanProgress | null;
@@ -83,8 +84,7 @@ type MenuState =
   | { readonly kind: 'slash'; readonly groups: MenuGroup<SlashRow>[]; readonly rows: SlashRow[] }
   | { readonly kind: 'files'; readonly rows: FileRow[] };
 
-/** One queued message: its quoted text, "Send now" and remove. */
-function QueueChip({
+function QueueRow({
   message,
   onSendNow,
   onUnqueue,
@@ -93,15 +93,16 @@ function QueueChip({
   onSendNow?: ((id: string) => void) | undefined;
   onUnqueue?: ((id: string) => void) | undefined;
 }) {
-  const sender = senderLabel(message.sender);
+  const sender = senderLabel(message.sender) ?? 'You';
+  const status = message.state === 'handed_over' ? 'Awaiting agent' : 'Queued';
   return (
-    <div className="agent-chat-queue-chip" data-testid="agent-chat-queued">
-      <ChatIcon name="clock" size={13} />
-      <span className="agent-chat-ellipsis">
-        {sender === undefined ? '' : `${sender} · `}
-        {message.state === 'handed_over' ? 'Awaiting agent · ' : ''}
-        {queuedChipText(message.text)}
-      </span>
+    <li className="agent-chat-queue-row" data-testid="agent-chat-queued">
+      <div className="agent-chat-queue-copy">
+        <div className="agent-chat-ellipsis">
+          {sender} · {status}
+        </div>
+        <div className="agent-chat-ellipsis">{queuedChipText(message.text)}</div>
+      </div>
       {onSendNow !== undefined && (
         <button
           type="button"
@@ -124,6 +125,49 @@ function QueueChip({
         >
           <ChatIcon name="close" size={12} strokeWidth={2.4} />
         </button>
+      )}
+    </li>
+  );
+}
+
+function QueueDisclosure({
+  queued,
+  queueCount,
+  onSendNow,
+  onUnqueue,
+}: Pick<AgentChatComposerProps, 'queued' | 'queueCount' | 'onSendNow' | 'onUnqueue'>) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="agent-chat-queue">
+      <button
+        type="button"
+        className="agent-chat-chip"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <ChatIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
+        Queued · {queueCount}
+      </button>
+      {expanded && (
+        <>
+          {queued.length > 0 && (
+            <ul className="agent-chat-queue-list" aria-label="Queued messages">
+              {queued.map((message) => (
+                <QueueRow
+                  key={message.id}
+                  message={message}
+                  onSendNow={onSendNow}
+                  onUnqueue={onUnqueue}
+                />
+              ))}
+            </ul>
+          )}
+          {queued.length < queueCount && (
+            <span>
+              Showing {queued.length} of {queueCount}
+            </span>
+          )}
+        </>
       )}
     </div>
   );
@@ -442,17 +486,17 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
               ))}
         </div>
       )}
-      {(props.queued.length > 0 || props.plan !== null) && (
+      {(props.queueCount > 0 || props.plan !== null) && (
         <div className="agent-chat-above-composer">
           {props.plan !== null && <PlanChip plan={props.plan} />}
-          {props.queued.map((message) => (
-            <QueueChip
-              key={message.id}
-              message={message}
+          {props.queueCount > 0 && (
+            <QueueDisclosure
+              queued={props.queued}
+              queueCount={props.queueCount}
               onSendNow={props.onSendNow}
               onUnqueue={props.onUnqueue}
             />
-          ))}
+          )}
         </div>
       )}
       <div className="agent-chat-composer" data-testid="agent-chat-composer" {...dropProps}>
