@@ -97,8 +97,9 @@ pub enum HealthProbe {
 pub fn classify(response: Result<Response, DaemonError>) -> HealthProbe {
     match response {
         Ok(Response::HealthReport {
-            protocol_version, ..
-        }) if matches!(protocol_version, PROTOCOL_VERSION | 17) => HealthProbe::Running {
+            protocol_version: PROTOCOL_VERSION | 17,
+            ..
+        }) => HealthProbe::Running {
             legacy_relay: false,
         },
         Ok(Response::HealthReport {
