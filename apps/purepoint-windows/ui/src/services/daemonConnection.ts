@@ -390,6 +390,12 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     projects: at(o, 'projects', optional(strings, []), '$'),
     agent_count: at(o, 'agent_count', optional(number, 0), '$'),
   }),
+  machine_home: (o) => ({
+    type: 'machine_home',
+    scope: at(o, 'scope', string, '$'),
+    cwd: at(o, 'cwd', string, '$'),
+    available: at(o, 'available', boolean, '$'),
+  }),
   init_result: (o) => ({ type: 'init_result', created: at(o, 'created', boolean, '$') }),
   project_removed: passthrough(),
   projects_subscribed: () => ({ type: 'projects_subscribed' }),

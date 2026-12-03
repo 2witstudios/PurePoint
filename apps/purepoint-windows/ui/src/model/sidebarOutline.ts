@@ -15,6 +15,8 @@ import {
   type SidebarSelection,
   isExpandable,
   machineNode,
+  machineNodeId,
+  rowKey,
   machineReportsCompleteProjects,
   attentionLabels,
   projectName,
@@ -55,6 +57,7 @@ export interface ProjectRenderState {
 }
 
 export interface MachineRenderState {
+  readonly home: ProjectRenderState | null;
   readonly sshHost: string;
   readonly id: string;
   readonly name: string;
@@ -124,6 +127,7 @@ export function makeSidebarRenderState(
     machines: machines.map((machine) => ({
       id: machine.id,
       name: machine.name,
+      home: machine.home == null ? null : render(machine.home),
       sshHost: machine.sshHost,
       state: machine.state,
       statusText: machine.statusText,
@@ -149,16 +153,26 @@ export function buildSidebarTree(
     projectNode(project, workspacesByProject[project.projectId] ?? [], null, now),
   );
   if (machines.length > 0) {
-    nodes.push(sectionHeaderNode('Machines'));
+    nodes.push(sectionHeaderNode('Environments'));
     for (const machine of machines) {
       const key = machineNode(machine, []).rowKey;
       nodes.push(
-        machineNode(
-          machine,
-          machine.projects.map((project) =>
+        machineNode(machine, [
+          ...(machine.home == null
+            ? []
+            : projectNode(
+                machine.home,
+                workspacesByProject[machine.home.projectId] ?? [],
+                key,
+                now,
+              ).children.map((child) => ({
+                ...child,
+                rowKey: rowKey('workspace', child.id, key),
+              }))),
+          ...machine.projects.map((project) =>
             projectNode(project, workspacesByProject[project.projectId] ?? [], key, now),
           ),
-        ),
+        ]),
       );
     }
   }
@@ -193,6 +207,7 @@ export function projectDrop(
   }
   const projects = siblings.flatMap((node) => (node.kind === 'project' ? [node.project] : []));
   const from = projects.findIndex((project) => project.projectId === projectId);
+  childIndex -= siblings.length - projects.length;
   if (childIndex < 0 || childIndex > projects.length || from === -1) return null;
   // `childIndex` counts the dragged row, which leaves its old place first.
   const to = childIndex > from ? childIndex - 1 : childIndex;
@@ -277,7 +292,10 @@ export function allSidebarProjects(nodes: readonly SidebarNode[]): ProjectSnapsh
       case 'project':
         return [node.project];
       case 'machine':
-        return node.children.flatMap((child) => (child.kind === 'project' ? [child.project] : []));
+        return [
+          ...(node.machine.home == null ? [] : [node.machine.home]),
+          ...allSidebarProjects(node.children),
+        ];
       default:
         return [];
     }
@@ -311,8 +329,9 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
       return { kind: 'worktree', id: node.worktree.id };
     case 'workspace':
       return { kind: 'workspace', id: node.workspace.id };
-    case 'sectionHeader':
     case 'machine':
+      return { kind: 'environment', id: node.machine.id };
+    case 'sectionHeader':
       return null;
   }
 }
@@ -320,7 +339,7 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
 /** The row id a selection addresses; null means no row should be selected. */
 export function targetId(selection: SidebarSelection | null): string | null {
   if (selection === null || selection.kind === 'nav') return null;
-  return selection.id;
+  return selection.kind === 'environment' ? machineNodeId(selection.id) : selection.id;
 }
 
 // MARK: - Machine status
@@ -398,6 +417,9 @@ export function updateActiveProject(
     case 'project':
     case 'channel':
       activeProjectRoot = selection.id;
+      break;
+    case 'environment':
+      activeProjectRoot = null;
       break;
     case 'nav':
     case undefined:
@@ -608,7 +630,13 @@ function presentNode(node: SidebarNode, isExpanded: boolean): SidebarRowPresenta
     case 'project':
       return presentProject(node.project, node.children.length > 0);
     case 'machine':
-      return presentMachine(node.machine);
+      return node.machine.isLocal === true
+        ? rowPresentation(node.machine.name, 'machine', {
+            nameIsMedium: true,
+            notes: [{ text: '(this machine)', tone: 'quiet' }],
+            accessibilityLabel: `${node.machine.name} (this machine)`,
+          })
+        : presentMachine(node.machine);
     case 'worktree': {
       const { branch, agents } = node.worktree;
       const count = !isExpanded ? agents.length : 0;

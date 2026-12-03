@@ -27,6 +27,7 @@ pub async fn run(
     no_trigger: bool,
     trigger: Option<String>,
     mode: Option<pu_core::types::AgentMode>,
+    home: bool,
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
@@ -39,7 +40,7 @@ pub async fn run(
 
     // A machine's templates live on that machine, so ask its daemon.
     let remote_template = match &template_name {
-        Some(name) if crate::machine_target::is_remote() => {
+        Some(name) if home || crate::machine_target::is_remote() => {
             Some(fetch_template(socket, &project_root, name).await?)
         }
         _ => None,
@@ -72,31 +73,55 @@ pub async fn run(
         None => vec![],
     };
 
-    let resp = client::send_request(
-        socket,
-        &Request::Spawn {
-            prefer_chat: Default::default(),
-            mode,
-            project_root,
-            prompt: final_prompt,
-            agent,
-            name,
-            base,
-            root,
-            worktree,
-            command: resolved_command,
-            no_auto,
-            extra_args,
-            plan_mode,
-            no_trigger,
-            trigger,
-            placement: None,
+    let launch = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode,
+        project_root: if home {
+            String::new()
+        } else {
+            project_root.clone()
         },
-    )
-    .await?;
+        prompt: final_prompt,
+        agent,
+        name,
+        base,
+        root,
+        worktree,
+        command: resolved_command,
+        no_auto,
+        extra_args,
+        plan_mode,
+        no_trigger,
+        trigger,
+        placement: None,
+    };
+    let request = if home {
+        Request::SpawnMachineHome {
+            scope: project_root,
+            request_id: pu_core::id::session_id(),
+            launch: Box::new(launch),
+        }
+    } else {
+        launch
+    };
+    let resp = client::send_request(socket, &request).await?;
     let resp = output::check_response(resp, json)?;
     output::print_response(&resp, json)?;
     Ok(())
+}
+
+pub async fn machine_home_scope(socket: &Path) -> Result<String, CliError> {
+    daemon_ctrl::ensure_daemon(socket).await?;
+    match client::send_request(socket, &Request::OpenMachineHome).await? {
+        Response::MachineHome { scope, .. } => Ok(scope),
+        Response::Error { code, .. } if code == "PARSE_ERROR" => Err(CliError::Other(
+            "Update PurePoint on the selected machine to use its Home workspace.".into(),
+        )),
+        Response::Error { message, .. } => Err(CliError::Other(message)),
+        other => Err(CliError::Other(format!(
+            "unexpected machine Home response: {other:?}"
+        ))),
+    }
 }
 
 async fn fetch_template(

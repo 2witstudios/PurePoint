@@ -44,9 +44,6 @@ export interface SidebarViewProps {
 }
 
 export function SidebarView({ selection, onSelectionChange, expansionStore }: SidebarViewProps) {
-  const app = useAppState();
-  const hasProjects = useStore(app.store, (state) => state.projects.length > 0);
-  const hasMachines = useStore(app.store, (state) => state.machines.length > 0);
   const dashboard = sidebarSelection.nav('dashboard');
 
   return (
@@ -87,18 +84,11 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
         })}
       </div>
 
-      {hasProjects || hasMachines ? (
-        <>
-          <h2 className="sidebar-heading">Projects</h2>
-          <SidebarOutlineView
-            selection={selection}
-            onSelectionChange={onSelectionChange}
-            {...(expansionStore === undefined ? {} : { expansionStore })}
-          />
-        </>
-      ) : (
-        <div className="sidebar-empty">No project open</div>
-      )}
+      <SidebarOutlineView
+        selection={selection}
+        onSelectionChange={onSelectionChange}
+        {...(expansionStore === undefined ? {} : { expansionStore })}
+      />
 
       <SidebarFooter selection={selection} />
       <MachineSheets />
@@ -111,6 +101,7 @@ function MachineSheets() {
   const app = useAppState();
   const addMachine = useMachineSheets((state) => state.addMachine);
   const pickerMachineId = useMachineSheets((state) => state.folderPickerMachineId);
+  const homeScope = useMachineSheets((state) => state.folderPickerHomeScope);
   const logMachineId = useMachineSheets((state) => state.connectionLogMachineId);
   const machines = useStore(app.store, (state) => state.machines);
   const pickerMachine =
@@ -134,6 +125,7 @@ function MachineSheets() {
         <RemoteFolderPicker
           key={pickerMachine.machine.id}
           machine={pickerMachine}
+          homeScope={homeScope}
           onDismiss={() => {
             useMachineSheets.getState().openFolderPicker(null);
           }}

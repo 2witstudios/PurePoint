@@ -1325,7 +1325,16 @@ impl Engine {
             }
             _ => {}
         }
-        let roots = self.fs_roots().await;
+        let mut roots = self.fs_roots().await;
+        if let Some(layout) = self.machine_home_layout()
+            && matches!(&request, Request::FsRead { path, .. } | Request::FsWrite { path, .. }
+                | Request::FsStat { path } if Path::new(path) == layout)
+        {
+            // A remote client can persist the Home layout. Only this exact file is
+            // writable through FS RPCs; the Home directory and agent store stay private.
+            roots.all.push(layout.clone());
+            roots.writable.push(layout);
+        }
         let authority = self
             .project_registry_path
             .as_deref()

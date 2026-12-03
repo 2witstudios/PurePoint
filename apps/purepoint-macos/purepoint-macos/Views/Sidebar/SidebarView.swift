@@ -40,30 +40,13 @@ struct SidebarView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
 
-            if appState.isLoaded || !appState.machines.isEmpty {
-                Text("Projects")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color(nsColor: Theme.sidebarSecondaryText))
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: PurePointTheme.sidebarRowHeight)
-                    .padding(.horizontal, 10)
-                SidebarOutlineView(
-                    selection: $selection,
-                    appState: appState,
-                    registry: registry,
-                    viewCache: viewCache,
-                    onOutlineViewReady: onOutlineViewReady
-                )
-            } else {
-                VStack {
-                    Spacer()
-                    Text("No project open")
-                        .font(PurePointTheme.smallFont)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                }
-            }
+            SidebarOutlineView(
+                selection: $selection,
+                appState: appState,
+                registry: registry,
+                viewCache: viewCache,
+                onOutlineViewReady: onOutlineViewReady
+            )
         }
         .safeAreaInset(edge: .bottom) {
             SidebarFooter(selection: selection)

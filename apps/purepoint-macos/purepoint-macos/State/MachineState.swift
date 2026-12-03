@@ -13,6 +13,7 @@ final class MachineState: Identifiable {
     /// The last 50 failures and recoveries, for the machine's Connection Log (MACH-018).
     private(set) var connectionLog = MachineConnectionLog()
     private(set) var projects: [ProjectState] = []
+    private(set) var homeWorkspace: ProjectState?
     /// The latest failure of an explicit action (start daemon, project discovery).
     var actionError: String?
     private(set) var isStartingDaemon = false
@@ -363,6 +364,9 @@ final class MachineState: Identifiable {
                 await AppActivity.shared.untilForeground()
                 if Task.isCancelled { return }
                 #endif
+                #if os(macOS)
+                _ = try? await self?.discoverMachineHome()
+                #endif
                 await self?.refreshProjects()
                 do { try await Task.sleep(for: Self.refreshInterval) } catch { return }
             }
@@ -481,6 +485,32 @@ final class MachineState: Identifiable {
         }
     }
 
+    func discoverMachineHome() async throws -> ProjectState {
+        guard state.isDaemonRunning else {
+            throw MachineOpenProjectError(message: "Connect \(machine.name) to use its Home workspace.")
+        }
+        let generation = connectionGeneration
+        let subscription = projectsSubscription
+        let info = try await endpoint.makeClient().machineHome()
+        guard generation == connectionGeneration, projectsSubscription === subscription, state.isDaemonRunning else {
+            throw CancellationError()
+        }
+        if let current = homeWorkspace, current.projectRoot == info.scope {
+            current.homeInfo = info
+            if current.isUnavailable {
+                current.isUnavailable = false
+                current.startWatching()
+            }
+            return current
+        }
+        if let old = homeWorkspace { forget(old) }
+        let home = makeProject(root: info.scope)
+        home.homeInfo = info
+        homeWorkspace = home
+        home.startWatching()
+        return home
+    }
+
     private func makeProject(root: String) -> ProjectState {
         let endpoint = self.endpoint
         let client = endpoint.makeClient()
@@ -518,6 +548,14 @@ final class MachineState: Identifiable {
     @discardableResult
     func removeAllProjects(keepingUnsaved: Bool) -> [RemoteLayoutSaver] {
         var savers: [RemoteLayoutSaver] = []
+        if let home = homeWorkspace {
+            if keepingUnsaved {
+                markUnavailable(home)
+            } else {
+                if let saver = forget(home) { savers.append(saver) }
+                homeWorkspace = nil
+            }
+        }
         var kept: [ProjectState] = []
         for project in projects {
             if keepingUnsaved, hasUnsavedTabs(project) {

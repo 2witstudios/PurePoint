@@ -43,7 +43,7 @@ describe('SidebarOutlineModelTests', () => {
     const nodes = buildSidebarTree([], [machine], {});
 
     expect(nodes.map((node) => node.id)).toEqual([
-      'section:MACHINES',
+      'section:ENVIRONMENTS',
       'machine-node:' + machine.id.toLowerCase(),
     ]);
     expect(nodes[1]?.rowKey).toBe(machineKey(machine.id));
@@ -102,7 +102,7 @@ describe('SidebarOutlineModelTests', () => {
     expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0'));
     expect(selectionFor(workspaceRow)).toEqual(selection.workspace(workspace.id));
     expect(selectionFor(section)).toBeNull();
-    expect(selectionFor(machineRow)).toBeNull();
+    expect(selectionFor(machineRow)).toEqual(selection.environment(machine.id));
     expect(isSelectable(section)).toBe(false);
     expect(isSelectable(machineRow)).toBe(true);
     expect(targetId(selection.nav('agents'))).toBeNull();

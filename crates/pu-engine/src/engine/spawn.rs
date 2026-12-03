@@ -372,6 +372,10 @@ impl Engine {
             return error;
         }
         let root_path = Path::new(&project_root);
+        let root_cwd = match self.verify_root_agent_cwd(&project_root).await {
+            Ok(cwd) => cwd,
+            Err(error) => return error,
+        };
 
         // Ensure initialized
         if !paths::manifest_path(root_path).exists() {
@@ -411,10 +415,7 @@ impl Engine {
         let mut argument_reason = None;
         let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
             match Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &extra_args) {
-                Ok(_) => Some(
-                    self.agent_health(&agent_type, &agent_cfg, &project_root)
-                        .await,
-                ),
+                Ok(_) => Some(self.agent_health(&agent_type, &agent_cfg, root_cwd).await),
                 Err(Response::Error { code, message }) if mode == Some(AgentMode::Chat) => {
                     return Response::Error {
                         code,
@@ -557,11 +558,13 @@ impl Engine {
             // Root agents and existing-worktree agents get auto-generated names
             name.unwrap_or_else(pu_core::id::root_agent_name)
         };
+
         let base_branch = match base {
-            Some(b) => b,
-            None => git::resolve_base_ref(root_path, "HEAD")
+            Some(base) => base,
+            None if creating_new_worktree => git::resolve_base_ref(root_path, "HEAD")
                 .await
                 .unwrap_or_else(|_| "HEAD".into()),
+            None => "HEAD".into(),
         };
 
         // Normalize empty command to None
@@ -724,7 +727,7 @@ impl Engine {
                     .to_string_lossy()
                     .to_string()
             } else {
-                project_root.to_string()
+                root_cwd.to_owned()
             };
             (dir, wt_id)
         } else {
@@ -732,7 +735,6 @@ impl Engine {
             let wt_id = pu_core::id::worktree_id();
             let wt_path = paths::worktree_path(root_path, &wt_id);
             let branch = format!("pu/{agent_name}");
-
             if let Err(e) = git::create_worktree(root_path, &wt_path, &branch, &base_branch).await {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),

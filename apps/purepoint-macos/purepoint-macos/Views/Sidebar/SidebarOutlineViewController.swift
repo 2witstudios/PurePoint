@@ -16,6 +16,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     var onSelectionChanged: ((SidebarSelection?) -> Void)?
 
     /// Callback for showing the command palette for a project+selection context.
+    var onShowMachinePalette: ((MachineState?) -> Void)?
     var onShowCommandPalette: ((ProjectState, SidebarSelection?, Bool) -> Void)?
 
     /// Callback for creating a terminal in a worktree.
@@ -130,21 +131,23 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     /// Rebuild the node tree from AppState projects, then a MACHINES section with each
     /// machine's projects nested under it.
-    func rebuildNodes(projects: [ProjectState], machines: [MachineState] = []) {
+    func rebuildNodes(
+        projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil, localHome: ProjectState? = nil
+    ) {
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
         // `lastRenderState` is untouched, so the next update after the edit rebuilds.
         guard editingTextField == nil else { return }
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId, now: now)
+            activeWorkspaceId: activeWorkspaceId, localName: localName, localHome: localHome, now: now)
         guard nextRenderState != lastRenderState else { return }
 
         let oldSelectedId = selectedNodeId()
         let scrollOrigin = scrollView.contentView.bounds.origin
 
         projectNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
         lastRenderState = nextRenderState
         // Reloading drops every expansion AppKit knows about, and it may announce that as it
         // does. Neither that nor the replay below is the user opening or closing a row.
@@ -405,7 +408,15 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
                 addItems(SidebarMenus.worktreeAddMenu, for: node, to: menu)
                 menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.maxX, y: anchor.bounds.maxY), in: anchor)
             }
+        case .localMachine:
+            cell.onAdd = { [weak self] _ in self?.onShowMachinePalette?(nil) }
         case .machine(let machine):
+            if machine.state.isDaemonRunning {
+                cell.onAdd = { [weak self, weak machine] _ in
+                    guard let machine else { return }
+                    self?.onShowMachinePalette?(machine)
+                }
+            }
             machineColor = machine.state.sidebarStatusColor
             actions = SidebarMenus.machineAccessibilityActions(machine).map { entry in
                 NSAccessibilityCustomAction(name: entry.name) { [weak self, weak node] in

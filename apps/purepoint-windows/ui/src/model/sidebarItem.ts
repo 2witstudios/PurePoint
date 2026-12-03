@@ -56,6 +56,7 @@ export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
  */
 export type SidebarSelection =
   | { readonly kind: 'nav'; readonly item: SidebarNavItem }
+  | { readonly kind: 'environment'; readonly id: string }
   | { readonly kind: 'workspace'; readonly id: string }
   | { readonly kind: 'worktree'; readonly id: string }
   | { readonly kind: 'channel'; readonly id: string }
@@ -63,6 +64,7 @@ export type SidebarSelection =
 
 export const selection = {
   nav: (item: SidebarNavItem): SidebarSelection => ({ kind: 'nav', item }),
+  environment: (id: string): SidebarSelection => ({ kind: 'environment', id }),
   workspace: (id: string): SidebarSelection => ({ kind: 'workspace', id }),
   worktree: (id: string): SidebarSelection => ({ kind: 'worktree', id }),
   channel: (id: string): SidebarSelection => ({ kind: 'channel', id }),
@@ -212,6 +214,8 @@ export interface MachineSnapshot {
   readonly id: string;
   readonly name: string;
   readonly sshHost: string;
+  readonly isLocal?: boolean;
+  readonly home?: ProjectSnapshot | null;
   readonly state: MachineConnectionState;
   readonly statusText: string;
   /** The latest failure of an explicit action (start daemon, project discovery). */

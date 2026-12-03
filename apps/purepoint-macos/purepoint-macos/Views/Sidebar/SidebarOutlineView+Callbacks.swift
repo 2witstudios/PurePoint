@@ -13,6 +13,11 @@ extension SidebarOutlineView {
             selection.wrappedValue = newSelection
         }
 
+        #if os(macOS)
+        vc.onShowMachinePalette = { machine in
+            MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
+        }
+        #endif
         let hub = appState.agentsHubState
         vc.onShowCommandPalette = { project, sel, includeWorktree in
             let builtIns = includeWorktree ? AgentVariant.variantsWithWorktree : AgentVariant.allVariants

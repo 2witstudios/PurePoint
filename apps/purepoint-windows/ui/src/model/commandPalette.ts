@@ -18,6 +18,7 @@ export type CommandPaletteItem =
   | { readonly kind: 'agentDef'; readonly def: AgentDefInfo }
   | { readonly kind: 'swarm'; readonly swarm: SwarmDefInfo }
   /** Opens the file navigator in a pane. */
+  | { readonly kind: 'addProject' }
   | { readonly kind: 'files' }
   | { readonly kind: 'browser' }
   /** Opens a specific file in a pane. Only offered once the user types a query. */
@@ -40,7 +41,8 @@ export type CommandPaletteResult =
   | { readonly kind: 'createWorktree'; readonly name: string | null }
   /** Show the file navigator in the pane, optionally opened on `path`. */
   | { readonly kind: 'openFilePane'; readonly path: string | null }
-  | { readonly kind: 'openBrowserPane' };
+  | { readonly kind: 'openBrowserPane' }
+  | { readonly kind: 'addProject' };
 
 export const builtInItem = (variant: AgentVariant): CommandPaletteItem => ({
   kind: 'builtIn',
@@ -78,6 +80,8 @@ export function itemId(item: CommandPaletteItem): string {
       return 'files';
     case 'browser':
       return 'browser';
+    case 'addProject':
+      return 'add-project';
     case 'file':
       return `file:${item.file.absolutePath}`;
   }
@@ -95,6 +99,8 @@ export function displayName(item: CommandPaletteItem): string {
       return 'Files';
     case 'browser':
       return 'Browser';
+    case 'addProject':
+      return 'Add Project…';
     case 'file':
       return lastPathComponent(item.file.relativePath);
   }
@@ -119,6 +125,8 @@ export function itemIcon(
       return 'folder';
     case 'browser':
       return 'globe';
+    case 'addProject':
+      return 'folder.badge.plus';
     case 'file':
       return fileIcon(lastPathComponent(item.file.relativePath));
   }
@@ -140,6 +148,8 @@ export function subtitle(item: CommandPaletteItem): string {
       return 'Browse and edit files';
     case 'browser':
       return 'Browse the web';
+    case 'addProject':
+      return 'Choose a folder on this machine';
     case 'file':
       return item.file.relativePath;
   }
@@ -182,6 +192,8 @@ export function searchableText(item: CommandPaletteItem): string {
       return 'files file browser explorer navigator editor markdown';
     case 'browser':
       return 'browser web url page site';
+    case 'addProject':
+      return 'add project folder git initialize';
     case 'file':
       return item.file.relativePath;
   }

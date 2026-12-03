@@ -125,7 +125,7 @@ struct PaneCellView: View {
             project.spawnAgentForSurface(
                 agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
                 workspaceId: workspaceId, surfaceId: surfaceId, name: name, command: def.command)
-        case .runSwarm, .createWorktree:
+        case .runSwarm, .createWorktree, .addProject:
             break
         case .openFilePane(let path):
             registry.openFile(workspaceId: workspaceId, surfaceId: surfaceId, path: path)
@@ -207,7 +207,7 @@ private struct EmptyTabView: View {
                 builtInVariants: AgentVariant.allVariants,
                 agents: hub.agents,
                 swarms: [],
-                includeFiles: true,
+                includeFiles: state.projectState(forWorkspace: wsId, registry: reg)?.isMachineHome != true,
                 files: files,
                 preferredOrder: settingsState.commandPaletteOrder
             )

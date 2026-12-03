@@ -20,6 +20,7 @@ import type { AppState } from '../../state/appState.ts';
 import {
   type CommandPaletteRequest,
   openCommandPalette,
+  showMachinePalette,
   palettePreferences,
   showAddTerminalPalette,
 } from '../palette/openPalette.ts';
@@ -114,8 +115,8 @@ export function wireCallbacks(
       app.machines.find((candidate) => candidate.machine.id === machineId)?.startDaemon();
     },
 
-    onOpenRemoteProject: (machineId) => {
-      useMachineSheets.getState().openFolderPicker(machineId);
+    onShowMachinePalette: (machineId) => {
+      showMachinePalette(app, machineId);
     },
 
     // The worktree add menu's New Terminal: Point Guard names it, or the palette asks for a name.

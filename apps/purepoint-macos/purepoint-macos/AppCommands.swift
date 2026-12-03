@@ -266,6 +266,9 @@ struct AppCommands: Commands {
     // MARK: - Command Palette
 
     private func showNewAgentPalette() {
+        #if os(macOS)
+        if appState.showEnvironmentPaletteIfSelected(settings: settingsState) { return }
+        #endif
         if registry.activeWorkspace?.isPointGuard == true || appState.activeSidebarSelection == .nav(.dashboard) {
             appState.newPointGuardTab()
             return
@@ -285,9 +288,9 @@ struct AppCommands: Commands {
         CommandPalettePanel.requestOpen {
             await hub.loadAll(projectRoots: appState.libraryProjectRoots)
             let items = CommandPaletteItem.buildItems(
-                builtInVariants: AgentVariant.variantsWithWorktree,
+                builtInVariants: selectionAllowsNewWorktree(sel) ? AgentVariant.variantsWithWorktree : AgentVariant.allVariants,
                 agents: hub.agents,
-                swarms: hub.swarms,
+                swarms: selectionAllowsNewWorktree(sel) ? hub.swarms : [],
                 preferredOrder: settingsState.commandPaletteOrder
             )
 
@@ -315,6 +318,14 @@ struct AppCommands: Commands {
             )
         }
         #endif
+    }
+
+    private func selectionAllowsNewWorktree(_ selection: SidebarSelection?) -> Bool {
+        switch selection {
+        case .worktree: return false
+        case .workspace(let id): return registry.workspace(id: id)?.container.worktreeId == nil
+        default: return true
+        }
     }
 
     // MARK: - Split Helpers

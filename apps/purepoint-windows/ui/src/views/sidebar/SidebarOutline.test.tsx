@@ -530,7 +530,7 @@ describe('SidebarOutlineViewController', () => {
     expect(row.getAttribute('aria-label')).toContain(', 2 panes');
   });
 
-  it('reports the selection of a project, a worktree and a workspace, and none for a machine', () => {
+  it('reports the selection of a project, a worktree, a workspace and a machine', () => {
     const { store } = memoryStore();
     const { project, worktreeWorkspace, workspacesByProject } = fixture();
     const machine = makeMachine('studio');
@@ -555,11 +555,11 @@ describe('SidebarOutlineViewController', () => {
       sidebarSelection.workspace(worktreeWorkspace.id),
     );
 
-    // A machine row is selectable but addresses nothing in the detail.
+    // The machine row selects the launcher’s destination.
     view.update({ selection: sidebarSelection.workspace(worktreeWorkspace.id) });
     onSelectionChanged.mockClear();
     fireEvent.mouseDown(requireRow(machineKey(machine.id)), { button: 0 });
-    expect(onSelectionChanged).not.toHaveBeenCalled();
+    expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.environment(machine.id));
     expect(requireRow(machineKey(machine.id))).toHaveAttribute('aria-selected', 'true');
 
     // The section title cannot be selected.

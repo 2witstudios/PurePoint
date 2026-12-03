@@ -311,7 +311,7 @@ nonisolated extension DaemonRequest {
     /// deletes.
     var isIdempotent: Bool {
         switch self {
-        case .health, .status, .rename, .kill(_, .agent): true
+        case .health, .openMachineHome, .spawnMachineHome, .status, .rename, .kill(_, .agent): true
         default: false
         }
     }
@@ -330,6 +330,9 @@ nonisolated enum DaemonRequest: Encodable {
     case channelEdit(projectRoot: String, messageId: String, text: String)
     case channelReact(projectRoot: String, messageId: String, active: Bool)
     case health
+    case openMachineHome
+    indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
+    case addGitProject(projectRoot: String, scope: String)
     /// Adds the folder to the daemon's projects, initializing it if needed.
     case initProject(projectRoot: String)
     case reopenProject(projectRoot: String)
@@ -491,6 +494,17 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(active, forKey: .key("active"))
         case .health:
             try container.encode("health", forKey: .key("type"))
+        case .openMachineHome:
+            try container.encode("open_machine_home", forKey: .key("type"))
+        case .spawnMachineHome(let scope, let requestId, let launch):
+            try container.encode("spawn_machine_home", forKey: .key("type"))
+            try container.encode(scope, forKey: .key("scope"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(launch, forKey: .key("launch"))
+        case .addGitProject(let projectRoot, let scope):
+            try container.encode("add_project", forKey: .key("type"))
+            try container.encode(scope, forKey: .key("scope"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
         case .initProject(let projectRoot):
             try container.encode("init", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -859,10 +873,17 @@ nonisolated enum DaemonRequest: Encodable {
     }
 }
 
+nonisolated struct MachineHomeInfo: Decodable, Equatable, Sendable {
+    let scope: String
+    let cwd: String
+    let available: Bool
+}
+
 nonisolated enum DaemonResponse: Decodable {
     case channelHistory(ChannelHistory)
     case channelMessage(ChannelMutation)
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
+    case machineHome(MachineHomeInfo)
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
     case projectsSubscribed
@@ -947,6 +968,7 @@ nonisolated enum DaemonResponse: Decodable {
             self = .healthReport(
                 pid: p.pid, uptimeSeconds: p.uptimeSeconds,
                 protocolVersion: p.protocolVersion, agentCount: p.agentCount)
+        case "machine_home": self = .machineHome(try MachineHomeInfo(from: decoder))
         case "init_result":
             let p = try InitResultPayload(from: decoder)
             self = .initResult(created: p.created)
@@ -1138,12 +1160,13 @@ nonisolated struct AgentConfigPayload: Decodable {
     var origin: String? = nil
     /// The agent's key in the config; spawn takes it as the agent type.
     var id: String? = nil
+    var available: Bool? = nil
 
     /// The agent type to spawn and to save settings under.
     var agentType: String { id ?? name }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, command, interactive, origin
+        case id, name, command, interactive, origin, available
         case launchArgs = "launch_args"
         case resolvedLaunchArgs = "resolved_launch_args"
         case projectLaunchArgs = "project_launch_args"

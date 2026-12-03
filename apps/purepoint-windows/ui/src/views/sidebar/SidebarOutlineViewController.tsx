@@ -177,8 +177,8 @@ export interface SidebarOutlineCallbacks {
   readonly onToggleMachineConnection?: (machineId: string) => void;
   /** A machine's Start Daemon (Swift `machine.startDaemon()`). */
   readonly onStartDaemon?: (machineId: string) => void;
-  /** A machine row's add button: choose a folder on it to open as a project. */
-  readonly onOpenRemoteProject?: (machineId: string) => void;
+  /** A machine row’s add button opens its Home palette. */
+  readonly onShowMachinePalette?: (machineId: string) => void;
   /** The worktree add menu's New Terminal: (project, worktree). */
   readonly onAddTerminal?: (projectId: string, worktreeId: string) => void;
   readonly onKillWorktreeAgents?: (projectId: string, worktreeId: string) => void;
@@ -403,7 +403,7 @@ function CellActions({ node, tabIndex, onAdd, onStartDaemon }: CellActionsProps)
   ) {
     return (
       <AddButton
-        label={node.kind === 'machine' ? 'Open Remote Project' : 'Add'}
+        label={node.kind === 'machine' ? 'Open Machine Launcher' : 'Add'}
         tabIndex={tabIndex}
         onClick={(anchor) => {
           onAdd(node, anchor);
@@ -748,7 +748,7 @@ export function SidebarOutlineViewController({
   /** The add buttons: a project's opens the palette, a worktree's its add menu (Swift `worktreeAddClicked`). */
   const add = (node: SidebarNode, anchor: DOMRect) => {
     if (node.kind === 'machine') {
-      callbacks.onOpenRemoteProject?.(node.machine.id);
+      callbacks.onShowMachinePalette?.(node.machine.id);
     } else if (node.kind === 'project') {
       callbacks.onShowCommandPalette?.(node.project.projectId, null, true);
     } else if (node.kind === 'worktree') {

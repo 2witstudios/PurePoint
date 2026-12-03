@@ -427,7 +427,8 @@ impl Engine {
     pub fn start_chat_recovery(self: &Arc<Self>) {
         let engine = self.clone();
         tokio::spawn(async move {
-            let roots = engine.registered_projects();
+            engine.restore_machine_home().await;
+            let roots = engine.agent_storage_roots();
             let running = tokio::task::spawn_blocking(move || {
                 roots
                     .into_iter()
@@ -540,7 +541,7 @@ impl Engine {
 
     /// Find the registered project that owns the agent.
     async fn find_chat_project(&self, agent_id: &str) -> Option<String> {
-        let roots = self.registered_projects();
+        let roots = self.agent_storage_roots();
         let agent_id = agent_id.to_owned();
         tokio::task::spawn_blocking(move || {
             roots.into_iter().find(|root| {
@@ -586,7 +587,11 @@ impl Engine {
             .await
             .map_err(|error| Self::error_response(&error))?;
         let (entry, cwd, worktree_id) = match manifest.find_agent(agent_id) {
-            Some(AgentLocation::Root(agent)) => (agent, project_root.as_str(), None),
+            Some(AgentLocation::Root(agent)) => (
+                agent,
+                self.verify_root_agent_cwd(&project_root).await?,
+                None,
+            ),
             Some(AgentLocation::Worktree { agent, worktree }) => {
                 (agent, worktree.path.as_str(), Some(worktree.id.as_str()))
             }
@@ -1614,7 +1619,9 @@ impl Engine {
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
             // A command the repository chose is run only when someone starts
             // that agent, never because a page asked how agents are doing.
-            let health = self.reported_health(name, agent_cfg, project_root).await;
+            let health = self
+                .reported_health(name, agent_cfg, self.root_agent_cwd(project_root))
+                .await;
             agents.push(health);
         }
         Response::AgentHealthReport { agents }

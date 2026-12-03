@@ -21,6 +21,7 @@ const LONGPATHS: &[&str] = if cfg!(windows) {
 /// it if the timeout fires so it cannot pin a request forever.
 async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, std::io::Error> {
     let mut command = tokio::process::Command::from(pu_core::process::command("git"));
+    clear_hook_git_env(&mut command);
     command
         .args(LONGPATHS)
         .args(args)
@@ -106,6 +107,61 @@ async fn run_git(args: &[&str], cwd: &Path) -> Result<String, std::io::Error> {
         )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Prepare a selected folder for its first worktree without touching the index.
+pub(crate) async fn initialize_project(root: &Path) -> std::io::Result<()> {
+    match run_git(&["rev-parse", "--show-toplevel"], root).await {
+        Ok(existing) if !pu_core::canon::same_path(&existing, root) => {
+            return Err(std::io::Error::other(
+                "choose the root of the existing Git repository",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if root.join(".git").symlink_metadata().is_ok() => return Err(error),
+        Err(_) => {
+            run_git(&["init", "--"], root).await?;
+        }
+    }
+    if run_git(&["rev-parse", "--verify", "HEAD"], root)
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let branch = run_git(&["symbolic-ref", "HEAD"], root).await?;
+    let tree = run_git(&["mktree"], root).await?;
+    let commit = run_git(
+        &[
+            "-c",
+            "user.name=PurePoint",
+            "-c",
+            "user.email=purepoint@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            "commit-tree",
+            &tree,
+            "-m",
+            "Initialize repository",
+        ],
+        root,
+    )
+    .await?;
+    // Update only an unborn branch. External Git activity may have created it.
+    if let Err(error) = run_git(
+        &["-c", "core.hooksPath=", "update-ref", &branch, &commit, ""],
+        root,
+    )
+    .await
+    {
+        if run_git(&["rev-parse", "--verify", "HEAD"], root)
+            .await
+            .is_err()
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 pub async fn create_worktree(

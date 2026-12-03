@@ -10,6 +10,8 @@ import Foundation
 struct SidebarRenderState: Equatable {
     let activeWorkspaceId: String?
     let projects: [ProjectRenderState]
+    let localName: String?
+    let localHome: ProjectRenderState?
     let machines: [MachineRenderState]
 
     struct MachineRenderState: Equatable {
@@ -21,6 +23,7 @@ struct SidebarRenderState: Equatable {
         let isStartingDaemon: Bool
         let hiddenRevision: Int
         let projects: [ProjectRenderState]
+        let home: ProjectRenderState?
         let hasLoadedProjects: Bool
     }
 
@@ -63,7 +66,7 @@ struct SidebarRenderState: Equatable {
 extension SidebarRenderState {
     static func make(
         projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
-        activeWorkspaceId: String?, now: Date = Date()
+        activeWorkspaceId: String?, localName: String? = nil, localHome: ProjectState? = nil, now: Date = Date()
     ) -> SidebarRenderState {
         let render = { (project: ProjectState) in
             projectRenderState(project, workspaces: workspacesByProject[project.projectId] ?? [], now: now)
@@ -73,11 +76,12 @@ extension SidebarRenderState {
                 id: machine.machine.id, name: machine.machine.name, state: machine.state,
                 statusText: machine.statusText, actionError: machine.actionError,
                 isStartingDaemon: machine.isStartingDaemon, hiddenRevision: machine.hiddenCountRevision,
-                projects: machine.projects.map(render),
+                projects: machine.projects.map(render), home: machine.homeWorkspace.map(render),
                 hasLoadedProjects: machine.hasLoadedProjects)
         }
         return SidebarRenderState(
-            activeWorkspaceId: activeWorkspaceId, projects: projects.map(render), machines: machineStates)
+            activeWorkspaceId: activeWorkspaceId, projects: projects.map(render),
+            localName: localName, localHome: localHome.map(render), machines: machineStates)
     }
 
     /// How a workspace presents itself as one row: named after its first pane's agent,
@@ -146,24 +150,38 @@ extension SidebarRenderState {
 
 @MainActor
 enum SidebarTree {
-    /// The local projects, then a Machines section with each machine's projects nested under it.
     static func build(
-        projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]], now: Date = Date()
+        projects: [ProjectState], machines: [MachineState], workspacesByProject: [String: [Workspace]],
+        localName: String? = nil, localHome: ProjectState? = nil, now: Date = Date()
     ) -> [SidebarNode] {
-        var nodes = projects.map { SidebarNode.projectNode($0, workspaces: workspacesByProject[$0.projectId] ?? [], now: now) }
-        if !machines.isEmpty {
-            nodes.append(SidebarNode.sectionHeaderNode("Machines"))
-            for machine in machines {
-                let machineKey = SidebarNode.machineKey(machine.machine.id)
-                nodes.append(
+        func children(projects: [ProjectState], home: ProjectState?, parentKey: String?) -> [SidebarNode] {
+            let rootSessions = home.map { project in
+                (workspacesByProject[project.projectId] ?? []).map { workspace in
                     SidebarNode(
-                        kind: .machine(machine),
-                        rowKey: machineKey,
-                        children: machine.projects.map {
-                            SidebarNode.projectNode(
-                                $0, workspaces: workspacesByProject[$0.projectId] ?? [], parentKey: machineKey, now: now)
-                        }))
+                        kind: .workspace(workspace), rowKey: SidebarNode.rowKey("workspace", workspace.id, under: parentKey),
+                        workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now))
+                }
+            } ?? []
+            return rootSessions + projects.map {
+                SidebarNode.projectNode($0, workspaces: workspacesByProject[$0.projectId] ?? [], parentKey: parentKey, now: now)
             }
+        }
+
+        var nodes: [SidebarNode] = []
+        if localName != nil || !machines.isEmpty { nodes.append(SidebarNode.sectionHeaderNode("Environments")) }
+        if let localName {
+            let key = SidebarNode.rowKey("machine", "local")
+            nodes.append(SidebarNode(
+                kind: .localMachine(name: localName, home: localHome), rowKey: key,
+                children: children(projects: projects, home: localHome, parentKey: key)))
+        } else {
+            nodes.insert(contentsOf: children(projects: projects, home: nil, parentKey: nil), at: 0)
+        }
+        for machine in machines {
+            let key = SidebarNode.machineKey(machine.machine.id)
+            nodes.append(SidebarNode(
+                kind: .machine(machine), rowKey: key,
+                children: children(projects: machine.projects, home: machine.homeWorkspace, parentKey: key)))
         }
         return nodes
     }
@@ -177,8 +195,10 @@ enum SidebarTree {
     ) -> (project: ProjectState, index: Int)? {
         let siblings: [SidebarNode]
         if let parent {
-            guard case .machine = parent.kind else { return nil }
-            siblings = parent.children
+            switch parent.kind {
+            case .machine, .localMachine: siblings = parent.children
+            default: return nil
+            }
         } else {
             // Local projects lead the top level, ahead of the Machines section.
             siblings = Array(roots.prefix { if case .project = $0.kind { true } else { false } })
@@ -186,11 +206,13 @@ enum SidebarTree {
         let projects = siblings.compactMap { node -> ProjectState? in
             if case .project(let project) = node.kind { project } else { nil }
         }
-        guard childIndex >= 0, childIndex <= projects.count,
+        let homeRows = siblings.count - projects.count
+        let destination = childIndex - homeRows
+        guard destination >= 0, destination <= projects.count,
             let from = projects.firstIndex(where: { $0.projectId == projectId })
         else { return nil }
         // `childIndex` counts the dragged row, which leaves its old place first.
-        let to = childIndex > from ? childIndex - 1 : childIndex
+        let to = destination > from ? destination - 1 : destination
         return to == from ? nil : (projects[from], to)
     }
 
@@ -210,7 +232,7 @@ enum SidebarTree {
                 return false
             case .machine(let machine) where !machine.reportsCompleteProjects:
                 return false
-            case .project, .machine:
+            case .project, .machine, .localMachine:
                 return isSettled(node.children)
             case .worktree, .workspace, .sectionHeader:
                 return true
@@ -266,7 +288,8 @@ enum SidebarTree {
         nodes.flatMap { node -> [ProjectState] in
             switch node.kind {
             case .project(let p): return [p]
-            case .machine: return node.children.compactMap { if case .project(let p) = $0.kind { p } else { nil } }
+            case .machine(let machine): return [machine.homeWorkspace].compactMap { $0 } + allProjects(in: node.children)
+            case .localMachine(_, let home): return [home].compactMap { $0 } + allProjects(in: node.children)
             default: return []
             }
         }
@@ -287,7 +310,7 @@ enum SidebarTree {
     static func isSelectable(_ node: SidebarNode) -> Bool {
         switch node.kind {
         case .sectionHeader: return false
-        case .project, .worktree, .workspace, .machine: return true
+        case .project, .worktree, .workspace, .machine, .localMachine: return true
         }
     }
 
@@ -297,7 +320,9 @@ enum SidebarTree {
         case .project(let p): return .project(p.projectId)
         case .worktree(let w): return .worktree(w.id)
         case .workspace(let w): return .workspace(w.id)
-        case .sectionHeader, .machine: return nil
+        case .localMachine: return .environment(nil)
+        case .machine(let machine): return .environment(machine.id)
+        case .sectionHeader: return nil
         }
     }
 
@@ -305,6 +330,7 @@ enum SidebarTree {
     static func targetId(for selection: SidebarSelection?) -> String? {
         switch selection {
         case .workspace(let id), .worktree(let id), .channel(let id), .project(let id): return id
+        case .environment(let id): return SidebarNode.machineID(id)
         case .nav, nil: return nil
         }
     }
@@ -485,6 +511,11 @@ extension SidebarNode {
                 title: machine.machine.name, glyph: .machine, nameSize: 13, nameIsMedium: true,
                 notes: [.init(text: machine.statusText, tone: .quiet)],
                 warning: machine.actionError.map { _ in "Error" }, tooltip: details, accessibilityLabel: details)
+        case .localMachine(let name, _):
+            row = SidebarRowPresentation(
+                title: name, glyph: .machine, nameSize: 13, nameIsMedium: true,
+                notes: [.init(text: "(this machine)", tone: .quiet)],
+                accessibilityLabel: "\(name) (this machine)")
         case .sectionHeader(let title):
             return SidebarRowPresentation(
                 title: title, nameTone: .quiet, nameSize: 11, nameIsMedium: true, accessibilityLabel: title)

@@ -72,6 +72,8 @@ import {
   type WorkspaceRegistry,
 } from './workspaceRegistry';
 
+import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
+
 // MARK: - Machines seam (WIN-8.14)
 
 export type { Machine } from '../model/machine';
@@ -84,6 +86,9 @@ export interface MachineState {
   actionError?: string | null;
   readonly machine: Machine;
   readonly projects: readonly ProjectState[];
+  readonly homeWorkspace?: ProjectState | null;
+  discoverHome?(): Promise<ProjectState>;
+  addGitProject?(root: string, scope: string): Promise<void>;
   /** The machine's daemon, through the backend's ssh relay. */
   readonly client: DaemonRequester;
   snapshot(): MachineSnapshot;
@@ -255,6 +260,7 @@ function standardizedPath(path: string): string {
 export class AppState implements ProjectStateOwner {
   readonly store: StoreApi<AppStateFields>;
   registry: WorkspaceRegistry | null;
+  localHome: ProjectState | null = null;
 
   private readonly persistence: CachedWorkspacePersistence | null;
   private readonly service: WorkspaceService;
@@ -439,7 +445,14 @@ export class AppState implements ProjectStateOwner {
 
   /** Every project the app follows: local, Point Guard folders, and each machine's. */
   private get managedProjects(): ProjectState[] {
-    return [...this.localManagedProjects, ...this.remoteProjects];
+    return [
+      ...this.localManagedProjects,
+      ...this.remoteProjects,
+      ...(this.localHome === null ? [] : [this.localHome]),
+      ...this.machines.flatMap((machine) =>
+        machine.homeWorkspace == null ? [] : [machine.homeWorkspace],
+      ),
+    ];
   }
 
   /** The active project when it is local: library screens talk to the local daemon only. */
@@ -547,6 +560,9 @@ export class AppState implements ProjectStateOwner {
 
   handleProjectsChanged(event: ProjectsChanged): void {
     this.applyLocalProjects(event.projects);
+    if (this.localHome === null && this.followsLocalDaemon) {
+      void this.discoverLocalHome().catch(() => undefined);
+    }
   }
 
   handleDaemonState(state: DaemonConnectionState): void {
@@ -572,9 +588,10 @@ export class AppState implements ProjectStateOwner {
 
   // MARK: Project management
 
-  private makeProject(root: string): ProjectState {
+  private makeProject(root: string, homeInfo?: MachineHome): ProjectState {
     const project = new ProjectState({
       projectRoot: root,
+      ...(homeInfo === undefined ? {} : { homeInfo }),
       service: this.service,
       client: this.daemon,
       registry: this.registry,
@@ -626,6 +643,28 @@ export class AppState implements ProjectStateOwner {
   private startProject(project: ProjectState, source?: 'picker' | 'legacy'): void {
     this.follow(project);
     this.startProjectFn(project, source);
+  }
+
+  async discoverLocalHome(): Promise<ProjectState> {
+    const info = await readMachineHome(this.daemon);
+    if (this.localHome?.projectRoot === info.scope) {
+      this.localHome.homeInfo = info;
+      return this.localHome;
+    }
+    if (this.localHome !== null) {
+      this.localHome.stopWatching();
+      this.unfollow(this.localHome);
+      this.registry?.forgetProject(this.localHome.projectId);
+    }
+    const home = this.makeProject(info.scope, info);
+    this.localHome = home;
+    this.startProject(home);
+    this.bumpRevision();
+    return home;
+  }
+
+  async addLocalGitProject(root: string, scope: string): Promise<void> {
+    await addGitProject(this.daemon, scope, root);
   }
 
   /** Open a project on this PC. */
@@ -1074,6 +1113,7 @@ export class AppState implements ProjectStateOwner {
     const projectId = registry?.projectRoot(workspaceId) ?? null;
     if (registry === null || projectId === null) return null;
     const project = this.projectState(projectId);
+    if (project?.isMachineHome === true) return null;
     const container = registry.workspace(workspaceId)?.container;
     if (container?.kind === 'worktree') {
       const path = project?.worktrees.find((w) => w.id === container.worktreeId)?.path;

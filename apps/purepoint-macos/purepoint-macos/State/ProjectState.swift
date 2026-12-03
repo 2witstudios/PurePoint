@@ -15,7 +15,9 @@ final class ProjectState: Identifiable {
     nonisolated var id: String { key.id }
     nonisolated var projectId: String { key.id }
     var isRemote: Bool { key.isRemote }
-    var projectName: String { URL(fileURLWithPath: projectRoot).lastPathComponent }
+    var homeInfo: MachineHomeInfo?
+    var isMachineHome: Bool { homeInfo != nil }
+    var projectName: String { isMachineHome ? "Home" : URL(fileURLWithPath: projectRoot).lastPathComponent }
 
     /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.
     @ObservationIgnored let endpoint: DaemonEndpoint
@@ -132,6 +134,10 @@ final class ProjectState: Identifiable {
     // MARK: - Lifecycle
 
     func startWatching() {
+        if isMachineHome {
+            startWatchingRemote()
+            return
+        }
         #if os(macOS)
         guard endpoint.isLocal else {
             startWatchingRemote()
@@ -261,7 +267,7 @@ final class ProjectState: Identifiable {
 
         openTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            self.channel.startBackground()
+            if !self.isMachineHome { self.channel.startBackground() }
             self.startGridSubscription()
             self.startStatusSubscription()
             do {
@@ -479,14 +485,11 @@ final class ProjectState: Identifiable {
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
 
-        sendDaemonRequest(
-            .spawn(
-                projectRoot: root, prompt: prompt, agent: agent,
-                name: name, root: target.root, worktree: target.worktree,
-                command: command,
-                mode: AgentChatPreference.spawnMode()
-            )
-        ) { response in
+        let request = DaemonRequest.spawn(
+            projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
+            name: name, root: target.root, worktree: target.worktree,
+            command: command, mode: AgentChatPreference.spawnMode())
+        sendDaemonRequest(spawnRequest(request)) { response in
             if case .spawnResult(_, let agentId, _) = response {
                 if self.appState?.projectState(forId: self.projectId) != nil {
                     self.appState?.activeProjectRoot = self.projectId
@@ -494,6 +497,11 @@ final class ProjectState: Identifiable {
                 self.appState?.pendingSelectAgentId = agentId
             }
         }
+    }
+
+    private func spawnRequest(_ request: DaemonRequest) -> DaemonRequest {
+        guard isMachineHome else { return request }
+        return .spawnMachineHome(scope: projectRoot, requestId: UUID(), launch: request)
     }
 
     /// Spawn an agent into a specific tab.
@@ -512,7 +520,7 @@ final class ProjectState: Identifiable {
 
         registry.reserveSurface(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
         let request = DaemonRequest.spawn(
-            projectRoot: projectRoot, prompt: prompt, agent: agent,
+            projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
             placement: SpawnPlacement(workspace: workspaceId, surface: surfaceId),
             mode: AgentChatPreference.spawnMode()
@@ -522,7 +530,7 @@ final class ProjectState: Identifiable {
         // it has nowhere to put it: write the layout first.
         registry.saveNow(projectRoot: root)
         guard let saver = remoteLayoutSaver else {
-            sendSurfaceSpawn(request, workspaceId: workspaceId, surfaceId: surfaceId)
+            sendSurfaceSpawn(spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
             return
         }
         Task {
@@ -538,7 +546,7 @@ final class ProjectState: Identifiable {
                 registry.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
                 return
             }
-            self.sendSurfaceSpawn(request, workspaceId: workspaceId, surfaceId: surfaceId)
+            self.sendSurfaceSpawn(self.spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
         }
     }
 
@@ -591,7 +599,7 @@ final class ProjectState: Identifiable {
             }
         case .createWorktree(let name):
             createWorktree(name: name)
-        case .openFilePane, .openBrowserPane:
+        case .openFilePane, .openBrowserPane, .addProject:
             break  // Pane-targeted palettes handle these actions.
         }
     }
@@ -748,8 +756,12 @@ final class ProjectState: Identifiable {
                 return
             } catch {
                 DaemonLog.background(error, context: "\(request.logName) request")
-                if case .deleteWorktree(_, _, true) = request {
+                switch request {
+                case .deleteWorktree(_, _, true):
                     self.appState?.showError("The daemon did not confirm removal. Refresh the project before retrying.")
+                case .spawnMachineHome:
+                    self.appState?.showError("The daemon did not confirm the launch. Check Home sessions before trying again.")
+                default: break
                 }
                 onFailure?()
             }

@@ -536,6 +536,21 @@ impl Engine {
             _ => None,
         };
         let legacy_root_use = allowed_on_too_broad_root(request);
+        let home_operation = matches!(
+            request,
+            Request::Status { .. }
+                | Request::SubscribeStatus { .. }
+                | Request::Read { .. }
+                | Request::Rename { .. }
+                | Request::Kill { .. }
+                | Request::Suspend { .. }
+                | Request::Resume { .. }
+                | Request::GetTemplate { .. }
+                | Request::GetConfig { .. }
+                | Request::AgentHealth { .. }
+                | Request::SubscribeGrid { .. }
+                | Request::GridCommand { .. }
+        );
         if let Some(root) = request.project_root_mut() {
             if root.is_empty() {
                 let Some(id) = targeted.as_deref() else {
@@ -554,6 +569,12 @@ impl Engine {
             let path = PathBuf::from(&*root);
             if let Ok(Ok(canonical)) = tokio::task::spawn_blocking(move || path.canonical()).await {
                 *root = canonical.to_string_lossy().into_owned();
+            }
+            if self.is_machine_home_state(root) && !(home_operation && self.is_machine_home(root)) {
+                return Err(Self::inventory_error(
+                    "HOME_SCOPE_REQUIRED",
+                    "use the machine Home launcher and lifecycle operations for this scope".into(),
+                ));
             }
             check_project_root_scope(root, legacy_root_use, self.home.as_deref())?;
             if let Some(id) = targeted.as_deref() {
@@ -715,7 +736,7 @@ impl Engine {
                 }
             };
             for agent in m.agents.values() {
-                add_agent(agent, None, &root);
+                add_agent(agent, None, self.root_agent_cwd(&root));
             }
             for wt in m.worktrees.values() {
                 for agent in wt.agents.values() {
@@ -743,6 +764,11 @@ impl Engine {
         let mut standalone = InventoryCounts::default();
         for (id, handle) in sessions.iter().filter(|(id, h)| {
             !observed_sessions.contains(*id)
+                && (report.project_root.is_some()
+                    || !h
+                        .project_root
+                        .as_deref()
+                        .is_some_and(|root| self.is_machine_home(root)))
                 && report
                     .project_root
                     .as_ref()

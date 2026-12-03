@@ -119,7 +119,9 @@ impl Engine {
                 if let Some(location) = updated.find_agent(agent_id) {
                     use pu_core::types::AgentLocation;
                     let (agent, worktree, cwd) = match location {
-                        AgentLocation::Root(agent) => (agent, None, project_root),
+                        AgentLocation::Root(agent) => {
+                            (agent, None, self.root_agent_cwd(project_root))
+                        }
                         AgentLocation::Worktree { agent, worktree } => {
                             (agent, Some(worktree.id.as_str()), worktree.path.as_str())
                         }
@@ -375,7 +377,11 @@ impl Engine {
 
         let (agent_entry, worktree_id, cwd) = match m.find_agent(agent_id) {
             Some(pu_core::types::AgentLocation::Root(a)) => {
-                (a.clone(), None::<String>, project_root.to_string())
+                let cwd = match self.verify_root_agent_cwd(project_root).await {
+                    Ok(cwd) => cwd,
+                    Err(error) => return error,
+                };
+                (a.clone(), None::<String>, cwd.to_owned())
             }
             Some(pu_core::types::AgentLocation::Worktree { worktree, agent }) => (
                 agent.clone(),

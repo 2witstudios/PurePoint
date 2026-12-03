@@ -39,6 +39,7 @@ const PROMPT_MAX_HEIGHT = 120;
 export interface CommandPalettePanelProps {
   items: readonly CommandPaletteItem[];
   usePointGuardNames: boolean;
+  scopeLabel?: string;
   initialItem?: CommandPaletteItem | null;
   onSelect: (result: CommandPaletteResult) => void;
   onDismiss: () => void;
@@ -54,6 +55,7 @@ export function CommandPaletteHost() {
       items={presentation.items}
       usePointGuardNames={presentation.usePointGuardNames}
       initialItem={presentation.initialItem}
+      {...(presentation.scopeLabel === undefined ? {} : { scopeLabel: presentation.scopeLabel })}
       onSelect={presentation.onSelect}
       onDismiss={dismissPalette}
     />
@@ -64,6 +66,7 @@ export function CommandPalettePanel({
   items,
   usePointGuardNames,
   initialItem = null,
+  scopeLabel,
   onSelect,
   onDismiss,
 }: CommandPalettePanelProps) {
@@ -254,6 +257,7 @@ export function CommandPalettePanel({
         data-testid="command-palette"
         data-phase={phase.kind}
       >
+        {scopeLabel !== undefined && <div className="palette-scope">{scopeLabel}</div>}
         {phase.kind === 'selection' ? (
           <>
             <input

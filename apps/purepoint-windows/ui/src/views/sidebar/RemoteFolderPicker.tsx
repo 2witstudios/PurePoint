@@ -24,9 +24,11 @@ function errorMessage(error: unknown): string {
 
 export function RemoteFolderPicker({
   machine,
+  homeScope = null,
   onDismiss,
 }: {
   machine: MachineState;
+  homeScope?: string | null;
   onDismiss: () => void;
 }) {
   const titleId = useId();
@@ -44,7 +46,12 @@ export function RemoteFolderPicker({
     if (chosen === null || opening) return;
     setOpening(true);
     setOpenError(null);
-    machine.openProject(chosen).then(onDismiss, (error: unknown) => {
+    const result =
+      homeScope === null
+        ? machine.openProject(chosen)
+        : (machine.addGitProject?.(chosen, homeScope) ??
+          Promise.reject(new Error('Update PurePoint on this machine.')));
+    void result.then(onDismiss, (error: unknown) => {
       setOpenError(errorMessage(error));
       setOpening(false);
     });

@@ -160,6 +160,7 @@ export function machineAccessibilityActions(
 }
 
 function machineMenu(machine: MachineSnapshot): SidebarMenuEntry[] {
+  if (machine.isLocal === true) return [];
   const machineId = machine.id;
   const entries: SidebarMenuEntry[] = [];
   if (machineIsConnectedOrConnecting(machine)) {

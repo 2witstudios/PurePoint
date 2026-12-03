@@ -426,7 +426,7 @@ class SidebarOutlineViewController: UIViewController {
         case .machine(let machine):
             machineColor = machine.state.sidebarStatusColor
             actions = machineAccessibilityActions(machine, key: key)
-        case .workspace, .sectionHeader: break
+        case .workspace, .sectionHeader, .localMachine: break
         }
 
         cell.onToggleExpansion = { [weak self] in self?.toggleExpansion(key) }
