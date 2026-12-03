@@ -434,10 +434,21 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             }
         case .workspace, .sectionHeader: break
         }
+        var row = node.presentation(isExpanded: expanded)
+        if compact {
+            var path = [row.title]
+            var ancestor = outlineView.parent(forItem: node) as? SidebarNode
+            while let item = ancestor {
+                path.insert(item.presentation(isExpanded: true).title, at: 0)
+                ancestor = outlineView.parent(forItem: item) as? SidebarNode
+            }
+            row.includePath(path)
+        }
         cell.configure(
-            node.presentation(isExpanded: expanded), canDisclose: node.hasDisclosure, expanded: expanded,
+            row, canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
-            isWorkspace: node.workspaceState != nil, compact: compact)
+            isWorkspace: node.workspaceState != nil, compact: compact,
+            showGuide: compact && outlineView.parent(forItem: node) != nil)
     }
 
     /// Fills a menu from the shared entries; choosing an item performs its action on `node`.

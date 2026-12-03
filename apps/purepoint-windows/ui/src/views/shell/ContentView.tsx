@@ -94,6 +94,13 @@ export function SidebarResizer({ store = useSidebarWidthStore, maximum = SIDEBAR
   );
   const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
 
+  useEffect(
+    () => () => {
+      if (drag.current !== null) store.getState().preview(null);
+    },
+    [store],
+  );
+
   function toggleRail() {
     const state = store.getState();
     if (maximum >= SIDEBAR_MIN_EXPANDED_WIDTH)

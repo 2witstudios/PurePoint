@@ -34,6 +34,7 @@ final class SidebarMacRowView: NSTableRowView {
 
 final class SidebarMacCell: NSTableCellView {
     private let stack = NSStackView()
+    private let guide = NSBox()
     private var kindIcon: NSView?
     private var disclosure: NSButton?
     private var chevron: NSImageView?
@@ -53,10 +54,19 @@ final class SidebarMacCell: NSTableCellView {
         stack.alignment = .centerY
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        guide.boxType = .custom
+        guide.borderWidth = 0
+        guide.fillColor = .separatorColor
+        guide.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(guide, positioned: .below, relativeTo: stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            guide.widthAnchor.constraint(equalToConstant: 1),
+            guide.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -3),
+            guide.topAnchor.constraint(equalTo: topAnchor),
+            guide.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -72,8 +82,10 @@ final class SidebarMacCell: NSTableCellView {
 
     func configure(
         _ row: SidebarRowPresentation, canDisclose: Bool, expanded: Bool, animateDisclosure: Bool,
-        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool, compact: Bool = false
+        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool,
+        compact: Bool = false, showGuide: Bool = false
     ) {
+        guide.isHidden = !showGuide
         let oldChevronTransform = chevron?.layer?.affineTransform()
         // The stack retains Add even when it detaches the hidden button.
         if let addButton { stack.removeView(addButton) }

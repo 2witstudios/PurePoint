@@ -7,6 +7,7 @@ final class SidebarRowCell: UICollectionViewCell {
     let disclosureButton = UIButton(type: .custom)
     let chevron = SidebarRowContent.icon("chevron.right", size: 9, color: Theme.sidebarIcon)
     private let stack = UIStackView()
+    private let guide = UIView()
     private var indentConstraint: NSLayoutConstraint!
     private let toolTipInteraction = UIToolTipInteraction()
 
@@ -49,6 +50,10 @@ final class SidebarRowCell: UICollectionViewCell {
         stack.spacing = SidebarRowLayout.spacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         rowView.addSubview(stack)
+        guide.backgroundColor = .separator
+        guide.isUserInteractionEnabled = false
+        guide.translatesAutoresizingMaskIntoConstraints = false
+        rowView.insertSubview(guide, belowSubview: stack)
         indentConstraint = stack.leadingAnchor.constraint(equalTo: rowView.leadingAnchor)
         NSLayoutConstraint.activate([
             rowView.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -58,6 +63,10 @@ final class SidebarRowCell: UICollectionViewCell {
             indentConstraint,
             stack.trailingAnchor.constraint(equalTo: rowView.trailingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
+            guide.widthAnchor.constraint(equalToConstant: 1),
+            guide.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: -4),
+            guide.topAnchor.constraint(equalTo: rowView.topAnchor),
+            guide.bottomAnchor.constraint(equalTo: rowView.bottomAnchor),
         ])
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: SidebarRowCell, _) in
             cell.updateSelectionBackground()
@@ -92,6 +101,7 @@ final class SidebarRowCell: UICollectionViewCell {
         self.key = key
         self.expanded = expanded
         self.canDisclose = canDisclose
+        guide.isHidden = !compact || level == 0
         indentConstraint.constant = CGFloat(level) * (compact ? 7 : SidebarRowLayout.indent)
         disclosureButton.isHidden = !canDisclose
         disclosureButton.accessibilityLabel = expanded ? "Collapse" : "Expand"

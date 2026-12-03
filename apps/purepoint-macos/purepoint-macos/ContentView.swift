@@ -118,6 +118,12 @@ struct ContentView: View {
                     .offset(x: sidebarWidth + 0.5 - SidebarResizeHandle.hitWidth / 2)
                 }
             }
+            .onChange(of: sidebarVisible) { _, visible in
+                if !visible {
+                    sidebarDrag = nil
+                    sidebarOutlineView = nil
+                }
+            }
             .onChange(of: capacity, initial: true) { _, value in sidebarCapacity = value }
             .onChange(of: rail) { _, inRail in
                 if inRail { sidebarOutlineView = nil }
