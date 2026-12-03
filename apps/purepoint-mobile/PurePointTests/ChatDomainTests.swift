@@ -302,6 +302,7 @@ extension ChatDomainTests {
 
         let model = ChatModel(defaults: defaults, trustLoader: { _ in nil },
                               recoveryLoader: { ([:], [:]) }, recoverySaver: { _ in })
+        model.connected = true
         let prompt = "Read the fixture"
         let reply = "The **fixture** is ready.\n\n```swift\nlet ready = true\n```"
         model.snapshot = Snapshot(
@@ -318,11 +319,7 @@ extension ChatDomainTests {
             ConversationItem(id: "assistant", turnId: "one", status: .completed, body: .assistantMessage(text: reply)),
         ]
         let comparison = HStack(spacing: 1) {
-            NavigationStack {
-                PointGuardScreen(model: model, showPhotos: .constant(false), showFiles: .constant(false),
-                                 openHistory: {}, openConnection: {})
-            }
-            .frame(width: 390)
+            pointGuard(model).frame(width: 390)
             AgentChatView(isEmpty: false) {
                 AgentChatHeaderBar(title: "Fixture", subtitle: "Agent chat", snapshot: nil, phoneLayout: true)
             } transcript: {
@@ -337,12 +334,40 @@ extension ChatDomainTests {
             }
             .frame(width: 390)
         }
-        .frame(width: 781, height: 630)
-        .environment(\.horizontalSizeClass, .compact)
-        .preferredColorScheme(.dark)
+        capturePointGuard(comparison, width: 781, name: "Bundled Pi Point Guard (left) and ordinary chat (right)")
 
+        model.snapshot = Snapshot(
+            version: 1, epoch: "fixture", revision: 2, busy: true, runId: "run", sessionId: "pi-fixture",
+            title: "Fixture", messages: [ChatMessage(id: "user", role: "user", text: prompt)],
+            tools: [ToolActivity(id: "read", name: "read", state: "running", text: "Opening file")],
+            queue: [QueuedText(id: "next", clientId: nil, mode: "after", text: "Read the second fixture")],
+            dialogs: [], notices: [])
+        model.applyChatGrant(.read, resync: false)
+        XCTAssertEqual(model.snapshot?.queue.first?.id, "next")
+        XCTAssertFalse(model.chatGrant.canSend)
+        capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard with View grant and queued message")
+
+        model.applyChatGrant(.off, resync: false)
+        XCTAssertTrue(model.connected)
+        XCTAssertNil(model.snapshot)
+        XCTAssertTrue(model.transcriptRows.isEmpty)
+        capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard after downgrade to Off")
+    }
+
+    @MainActor private func pointGuard(_ model: ChatModel) -> some View {
+        NavigationStack {
+            PointGuardScreen(model: model, showPhotos: .constant(false), showFiles: .constant(false),
+                             openHistory: {}, openConnection: {})
+        }
+    }
+
+    @MainActor private func capturePointGuard(_ view: some View, width: CGFloat, name: String) {
+        let comparison = view
+            .frame(width: width, height: 630)
+            .environment(\.horizontalSizeClass, .compact)
+            .preferredColorScheme(.dark)
         let host = UIHostingController(rootView: comparison)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 781, height: 630))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 630))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
@@ -352,7 +377,7 @@ extension ChatDomainTests {
             window.layer.render(in: context.cgContext)
         }
         let capture = XCTAttachment(image: image)
-        capture.name = "Bundled Pi Point Guard (left) and ordinary chat (right)"
+        capture.name = name
         capture.lifetime = .keepAlways
         add(capture)
     }

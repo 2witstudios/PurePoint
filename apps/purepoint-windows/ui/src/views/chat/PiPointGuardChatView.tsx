@@ -712,6 +712,10 @@ function Transcript({
                 agentNames,
                 turn: undefined,
                 now: 0,
+                fullToolOutput: true,
+                onToolDisclosureChange: () => {
+                  coordinator.userLayoutChanged();
+                },
                 root,
                 loadImage: () => Promise.resolve(null),
               }}

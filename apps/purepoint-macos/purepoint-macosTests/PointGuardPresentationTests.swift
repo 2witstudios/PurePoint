@@ -10,6 +10,14 @@ import UIKit
 
 final class PointGuardPresentationTests: XCTestCase {
     @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() throws {
+        try compareWithOrdinaryChat(running: false)
+    }
+
+    @MainActor func testGivenQueuedPiWorkShouldCaptureRunningChatBesideOrdinaryChat() throws {
+        try compareWithOrdinaryChat(running: true)
+    }
+
+    @MainActor private func compareWithOrdinaryChat(running: Bool) throws {
         let suite = "point-guard-presentation-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -20,41 +28,62 @@ final class PointGuardPresentationTests: XCTestCase {
         #endif
         let prompt = "Read the fixture"
         let reply = "The **fixture** is ready.\n\n```swift\nlet ready = true\n```"
+        let queue = [PiQueuedText(id: "next", clientId: nil, mode: "after", text: "Read the second fixture")]
         model.snapshot = PiSnapshot(
-            version: 1, epoch: "fixture", revision: 1, busy: false, sessionId: "pi-fixture",
+            version: 1, epoch: "fixture", revision: 1, busy: running, runId: running ? "run" : nil,
+            sessionId: "pi-fixture",
             title: "Fixture", messages: [
                 PiChatMessage(id: "user", role: "user", text: prompt),
                 PiChatMessage(id: "tool", role: "toolResult", text: "Fixture notes", activity: "read"),
                 PiChatMessage(id: "assistant", role: "assistant", text: reply),
-            ], tools: [], queue: [], dialogs: [], notices: [])
+            ], tools: running ? [PiToolActivity(id: "write", name: "write", state: "running", text: "Saving fixture")] : [],
+            queue: running ? queue : [], dialogs: [], notices: [])
         let reference: [ConversationItem] = [
             ConversationItem(id: "user", turnId: "one", status: .completed, body: .userMessage(text: prompt)),
             ConversationItem(id: "tool", turnId: "one", status: .completed,
                              body: .tool(name: "read", category: "read", title: "read", input: "", output: "Fixture notes")),
             ConversationItem(id: "assistant", turnId: "one", status: .completed, body: .assistantMessage(text: reply)),
         ]
-        let state = AppState(followsLocalDaemon: false)
-        let comparison = HStack(spacing: 1) {
-            PiPointGuardChatView(model: model, showSidebar: .constant(false), isFocused: false)
-                .environment(state)
-            AgentChatView(isEmpty: false, codeHighlighter: .treeSitter) {
-                AgentChatHeaderBar(title: "Fixture", subtitle: "Agent chat", snapshot: nil)
-            } transcript: {
-                AgentChatTranscript(followKey: 0) {
-                    AgentChatTranscriptItems(items: reference, context: AgentChatTranscriptContext(agentName: "Agent"))
-                }
-            } composer: {
-                AgentChatComposerBox(
-                    snapshot: nil, draft: .constant(""), agentName: "Agent",
-                    actions: AgentChatActions(send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in }),
-                    composerDraft: AgentChatComposerDraft())
-            }
+        var snapshot = try JSONDecoder().decode(ConversationSnapshot.self, from: Data("""
+            {"agent_id":"fixture-agent","revision":1,"thread":{"driver":"fixture"},
+             "capabilities":{"interrupt":true,"attachments":true},"items":[],"requests":[],
+             "session":{"title":"Fixture"}}
+            """.utf8))
+        snapshot.items = reference
+        if running {
+            snapshot.items.append(ConversationItem(
+                id: "write", turnId: "one", status: .running,
+                body: .tool(name: "write", category: "edit", title: "write", input: "", output: "Saving fixture")))
+            snapshot.turn = ConversationTurn(id: "one", status: "running")
+            snapshot.queued = queue.map { ConversationQueuedMessage(id: $0.id, text: $0.text, state: "held") }
         }
-        .frame(width: 1_040, height: 560)
-        .preferredColorScheme(.dark)
+        let comparison = HStack(spacing: 1) {
+            pointGuard(model)
+            AgentChatScreenContent(
+                snapshot: snapshot, draft: .constant(""),
+                actions: AgentChatActions(send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in },
+                                          upload: { _, _, _ in throw CancellationError() }),
+                agentName: "Agent", codeHighlighter: .treeSitter) {
+                    AgentChatTranscript(followKey: 0) {
+                        AgentChatTranscriptItems(
+                            items: snapshot.items,
+                            context: AgentChatTranscriptContext(agentName: "Agent", turn: snapshot.turn))
+                    }
+                }
+        }
+        let state = running ? "Running and queued" : "Settled"
+        try capture(comparison, name: "\(state) — bundled Pi Point Guard (left) and ordinary chat (right)")
+    }
 
+    @MainActor private func pointGuard(_ model: PiChatModel) -> some View {
+        PiPointGuardChatView(model: model, showSidebar: .constant(false), isFocused: false)
+            .environment(AppState(followsLocalDaemon: false))
+    }
+
+    @MainActor private func capture(_ view: some View, name: String) throws {
+        let content = view.frame(width: 1_040, height: 560).preferredColorScheme(.dark)
         #if os(macOS)
-        let host = NSHostingView(rootView: comparison)
+        let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1_040, height: 560),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -66,7 +95,7 @@ final class PointGuardPresentationTests: XCTestCase {
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         let capture = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
         #else
-        let host = UIHostingController(rootView: comparison)
+        let host = UIHostingController(rootView: content)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_040, height: 560))
         window.rootViewController = host
         window.isHidden = false
@@ -78,7 +107,7 @@ final class PointGuardPresentationTests: XCTestCase {
         }
         let capture = XCTAttachment(image: image)
         #endif
-        capture.name = "Bundled Pi Point Guard (left) and ordinary chat (right)"
+        capture.name = name
         capture.lifetime = .keepAlways
         add(capture)
     }
@@ -108,6 +137,8 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertNil(model.editorOffer)
         let stopped = await model.stop()
         XCTAssertFalse(stopped)
+        model.browsing = nil
+        try capture(pointGuard(model), name: "iPad Point Guard with View grant and queued message")
 
         model.updatePointGuardChatGrant("unexpected")
         XCTAssertFalse(model.canReadPointGuardChat)
@@ -116,6 +147,7 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertNil(model.browsing)
         XCTAssertTrue(model.transcriptRows.isEmpty)
         XCTAssertTrue(model.conversations.isEmpty)
+        try capture(pointGuard(model), name: "iPad Point Guard after downgrade to Off")
     }
     #endif
 

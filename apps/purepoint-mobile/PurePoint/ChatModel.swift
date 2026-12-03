@@ -497,7 +497,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         }
     }
     /// A downgrade hides chat content at once; regaining read access fetches the current conversation.
-    private func applyChatGrant(_ grant: ChatGrant, resync: Bool) {
+    func applyChatGrant(_ grant: ChatGrant, resync: Bool) {
         let previous = chatGrant
         chatGrant = grant
         machineChatGrants[machineKey] = grant

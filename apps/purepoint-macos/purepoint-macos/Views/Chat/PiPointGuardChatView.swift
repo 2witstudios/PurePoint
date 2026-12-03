@@ -355,7 +355,9 @@ struct PiPointGuardChatView: View {
             } : [])
         AgentChatTranscriptItems(
             items: items,
-            context: AgentChatTranscriptContext(agentName: "Point Guard", agentNames: agentNames))
+            context: AgentChatTranscriptContext(
+                agentName: "Point Guard", agentNames: agentNames,
+                onToolDisclosureChange: transcriptScroll.userLayoutChanged))
         if live && model.busy && !AgentChatTranscriptBuilder.showsLiveActivity(items) {
             AgentChatWorkingIndicator(agentName: "Point Guard")
         }
