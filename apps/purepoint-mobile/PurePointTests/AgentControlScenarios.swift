@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 #if !PHONE_CONTROL_CHECKS
     @testable import PurePoint
 #endif
@@ -114,6 +115,25 @@ import Foundation
         bridge.opens.removeFirst().resume(
             returning: try json(
                 "{\"streamId\":\"\(id)\",\"machine\":\"local\",\"agentId\":\"a\",\"screenMayBeInexact\":false}"))
+    }
+
+    static func replacingAChatKeepsTheDestinationOpen() async throws {
+        let (model, _, defaults, suite) = try await setup()
+        defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }
+        let machine = model.machines[0]
+        let first = try JSONDecoder().decode(ControlledAgent.self, from: Data(
+            #"{"id":"a","name":"First","agentType":"codex","state":"running","screenAware":false,"mode":"chat"}"#.utf8))
+        let second = try JSONDecoder().decode(ControlledAgent.self, from: Data(
+            #"{"id":"b","name":"Saved selection","agentType":"codex","state":"running","screenAware":false,"mode":"chat"}"#.utf8))
+        model.open(machine: machine, agent: first, context: model.contextToken)
+        let oldScreen = model.screenToken
+        var opened: [String?] = []
+        let updates = model.$selected.dropFirst().sink { opened.append($0?.agent) }
+        model.open(machine: machine, agent: second, context: model.contextToken)
+        model.closeScreen(screen: oldScreen)
+        try check(opened == ["b"], "Restoring the saved chat must switch directly without closing the destination")
+        try check(model.conversation?.scope.agent == "b", "An old screen callback must leave the restored chat open")
+        updates.cancel()
     }
 
     static func allPromptOutcomesAndNoResend() async throws {

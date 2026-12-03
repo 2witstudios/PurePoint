@@ -570,9 +570,11 @@ import UserNotifications
 
     func open(machine: AgentMachine, agent: ControlledAgent, context token: Int, interactive: Bool = true) {
         guard token == generation, connected, permission != .off, machine.online, machine.metadataStatus != "error", let request else { return }
-        closeCurrentScreen()
         resumeScope = nil
         let scope = AgentScope(host: host, machine: machine.id, agent: agent.id)
+        // Replacing a chat can happen during restoration while its destination is appearing.
+        // Publish a single selection change so the screen never interprets a tab switch as closing.
+        closeCurrentScreen(nextSelection: scope)
         // A lifecycle reopen is not a navigation choice, so it never touches Recents or hidden entries.
         if interactive {
             recordInteraction(scope)
@@ -583,7 +585,7 @@ import UserNotifications
         }
         if agent.isChat {
             // Chat agents open as conversations over the bridge relay, under the same grant.
-            selected = scope; error = nil
+            error = nil
             let conversation = PhoneConversation(
                 scope: scope, access: PhoneConversationAccess(permission), draft: drafts[scope.storageKey] ?? "",
                 request: request,
@@ -593,7 +595,7 @@ import UserNotifications
             conversation.start()
             return
         }
-        selected = scope; composer = composers[scope] ?? AgentComposer(text: drafts[scope.storageKey] ?? "")
+        composer = composers[scope] ?? AgentComposer(text: drafts[scope.storageKey] ?? "")
         recoveries = savedRecoveries[scope.storageKey] ?? []
         screenMayBeInexact = machine.screenMayBeInexact
         let token = generation, visible = screen
@@ -679,7 +681,7 @@ import UserNotifications
         closeCurrentScreen()
     }
 
-    private func closeCurrentScreen() {
+    private func closeCurrentScreen(nextSelection: AgentScope? = nil) {
         if let submission = composer.pending {
             if let selected {
                 settleRecovery(
@@ -693,9 +695,10 @@ import UserNotifications
         saveComposer(); screen += 1; pendingOpen = nil
         conversation?.stop(); conversation = nil
         if let id = streamId, let request { Task { _ = try? await request("terminal.close", ["streamId": id]) } }
-        selected = nil; streamId = nil; claimedSize = nil; rawTyping = false; rawText = ""; composer = AgentComposer(); recoveries = []
+        streamId = nil; claimedSize = nil; rawTyping = false; rawText = ""; composer = AgentComposer(); recoveries = []
         attachUpload = nil; attachState = .idle
         cols = 80; rows = 24; hasSize = false; resetTerminal()
+        selected = nextSelection
     }
 
     private func saveConversationDraft(_ text: String, scope: AgentScope) {

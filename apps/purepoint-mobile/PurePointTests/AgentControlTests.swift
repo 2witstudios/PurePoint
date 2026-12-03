@@ -229,6 +229,10 @@ extension AgentControlTests {
         try await AgentControlScenarios.closeUsesOriginatingTransportAndNeverLeavesPendingDraft()
     }
 
+    func testReplacingAChatKeepsTheDestinationOpen() async throws {
+        try await AgentControlScenarios.replacingAChatKeepsTheDestinationOpen()
+    }
+
     @MainActor func testGivenEveryPromptResultShouldKeepDraftsAndReconnectMustNeverResend() async throws {
         try await AgentControlScenarios.allPromptOutcomesAndNoResend()
     }

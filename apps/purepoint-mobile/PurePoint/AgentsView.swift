@@ -987,6 +987,7 @@ struct AgentScreen: View {
     @State private var stopping: AgentShortcut?
     @State private var creatingWorktree: WorkspaceTarget?
     @State private var visible = false
+    @State private var mountedScreen: Int?
     @State private var layout: AgentWorkspaceLayout?
     @State private var layoutTarget: String?
     @State private var layoutAnchor: AgentScope?
@@ -1101,14 +1102,23 @@ struct AgentScreen: View {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
+        .onAppear {
+            visible = true
+            mountedScreen = model.screenToken
+        }
+        .onChange(of: model.screenToken) { _, token in
+            if visible, model.selected != nil { mountedScreen = token }
+        }
+        .onDisappear {
+            visible = false
+            if let mountedScreen { model.closeScreen(screen: mountedScreen) }
+            mountedScreen = nil
+        }
         // Losing the selection (permission off, bridge change, agent stopped) returns to the sidebar.
         .onChange(of: model.selected) { _, selected in if selected == nil && visible { dismiss() } }
     }
 
     private func chat(_ conversation: PhoneConversation) -> some View {
-        let token = model.screenToken
         let root = machine?.worktrees?.first { $0.projectId == model.agent?.projectRoot && $0.id == model.agent?.worktreeId }?.path
             ?? model.agent?.projectRoot
         return AgentConversationView(
@@ -1116,7 +1126,7 @@ struct AgentScreen: View {
             agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
             projectRoot: root, agentNames: agentNames(for: conversation),
             onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
-            showsHeader: !compact, onClose: { model.closeScreen(screen: token) })
+            showsHeader: !compact, onClose: {})
             .id(conversation.scope)
     }
 
@@ -1487,7 +1497,6 @@ struct AgentControlView: View {
         }
         .background(Theme.ground)
         .safeAreaInset(edge: .bottom, spacing: 0) { AgentControlBar(model: model) }
-        .onDisappear { model.closeScreen(screen: screen) }
     }
     // Only one banner at a time: errors win over display-accuracy warnings.
     private var notice: String? {
