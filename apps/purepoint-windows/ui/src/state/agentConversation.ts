@@ -118,7 +118,10 @@ export function useAgentConversation(
           const latest = response.snapshot;
           // A full reply to this poll is authoritative. A daemon restart can restore
           // an earlier revision, or reach the same revision with different history.
-          const recovered = held !== null && latest.revision <= held.revision;
+          const recovered =
+            held !== null &&
+            (latest.revision <= held.revision ||
+              latest.thread.native_session_id !== held.thread.native_session_id);
           if (recovered) historyRequest = null;
           const previous = recovered ? null : held;
           const first = latest.items[0]?.id;
@@ -209,7 +212,12 @@ export function useAgentConversation(
         }
         if (response.type !== 'conversation' || response.snapshot.agent_id !== agentId) return;
         const page = response.snapshot;
-        if (page.revision < revision || page.items.some((item) => item.id === before)) return;
+        if (
+          page.thread.native_session_id !== held.thread.native_session_id ||
+          page.revision < revision ||
+          page.items.some((item) => item.id === before)
+        )
+          return;
         const present = new Set(held.items.map((item) => item.id));
         const older = page.items.filter((item) => !present.has(item.id));
         if (older.length > 0) beforePrepend();
@@ -243,7 +251,7 @@ export function useAgentConversation(
   );
 
   const perform = useCallback(
-    async (request: Request): Promise<boolean> => {
+    async (request: Request, onStaleSession?: () => void): Promise<boolean> => {
       if (client === null) {
         setError('Not connected to PurePoint.');
         return false;
@@ -258,11 +266,12 @@ export function useAgentConversation(
           response.code === 'PARSE_ERROR' &&
           response.message.includes('unknown variant `conversation_submit`');
         if (legacySubmit) {
-          const { agent_id, text, attachments, mentions } = request;
+          const { agent_id, text, attachments, mentions, expected_session_id } = request;
           response = await client.send({
             type: 'conversation_send',
             agent_id,
             text,
+            ...(expected_session_id === undefined ? {} : { expected_session_id }),
             ...(attachments === undefined ? {} : { attachments }),
             ...(mentions === undefined ? {} : { mentions }),
           });
@@ -270,6 +279,13 @@ export function useAgentConversation(
         }
         if (response.type === 'error') {
           setError(response.message);
+          if (
+            response.code === 'INVALID_STATE' &&
+            response.message ===
+              'This chat has switched sessions. Send again from the current session.'
+          ) {
+            onStaleSession?.();
+          }
           return false;
         }
         if (
@@ -300,6 +316,7 @@ export function useAgentConversation(
           response.type === 'conversation_receipt' &&
           (request.type === 'conversation_submit_steered' ||
             request.type === 'conversation_steer_tracked' ||
+            response.delivery.steer_outcome === 'joined_running_turn' ||
             steeringLabel(response.delivery) !== undefined)
         ) {
           setLastSteering({ agentId: response.agent_id, receipt: response.delivery });
@@ -324,11 +341,13 @@ export function useAgentConversation(
       string,
       {
         requestId: string;
+        expectedSessionId: string;
         expectedTurnId: string | undefined;
         followUpTurnId: string | undefined;
       }
     >(),
   );
+  const expectedSessionId = snapshot?.thread.native_session_id ?? '';
   const send = useCallback(
     async (
       text: string,
@@ -345,24 +364,46 @@ export function useAgentConversation(
         ...(mentions.length > 0 ? { mentions } : {}),
       };
       if (directSend) {
-        return expectedTurnId === undefined && perform({ type: 'conversation_send', ...message });
+        return (
+          expectedTurnId === undefined &&
+          perform({
+            type: 'conversation_send',
+            ...message,
+            expected_session_id: expectedSessionId,
+          })
+        );
       }
 
-      const payload = JSON.stringify([
-        agentId,
-        text,
-        attachments,
-        mentions,
-        expectedTurnId !== undefined,
-        queueNext,
-      ]);
+      const submissionKey = (sessionId: string) =>
+        JSON.stringify([
+          agentId,
+          sessionId,
+          text,
+          attachments,
+          mentions,
+          expectedTurnId !== undefined,
+          queueNext,
+        ]);
+      const currentKey = submissionKey(expectedSessionId);
+      // A lost first receipt can be retried after the bootstrap ID arrives.
+      // Preserve the original binding, which also participates in its fingerprint.
+      const pendingKey = [currentKey, submissionKey('')].find((key) =>
+        pendingSubmissions.current.has(key),
+      );
+      const payload = pendingKey ?? currentKey;
       const pending = pendingSubmissions.current.get(payload) ?? {
         requestId: crypto.randomUUID(),
+        expectedSessionId,
         expectedTurnId,
         followUpTurnId,
       };
       pendingSubmissions.current.set(payload, pending);
-      const submission = { ...message, request_id: pending.requestId, ui: true };
+      const submission = {
+        ...message,
+        expected_session_id: pending.expectedSessionId,
+        request_id: pending.requestId,
+        ui: true,
+      };
       const sent = await perform(
         pending.expectedTurnId === undefined
           ? {
@@ -377,11 +418,12 @@ export function useAgentConversation(
               ...submission,
               expected_turn_id: pending.expectedTurnId,
             },
+        () => pendingSubmissions.current.delete(payload),
       );
       if (sent) pendingSubmissions.current.delete(payload);
       return sent;
     },
-    [agentId, directSend, perform],
+    [agentId, directSend, expectedSessionId, perform],
   );
   const setModel = useCallback(
     (model: string) => perform({ type: 'conversation_set_model', agent_id: agentId, model }),

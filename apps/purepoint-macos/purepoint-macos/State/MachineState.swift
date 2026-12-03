@@ -55,6 +55,7 @@ final class MachineState: Identifiable {
     private static let refreshInterval: Duration = .seconds(30)
     /// Bumped by each local move, so a project list fetched before it can't undo it.
     @ObservationIgnored private var orderRevision = 0
+    @ObservationIgnored private var projectListRevision = 0
     @ObservationIgnored private lazy var orderSaver = ProjectOrderSaver(endpoint: endpoint)
 
     var endpoint: DaemonEndpoint { .machine(machine.id) }
@@ -351,6 +352,7 @@ final class MachineState: Identifiable {
         Task { [weak self] in
             await subscription.start { [weak self] roots in
                 guard let self, self.projectsSubscription === subscription, self.state.isDaemonRunning else { return }
+                self.projectListRevision += 1
                 self.setProjects(roots: roots)
             }
         }
@@ -368,6 +370,7 @@ final class MachineState: Identifiable {
     }
 
     private func stopRefreshing() {
+        projectListRevision += 1
         refreshTask?.cancel()
         refreshTask = nil
         let subscription = projectsSubscription
@@ -378,23 +381,24 @@ final class MachineState: Identifiable {
     /// Discover the daemon's registered projects (`inventory`, kind projects, all roots).
     func refreshProjects() async {
         let client = endpoint.makeClient()
-        let revision = orderRevision
+        let order = orderRevision
+        projectListRevision += 1
+        let revision = projectListRevision
         let response: DaemonResponse
         do {
             response = try await client.send(.inventory(kind: "projects"))
         } catch {
-            if state.isDaemonRunning {
+            if state.isDaemonRunning, revision == projectListRevision, order == orderRevision {
                 actionError = "Could not list projects on \(machine.name): \(error.localizedDescription)"
             }
             return
         }
-        guard state.isDaemonRunning else { return }
+        guard state.isDaemonRunning, revision == projectListRevision, order == orderRevision else { return }
         switch response {
-        case .inventory(let report):
+        case .inventory(let report) where report.projectRoot == nil:
             actionError = nil
-            // Listed before a move this app made: the next refresh brings the saved order.
-            guard revision == orderRevision else { return }
-            setProjects(roots: report.projects.map(\.projectRoot))
+            let roots = report.projects.map(\.projectRoot)
+            setProjects(roots: roots, complete: report.complete)
         case .error(_, let message):
             actionError = "Could not list projects on \(machine.name): \(message)"
         default:
@@ -402,11 +406,30 @@ final class MachineState: Identifiable {
         }
     }
 
-    private func setProjects(roots: [String]) {
+    func applyRemovedProject(root: String) {
+        projectListRevision += 1
+        unhideProject(root: root)
+        guard let project = projects.first(where: { $0.projectRoot == root }) else { return }
+        if hasUnsavedTabs(project) {
+            markUnavailable(project)
+        } else {
+            forget(project)
+            projects.removeAll { $0 === project }
+        }
+    }
+
+    private func setProjects(roots: [String], complete: Bool = true) {
         var visible = roots.filter { !hiddenRoots.contains($0) }
         if orderSaver.pending > 0 {
             // The list may predate a move still being saved: keep the order on screen.
             visible = ProjectOrder.sorted(visible, by: projects.map(\.projectRoot), root: { $0 })
+        }
+        let observed = Set(visible)
+        if !complete {
+            // The registry stream confirms removals independently of manifest availability.
+            let existing = projects.map(\.projectRoot)
+            let existingRoots = Set(existing)
+            visible = existing + visible.filter { !existingRoots.contains($0) }
         }
         let wanted = Set(visible)
         var kept: [ProjectState] = []
@@ -432,7 +455,7 @@ final class MachineState: Identifiable {
         }
         next += kept
         let added = next.filter { candidate in !projects.contains { $0 === candidate } }
-        let restored = next.filter { $0.isUnavailable && wanted.contains($0.projectRoot) }
+        let restored = next.filter { $0.isUnavailable && observed.contains($0.projectRoot) }
         if next.map(\.projectRoot) != projects.map(\.projectRoot) { projects = next }
         hasLoadedProjects = true
         for project in added { project.startWatching() }

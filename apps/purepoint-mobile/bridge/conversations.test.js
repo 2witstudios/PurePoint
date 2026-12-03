@@ -354,6 +354,20 @@ test("ordinary follow-up relays the observed turn and strips managed sender attr
   assert.equal(forwarded.sender_agent_id, undefined);
 });
 
+test("chat bindings preserve an explicit empty ID and legacy omission", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  for (const op of ["conversation_send", "conversation_submit", "conversation_submit_steered"]) {
+    const shape = sample(op);
+    await c.request({ ...shape, expected_session_id: "" });
+    await c.request(shape);
+    const forwarded = f.local.requests.filter(({ type }) => type === op);
+    assert.equal(forwarded.length, 2);
+    assert.equal(forwarded[0].expected_session_id, "");
+    assert.equal(Object.hasOwn(forwarded[1], "expected_session_id"), false);
+  }
+});
+
 test("steering relays the durable outcome and cannot supply a managed sender", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);
@@ -857,10 +871,18 @@ test("the bridge expects the daemon protocol version shipped in this source tree
   assert.equal(conversationProtocolVersion, Number(source.match(/PROTOCOL_VERSION: u32 = (\d+);/)?.[1]));
 });
 
+test("continues to read chat from a protocol 17 daemon", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  f.studio.state.version = 17;
+  await c.request({ ...sample("conversation_get"), machine: "studio" });
+  assert.ok(f.studio.requests.some((request) => request.type === "conversation_get"));
+});
+
 test("refuses incompatible daemons before dispatching a conversation read or action", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);
-  for (const version of [conversationProtocolVersion - 1, conversationProtocolVersion + 1]) {
+  for (const version of [16, conversationProtocolVersion + 1]) {
     f.studio.state.version = version;
     for (const op of ["conversation_get", "conversation_send"]) {
       await assert.rejects(c.request({ ...sample(op), machine: "studio" }), /protocol.*(update|incompatible)/i);

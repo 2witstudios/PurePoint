@@ -22,12 +22,14 @@ final class AgentConversation {
         let text: String
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
+        let expectedSessionId: String?
         let expectedTurnId: String?
         let followUpTurnId: String?
         let queueNext: Bool
 
         func matches(_ other: Submission) -> Bool {
             text == other.text && attachments == other.attachments && mentions == other.mentions
+                && (expectedSessionId == other.expectedSessionId || expectedSessionId?.isEmpty != false)
                 && queueNext == other.queueNext && (expectedTurnId == nil) == (other.expectedTurnId == nil)
         }
     }
@@ -145,7 +147,8 @@ final class AgentConversation {
             return false
         }
         let submission = Submission(
-            text: text, attachments: attachments, mentions: mentions, expectedTurnId: expectedTurnId,
+            text: text, attachments: attachments, mentions: mentions,
+            expectedSessionId: snapshot.map { $0.thread.nativeSessionId ?? "" }, expectedTurnId: expectedTurnId,
             followUpTurnId: followUpTurnId, queueNext: queueNext)
         let previous = pendingSubmissions.first { $0.value.matches(submission) }
         let requestId = previous?.key ?? UUID().uuidString
@@ -155,29 +158,35 @@ final class AgentConversation {
         if let expectedTurnId = pending.expectedTurnId {
             request = .conversationSubmitSteered(
                 agentId: agentId, requestId: requestId, text: text, attachments: attachments,
-                mentions: mentions, expectedTurnId: expectedTurnId)
+                mentions: mentions, expectedTurnId: expectedTurnId, expectedSessionId: pending.expectedSessionId)
         } else {
             request = .conversationSubmit(
                 agentId: agentId, requestId: requestId, text: text, attachments: attachments,
-                mentions: mentions, followUpTurnId: pending.followUpTurnId)
+                mentions: mentions, followUpTurnId: pending.followUpTurnId, expectedSessionId: pending.expectedSessionId)
         }
         do {
             switch try await client.send(request) {
             case .conversationReceipt(let id, let receipt) where id == agentId && receipt.requestId == requestId:
                 pendingSubmissions.removeValue(forKey: requestId)
-                lastSteeringReceipt = receipt.steeringLabel == nil ? nil : receipt
+                // A joined receipt can still receive a delivery failure in a later snapshot.
+                lastSteeringReceipt = receipt.steeringLabel != nil || receipt.steerOutcome == "joined_running_turn"
+                    ? receipt : nil
                 error = receipt.error
                 return true
             case .error("PARSE_ERROR", let message)
                 where pending.expectedTurnId == nil && message.contains("unknown variant `conversation_submit`"):
                 let legacy = DaemonRequest.conversationSend(
-                    agentId: agentId, text: text, attachments: attachments, mentions: mentions)
+                    agentId: agentId, text: text, attachments: attachments, mentions: mentions,
+                    expectedSessionId: pending.expectedSessionId)
                 guard case .conversationSent(let id, _)? = await transmit(legacy, via: client), id == agentId else {
                     return false
                 }
                 pendingSubmissions.removeValue(forKey: requestId)
                 return true
-            case .error(_, let message):
+            case .error(let code, let message):
+                if code == "INVALID_STATE", message == "This chat has switched sessions. Send again from the current session." {
+                    pendingSubmissions.removeValue(forKey: requestId)
+                }
                 error = message
             default:
                 error = "PurePoint sent an unexpected chat receipt."

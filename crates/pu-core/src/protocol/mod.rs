@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -106,9 +106,12 @@ pub enum Request {
     Init {
         project_root: String,
     },
+    /// Explicitly add a project, including one that was previously removed.
+    ReopenProject {
+        project_root: String,
+    },
     /// Forget a registered project on this daemon. Its files and `.pu/` are kept
-    /// (suspending agents only updates the manifest), so a later `Init` brings
-    /// the project back as it was.
+    /// so that it can be added again with ReopenProject.
     RemoveProject {
         project_root: String,
         /// Suspend the project's live agents instead of refusing the removal.
@@ -217,6 +220,10 @@ pub enum Request {
     ConversationSend {
         agent_id: String,
         text: String,
+        /// Bind to the displayed native ID. An empty string binds to no native ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// Files uploaded with `attach_file`, sent only to an agent that
         /// reports `attachments`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -232,6 +239,9 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// Prefer non-interrupting delivery to the running turn.
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -258,6 +268,9 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// A composer can bind the action to the turn the person saw.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -1139,6 +1152,7 @@ impl Request {
             | Self::ChannelEdit { project_root, .. }
             | Self::ChannelReact { project_root, .. }
             | Self::Init { project_root, .. }
+            | Self::ReopenProject { project_root, .. }
             | Self::Spawn { project_root, .. }
             | Self::Status { project_root, .. }
             | Self::Kill { project_root, .. }

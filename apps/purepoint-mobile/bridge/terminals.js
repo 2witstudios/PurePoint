@@ -6,7 +6,12 @@ import {
 } from "./workspace.js";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { createDaemons, connectDaemon, daemonRequest } from "./daemon.js";
+import {
+  createDaemons,
+  connectDaemon,
+  daemonRequest,
+  inventoryAgent,
+} from "./daemon.js";
 import { relayAttachmentChunk } from "./attachments.js";
 import {
   conversationAccess,
@@ -328,7 +333,10 @@ export function terminalConnection({
                         signal,
                       },
                     );
-                    const metadata = await projectMetadata(machine, { signal });
+                    const metadata = await projectMetadata(machine, {
+                      signal,
+                      agentsInventory: inventory,
+                    });
                     return {
                       id: machine.id,
                       name: machine.name,
@@ -338,21 +346,9 @@ export function terminalConnection({
                       screenMayBeInexact: version < 10,
                       error: null,
                       complete: inventory.complete === true,
-                      agents: inventory.agents.map((a) => ({
-                        id: a.id,
-                        name: a.name,
-                        agentType: a.agent_type,
-                        state: a.state,
-                        idleSeconds: a.idle_seconds ?? null,
-                        startedAt: a.started_at,
-                        signal: a.signal ?? null,
-                        projectRoot: a.project_root ?? null,
-                        worktreeId: a.worktree_id ?? null,
-                        screenAware: version >= 10 && a.screen_aware === true,
-                        phase: version >= 10 ? (a.phase ?? null) : null,
-                        // Chat agents open as conversations, not terminals.
-                        mode: a.mode === "chat" ? "chat" : "terminal",
-                      })),
+                      agents: inventory.agents.map((a) =>
+                        inventoryAgent(a, version),
+                      ),
                     };
                   } catch (error) {
                     return {

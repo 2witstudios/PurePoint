@@ -13,7 +13,7 @@ pub async fn run_at(socket: &std::path::Path, root: String, json: bool) -> Resul
     crate::daemon_ctrl::ensure_daemon(socket).await?;
     let response = crate::client::send_request(
         socket,
-        &pu_core::protocol::Request::Init {
+        &pu_core::protocol::Request::ReopenProject {
             project_root: root.clone(),
         },
     )

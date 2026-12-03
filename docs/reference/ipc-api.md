@@ -9,7 +9,7 @@ The PurePoint daemon communicates with clients (CLI, macOS app, Windows app) via
 | Socket path | `~/.pu/daemon.sock` (Unix: mode 0600; the daemon keeps `~/.pu` at 0700) |
 | Windows endpoint | `\\.\pipe\purepoint-<hash16>-daemon`, where `<hash16>` is the first 8 bytes of SHA-256 of the normalized socket path. The socket path is not created but still names the `.pid`, `.lock` and `.projects.json` siblings. Protected owner-only DACL, remote clients rejected ([windows-app.md](../product/windows-app.md) WINAPP-003/004) |
 | Access | Only processes running as the daemon's user. Unix: every accepted connection's peer uid must equal the daemon's effective uid, or it is closed. Windows: the client token's user SID must equal the daemon's, and clients refuse a server whose SID differs or whose PID is not the live PID in `daemon.sock.pid` |
-| Protocol version | 17 |
+| Protocol version | 18 |
 | Framing | Newline-delimited JSON (one JSON object per line) |
 | Max message size | 1 MB (1,048,576 bytes); a longer line gets one `FRAME_TOO_LARGE` error and the connection is closed |
 | First request | Must arrive within 30 seconds of connecting, or the connection is closed |
@@ -397,6 +397,10 @@ For a client with no stream. Asks for what changed after the revision it holds.
 **Request**: `{"type": "conversation_send", "agent_id": "ag-xyz", "text": "fix the test"}`
 
 **Response**: `{"type": "conversation_sent", "agent_id": "ag-xyz", "turn_id": "turn-…"}`
+
+`conversation_send`, `conversation_submit` and `conversation_submit_steered` accept an optional `expected_session_id` from the composer snapshot. An empty string binds the submission to a snapshot without a native ID. A stale binding returns an error before queue admission. A successful session switch replaces the transcript and establishes a new snapshot window.
+
+Managed slash controls use the same submission routes. `/new` opens a fresh native session. `/resume <exact ID>` reopens a specific session. Bare `/resume` emits a question with the ID of the picker request and a `session` field. Answer with `conversation_respond` and the selected option label or `Cancel` in `decision.answers.session`. `/goal` reads the provider's objective or applies the provider-supported action supplied after the command. Goal state appears in the snapshot and session info updates as `goal.current`.
 
 Starts the agent's process if it is not running. A message sent during a turn is queued and runs as its own turn.
 

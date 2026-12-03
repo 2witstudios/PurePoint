@@ -138,11 +138,18 @@ final class PhoneConversation: AgentConversationControls {
         case steer
     }
 
-    private struct SteeringSubmission: Equatable {
+    private struct SteeringSubmission {
         let text: String
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
         let mode: TrackedSendMode
+        let expectedSessionId: String
+
+        func matches(_ attempted: SteeringSubmission) -> Bool {
+            text == attempted.text && attachments == attempted.attachments && mentions == attempted.mentions
+                && mode == attempted.mode
+                && (expectedSessionId == attempted.expectedSessionId || expectedSessionId.isEmpty)
+        }
     }
     @ObservationIgnored private var pendingSteering:
         [(submission: SteeringSubmission, requestId: String, expectedTurnId: String?)] = []
@@ -300,11 +307,14 @@ final class PhoneConversation: AgentConversationControls {
 
     // MARK: - Actions (AgentConversationControls)
 
+    private var expectedSessionId: String { snapshot?.thread.nativeSessionId ?? "" }
+
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         let submission = SteeringSubmission(
             text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-            attachments: attachments, mentions: mentions, mode: .followUp)
-        if let turnId = pendingSteering.first(where: { $0.submission == submission })?.expectedTurnId
+            attachments: attachments, mentions: mentions, mode: .followUp,
+            expectedSessionId: expectedSessionId)
+        if let turnId = pendingSteering.first(where: { $0.submission.matches(submission) })?.expectedTurnId
             ?? snapshot?.nativeFollowUpTurnId {
             return await submitSteering(text: text, attachments: attachments, mentions: mentions,
                 expectedTurnId: turnId, mode: .followUp)
@@ -323,7 +333,8 @@ final class PhoneConversation: AgentConversationControls {
         sending = true
         defer { sending = false }
         do {
-            let fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
+            var fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
+            fields["expected_session_id"] = expectedSessionId
             let reply = try await relay("conversation_send", fields)
             guard reply["type"].text == "conversation_sent", reply["agent_id"].text == scope.agent else {
                 throw AgentControlFailure(message: "The computer sent an unexpected conversation reply.")
@@ -354,8 +365,10 @@ final class PhoneConversation: AgentConversationControls {
         guard canAct, !sending, !text.isEmpty || !attachments.isEmpty else { return false }
         sending = true
         defer { sending = false }
-        let submission = SteeringSubmission(text: text, attachments: attachments, mentions: mentions, mode: mode)
-        let pending = pendingSteering.first(where: { $0.submission == submission })
+        let submission = SteeringSubmission(
+            text: text, attachments: attachments, mentions: mentions, mode: mode,
+            expectedSessionId: expectedSessionId)
+        let pending = pendingSteering.first(where: { $0.submission.matches(submission) })
             ?? (submission: submission, requestId: UUID().uuidString, expectedTurnId: expectedTurnId)
         if !pendingSteering.contains(where: { $0.requestId == pending.requestId }) {
             pendingSteering.append(pending)
@@ -363,6 +376,7 @@ final class PhoneConversation: AgentConversationControls {
         do {
             var fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
             fields["request_id"] = pending.requestId
+            fields["expected_session_id"] = pending.submission.expectedSessionId
             fields[mode == .steer ? "expected_turn_id" : "follow_up_turn_id"] = pending.expectedTurnId
             let reply = try await relay(mode == .steer ? "conversation_submit_steered" : "conversation_submit", fields)
             guard canAct else { return false }
@@ -378,6 +392,9 @@ final class PhoneConversation: AgentConversationControls {
             }
             return true
         } catch {
+            if error.localizedDescription == "This chat has switched sessions. Send again from the current session." {
+                pendingSteering.removeAll { $0.requestId == pending.requestId }
+            }
             if canAct { actionFailure = error.localizedDescription }
             refresh()
             return false

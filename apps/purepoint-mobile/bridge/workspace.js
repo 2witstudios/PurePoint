@@ -1,8 +1,9 @@
-import { daemonRequest } from "./daemon.js";
+import { daemonRequest, inventoryAgent } from "./daemon.js";
 
 export const workspaceFeatures = Object.freeze({
   version: 1,
   inventory: true,
+  scopedInventory: true,
   management: true,
   operationStatus: true,
   projectOrder: true,
@@ -10,6 +11,7 @@ export const workspaceFeatures = Object.freeze({
 });
 export const workspaceOperations = [
   "workspace.catalog",
+  "workspace.inventory",
   "workspace.operation",
   "workspace.spawn",
   "workspace.createWorktree",
@@ -49,59 +51,168 @@ const identifier = (value) =>
 const validOperation = (value) =>
   typeof value === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(value);
 
+// Daemon paths are inventory data and can contain characters mobile targets forbid.
+const inventoryPath = (value) =>
+  typeof value === "string" && value.length > 0 && !value.includes("\0");
+
+const projectEntry = (p) =>
+  p != null &&
+  inventoryPath(p.project_root) &&
+  typeof p.name === "string" &&
+  typeof p.available === "boolean" &&
+  (p.error == null || typeof p.error === "string") &&
+  p.counts != null &&
+  typeof p.counts === "object" &&
+  !Array.isArray(p.counts);
+
+const entryValid = {
+  projects: projectEntry,
+  worktrees: (w) =>
+    w != null &&
+    inventoryPath(w.project_root) &&
+    identifier(w.id) &&
+    typeof w.name === "string" &&
+    inventoryPath(w.path) &&
+    typeof w.branch === "string" &&
+    ["active", "merging", "merged", "failed", "cleaned"].includes(w.status) &&
+    Array.isArray(w.agent_ids) &&
+    w.agent_ids.every(identifier),
+  agents: (a) =>
+    a != null &&
+    identifier(a.id) &&
+    typeof a.name === "string" &&
+    typeof a.agent_type === "string" &&
+    typeof a.state === "string" &&
+    (a.worktree_id == null || identifier(a.worktree_id)) &&
+    (a.phase == null || typeof a.phase === "string") &&
+    (a.idle_seconds == null || Number.isFinite(a.idle_seconds)) &&
+    (a.started_at == null || typeof a.started_at === "string"),
+};
+
+/** @param {Parameters<typeof daemonRequest>[2] & {projectId?: string}} options */
+async function readInventory(machine, kind, options = {}) {
+  const { projectId = null, ...requestOptions } = options;
+  const reply = await daemonRequest(
+    machine.socket,
+    {
+      type: "inventory",
+      kind,
+      ...(projectId === null ? {} : { project_root: projectId }),
+    },
+    requestOptions,
+  ).catch(() => fail("unsupported", "Bounded project metadata unavailable"));
+  const rows = reply[kind];
+  if (
+    reply.type !== "inventory" ||
+    (reply.project_root ?? null) !== projectId ||
+    typeof reply.complete !== "boolean" ||
+    !Array.isArray(rows) ||
+    rows.length > 4096 ||
+    !rows.every(entryValid[kind]) ||
+    new Set(
+      rows.map((row) =>
+        kind === "projects"
+          ? row.project_root
+          : JSON.stringify([row.project_root, row.id]),
+      ),
+    ).size !== rows.length ||
+    (kind === "projects" && reply.complete && rows.some((p) => !p.available))
+  )
+    fail("unsupported", "Bounded project metadata unavailable");
+  return reply;
+}
+
+const inventoryProject = (p) => ({
+  id: p.project_root,
+  name: p.name,
+  available: p.available,
+  error: p.error ?? null,
+  counts: p.counts,
+});
+
+const inventoryWorktree = (w) => ({
+  projectId: w.project_root,
+  id: w.id,
+  name: w.name,
+  path: w.path,
+  branch: w.branch,
+  status: w.status,
+  agentIds: w.agent_ids,
+});
+
 /** Metadata failures preserve the independent agents projection. */
-export async function projectMetadata(machine, options = {}) {
-  const query = async (kind) => {
-    const reply = await daemonRequest(
-      machine.socket,
-      { type: "inventory", kind },
-      options,
-    );
-    if (
-      reply.type !== "inventory" ||
-      !Array.isArray(reply[kind]) ||
-      reply[kind].length > 4096
-    )
-      fail("unsupported", "Bounded project metadata unavailable");
-    return reply;
-  };
+export async function projectMetadata(
+  machine,
+  { signal = undefined, agentsInventory = undefined } = {},
+) {
+  const query = (kind) => readInventory(machine, kind, { signal });
   const [projects, worktrees] = await Promise.allSettled([
     query("projects"),
     query("worktrees"),
   ]);
-  const complete =
+  const projectRows =
+    projects.status === "fulfilled" ? projects.value.projects : [];
+  const availability = new Map(
+    projectRows.map((p) => [p.project_root, p.available]),
+  );
+  const projectsMatch = (rows) =>
+    Array.isArray(rows) &&
+    rows.length === availability.size &&
+    rows.every(
+      (p) =>
+        projectEntry(p) && availability.get(p.project_root) === p.available,
+    ) &&
+    new Set(rows.map((p) => p.project_root)).size === availability.size;
+  // A registration change can leave individually complete reports out of sync.
+  const projectsAgree =
     projects.status === "fulfilled" &&
     worktrees.status === "fulfilled" &&
-    projects.value.complete === true &&
-    worktrees.value.complete === true;
+    projectsMatch(worktrees.value.projects) &&
+    worktrees.value.worktrees.every(
+      (w) => availability.get(w.project_root) === true,
+    ) &&
+    (agentsInventory === undefined || projectsMatch(agentsInventory.projects));
+  const complete =
+    projectsAgree &&
+    projects.value.complete &&
+    worktrees.status === "fulfilled" &&
+    worktrees.value.complete;
+  const unavailable = projectRows.filter((p) => !p.available);
+  const knownUnavailable =
+    unavailable.length > 0 &&
+    projectsAgree &&
+    !projects.value.complete &&
+    worktrees.status === "fulfilled" &&
+    !worktrees.value.complete;
   return {
     metadataStatus: complete ? "complete" : "partial",
+    projectListAuthoritative: complete || knownUnavailable,
     metadataError: complete
       ? null
-      : "Project metadata incomplete or unsupported; refresh to retry",
-    projects:
-      projects.status === "fulfilled"
-        ? projects.value.projects.map((p) => ({
-            id: p.project_root,
-            name: p.name,
-            available: p.available === true,
-            error: p.error ?? null,
-            counts: p.counts,
-          }))
-        : [],
+      : knownUnavailable
+        ? `Unavailable projects: ${unavailable.map((p) => p.name || p.project_root).join(", ")}.`
+        : "Project metadata incomplete or unsupported; refresh to retry",
+    projects: projectRows.map(inventoryProject),
     worktrees:
       worktrees.status === "fulfilled"
-        ? worktrees.value.worktrees.map((w) => ({
-            projectId: w.project_root,
-            id: w.id,
-            name: w.name,
-            path: w.path,
-            branch: w.branch,
-            status: w.status,
-            agentIds: w.agent_ids,
-          }))
+        ? worktrees.value.worktrees.map(inventoryWorktree)
         : [],
   };
+}
+
+async function scopedInventory(machine, kind, projectId, signal) {
+  const reply = await readInventory(machine, kind, { projectId, signal });
+  if (
+    reply.complete !== true ||
+    !Array.isArray(reply.projects) ||
+    reply.projects.length !== 1 ||
+    !projectEntry(reply.projects[0]) ||
+    reply.projects[0].project_root !== projectId ||
+    !reply.projects[0].available ||
+    reply[kind].some((row) => row.project_root !== projectId)
+  )
+    fail("unsupported", "Complete authoritative project metadata required");
+  return reply[kind];
 }
 
 const fields = {
@@ -160,28 +271,39 @@ export function workspaceConnection({
             "Workspace management permission removed; mutation may already have committed",
         };
   };
+  const registeredProject = async (machine, r, signal, check) => {
+    const { projects } = await readInventory(machine, "projects", { signal });
+    check();
+    const project = projects.find((p) => p.project_root === r.projectId);
+    // An unavailable project can still be removed; nothing else runs in one.
+    if (!project || (!project.available && r.op !== "workspace.removeProject"))
+      fail("target", "Registered available project required");
+    return inventoryProject(project);
+  };
   const resolve = async (r, signal, check) => {
     if (!identifier(r.machine) || !bounded(r.projectId, 4096))
       fail("invalid", "Exact machine and registered project required");
     const machine = await daemons.resolve(r.machine);
     check();
-    const metadata = await projectMetadata(machine, { signal });
+    const project = await registeredProject(machine, r, signal, check);
+    if (r.op === "workspace.removeProject") return { machine, project };
+
+    // A scoped read can inspect a directory even after it leaves the registry.
+    // Keep the global membership check separate from the worktree and agent reads.
+    const needsAgents = [
+      "workspace.rename",
+      "workspace.stop",
+      "workspace.inventory",
+    ].includes(r.op);
+    const [worktrees, agents, health] = await Promise.all([
+      scopedInventory(machine, "worktrees", project.id, signal),
+      needsAgents ? scopedInventory(machine, "agents", project.id, signal) : [],
+      r.op === "workspace.inventory"
+        ? daemonRequest(machine.socket, { type: "health" }, { signal })
+        : null,
+    ]);
     check();
-    // Removal needs only the project list: a registered project whose manifest
-    // cannot be read leaves worktree metadata partial, and must stay removable.
-    if (
-      metadata.metadataStatus !== "complete" &&
-      !(
-        r.op === "workspace.removeProject" &&
-        metadata.metadataStatus === "partial"
-      )
-    )
-      fail("unsupported", "Complete authoritative project metadata required");
-    const project = metadata.projects.find((p) => p.id === r.projectId);
-    // An unavailable project can still be removed; nothing else runs in one.
-    if (!project || (!project.available && r.op !== "workspace.removeProject"))
-      fail("target", "Registered available project required");
-    return { machine, metadata, project };
+    return { machine, project, worktrees, agents, health };
   };
   // Project order is per machine: every listed root must be registered there.
   const resolveOrder = async (r, signal, check) => {
@@ -199,11 +321,13 @@ export function workspaceConnection({
       );
     const machine = await daemons.resolve(r.machine);
     check();
-    const metadata = await projectMetadata(machine, { signal });
+    const { projects } = await readInventory(machine, "projects", { signal });
     check();
-    if (!r.projectIds.every((id) => metadata.projects.some((p) => p.id === id)))
+    if (
+      !r.projectIds.every((id) => projects.some((p) => p.project_root === id))
+    )
       fail("target", "Every project must be registered on this machine");
-    return { machine, metadata, project: null };
+    return { machine, project: null };
   };
   const catalog = async (machine, projectId, signal, check) => {
     const config = await daemonRequest(
@@ -283,7 +407,9 @@ export function workspaceConnection({
         },
       );
     }
-    const mutation = r.op !== "workspace.catalog";
+    const mutation = !["workspace.catalog", "workspace.inventory"].includes(
+      r.op,
+    );
     allowed(mutation);
     let entry;
     if (mutation) {
@@ -329,11 +455,33 @@ export function workspaceConnection({
       if (abort.signal.aborted) fail("permission", "Operation fenced");
     };
     try {
-      const { machine, metadata, project } = await (
+      const { machine, project, worktrees, agents, health } = await (
         r.op === "workspace.reorderProjects" ? resolveOrder : resolve
       )(r, abort.signal, check);
-      if (!mutation)
-        return await catalog(machine, project.id, abort.signal, check);
+      if (r.op === "workspace.catalog") {
+        const choices = await catalog(machine, project.id, abort.signal, check);
+        await registeredProject(machine, r, abort.signal, check);
+        return choices;
+      }
+      if (r.op === "workspace.inventory") {
+        if (
+          health.type !== "health_report" ||
+          !Number.isInteger(health.protocol_version)
+        )
+          fail("unsupported", "Daemon health unavailable");
+        const currentProject = await registeredProject(
+          machine,
+          r,
+          abort.signal,
+          check,
+        );
+        return {
+          machine: machine.id,
+          project: currentProject,
+          agents: agents.map((a) => inventoryAgent(a, health.protocol_version)),
+          worktrees: worktrees.map(inventoryWorktree),
+        };
+      }
       if (r.name !== undefined && !bounded(r.name, 80))
         fail("invalid", "Name requires 1–80 UTF-8 bytes");
       if (
@@ -363,16 +511,7 @@ export function workspaceConnection({
         ipc = { type: "reorder_projects", project_roots: r.projectIds };
       } else if (["workspace.rename", "workspace.stop"].includes(r.op)) {
         if (!identifier(r.agentId)) fail("invalid", "Exact agent required");
-        const { inventory } = await daemons.inspect(machine, {
-          signal: abort.signal,
-        });
-        check();
-        if (
-          inventory.complete !== true ||
-          !inventory.agents.some(
-            (a) => a.id === r.agentId && a.project_root === project.id,
-          )
-        )
+        if (!agents.some((a) => a.id === r.agentId))
           fail(
             "target",
             "Agent does not belong to this project on this machine",
@@ -400,9 +539,7 @@ export function workspaceConnection({
           fail("invalid", "Explicit local removal confirmation required");
         if (
           !identifier(r.worktreeId) ||
-          !metadata.worktrees.some(
-            (w) => w.projectId === project.id && w.id === r.worktreeId,
-          )
+          !worktrees.some((w) => w.id === r.worktreeId)
         )
           fail("target", "Exact project worktree required");
         ipc = {
@@ -425,8 +562,7 @@ export function workspaceConnection({
           health.protocol_version < 13
         )
           fail("unsupported", "Update the machine's daemon to remove projects");
-        // The project's agents are suspended so they can be resumed once it is added again; only a
-        // session its manifest does not record is stopped (reported as `killed`).
+        // The daemon suspends resumable agents and reports sessions it had to stop.
         ipc = {
           type: "remove_project",
           project_root: project.id,
@@ -452,11 +588,8 @@ export function workspaceConnection({
         if (r.target === "worktree") {
           if (
             !identifier(r.worktreeId) ||
-            !metadata.worktrees.some(
-              (w) =>
-                w.projectId === project.id &&
-                w.id === r.worktreeId &&
-                w.status === "active",
+            !worktrees.some(
+              (w) => w.id === r.worktreeId && w.status === "active",
             )
           )
             fail("target", "Exact active project worktree required");
@@ -518,6 +651,8 @@ export function workspaceConnection({
           plan_mode: r.planMode === true,
         };
       }
+      if (project && r.op !== "workspace.removeProject")
+        await registeredProject(machine, r, abort.signal, check);
       check();
       dispatched = true;
       const reply = await daemonRequest(machine.socket, ipc, {
@@ -551,6 +686,16 @@ export function workspaceConnection({
         };
         return visible(entry.result);
       }
+      if (
+        r.op === "workspace.removeProject" &&
+        (reply.project_root !== project.id ||
+          typeof reply.removed !== "boolean")
+      )
+        throw new Error("Unexpected daemon removal receipt");
+      const stopped =
+        r.op === "workspace.removeProject" && Array.isArray(reply.killed)
+          ? reply.killed.length
+          : 0;
       entry.result = {
         operationId: r.operationId,
         state: "succeeded",
@@ -559,6 +704,11 @@ export function workspaceConnection({
           ? {
               message:
                 "The worktree directory was removed, but its local branch remains.",
+            }
+          : {}),
+        ...(stopped > 0
+          ? {
+              message: `Stopped ${stopped} session${stopped === 1 ? "" : "s"} that could not be saved for resume.`,
             }
           : {}),
         detail: {
@@ -595,6 +745,7 @@ export function workspaceConnection({
             : error.message,
       };
     } finally {
+      abort.abort();
       pending.delete(abort);
     }
     return visible(entry.result);

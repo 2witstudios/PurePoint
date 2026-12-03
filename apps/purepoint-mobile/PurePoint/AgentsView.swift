@@ -315,7 +315,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                 result.state = receipt.state; result.message = receipt.message
                 if receipt.state == "succeeded" {
                     dismiss(result)
-                    if launch.kind == "removeWorktreeLocal", let warning = receipt.message {
+                    if (launch.kind == "removeWorktreeLocal" || launch.kind == "removeProject"), let warning = receipt.message {
                         failure = warning
                     }
                     if launch.opensAgent, let agentId = receipt.detail?.agentId, model.contextToken == context,
@@ -328,7 +328,9 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                 }
             } catch {
                 result.state = "uncertain"; result.message = error.localizedDescription
-                if error.localizedDescription.contains("workspace_duplicate"), let status = try? await model.operationStatus(launch.id) {
+                if error.localizedDescription.contains("workspace_duplicate"), model.bridgeIdentity == launch.host,
+                   let status = try? await model.operationStatus(
+                    launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil) {
                     result.state = status.state; result.message = status.message
                 }
             }
@@ -337,7 +339,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         }
     }
 
-    /// Refreshes the authoritative workspace; only a complete refresh lets the person clear the request.
+    /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
     static let otherHostMessage = "This request was made through another paired computer. Select it in Connections to review it."
 
@@ -354,8 +356,12 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     func checkStatus(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
         do {
-            let status = try await model.operationStatus(launch.id)
+            let status = try await model.operationStatus(
+                launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil)
             guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
+            if launch.kind == "removeProject", status.state == "succeeded" {
+                await model.refresh()
+            }
             var updated = launch; updated.state = status.state; updated.message = status.message
             update(updated); if review?.id == launch.id { review = updated }
         } catch { failure = error.localizedDescription }
@@ -665,7 +671,7 @@ struct HomeView: View {
                 removing = nil
             }
         } message: {
-            Text(removing.map { "It disappears from PurePoint on every device connected to \($0.machineName). Its agents are suspended and can be resumed once the project is added again; a session the project does not record is stopped. The folder and .pu/ are kept." } ?? "")
+            Text(removing.map { "It disappears from PurePoint on every device connected to \($0.machineName). Running agents are suspended where possible. Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept for reopening." } ?? "")
         }
         .confirmationDialog(
             removingWorktree.map { "Remove \($0.branch ?? "worktree") locally on \($0.machineName)?" } ?? "",
@@ -831,7 +837,8 @@ struct HomeView: View {
             Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage)
             if model.localWorktreeRemovalSupported {
                 Button("Remove locally only…", systemImage: "trash", role: .destructive) { removingWorktree = target }
-                    .disabled(!available || !model.canManage || machine.metadataStatus != "complete")
+                    .disabled(!available || !model.canManage
+                        || (!model.scopedWorkspaceInventorySupported && machine.metadataStatus != "complete"))
             }
         }
         if !collapsed.contains(worktreeKey) {

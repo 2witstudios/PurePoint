@@ -45,6 +45,8 @@ export type * from './FileChangeKind';
 export type * from './FsEntry';
 export type * from './GatePayload';
 export type * from './GitHookInput';
+export type * from './Goal';
+export type * from './GoalState';
 export type * from './GridCommand';
 export type * from './Hunk';
 export type * from './InventoryCounts';

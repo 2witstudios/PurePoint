@@ -292,6 +292,12 @@ test("paired and owner connections resolve the same local Point Guard while live
     (await onPhone("point_guard_send", { ...scoped, text: "pair test" })).ok,
     true,
   );
+  assert.equal(Object.hasOwn(frames.at(-1).request, "expected_session_id"), false);
+  assert.equal(
+    (await onDesktop("point_guard_send", { ...scoped, text: "empty binding", expected_session_id: "" })).ok,
+    true,
+  );
+  assert.equal(frames.at(-1).request.expected_session_id, "");
   assert.notEqual(frames.at(-1).authorization, readAuthorization);
   const duplicate = randomUUID();
   assert.equal(

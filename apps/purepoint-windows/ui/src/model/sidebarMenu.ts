@@ -381,13 +381,6 @@ export const sidebarConfirmation = {
   removeProject(project: ProjectSnapshot, context: SidebarMenuContext = {}): SidebarConfirmation {
     const name = projectName(project);
     const isRemote = projectIsRemote(project);
-    if (!isRemote && context.isPointGuardFolder?.(project.projectRoot) === true) {
-      return confirmation(
-        `Remove ${name}?`,
-        `Point Guard still uses this folder, so it only leaves the sidebar on this ${SIDEBAR_DEVICE}.`,
-        'Remove',
-      );
-    }
     const machine = isRemote ? machineName(project, context) : null;
     const alive = projectAllAgents(project).filter(
       (agent) => isAgentAlive(agent) && !agent.suspended,
@@ -402,7 +395,7 @@ export const sidebarConfirmation = {
       machine === null ? `Remove ${name}?` : `Remove ${name} from ${machine}?`,
       `It disappears from PurePoint on ${machine ?? `this ${SIDEBAR_DEVICE}`} and every device connected to it.` +
         agents +
-        ' Any other session in the folder is stopped. The folder and .pu/ are kept.' +
+        ' Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept.' +
         unsavedWarning(unsavedFileNames(project, context)),
       'Remove',
     );

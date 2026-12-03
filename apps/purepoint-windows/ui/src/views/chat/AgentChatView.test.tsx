@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '../../model/piChatDomain.ts';
-import type { Item, Request, Response, Snapshot } from '../../protocol';
+import type { Delivery, Item, Request, Response, Snapshot } from '../../protocol';
 import { ChatReminders, type ReminderHost } from '../../services/chatReminders.ts';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import * as conversationState from '../../state/agentConversation.ts';
@@ -191,7 +191,7 @@ describe('ACP Point Guard composer', () => {
     expect(await screen.findByText('Point Guard chat permission changed.')).toBeInTheDocument();
     const request = [
       'point_guard_send',
-      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release' },
+      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release', expected_session_id: '' },
     ];
     const mutations = () =>
       chat.pointGuardRequest.mock.calls.filter(
@@ -1230,6 +1230,7 @@ describe('AgentChatView: composer', () => {
       request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'also update the docs',
+      expected_session_id: 's1',
     });
     expect(box).toHaveValue('');
   });
@@ -1439,6 +1440,7 @@ describe('AgentChatView: composer', () => {
       request_id: expect.any(String) as unknown,
       agent_id: 'ag-1',
       text: 'Look at @apps/ui/AgentChatView.tsx',
+      expected_session_id: 's1',
       mentions: [{ path: 'apps/ui/AgentChatView.tsx' }],
     });
   });
@@ -1475,6 +1477,56 @@ describe('AgentChatView: composer', () => {
     const bubble = await screen.findByRole('group', { name: 'Builder' });
     expect(bubble).toHaveTextContent('original prompt');
     expect(bubble).toHaveTextContent('Delivery or outcome uncertain');
+  });
+
+  it('uses the daemon queue projection while an idle send is being admitted', async () => {
+    vi.useFakeTimers();
+    const start = idle({
+      deliveries: {
+        first: {
+          request_id: 'first',
+          message_id: 'm-first',
+          turn_id: 't-first',
+          state: 'queued',
+          acknowledged: false,
+        },
+      },
+    });
+    const { client, sent } = daemon(
+      () => start,
+      (request) => {
+        if (request.type !== 'conversation_poll' || request.after_revision !== start.revision) {
+          return undefined;
+        }
+        return {
+          type: 'conversation_updates',
+          agent_id: 'ag-1',
+          revision: start.revision + 1,
+          events: [
+            { type: 'queued', message: { id: 'm-second', text: 'Wait my turn', state: 'held' } },
+          ],
+        };
+      },
+    );
+    await act(async () => {
+      renderChat(client);
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Queued/ })).not.toBeInTheDocument();
+
+    // The previous turn is still idle while a real backlog waits.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(conversationState.CONVERSATION_POLL_IDLE_MS);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Queued · 1' }));
+    expect(screen.getByRole('list', { name: 'Queued messages' })).toHaveTextContent('Wait my turn');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove queued message' }));
+    expect(sent).toContainEqual({
+      type: 'conversation_unqueue',
+      agent_id: 'ag-1',
+      queued_id: 'm-second',
+    });
   });
 
   it('given a burst should start collapsed and expose the last row actions without replacing chat', async () => {
@@ -1604,6 +1656,113 @@ describe('AgentChatView: composer', () => {
     );
     expect(draft).toHaveValue('');
   });
+
+  it.each(['snapshot', 'receipt'] as const)(
+    'shows the sent message and clears pending steering feedback when joined via %s',
+    async (source) => {
+      const pending: Delivery = {
+        request_id: 'follow-up-request',
+        message_id: 'follow-up',
+        turn_id: 'reserved',
+        state: 'starting',
+        acknowledged: false,
+        steer_outcome: 'pending',
+      };
+      let joined: Delivery = {
+        ...pending,
+        accepted_turn_id: 't1',
+        state: 'accepted',
+        acknowledged: true,
+        steer_outcome: 'joined_running_turn',
+      };
+      let current: Snapshot = {
+        ...snapshot,
+        thread: { driver: 'codex' },
+        requests: [],
+        capabilities: { ...snapshot.capabilities, steer: true, native_follow_up: true },
+        queued: [{ id: pending.message_id, text: 'Follow up', state: 'held' }],
+      };
+      const { client } = daemon(
+        () => current,
+        (request) => {
+          if (request.type === 'conversation_poll' && request.after_revision < current.revision) {
+            return { type: 'conversation', snapshot: current };
+          }
+          if (request.type === 'conversation_steer_tracked') {
+            return {
+              type: 'conversation_receipt',
+              agent_id: 'ag-1',
+              requests: [],
+              delivery: pending,
+            };
+          }
+          if (request.type === 'conversation_submit') {
+            joined = {
+              ...joined,
+              request_id: request.request_id,
+              message_id: 'new-follow-up',
+              turn_id: 'new-reserved',
+            };
+            return {
+              type: 'conversation_receipt',
+              agent_id: 'ag-1',
+              requests: [],
+              delivery: joined,
+            };
+          }
+          return undefined;
+        },
+      );
+      renderChat(client);
+      fireEvent.click(await screen.findByRole('button', { name: 'Queued · 1' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send now' }));
+      const acknowledgement = await screen.findByText('Awaiting steering acknowledgement');
+      expect(acknowledgement).toHaveAttribute('role', 'status');
+
+      const sentText = source === 'receipt' ? 'Another follow up' : 'Follow up';
+      if (source === 'receipt') {
+        const composer = screen.getByTestId('agent-chat-composer');
+        fireEvent.change(within(composer).getByRole('combobox'), { target: { value: sentText } });
+        fireEvent.click(within(composer).getByRole('button', { name: 'Send message' }));
+        await waitFor(() => {
+          expect(within(composer).getByRole('combobox')).toHaveValue('');
+        });
+        expect(acknowledgement).not.toBeInTheDocument();
+        expect(screen.queryByText('Joined running turn')).not.toBeInTheDocument();
+      }
+
+      current = {
+        ...current,
+        revision: current.revision + 1,
+        deliveries: { [pending.request_id]: pending, [joined.request_id]: joined },
+        queued: source === 'receipt' ? (current.queued ?? []) : [],
+        items: [
+          ...current.items,
+          {
+            id: joined.message_id,
+            turn_id: 't1',
+            type: 'user_message',
+            status: 'completed',
+            text: sentText,
+            sender: { source: 'ui' },
+          },
+        ],
+      };
+      const sent = await within(screen.getByRole('main')).findByText(sentText);
+      expect(sent).toBeInTheDocument();
+      expect(acknowledgement).not.toBeInTheDocument();
+      expect(screen.queryByText('Joined running turn')).not.toBeInTheDocument();
+
+      current = {
+        ...current,
+        revision: current.revision + 1,
+        deliveries: { ...current.deliveries, [joined.request_id]: { ...joined, state: 'failed' } },
+      };
+      expect(
+        await screen.findByText('Turn failed', { selector: '[role="status"]' }),
+      ).toBeInTheDocument();
+    },
+  );
 
   it('given queued senders and no steer capability should show provenance and hide Send now', async () => {
     const { client } = daemon(() => ({
@@ -1846,6 +2005,7 @@ describe('AgentChatView: composer', () => {
         request_id: expect.any(String) as unknown,
         agent_id: 'ag-1',
         text: 'What is this?',
+        expected_session_id: 's1',
         attachments: [{ path: '/home/u/.pu/attachments/shot.jpg', mime: 'image/jpeg' }],
       });
     });

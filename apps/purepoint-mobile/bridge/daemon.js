@@ -103,7 +103,9 @@ export function daemonRequest(
       maxFrameBytes,
       onFrame(frame) {
         connection.close();
-        if (frame.type === "error")
+        if (!frame || typeof frame !== "object" || Array.isArray(frame))
+          reject(new Error("Invalid daemon reply"));
+        else if (frame.type === "error")
           reject(
             Object.assign(
               new Error(frame.message ?? frame.code ?? "Daemon error"),
@@ -124,6 +126,22 @@ export function daemonRequest(
     }
   });
 }
+
+export const inventoryAgent = (a, version) => ({
+  id: a.id,
+  name: a.name,
+  agentType: a.agent_type,
+  state: a.state,
+  idleSeconds: a.idle_seconds ?? null,
+  startedAt: a.started_at,
+  signal: a.signal ?? null,
+  projectRoot: a.project_root ?? null,
+  worktreeId: a.worktree_id ?? null,
+  screenAware: version >= 10 && a.screen_aware === true,
+  phase: version >= 10 ? (a.phase ?? null) : null,
+  // Chat agents open as conversations, not terminals.
+  mode: a.mode === "chat" ? "chat" : "terminal",
+});
 
 export function createDaemons({
   puHome = process.env.POINT_GUARD_PU_HOME ?? path.join(os.homedir(), ".pu"),
