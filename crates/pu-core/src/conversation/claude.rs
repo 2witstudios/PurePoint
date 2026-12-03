@@ -1892,8 +1892,12 @@ impl Driver for ClaudeDriver {
     fn send_now(&mut self, id: &str) -> Result<Vec<Effect>, DriverError> {
         ClaudeDriver::send_now(self, id)
     }
-    fn can_steer(&self, _message: &UserMessage) -> bool {
+    fn can_steer(&self, message: &UserMessage) -> bool {
         self.steer
+            && !matches!(
+                slash_command(&message.text).0,
+                Some("goal" | "model" | "permissions" | "effort")
+            )
             && self.turns.current().is_some()
             && self.turns.acknowledged()
             && !self.turns.interrupting

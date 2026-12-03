@@ -41,7 +41,10 @@ enum Call {
         loading: bool,
     },
     Prompt,
-    Goal(GoalCommand),
+    Goal {
+        command: GoalCommand,
+        message_id: Option<String>,
+    },
     FollowUp {
         item: Box<Item>,
     },
@@ -96,6 +99,7 @@ struct Tool {
 
 struct OpenMessage {
     id: String,
+    native_id: String,
     reasoning: bool,
     text: String,
 }
@@ -322,7 +326,7 @@ impl AcpDriver {
             if let (Some("goal"), argument) = slash_command(&message.text) {
                 let command = GoalCommand::parse(argument);
                 if !self.goal_actions.is_empty() {
-                    self.goal_control(&session_id, command, out);
+                    self.goal_control(&session_id, command, None, out);
                     return;
                 }
                 if self.goal_source() != Some(GoalSource::OpenCodePlugin) {
@@ -350,7 +354,13 @@ impl AcpDriver {
         }
     }
 
-    fn goal_control(&mut self, session_id: &str, command: GoalCommand, out: &mut Vec<Effect>) {
+    fn goal_control(
+        &mut self,
+        session_id: &str,
+        command: GoalCommand,
+        message_id: Option<String>,
+        out: &mut Vec<Effect>,
+    ) {
         let (action, objective) = match &command {
             GoalCommand::Read => {
                 if self.claude_goal_storage
@@ -399,7 +409,14 @@ impl AcpDriver {
             params["objective"] = objective.as_str().into();
         }
         self.goal_confirmation = None;
-        out.push(self.call(Call::Goal(command), "_session/goal", params));
+        out.push(self.call(
+            Call::Goal {
+                command,
+                message_id,
+            },
+            "_session/goal",
+            params,
+        ));
     }
 
     fn finish_goal(&mut self, error: Option<String>, out: &mut Vec<Effect>) {
@@ -517,7 +534,7 @@ impl AcpDriver {
         }
         let native = str_at(update, "messageId");
         let continues = self.message.as_ref().is_some_and(|open| {
-            open.reasoning == reasoning && (native.is_empty() || open.id.ends_with(native))
+            open.reasoning == reasoning && (native.is_empty() || open.native_id == native)
         });
         if continues {
             let open = self.message.as_mut().expect("checked above");
@@ -535,12 +552,15 @@ impl AcpDriver {
             &self.options.id_scope,
             &if native.is_empty() {
                 format!("{prefix}:{}", self.message_seq)
+            } else if self.replaying {
+                format!("{prefix}:{}:{native}", self.message_seq)
             } else {
                 format!("{prefix}:{native}")
             },
         );
         let open = OpenMessage {
             id,
+            native_id: native.to_owned(),
             reasoning,
             text,
         };
@@ -703,7 +723,13 @@ impl AcpDriver {
         match str_at(update, "sessionUpdate") {
             "user_message_chunk" => {
                 self.close_message(&mut effects);
-                let text = content_text(&update["content"]);
+                let content = &update["content"];
+                let image = content["type"] == "image";
+                let text = if image {
+                    "[Image attachment]".to_owned()
+                } else {
+                    content_text(content)
+                };
                 if text.is_empty() {
                     return;
                 }
@@ -724,6 +750,9 @@ impl AcpDriver {
                     .cloned()
                 {
                     if let ItemBody::UserMessage { text: previous, .. } = &mut item.body {
+                        if image && !previous.is_empty() {
+                            previous.push('\n');
+                        }
                         previous.push_str(&text);
                     }
                     effects.push(Effect::event(Event::Item { item }));
@@ -1572,14 +1601,21 @@ impl AcpDriver {
                 }
                 self.pump(out);
             }
-            Call::Goal(command) => {
+            Call::Goal {
+                command,
+                message_id,
+            } => {
                 if error.is_none()
-                    && let Some(turn_id) = self.turn()
+                    && let Some(id) = message_id.clone().or_else(|| self.turn())
                 {
-                    self.goal_confirmation = Some((command, turn_id));
+                    self.goal_confirmation = Some((command, id));
                     self.confirm_goal(out);
                 }
-                self.finish_goal(error, out);
+                if let Some(message_id) = message_id {
+                    out.push(Effect::ControlComplete { message_id, error });
+                } else {
+                    self.finish_goal(error, out);
+                }
             }
             Call::Prompt => {
                 self.close_message(out);
@@ -2043,6 +2079,54 @@ impl Driver for AcpDriver {
             && !message.text.trim_start().starts_with(['/', '!'])
     }
 
+    fn can_mutate_active_goal(&self, message: &UserMessage) -> bool {
+        let (name, argument) = slash_command(&message.text);
+        if name != Some("goal")
+            || self.turns.interrupting
+            || self.session_id.is_none()
+            || self.goal_confirmation.is_some()
+            || !self.calls.values().any(|call| matches!(call, Call::Prompt))
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::Goal { .. }))
+        {
+            return false;
+        }
+        let action = match GoalCommand::parse(argument) {
+            GoalCommand::Set(_) => "set",
+            GoalCommand::Clear => "clear",
+            GoalCommand::Pause => "pause",
+            GoalCommand::Resume => "resume",
+            GoalCommand::Read => return false,
+        };
+        self.goal_actions
+            .iter()
+            .any(|supported| supported == action)
+    }
+
+    fn mutate_active_goal(
+        &mut self,
+        ids: SendIds,
+        message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        if !self.can_mutate_active_goal(message) {
+            return Err(DriverError::Unsupported("changing an active goal"));
+        }
+        if !message.attachments.is_empty() || !message.mentions.is_empty() {
+            return Err(DriverError::InvalidDecision("/goal takes text only".into()));
+        }
+        let mut out = Vec::new();
+        let session_id = self.session_id.clone().expect("checked above");
+        self.goal_control(
+            &session_id,
+            GoalCommand::parse(slash_command(&message.text).1),
+            Some(ids.message_id),
+            &mut out,
+        );
+        Ok(out)
+    }
+
     fn follow_up_prepared(
         &mut self,
         ids: SendIds,
@@ -2188,6 +2272,21 @@ impl Driver for AcpDriver {
             Some(code) => format!("The agent exited with code {code}"),
             None => "The agent exited".into(),
         };
+        self.calls.retain(|_, call| {
+            if let Call::Goal {
+                message_id: Some(message_id),
+                ..
+            } = call
+            {
+                out.push(Effect::ControlComplete {
+                    message_id: message_id.clone(),
+                    error: Some(error.clone()),
+                });
+                false
+            } else {
+                true
+            }
+        });
         let interrupted = self.turns.interrupting;
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::event(Event::TurnEnded {
@@ -2211,7 +2310,12 @@ impl Driver for AcpDriver {
     }
 
     fn busy(&self) -> bool {
-        self.turns.busy() || self.following_up()
+        self.turns.busy()
+            || self.following_up()
+            || self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::Goal { .. }))
     }
 
     fn broken(&self) -> bool {

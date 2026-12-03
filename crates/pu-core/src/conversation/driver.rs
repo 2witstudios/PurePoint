@@ -243,6 +243,18 @@ pub enum PreparedAttachment {
 
 pub trait Driver: Send {
     fn kind(&self) -> DriverKind;
+
+    fn can_mutate_active_goal(&self, _message: &UserMessage) -> bool {
+        false
+    }
+
+    fn mutate_active_goal(
+        &mut self,
+        _ids: SendIds,
+        _message: &UserMessage,
+    ) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("changing an active goal"))
+    }
     fn capabilities(&self) -> Capabilities;
     /// Args appended to the agent's configured command.
     fn launch_args(&self) -> Vec<String>;

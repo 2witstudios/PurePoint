@@ -137,6 +137,57 @@ fn given_explicit_acp_resume_should_wait_for_the_scoped_native_index_before_load
 }
 
 #[test]
+fn given_opencode_native_replay_should_retain_image_only_input_and_split_text_around_tools() {
+    let mut h = Harness::new(OpenOptions {
+        resume: Some("target".into()),
+        import_history: true,
+        ..options()
+    });
+    let initialize = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc":"2.0","id":initialize,"result":{
+        "protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"2.3.0"},
+        "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}
+    }}));
+    let list = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc":"2.0","id":list,"result":{
+        "sessions":[{"sessionId":"target","cwd":"/work"}]
+    }}));
+    let load = h.last_write().clone();
+    assert_eq!(load["method"], "session/load");
+    for update in [
+        json!({"sessionUpdate":"user_message_chunk","messageId":"u","content":{"type":"text","text":""}}),
+        json!({"sessionUpdate":"user_message_chunk","messageId":"u","content":{"type":"image","mimeType":"image/png","data":"fixture"}}),
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"Check"}}),
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"ing"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"tool","title":"Fixture tool","status":"completed"}),
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"Done"}}),
+    ] {
+        h.feed(json!({"method":"session/update","params":{"sessionId":"target","update":update}}));
+    }
+    let effects = h
+        .driver
+        .handle(&json!({"jsonrpc":"2.0","id":load["id"],"result":{}}));
+    let items = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::NativeHistory { items, .. } => Some(items),
+            _ => None,
+        })
+        .expect("native session/load replay");
+    let bodies: Vec<_> = items.iter().map(|item| &item.body).collect();
+    assert!(
+        matches!(bodies.as_slice(), [
+        ItemBody::UserMessage { text: user, .. },
+        ItemBody::AssistantMessage { text: before },
+        ItemBody::Tool { name, .. },
+        ItemBody::AssistantMessage { text: after }
+    ] if user == "[Image attachment]" && before == "Checking" && name == "Fixture tool" && after == "Done"),
+        "{bodies:?}"
+    );
+    assert_ne!(items[1].id, items[3].id);
+}
+
+#[test]
 fn given_an_acp_steering_handshake_should_enable_only_known_managed_adapters() {
     // given
     for (name, extension, point_guard, expected) in [

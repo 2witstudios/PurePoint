@@ -19,6 +19,8 @@ OpenCode 2.1.3 has ACP session operations and its advertised commands omit the b
 
 Codex supplies goal state over app-server. Claude Code supplies the local command, runtime updates when emitted, and a transcript sentinel. Claude Agent ACP publishes negotiated actions and updates for the selected session. Version 0.66.0 did not replay the goal metadata on load, so PurePoint reads the underlying Claude transcript when the verified adapter reconnects. A clear issued through the extension on that reopened session succeeded. [Codex app-server protocol](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/app-server-protocol/src/protocol/common.rs) · [Claude Agent ACP goal extension](https://github.com/agentclientprotocol/claude-agent-acp/blob/v0.66.0/docs/goal-extension.md)
 
+Claude ACP's advertised goal mutations can dispatch during an active prompt without using its prompt slot or draining queued messages. Managed Codex marks mutations as user-originated in app-server. OpenCode native replay keeps contiguous assistant text segments on their respective sides of tool events and shows an attachment marker for replayed image input.
+
 Claude Agent ACP 0.66.0 can load a foreign UUID even when its scoped list excludes that UUID. Managed exact resume requires the selected ID and its working directory from the adapter's independent native list before writing session/load. The [scope probe](../../scripts/check-claude-acp-session-scope.py) runs the actual adapter and candidate daemon in two disposable Git worktrees and checks the daemon trace for the absence of a foreign load.
 
 ## Command and interaction audit

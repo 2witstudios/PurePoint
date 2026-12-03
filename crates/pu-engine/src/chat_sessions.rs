@@ -55,8 +55,8 @@ impl ChatSession {
         inner: &Inner,
         expected: Option<&str>,
     ) -> Result<(), ChatError> {
-        if expected.is_some()
-            && expected
+        if let Some(expected) = expected
+            && (!expected.is_empty()).then_some(expected)
                 != inner
                     .conversation
                     .snapshot()
@@ -511,6 +511,7 @@ impl ChatSession {
         inner.dispatch_queue = false;
         let stopped = self.request_process_stop(Some(inner.generation));
         inner.generation += 1;
+        let generation = inner.generation;
         inner.process = None;
         inner.session_switch = Some(SessionSwitch {
             target,
@@ -530,6 +531,9 @@ impl ChatSession {
                 true
             };
             let mut inner = session.inner.lock().await;
+            if inner.generation != generation || inner.session_switch.is_none() {
+                return;
+            }
             if !stopped {
                 session.fail_switch(
                     &mut inner,
@@ -1043,6 +1047,9 @@ while IFS= read -r frame; do
         *'"method":"thread/resume"'*'native-1'*)
             printf '{"id":%s,"result":{"thread":{"id":"native-1","turns":[{"id":"original","items":[{"id":"u","type":"userMessage","content":[{"type":"text","text":"first"}]},{"id":"a","type":"agentMessage","text":"first response"}]}]}}}\n' "$id"
             ;;
+        *'"method":"thread/resume"'*'native-2'*)
+            printf '{"id":%s,"result":{"thread":{"id":"native-2","turns":[]}}}\n' "$id"
+            ;;
         *'"method":"thread/resume"'*)
             printf '{"id":%s,"error":{"message":"Unknown thread"}}\n' "$id"
             ;;
@@ -1184,6 +1191,17 @@ done
         let fresh = chat.snapshot().await;
         assert_eq!(fresh.thread.native_session_id.as_deref(), Some("native-2"));
         assert!(fresh.items.is_empty());
+        assert!(
+            chat.submit_message_bound(
+                UserMessage {
+                    text: "from a composer with no native ID".into(),
+                    ..Default::default()
+                },
+                Some(""),
+            )
+            .await
+            .is_err()
+        );
         assert!(chat.updates_since(original.revision, false).await.is_none());
         chat.stop().await;
         drop(chat);
@@ -1227,6 +1245,132 @@ done
             1
         );
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_durable_empty_codex_selection_should_ignore_a_stale_recovery_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+        chat.send("original").await.unwrap();
+        until(&chat, |snapshot| {
+            snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+        let recovery = chat.store.as_ref().unwrap().recovery_path.clone();
+        let original_record = std::fs::read(&recovery).unwrap();
+        chat.send("/new").await.unwrap();
+        assert_eq!(
+            chat.snapshot().await.thread.native_session_id.as_deref(),
+            Some("native-2")
+        );
+        chat.stop().await;
+        drop(chat);
+        std::fs::write(recovery, original_record).unwrap();
+        let stored =
+            StoredConversation::decode(&std::fs::read(dir.path().join("chat.json")).unwrap())
+                .unwrap();
+        let chat = fixture(dir.path(), Some(stored));
+        chat.send("first in empty session").await.unwrap();
+        let snapshot = until(&chat, |snapshot| {
+            snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+        assert_eq!(
+            snapshot.thread.native_session_id.as_deref(),
+            Some("native-2")
+        );
+        assert!(snapshot.items.iter().any(|item| matches!(&item.body,
+            ItemBody::UserMessage { text, .. } if text == "first in empty session")));
+        let frames = std::fs::read_to_string(dir.path().join("frames")).unwrap();
+        assert!(frames.lines().any(|line| {
+            let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+            frame["method"] == "thread/resume" && frame["params"]["threadId"] == "native-2"
+        }));
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_stop_while_switching_should_cancel_the_waiting_provider_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+        let (stop, stop_requested) = oneshot::channel();
+        let (done, exited) = watch::channel(false);
+        let completion = {
+            let mut inner = chat.inner.lock().await;
+            *chat.control.lock().unwrap() = Some(Control {
+                generation: inner.generation,
+                stop: Some(stop),
+                done: exited,
+            });
+            let ids = QueuedEntry::new(Work::Message(UserMessage::default())).ids;
+            chat.begin_session_switch(&mut inner, SessionTarget::Fresh, ids)
+                .await
+                .unwrap()
+        };
+        stop_requested.await.unwrap();
+        let stopper = tokio::spawn({
+            let chat = chat.clone();
+            async move { chat.stop().await }
+        });
+        assert!(completion.await.unwrap().is_err());
+        assert!(!stopper.is_finished());
+        done.send_replace(true);
+        stopper.await.unwrap();
+        assert!(chat.inner.lock().await.process.is_none());
+        assert!(!dir.path().join("frames").exists());
+    }
+
+    #[tokio::test]
+    async fn given_a_failed_first_control_save_should_settle_its_receipt_without_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.json");
+        std::fs::create_dir(&path).unwrap();
+        let chat = fixture(dir.path(), None);
+        let message = UserMessage {
+            text: "/new".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            chat.submit_tracked_bound(
+                "new",
+                "same".into(),
+                message.clone(),
+                SubmitMode::Fifo,
+                None
+            )
+            .await,
+            Err(ChatError::SaveDelivery(_))
+        ));
+        let failed = &chat.snapshot().await.deliveries["new"];
+        assert_eq!(failed.state, DeliveryState::Failed);
+        std::fs::remove_dir(&path).unwrap();
+        // The writer may have attempted the terminal revision while the
+        // fixture was still blocked. A later flush writes that receipt.
+        let store = chat.store.as_ref().unwrap();
+        store.latest.send_modify(|_| {});
+        let revision = chat.snapshot().await.revision;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            store
+                .saved
+                .clone()
+                .wait_for(|state| state.revision >= revision),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let receipt = chat
+            .submit_tracked_bound("new", "same".into(), message, SubmitMode::Fifo, None)
+            .await
+            .unwrap();
+        assert_eq!(receipt.state, DeliveryState::Failed);
+        assert!(!dir.path().join("frames").exists());
     }
 
     #[tokio::test]

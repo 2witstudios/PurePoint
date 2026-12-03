@@ -907,13 +907,13 @@ fn given_a_goal_should_use_native_thread_state_without_starting_a_model_turn() {
         (
             "/goal Verify the fixture",
             "thread/goal/set",
-            json!({"threadId": thread_id, "objective":"Verify the fixture", "status":"active"}),
+            json!({"threadId": thread_id, "objective":"Verify the fixture", "status":"active", "origin":"user"}),
             json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"active"}}),
         ),
         (
             "/goal pause",
             "thread/goal/set",
-            json!({"threadId": thread_id, "status":"paused"}),
+            json!({"threadId": thread_id, "status":"paused", "origin":"user"}),
             json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"paused"}}),
         ),
         (
@@ -925,7 +925,7 @@ fn given_a_goal_should_use_native_thread_state_without_starting_a_model_turn() {
         (
             "/goal clear",
             "thread/goal/clear",
-            json!({"threadId": thread_id}),
+            json!({"threadId": thread_id, "origin":"user"}),
             json!({"cleared":true}),
         ),
     ] {

@@ -1442,6 +1442,9 @@ impl CodexDriver {
     ) -> Effect {
         let mut params = json!({"threadId": thread});
         let clear = command == GoalCommand::Clear;
+        if command != GoalCommand::Read {
+            params["origin"] = "user".into();
+        }
         let method = match command {
             GoalCommand::Read => "thread/goal/get",
             GoalCommand::Clear => "thread/goal/clear",

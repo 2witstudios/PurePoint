@@ -29,7 +29,7 @@ final class AgentConversation {
 
         func matches(_ other: Submission) -> Bool {
             text == other.text && attachments == other.attachments && mentions == other.mentions
-                && expectedSessionId == other.expectedSessionId
+                && (expectedSessionId == other.expectedSessionId || expectedSessionId?.isEmpty != false)
                 && queueNext == other.queueNext && (expectedTurnId == nil) == (other.expectedTurnId == nil)
         }
     }
@@ -148,7 +148,7 @@ final class AgentConversation {
         }
         let submission = Submission(
             text: text, attachments: attachments, mentions: mentions,
-            expectedSessionId: snapshot?.thread.nativeSessionId, expectedTurnId: expectedTurnId,
+            expectedSessionId: snapshot.map { $0.thread.nativeSessionId ?? "" }, expectedTurnId: expectedTurnId,
             followUpTurnId: followUpTurnId, queueNext: queueNext)
         let previous = pendingSubmissions.first { $0.value.matches(submission) }
         let requestId = previous?.key ?? UUID().uuidString
@@ -181,7 +181,10 @@ final class AgentConversation {
                 }
                 pendingSubmissions.removeValue(forKey: requestId)
                 return true
-            case .error(_, let message):
+            case .error(let code, let message):
+                if code == "INVALID_STATE", message == "This chat has switched sessions. Send again from the current session." {
+                    pendingSubmissions.removeValue(forKey: requestId)
+                }
                 error = message
             default:
                 error = "PurePoint sent an unexpected chat receipt."

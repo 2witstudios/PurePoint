@@ -251,7 +251,7 @@ export function useAgentConversation(
   );
 
   const perform = useCallback(
-    async (request: Request): Promise<boolean> => {
+    async (request: Request, onStaleSession?: () => void): Promise<boolean> => {
       if (client === null) {
         setError('Not connected to PurePoint.');
         return false;
@@ -279,6 +279,13 @@ export function useAgentConversation(
         }
         if (response.type === 'error') {
           setError(response.message);
+          if (
+            response.code === 'INVALID_STATE' &&
+            response.message ===
+              'This chat has switched sessions. Send again from the current session.'
+          ) {
+            onStaleSession?.();
+          }
           return false;
         }
         if (
@@ -333,12 +340,14 @@ export function useAgentConversation(
       string,
       {
         requestId: string;
+        expectedSessionId: string | undefined;
         expectedTurnId: string | undefined;
         followUpTurnId: string | undefined;
       }
     >(),
   );
-  const expectedSessionId = snapshot?.thread.native_session_id;
+  const expectedSessionId =
+    snapshot === null ? undefined : (snapshot.thread.native_session_id ?? '');
   const send = useCallback(
     async (
       text: string,
@@ -351,30 +360,52 @@ export function useAgentConversation(
       const message = {
         agent_id: agentId,
         text,
-        ...(expectedSessionId === undefined ? {} : { expected_session_id: expectedSessionId }),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(mentions.length > 0 ? { mentions } : {}),
       };
       if (directSend) {
-        return expectedTurnId === undefined && perform({ type: 'conversation_send', ...message });
+        return (
+          expectedTurnId === undefined &&
+          perform({
+            type: 'conversation_send',
+            ...message,
+            ...(expectedSessionId ? { expected_session_id: expectedSessionId } : {}),
+          })
+        );
       }
 
-      const payload = JSON.stringify([
-        agentId,
-        message.expected_session_id,
-        text,
-        attachments,
-        mentions,
-        expectedTurnId !== undefined,
-        queueNext,
-      ]);
+      const submissionKey = (sessionId: string | undefined) =>
+        JSON.stringify([
+          agentId,
+          sessionId,
+          text,
+          attachments,
+          mentions,
+          expectedTurnId !== undefined,
+          queueNext,
+        ]);
+      const currentKey = submissionKey(expectedSessionId);
+      // A lost first receipt can be retried after the bootstrap ID arrives.
+      // Preserve the original binding, which also participates in its fingerprint.
+      const pendingKey = [currentKey, submissionKey(''), submissionKey(undefined)].find((key) =>
+        pendingSubmissions.current.has(key),
+      );
+      const payload = pendingKey ?? currentKey;
       const pending = pendingSubmissions.current.get(payload) ?? {
         requestId: crypto.randomUUID(),
+        expectedSessionId,
         expectedTurnId,
         followUpTurnId,
       };
       pendingSubmissions.current.set(payload, pending);
-      const submission = { ...message, request_id: pending.requestId, ui: true };
+      const submission = {
+        ...message,
+        ...(pending.expectedSessionId === undefined
+          ? {}
+          : { expected_session_id: pending.expectedSessionId }),
+        request_id: pending.requestId,
+        ui: true,
+      };
       const sent = await perform(
         pending.expectedTurnId === undefined
           ? {
@@ -389,6 +420,7 @@ export function useAgentConversation(
               ...submission,
               expected_turn_id: pending.expectedTurnId,
             },
+        () => pendingSubmissions.current.delete(payload),
       );
       if (sent) pendingSubmissions.current.delete(payload);
       return sent;

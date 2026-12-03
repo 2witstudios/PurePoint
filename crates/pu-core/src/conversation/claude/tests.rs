@@ -463,6 +463,25 @@ fn given_both_claude_queue_capabilities_should_publish_steer_until_lost() {
 }
 
 #[test]
+fn given_an_active_claude_turn_should_keep_goal_commands_on_validated_dispatch() {
+    let mut driver = running();
+    assert!(driver.can_steer(&UserMessage {
+        text: "ordinary message".into(),
+        ..Default::default()
+    }));
+    let goal = UserMessage {
+        text: " /goal pause".into(),
+        ..Default::default()
+    };
+    assert!(
+        driver
+            .steer_prepared(ids("2"), &goal, &[])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn given_a_handed_over_message_should_refuse_native_cancellation_when_support_is_lost() {
     let mut driver = running();
     driver.send(ids("2"), "later").unwrap();

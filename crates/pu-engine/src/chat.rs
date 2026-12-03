@@ -1155,8 +1155,17 @@ impl ChatSession {
                 .fingerprints
                 .insert(request_id.to_owned(), fingerprint);
             self.run(&mut inner, vec![Self::delivery_event(delivery)]);
-            self.persist_delivery(&mut inner).await?;
             let message_id = ids.message_id.clone();
+            if let Err(error) = self.persist_delivery(&mut inner).await {
+                self.run(
+                    &mut inner,
+                    vec![Effect::ControlComplete {
+                        message_id,
+                        error: Some(error.to_string()),
+                    }],
+                );
+                return Err(error);
+            }
             match self.begin_session_command(&mut inner, command, ids).await {
                 Ok(completion) => {
                     drop(inner);
@@ -2137,11 +2146,68 @@ impl ChatSession {
             if let Some(process) = inner.process.as_mut() {
                 process.background = false;
             }
+            self.hand_over_active_goal(inner, mine).await?;
             self.hand_over_follow_up(inner).await;
             return Ok(());
         }
         self.ensure_process(inner, Start::Explicit).await?;
         self.hand_over(inner, mine).await
+    }
+
+    async fn hand_over_active_goal(
+        &self,
+        inner: &mut Inner,
+        mine: Option<&str>,
+    ) -> Result<(), ChatError> {
+        let Some(process) = inner.process.as_ref().filter(|process| {
+            !process.stopping && !process.driver.broken() && self.point_guard_login.is_none()
+        }) else {
+            return Ok(());
+        };
+        let Some(index) = inner.queue.iter().position(|entry| {
+            !Self::handed_over(inner, &entry.ids.message_id)
+                && matches!(&entry.work, Work::Message(message)
+                    if process.driver.can_mutate_active_goal(message))
+        }) else {
+            return Ok(());
+        };
+        let entry = inner.queue.remove(index).expect("found above");
+        let Work::Message(message) = &entry.work else {
+            unreachable!("checked above")
+        };
+        let sent = self.mark_dispatch(inner, &entry).await.and_then(|()| {
+            inner
+                .process
+                .as_mut()
+                .expect("checked above")
+                .driver
+                .mutate_active_goal(entry.ids.clone(), message)
+                .map_err(ChatError::from)
+        });
+        let mut effects = Vec::new();
+        if entry.shown {
+            effects.push(Effect::event(Event::Unqueued {
+                id: entry.ids.message_id.clone(),
+            }));
+        }
+        match sent {
+            Ok(sent) => effects.extend(sent),
+            Err(error) if mine == Some(entry.ids.message_id.as_str()) => {
+                self.run(inner, effects);
+                return Err(error);
+            }
+            Err(error) => {
+                effects.extend(Self::change_delivery(
+                    inner,
+                    &entry,
+                    DeliveryState::Failed,
+                    Some(error.to_string()),
+                ));
+                effects.push(Self::unsent_notice(&entry, &error.to_string()));
+            }
+        }
+        self.run(inner, effects);
+        Ok(())
     }
 
     /// Hand waiting work to a running agent, one turn at a time. Work that
@@ -2477,12 +2543,21 @@ impl ChatSession {
         inner.allow_background_start = false;
         inner.dispatch_queue = false;
         inner.shutting_down |= shutdown;
+        let switching = inner.session_switch.is_some();
+        if switching {
+            self.fail_switch(
+                &mut inner,
+                ChatError::InvalidState("The chat stopped while switching sessions.".into()),
+            );
+        }
         if !shutdown {
             self.record_stopped(&mut inner);
         }
-        let generation = inner.generation;
+        let stopped = self.request_process_stop((!switching).then_some(inner.generation));
         drop(inner);
-        self.stop_generation(Some(generation)).await;
+        if let Some(mut stopped) = stopped {
+            let _ = tokio::time::timeout(STOP_GRACE * 3, stopped.wait_for(|done| *done)).await;
+        }
     }
 
     pub(crate) async fn start_early(self: &Arc<Self>) {
@@ -2672,9 +2747,14 @@ impl ChatSession {
             agent_spoke || snapshot.turn.as_ref().is_some_and(|turn| turn.acknowledged);
         let native_ready = native.is_some()
             && match self.launch.kind {
-                DriverKind::Claude | DriverKind::Codex => recovering
-                    .as_ref()
-                    .map_or(known_history, |record| record.acknowledged),
+                DriverKind::Claude | DriverKind::Codex => {
+                    // The committed explicit Codex selection already proved
+                    // the thread is durable, even if writing its sidecar was interrupted.
+                    (self.launch.kind == DriverKind::Codex && inner.explicit_selection)
+                        || recovering
+                            .as_ref()
+                            .map_or(known_history, |record| record.acknowledged)
+                }
                 DriverKind::Acp => {
                     self.point_guard_login.is_some()
                         || snapshot.capabilities.resume
@@ -3417,6 +3497,7 @@ impl ChatSession {
             if ended || !Self::busy(&inner) {
                 let _ = self.hand_over(&mut inner, None).await;
             } else {
+                let _ = self.hand_over_active_goal(&mut inner, None).await;
                 self.hand_over_follow_up(&mut inner).await;
             }
         }
@@ -3490,7 +3571,7 @@ impl ChatSession {
         let mut stopped = false;
         let mut failed_open = false;
         let mut exit: Option<Option<i32>> = None;
-        let mut line = Vec::new();
+        let mut line = IncomingLine::default();
         let point_guard_deadline = tokio::time::sleep(Duration::from_secs(35));
         tokio::pin!(point_guard_deadline);
         let mut waiting_for_acp = self.point_guard_login.is_some();
@@ -3515,7 +3596,7 @@ impl ChatSession {
                     if !read {
                         break;
                     }
-                    if !self.handle_line(generation, &line, &mut failed_open, true).await {
+                    if !self.handle_line(generation, &line.bytes, &mut failed_open, true).await {
                         break;
                     }
                 }
@@ -3529,7 +3610,7 @@ impl ChatSession {
                     while let Ok(true) =
                         tokio::time::timeout_at(drained, read_line(&mut stdout, &mut line)).await
                     {
-                        if !self.handle_line(generation, &line, &mut failed_open, false).await {
+                        if !self.handle_line(generation, &line.bytes, &mut failed_open, false).await {
                             break;
                         }
                     }
@@ -3798,12 +3879,12 @@ impl ChatSession {
 /// Give an agent that supports deleting empty sessions a chance to commit it.
 async fn wait_for_delete(
     stdout: &mut BufReader<tokio::process::ChildStdout>,
-    line: &mut Vec<u8>,
+    line: &mut IncomingLine,
     id: serde_json::Value,
 ) -> bool {
     tokio::time::timeout(EMPTY_SESSION_DELETE_TIMEOUT, async {
         while read_line(stdout, line).await {
-            if let Ok(frame) = serde_json::from_slice::<serde_json::Value>(line)
+            if let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&line.bytes)
                 && frame["id"] == id
             {
                 return frame.get("result").is_some();
@@ -3836,35 +3917,51 @@ async fn write_stdin(mut stdin: ChildStdin, mut frames: mpsc::UnboundedReceiver<
     }
 }
 
-/// Read one line into `line`, without its newline. False at end of stream.
-/// Bytes are taken as they are (a frame need not be valid UTF-8 to be
-/// skipped), and a line past the cap is dropped rather than held in memory.
-async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, line: &mut Vec<u8>) -> bool {
-    line.clear();
-    let mut oversized = false;
+#[derive(Default)]
+struct IncomingLine {
+    bytes: Vec<u8>,
+    oversized: bool,
+    complete: bool,
+}
+
+/// Read one line without its newline, dropping lines past the cap. Retain
+/// framing state when the supervisor selects a different ready branch.
+async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    line: &mut IncomingLine,
+) -> bool {
+    if line.complete {
+        line.bytes.clear();
+        line.complete = false;
+    }
     loop {
         let chunk = match reader.fill_buf().await {
             Ok(chunk) if !chunk.is_empty() => chunk,
-            _ => return !line.is_empty() && !oversized,
+            _ => {
+                line.complete = !line.bytes.is_empty() && !line.oversized;
+                return line.complete;
+            }
         };
         let (take, found) = match chunk.iter().position(|b| *b == b'\n') {
             Some(at) => (at + 1, true),
             None => (chunk.len(), false),
         };
-        if !oversized {
-            line.extend_from_slice(&chunk[..take - usize::from(found)]);
-            if line.len() > MAX_FRAME_BYTES {
-                oversized = true;
-                line.clear();
+        if !line.oversized {
+            line.bytes
+                .extend_from_slice(&chunk[..take - usize::from(found)]);
+            if line.bytes.len() > MAX_FRAME_BYTES {
+                line.oversized = true;
+                line.bytes.clear();
             }
         }
         reader.consume(take);
         if found {
-            if oversized {
+            if line.oversized {
                 // Skip it and read the next line.
-                oversized = false;
+                line.oversized = false;
                 continue;
             }
+            line.complete = true;
             return true;
         }
     }
@@ -3889,10 +3986,10 @@ async fn collect_stderr(
     tail: Arc<StdMutex<VecDeque<String>>>,
 ) {
     let mut reader = BufReader::new(stderr);
-    let mut line = Vec::new();
+    let mut line = IncomingLine::default();
     // Keep draining whatever arrives: a full stderr pipe would block the agent.
     while read_line(&mut reader, &mut line).await {
-        let text = pu_core::read::clean_text(&String::from_utf8_lossy(&line));
+        let text = pu_core::read::clean_text(&String::from_utf8_lossy(&line.bytes));
         if text.trim().is_empty() {
             continue;
         }
@@ -4219,6 +4316,88 @@ done
 mod tests {
     use super::*;
     use pu_core::conversation::{RequestStatus, TurnStatus};
+
+    #[tokio::test]
+    async fn given_a_cancelled_frame_read_should_preserve_the_partial_line() {
+        let (mut sender, receiver) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(receiver);
+        let mut line = IncomingLine::default();
+        sender.write_all(br#"{"id":1,"res"#).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), read_line(&mut reader, &mut line))
+                .await
+                .is_err()
+        );
+        assert_eq!(line.bytes, br#"{"id":1,"res"#);
+        sender.write_all(b"ult\":{}}\n").await.unwrap();
+        assert!(read_line(&mut reader, &mut line).await);
+        assert_eq!(line.bytes, br#"{"id":1,"result":{}}"#);
+
+        let mut oversized = IncomingLine {
+            oversized: true,
+            ..IncomingLine::default()
+        };
+        sender.write_all(b"oversized suffix").await.unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                read_line(&mut reader, &mut oversized)
+            )
+            .await
+            .is_err()
+        );
+        sender.write_all(b" still oversized\n{}\n").await.unwrap();
+        assert!(read_line(&mut reader, &mut oversized).await);
+        assert_eq!(oversized.bytes, b"{}");
+    }
+
+    #[tokio::test]
+    async fn given_a_negotiated_goal_should_clear_during_an_active_prompt_without_draining_fifo() {
+        let fixture = FAKE_ACP
+            .replace(
+                r#""agentCapabilities":{"loadSession":true}"#,
+                r#""agentCapabilities":{"loadSession":true},"_meta":{"goal":{"version":1,"controlMethod":"_session/goal","actions":["clear"]}}"#,
+            )
+            .replace(
+                r#"    *'"perm-1"'*)"#,
+                r#"    *'"_session/goal"'*)
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_fake","update":{"sessionUpdate":"session_info_update","_meta":{"goal":null}}}}'
+      echo '{"jsonrpc":"2.0","id":4,"result":{}}' ;;
+    *'"perm-1"'*)"#,
+            );
+        let dir = tempfile::tempdir().unwrap();
+        let chat = session(dir.path(), &fixture);
+        let (_, mut updates) = chat.subscribe().await;
+        let running = submit(&chat, "prompt", "Original prompt").await.unwrap();
+        until(&mut updates, |event| matches!(event, Event::Request { .. })).await;
+        let waiting = submit(&chat, "next", "Wait for the prompt").await.unwrap();
+        assert_eq!(waiting.state, DeliveryState::Queued);
+        let clear = submit(&chat, "clear", "/goal clear").await.unwrap();
+        assert_eq!(clear.state, DeliveryState::Starting);
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+                if delivery.request_id == "clear" && delivery.state == DeliveryState::Completed)
+        })
+        .await;
+        let state = chat.snapshot().await;
+        let prompt = state.turn.unwrap();
+        assert_eq!(prompt.id, running.turn_id);
+        assert_eq!(prompt.status, TurnStatus::Running);
+        assert_eq!(state.queued.len(), 1);
+        assert_eq!(state.queued[0].id, waiting.message_id);
+        assert_eq!(state.requests.len(), 1);
+        assert!(state.items.iter().any(
+            |item| matches!(&item.body, ItemBody::Notice { text, .. } if text == "Goal cleared.")
+        ));
+        assert_eq!(
+            outgoing_frames(dir.path())
+                .iter()
+                .filter(|frame| frame["method"] == "session/prompt")
+                .count(),
+            1
+        );
+        chat.stop().await;
+    }
 
     /// Whether `pid` is still running. A zombie answers `kill(pid, 0)` until
     /// its new parent reaps it, which in a container may be never, but it

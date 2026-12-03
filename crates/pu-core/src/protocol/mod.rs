@@ -217,7 +217,7 @@ pub enum Request {
     ConversationSend {
         agent_id: String,
         text: String,
-        /// Bind the submission to the native session the composer displayed.
+        /// Bind to the displayed native ID. An empty string binds to no native ID.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         expected_session_id: Option<String>,
