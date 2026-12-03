@@ -140,7 +140,7 @@ describe('Machines', () => {
     let homeAgentId = '';
     await browser.waitUntil(
       async () => {
-        const { stdout } = await remote.pu(['--home', 'status', '--json']);
+        const { stdout } = await remote.pu(['--home', 'status', '--json'], remoteHome);
         homeAgentId = /"id"\s*:\s*"(ag-home-[^"]+)"/.exec(stdout)?.[1] ?? '';
         return homeAgentId !== '';
       },
