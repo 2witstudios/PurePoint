@@ -1117,8 +1117,8 @@ impl Engine {
     }
 
     pub(super) async fn handle_conversation_compact(&self, agent_id: &str) -> Response {
-        let session = match self.chat_for_activation(agent_id).await {
-            Ok((_activity, session)) => session,
+        let (_activity, session) = match self.chat_for_activation(agent_id).await {
+            Ok(activation) => activation,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
@@ -1126,8 +1126,8 @@ impl Engine {
     }
 
     pub(super) async fn handle_conversation_retry(&self, agent_id: &str) -> Response {
-        let session = match self.chat_for_activation(agent_id).await {
-            Ok((_activity, session)) => session,
+        let (_activity, session) = match self.chat_for_activation(agent_id).await {
+            Ok(activation) => activation,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
@@ -3354,6 +3354,48 @@ done
         let done = until(&engine, &agent_id, finished).await;
         assert_eq!(done.turn.unwrap().status, TurnStatus::Completed);
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_compact_or_retry_waking_a_chat_should_hold_the_project_lock_until_done() {
+        let (engine, project, _fixture) = project().await;
+        let root = engine.registered_projects()[0].clone();
+        let agent_id = spawned(&engine, &project, "").await;
+        for request in [
+            Request::ConversationCompact {
+                agent_id: agent_id.clone(),
+            },
+            Request::ConversationRetry {
+                agent_id: agent_id.clone(),
+            },
+        ] {
+            assert!(matches!(
+                engine.handle_suspend(&root, SuspendTarget::Agent(agent_id.clone())).await,
+                Response::SuspendResult { suspended } if suspended == [agent_id.clone()]
+            ));
+            // Force wake_chat to yield while updating the suspension flag.
+            let path = pu_core::paths::manifest_path(Path::new(&root)).with_extension("json.lock");
+            let manifest_lock = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            fs4::FileExt::lock(&manifest_lock).unwrap();
+
+            let activation = engine.handle_request(request);
+            tokio::pin!(activation);
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                assert!(activation.as_mut().poll(cx).is_pending());
+                let removal_lock = engine.lock_project(&root);
+                tokio::pin!(removal_lock);
+                assert!(
+                    removal_lock.as_mut().poll(cx).is_pending(),
+                    "removal could overtake wake_chat"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            drop(manifest_lock);
+            let _ = activation.await;
+        }
+        engine.stop_all_chats(Duration::from_secs(3)).await;
     }
 
     #[tokio::test]
