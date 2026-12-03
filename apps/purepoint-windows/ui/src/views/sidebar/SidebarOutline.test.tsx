@@ -514,6 +514,7 @@ describe('SidebarOutlineViewController', () => {
     expect(within(row).getByText('Unavailable')).toBeInTheDocument();
     expect(within(row).queryByLabelText('Layout error')).not.toBeInTheDocument();
     expect(row).toHaveAccessibleName('remote-project, unavailable');
+    expect(row).toHaveAttribute('title', expect.stringContaining('studio › remote-project'));
   });
 
   it('counts panes and tabs on a workspace row', () => {
