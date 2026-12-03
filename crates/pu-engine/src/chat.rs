@@ -29,6 +29,9 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 
 use crate::chat_revision::RevisionWindow;
 
+#[path = "chat_sessions.rs"]
+mod sessions;
+
 /// How long a process with nothing to do is kept before it is stopped.
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -221,6 +224,8 @@ struct Process {
     stopping: bool,
     initialized: watch::Sender<bool>,
     prompted: bool,
+    /// Point Guard launches with a refreshed login environment.
+    provider_paths: Option<Vec<(String, String)>>,
     /// What keeps everything the agent starts tied to it (see [`Containment`]).
     _containment: Containment,
 }
@@ -256,6 +261,25 @@ struct Inner {
     /// The newest messages sent, by turn ID, for retry.
     sent: VecDeque<(String, UserMessage)>,
     fingerprints: BTreeMap<String, String>,
+    explicit_selection: bool,
+    session_switch: Option<SessionSwitch>,
+    history: BTreeMap<String, Snapshot>,
+    session_picker: Option<sessions::SessionPicker>,
+    native_list: Option<sessions::SessionListReply>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionTarget {
+    Fresh,
+    Resume(String),
+}
+
+struct SessionSwitch {
+    target: SessionTarget,
+    archived: Option<Snapshot>,
+    ids: SendIds,
+    staged: Vec<Effect>,
+    completed: oneshot::Sender<Result<(), ChatError>>,
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -320,6 +344,8 @@ pub(crate) struct StoredConversation {
     pending_input: VecDeque<QueuedEntry>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fingerprints: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    explicit_selection: bool,
 }
 
 impl StoredConversation {
@@ -368,6 +394,7 @@ impl StoredConversation {
             snapshot: inner.conversation.snapshot().clone(),
             pending_input: inner.queue.clone(),
             fingerprints: inner.fingerprints.clone(),
+            explicit_selection: inner.explicit_selection,
         }
     }
 }
@@ -378,6 +405,7 @@ impl From<Snapshot> for StoredConversation {
             snapshot,
             pending_input: VecDeque::new(),
             fingerprints: BTreeMap::new(),
+            explicit_selection: false,
         }
     }
 }
@@ -514,10 +542,13 @@ enum Start {
     Explicit,
     Early,
     Restore(Restore),
+    Switch,
+    List,
 }
 
 struct Store {
     recovery_path: PathBuf,
+    history_path: PathBuf,
     latest: watch::Sender<Option<Arc<StoredConversation>>>,
     /// What reached disk, and the last revision that failed to.
     saved: watch::Receiver<Saved>,
@@ -623,13 +654,16 @@ impl ChatSession {
         let mut queue = VecDeque::new();
         let had_snapshot = stored.is_some();
         let mut fingerprints = BTreeMap::new();
+        let mut explicit_selection = false;
         let mut conversation = match stored {
             Some(StoredConversation {
                 snapshot,
                 pending_input,
                 fingerprints: stored_fingerprints,
+                explicit_selection: selected,
             }) => {
                 fingerprints = stored_fingerprints;
+                explicit_selection = selected;
                 let mut conversation = Conversation::from_snapshot(snapshot.clone());
                 let mut restored_capabilities = conversation.snapshot().capabilities;
                 restored_capabilities.native_follow_up = capabilities.native_follow_up;
@@ -696,6 +730,7 @@ impl ChatSession {
                 snapshot: conversation.snapshot().clone(),
                 pending_input: queue.clone(),
                 fingerprints: fingerprints.clone(),
+                explicit_selection,
             }));
             let (latest, mut rx) = watch::channel(initial);
             if restore_changed {
@@ -707,6 +742,7 @@ impl ChatSession {
             });
             let frames = StdMutex::new(FrameLog::new(path.with_extension("frames.ndjson")));
             let recovery_path = path.with_extension("running.json");
+            let history_path = path.with_extension("sessions");
             let forgotten = Arc::new(AtomicBool::new(false));
             let gone = forgotten.clone();
             tokio::spawn(async move {
@@ -751,6 +787,7 @@ impl ChatSession {
             });
             Store {
                 recovery_path,
+                history_path,
                 latest,
                 forgotten,
                 saved,
@@ -780,6 +817,11 @@ impl ChatSession {
                 dispatch_queue: false,
                 sent: VecDeque::new(),
                 fingerprints,
+                explicit_selection,
+                session_switch: None,
+                history: BTreeMap::new(),
+                session_picker: None,
+                native_list: None,
             }),
             updates,
             on_change,
@@ -825,10 +867,13 @@ impl ChatSession {
             return None;
         }
         let updates = inner.recent.iter().filter(|u| u.revision > revision);
-        if queue_preview
-            && updates
-                .clone()
-                .any(|update| matches!(update.event, Event::Queued { .. } | Event::Unqueued { .. }))
+        if updates
+            .clone()
+            .any(|update| matches!(update.event, Event::SnapshotChanged))
+            || queue_preview
+                && updates.clone().any(|update| {
+                    matches!(update.event, Event::Queued { .. } | Event::Unqueued { .. })
+                })
         {
             return None;
         }
@@ -969,7 +1014,15 @@ impl ChatSession {
 
     pub(crate) async fn submit_message(
         self: &Arc<Self>,
+        message: UserMessage,
+    ) -> Result<SendIds, ChatError> {
+        self.submit_message_bound(message, None).await
+    }
+
+    pub(crate) async fn submit_message_bound(
+        self: &Arc<Self>,
         mut message: UserMessage,
+        expected_session: Option<&str>,
     ) -> Result<SendIds, ChatError> {
         if message.text.trim().is_empty()
             && message.attachments.is_empty()
@@ -979,6 +1032,22 @@ impl ChatSession {
         }
         self.wait_for_background_start().await;
         let mut inner = self.inner.lock().await;
+        Self::check_expected_session(&inner, expected_session)?;
+        if inner.session_switch.is_some() {
+            return Err(sessions::switch_in_progress());
+        }
+        if inner.session_picker.is_some() || inner.native_list.is_some() {
+            return Err(sessions::picker_in_progress());
+        }
+        if let Some(command) = sessions::session_command(&message)? {
+            let ids = QueuedEntry::new(Work::Message(message)).ids;
+            let completion = self
+                .begin_session_command(&mut inner, command, ids.clone())
+                .await?;
+            drop(inner);
+            completion.await.map_err(|_| ChatError::NotDelivered)??;
+            return Ok(ids);
+        }
         if !message.attachments.is_empty()
             && !inner.conversation.snapshot().capabilities.attachments
         {
@@ -1015,8 +1084,20 @@ impl ChatSession {
         self: &Arc<Self>,
         request_id: &str,
         fingerprint: String,
+        message: UserMessage,
+        mode: SubmitMode<'_>,
+    ) -> Result<Delivery, ChatError> {
+        self.submit_tracked_bound(request_id, fingerprint, message, mode, None)
+            .await
+    }
+
+    pub(crate) async fn submit_tracked_bound(
+        self: &Arc<Self>,
+        request_id: &str,
+        fingerprint: String,
         mut message: UserMessage,
         mode: SubmitMode<'_>,
+        expected_session: Option<&str>,
     ) -> Result<Delivery, ChatError> {
         if request_id.is_empty()
             || request_id.len() > 128
@@ -1042,6 +1123,58 @@ impl ChatSession {
             }
             self.persist_delivery(&mut inner).await?;
             return Ok(delivery);
+        }
+        Self::check_expected_session(&inner, expected_session)?;
+        if inner.session_switch.is_some() {
+            return Err(sessions::switch_in_progress());
+        }
+        if inner.session_picker.is_some() || inner.native_list.is_some() {
+            return Err(sessions::picker_in_progress());
+        }
+        if let Some(command) = sessions::session_command(&message)? {
+            if matches!(mode, SubmitMode::Steer { .. } | SubmitMode::Trigger { .. }) {
+                return Err(ChatError::InvalidState(
+                    "Session controls require an ordinary send.".into(),
+                ));
+            }
+            self.check_session_switch(&inner)?;
+            let ids = QueuedEntry::new(Work::Message(message)).ids;
+            let delivery = Delivery {
+                request_id: request_id.to_owned(),
+                message_id: ids.message_id.clone(),
+                turn_id: ids.turn_id.clone(),
+                accepted_turn_id: None,
+                steer_outcome: None,
+                native_inbox_accepted: false,
+                state: DeliveryState::Starting,
+                acknowledged: false,
+                error: None,
+                stop_reason: None,
+            };
+            inner
+                .fingerprints
+                .insert(request_id.to_owned(), fingerprint);
+            self.run(&mut inner, vec![Self::delivery_event(delivery)]);
+            self.persist_delivery(&mut inner).await?;
+            let message_id = ids.message_id.clone();
+            match self.begin_session_command(&mut inner, command, ids).await {
+                Ok(completion) => {
+                    drop(inner);
+                    let _ = completion.await;
+                    inner = self.inner.lock().await;
+                }
+                Err(error) => {
+                    self.run(
+                        &mut inner,
+                        vec![Effect::ControlComplete {
+                            message_id,
+                            error: Some(error.to_string()),
+                        }],
+                    );
+                }
+            }
+            self.persist_delivery(&mut inner).await?;
+            return Ok(inner.conversation.snapshot().deliveries[request_id].clone());
         }
         if let SubmitMode::Trigger {
             native_session,
@@ -1958,6 +2091,9 @@ impl ChatSession {
         inner: &mut Inner,
         entry: QueuedEntry,
     ) -> Result<(), ChatError> {
+        if inner.session_switch.is_some() {
+            return Err(sessions::switch_in_progress());
+        }
         if self.point_guard_login.is_some() && Self::busy(inner) {
             return Err(ChatError::InvalidState(
                 "Point Guard is already working. Try again when the current turn ends.".into(),
@@ -2163,6 +2299,18 @@ impl ChatSession {
         decision: &Decision,
     ) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
+        if inner
+            .session_picker
+            .as_ref()
+            .is_some_and(|picker| picker.request.id == request_id)
+        {
+            let result = self.choose_session(&mut inner, decision).await?;
+            drop(inner);
+            if let Some(result) = result {
+                result.await.map_err(|_| ChatError::NotDelivered)??;
+            }
+            return Ok(());
+        }
         let generation = inner.generation;
         let pending = inner
             .conversation
@@ -2433,6 +2581,7 @@ impl ChatSession {
         if let Some(store) = &self.store {
             store.forgotten.store(true, Ordering::SeqCst);
             let _ = std::fs::remove_file(&store.recovery_path);
+            let _ = std::fs::remove_dir_all(&store.history_path);
             if let Ok(mut frames) = store.frames.lock() {
                 frames.remove();
             }
@@ -2453,6 +2602,9 @@ impl ChatSession {
                 .is_some_and(|store| store.forgotten.load(Ordering::SeqCst))
         {
             return Err(ChatError::InvalidState("the chat is closing".into()));
+        }
+        if inner.session_switch.is_some() && start != Start::Switch {
+            return Err(sessions::switch_in_progress());
         }
         if start == Start::Explicit {
             inner.allow_background_start = false;
@@ -2494,12 +2646,13 @@ impl ChatSession {
                 return Ok(());
             }
         }
+        let snapshot = inner.conversation.snapshot();
         let recovering = recorded.filter(|record| {
             current_launch
                 .as_ref()
                 .is_some_and(|current| record.launch == current.launch)
+                && (!inner.explicit_selection || record.native == snapshot.thread.native_session_id)
         });
-        let snapshot = inner.conversation.snapshot();
         let native = recovering
             .as_ref()
             .and_then(|record| record.native.clone())
@@ -2528,34 +2681,68 @@ impl ChatSession {
                         || restoring
                 }
             };
-        let plan = inner.next_open.unwrap_or(if native_ready {
-            OpenPlan::Resume
+        let selected = if start == Start::Switch {
+            inner.session_switch.as_ref().map(|switch| &switch.target)
         } else {
-            OpenPlan::Fresh { new_id: false }
-        });
-        let (resume, session_id) = match plan {
-            OpenPlan::Resume => (native.clone(), None),
-            OpenPlan::Fresh { new_id: false } => (None, self.launch.session_id.clone()),
-            OpenPlan::Fresh { new_id: true } => (
-                None,
-                self.launch
-                    .session_id
-                    .as_ref()
-                    .map(|_| pu_core::id::session_id()),
-            ),
+            None
+        };
+        let plan = match selected {
+            Some(SessionTarget::Fresh) => OpenPlan::Fresh { new_id: true },
+            Some(SessionTarget::Resume(_)) => OpenPlan::Resume,
+            None => inner.next_open.unwrap_or(if native_ready {
+                OpenPlan::Resume
+            } else {
+                OpenPlan::Fresh { new_id: false }
+            }),
+        };
+        let (resume, session_id) = if start == Start::List {
+            (None, None)
+        } else {
+            match plan {
+                OpenPlan::Resume => (
+                    match selected {
+                        Some(SessionTarget::Resume(id)) => Some(id.clone()),
+                        _ => native.clone(),
+                    },
+                    None,
+                ),
+                OpenPlan::Fresh { new_id: false } => {
+                    (None, self.launch.session_id.as_ref().and(native))
+                }
+                OpenPlan::Fresh { new_id: true } => (
+                    None,
+                    (self.launch.kind == DriverKind::Claude).then(pu_core::id::session_id),
+                ),
+            }
         };
         let opening_native = resume.clone().or_else(|| session_id.clone());
         let resuming = resume.is_some();
-        let model = recovering
-            .as_ref()
-            .and_then(|record| record.model.clone())
-            .or_else(|| snapshot.session.current_model.clone())
-            .or_else(|| self.launch.model.clone());
-        let mode = recovering
-            .as_ref()
-            .and_then(|record| record.mode.clone())
-            .or_else(|| snapshot.session.current_mode.clone());
-        let background = start != Start::Explicit;
+        let (model, mode) = if matches!(selected, Some(SessionTarget::Resume(_))) {
+            let session = inner
+                .session_switch
+                .as_ref()
+                .and_then(|switch| switch.archived.as_ref())
+                .map(|snapshot| &snapshot.session);
+            (
+                session
+                    .and_then(|session| session.current_model.clone())
+                    .or_else(|| self.launch.model.clone()),
+                session.and_then(|session| session.current_mode.clone()),
+            )
+        } else {
+            (
+                recovering
+                    .as_ref()
+                    .and_then(|record| record.model.clone())
+                    .or_else(|| snapshot.session.current_model.clone())
+                    .or_else(|| self.launch.model.clone()),
+                recovering
+                    .as_ref()
+                    .and_then(|record| record.mode.clone())
+                    .or_else(|| snapshot.session.current_mode.clone()),
+            )
+        };
+        let background = matches!(start, Start::Early | Start::Restore(_));
         let scope = process_scope();
         let workspace_note = match &self.launch.workspace_context {
             Some(context) => context.refresh().await,
@@ -2589,7 +2776,8 @@ impl ChatSession {
                 model,
                 id_scope: scope.clone(),
                 agent_version: self.launch.version.clone(),
-                restore_only: restoring,
+                restore_only: restoring || start == Start::List,
+                import_history: start == Start::Switch && resuming,
             },
         );
         let mut args = self.launch.args.clone();
@@ -2627,14 +2815,16 @@ impl ChatSession {
         if start == Start::Explicit {
             inner.next_open = None;
         }
-        inner.recovery = recovering.or(current_launch).map(|mut record| {
-            record.running = true;
-            record.native = opening_native;
-            record.acknowledged = resuming;
-            record.prompted = resuming && (record.prompted || known_history);
-            record
-        });
-        self.write_recovery(inner);
+        if !matches!(start, Start::Switch | Start::List) {
+            inner.recovery = recovering.or(current_launch).map(|mut record| {
+                record.running = true;
+                record.native = opening_native;
+                record.acknowledged = resuming;
+                record.prompted = resuming && (record.prompted || known_history);
+                record
+            });
+            self.write_recovery(inner);
+        }
         let stdin = child.stdin.take().expect("piped");
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -2677,7 +2867,8 @@ impl ChatSession {
                 ))
             });
         }
-        if let Some(mode) = mode
+        if start != Start::List
+            && let Some(mode) = mode
             && let Ok(more) = driver.set_mode(&mode)
         {
             effects.extend(more);
@@ -2697,13 +2888,39 @@ impl ChatSession {
             background,
             stopping: false,
             initialized: watch::Sender::new(false),
-            prompted: inner
-                .recovery
-                .as_ref()
-                .is_some_and(|record| record.prompted),
+            prompted: start != Start::Switch
+                && inner
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|record| record.prompted),
+            provider_paths: point_guard_env.map(|mut env| {
+                env.retain(|(key, _)| {
+                    matches!(
+                        key.as_str(),
+                        "HOME"
+                            | "USERPROFILE"
+                            | "HOMEDRIVE"
+                            | "HOMEPATH"
+                            | "CLAUDE_CONFIG_DIR"
+                            | "XDG_DATA_HOME"
+                    )
+                });
+                env
+            }),
             _containment: containment,
         });
-        self.run(inner, effects);
+        if start == Start::List {
+            effects.retain(|effect| matches!(effect, Effect::Write(_)));
+            self.run(inner, effects);
+        } else if let Some(switch) = inner.session_switch.as_mut() {
+            let (writes, staged) = effects
+                .into_iter()
+                .partition(|effect| matches!(effect, Effect::Write(_)));
+            switch.staged = staged;
+            self.run(inner, writes);
+        } else {
+            self.run(inner, effects);
+        }
 
         let lines = Arc::new(StdMutex::new(VecDeque::new()));
         let stderr = StderrTail {
@@ -2844,6 +3061,61 @@ impl ChatSession {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
+                Effect::NativeHistory(_) => {}
+                Effect::NativeGoalRead { source, turn_id } => {
+                    let (goal_effects, error) =
+                        self.read_goal_effects(inner, source, Some(&turn_id));
+                    if let Some(error) = error {
+                        for effect in &mut effects {
+                            if let Effect::Event(event) = effect
+                                && let Event::TurnEnded {
+                                    turn_id: id,
+                                    status,
+                                    failure,
+                                    error: detail,
+                                    ..
+                                } = event.as_mut()
+                                && id == &turn_id
+                            {
+                                *status = TurnStatus::Failed;
+                                *failure = Some(pu_core::conversation::FailureKind::Other);
+                                *detail = Some(error.clone());
+                            }
+                        }
+                    }
+                    for effect in goal_effects.into_iter().rev() {
+                        effects.push_front(effect);
+                    }
+                }
+                Effect::NativeSessions { request_id, result } => {
+                    if inner
+                        .native_list
+                        .as_ref()
+                        .is_some_and(|pending| pending.request_id == request_id)
+                        && let Some(pending) = inner.native_list.take()
+                    {
+                        let _ = pending.response.send(result);
+                    }
+                }
+                Effect::ControlComplete { message_id, error } => {
+                    if let Some(mut delivery) = inner
+                        .conversation
+                        .snapshot()
+                        .deliveries
+                        .values()
+                        .find(|delivery| delivery.message_id == message_id && delivery.pending())
+                        .cloned()
+                    {
+                        delivery.state = if error.is_some() {
+                            DeliveryState::Failed
+                        } else {
+                            DeliveryState::Completed
+                        };
+                        delivery.acknowledged = error.is_none();
+                        delivery.error = error;
+                        effects.push_front(Self::delivery_event(delivery));
+                    }
+                }
                 Effect::NativeInboxAccepted { message_id } => {
                     inner
                         .queue
@@ -3061,15 +3333,46 @@ impl ChatSession {
         if inner.generation != generation {
             return false;
         }
+        let switching = inner.session_switch.is_some();
         let Some(process) = inner.process.as_mut() else {
             return false;
         };
         let mut effects = process.driver.handle(&frame);
+        if process.start == Start::List {
+            let ready = !process.driver.starting();
+            let broken = process.driver.broken();
+            if ready && !broken {
+                process.initialized.send_replace(true);
+            }
+            effects.retain(|effect| {
+                matches!(effect, Effect::Write(_) | Effect::NativeSessions { .. })
+            });
+            self.run(&mut inner, effects);
+            *failed_open = broken;
+            return !broken;
+        }
+        if switching {
+            let running = self.handle_switch_line(&mut inner, effects).await;
+            *failed_open = !running;
+            return running;
+        }
         if process.background && process.driver.broken() {
             effects.retain(|effect| !matches!(effect, Effect::Event(event) if matches!(
                 event.as_ref(), Event::Item { item } if matches!(item.body, ItemBody::Notice { .. })
             )));
         }
+        let goal_source = process.driver.goal_source().filter(|source| match source {
+            driver::GoalSource::ClaudeTranscript => {
+                matches!(frame["type"].as_str(), Some("result" | "control_response"))
+                    || frame["message"]["model"] == "<synthetic>"
+                    || effects.iter().any(|effect| matches!(effect, Effect::Event(event)
+                        if matches!(event.as_ref(), Event::Thread { thread } if thread.native_session_id.is_some())))
+            }
+            driver::GoalSource::OpenCodePlugin => {
+                frame["result"]["stopReason"].is_string()
+                    || frame["params"]["update"]["sessionUpdate"] == "available_commands_update"
+            }
+        });
         let first_native_id = self.point_guard_login.is_some()
             && inner.conversation.snapshot().thread.native_session_id.is_none()
             && effects.iter().any(|effect| matches!(effect, Effect::Event(event)
@@ -3119,6 +3422,12 @@ impl ChatSession {
         } else {
             self.run(&mut inner, effects)
         };
+        if let Some(source) = goal_source {
+            let (effects, _) = self.read_goal_effects(&inner, source, None);
+            if !effects.is_empty() {
+                self.run(&mut inner, effects);
+            }
+        }
         if broken {
             // The agent refused to open the session.
             *failed_open = true;
@@ -3166,6 +3475,7 @@ impl ChatSession {
         generation: u64,
     ) -> Option<serde_json::Value> {
         if self.point_guard_login.is_some()
+            || inner.explicit_selection
             || inner.generation != generation
             || inner.conversation.snapshot().turn.is_some()
             || Self::busy(inner)
@@ -3260,6 +3570,9 @@ impl ChatSession {
                 _ = &mut startup_deadline, if check_startup => {
                     check_startup = false;
                     let mut inner = self.inner.lock().await;
+                    if inner.generation == generation && inner.session_switch.is_some() {
+                        break;
+                    }
                     let fresh_background_start = inner.process.as_ref().is_some_and(|p| {
                         p.start == Start::Early && p.background
                             && p.plan != OpenPlan::Resume && p.driver.starting()
@@ -3342,6 +3655,20 @@ impl ChatSession {
         if inner.generation == generation
             && let Some(mut process) = inner.process.take()
         {
+            if process.start == Start::List {
+                let _ = done.send(true);
+                return;
+            }
+            if inner.session_switch.is_some() {
+                self.fail_switch(
+                    &mut inner,
+                    ChatError::InvalidState(
+                        "The provider could not open the requested session.".into(),
+                    ),
+                );
+                let _ = done.send(true);
+                return;
+            }
             if !(stopped && inner.shutting_down) {
                 self.record_stopped(&mut inner);
             }

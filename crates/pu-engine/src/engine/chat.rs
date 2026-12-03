@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, SendIds, Snapshot, TurnStatus,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus,
     UserMessage,
 };
 use pu_core::protocol::Response;
@@ -868,7 +868,8 @@ impl Engine {
             text: text.to_owned(),
             ..Default::default()
         };
-        self.handle_conversation_message(agent_id, message).await
+        self.handle_conversation_message(agent_id, message, None)
+            .await
     }
 
     /// `conversation_send`: a message, with any attachments and mentions.
@@ -876,24 +877,20 @@ impl Engine {
         &self,
         agent_id: &str,
         message: UserMessage,
+        expected_session: Option<&str>,
     ) -> Response {
         let session = match self.chat(agent_id).await {
             Ok(session) => session,
             Err(e) => return e,
         };
-        let result = self.send_chat_message(&session, message).await;
+        self.wake_chat(&session).await;
+        let result = session
+            .submit_message_bound(message, expected_session)
+            .await;
         sent_or_error(agent_id, result.map(|ids| ids.turn_id))
     }
 
-    pub(super) async fn send_chat_message(
-        &self,
-        session: &Arc<ChatSession>,
-        message: UserMessage,
-    ) -> Result<SendIds, ChatError> {
-        self.wake_chat(session).await;
-        session.submit_message(message).await
-    }
-
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_conversation_submit(
         &self,
         agent_id: &str,
@@ -902,6 +899,7 @@ impl Engine {
         sender_agent_id: Option<String>,
         ui: bool,
         mode: crate::chat::SubmitMode<'_>,
+        expected_session: Option<&str>,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if self.sessions.lock().await.contains_key(agent_id) {
@@ -912,6 +910,10 @@ impl Engine {
             Err(error) => return error,
         };
         let mut fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        if let Some(session) = expected_session {
+            fingerprint.push_str(":session:");
+            fingerprint.push_str(session);
+        }
         if let crate::chat::SubmitMode::Steer { expected_turn } = mode {
             fingerprint.push_str(":steer");
             if let Some(turn) = expected_turn {
@@ -955,7 +957,7 @@ impl Engine {
         });
         self.wake_chat(&session).await;
         match session
-            .submit_tracked(request_id, fingerprint, message, mode)
+            .submit_tracked_bound(request_id, fingerprint, message, mode, expected_session)
             .await
         {
             Ok(delivery) => Response::ConversationReceipt {
@@ -2113,6 +2115,7 @@ mod tests {
             .await;
         let attach = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "look".into(),
                 attachments: vec![pu_core::conversation::Attachment {
@@ -2172,6 +2175,7 @@ mod tests {
         // when
         let sent = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "and then this".into(),
                 attachments: vec![],
@@ -2399,6 +2403,7 @@ mod tests {
         // when
         let response = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "again".into(),
                 attachments: vec![],
@@ -2873,6 +2878,7 @@ done
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);
         let Response::ConversationReceipt { delivery, .. } = engine
             .handle_request(Request::ConversationSubmit {
+                expected_session_id: None,
                 follow_up: false,
                 follow_up_turn_id: None,
                 agent_id: agent_id.clone(),
@@ -2891,6 +2897,7 @@ done
             assert!(matches!(
                 engine
                     .handle_request(Request::ConversationSend {
+                        expected_session_id: None,
                         agent_id: agent_id.clone(),
                         text: text.clone(),
                         attachments: vec![],
@@ -4287,6 +4294,7 @@ sequence:
             async move {
                 let response = engine
                     .handle_request(Request::ConversationSubmit {
+                        expected_session_id: None,
                         agent_id: agent_id.clone(),
                         request_id: request_id.into(),
                         text: request_id.into(),

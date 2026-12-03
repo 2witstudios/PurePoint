@@ -1,12 +1,15 @@
 //! Native storage effects; normalization stays in pu-core.
 
 use std::io::BufRead;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use pu_core::read::{Runtime, Transcript, parse_jsonl};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use pu_core::conversation::driver::GoalSource;
+use pu_core::conversation::{Goal, GoalState};
 
 pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_DISCOVERY: usize = 10_000;
@@ -110,6 +113,180 @@ pub fn native_root(runtime: Runtime, env: &[(String, String)]) -> Result<PathBuf
         Runtime::Pi => get("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi").join("agent")),
         Runtime::Terminal | Runtime::Acp => return Err(SourceError::IdentityUnavailable),
     })
+}
+
+pub(crate) fn list_claude_sessions(
+    cwd: &str,
+    env: &[(String, String)],
+) -> Result<Vec<pu_core::conversation::driver::NativeSession>, SourceError> {
+    use pu_core::conversation::driver::NativeSession;
+
+    let directory = resolve_exact(Runtime::Claude, "index", cwd, env)?.path;
+    let directory = directory.parent().ok_or(SourceError::IdentityUnavailable)?;
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut found = Vec::new();
+    for entry in entries.take(MAX_DISCOVERY).flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl")
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let Some(id) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|id| valid_session_id(id))
+        else {
+            continue;
+        };
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let records: Vec<Value> = std::io::BufReader::new(file.take(256 * 1024))
+            .lines()
+            .take(64)
+            .filter_map(Result::ok)
+            .filter_map(|line| serde_json::from_str(&line).ok())
+            .collect();
+        let bound = records.iter().any(|value| {
+            value["sessionId"] == id
+                && value["cwd"].as_str().is_some_and(|recorded| {
+                    recorded == cwd
+                        || std::fs::canonicalize(recorded)
+                            .ok()
+                            .zip(std::fs::canonicalize(cwd).ok())
+                            .is_some_and(|(left, right)| left == right)
+                })
+        });
+        if !bound {
+            continue;
+        }
+        let label = records
+            .iter()
+            .filter(|value| value["type"] == "user" && value["isMeta"] != true)
+            .find_map(|value| {
+                let content = &value["message"]["content"];
+                content.as_str().or_else(|| {
+                    content
+                        .as_array()?
+                        .iter()
+                        .find_map(|part| part["text"].as_str())
+                })
+            })
+            .unwrap_or_default()
+            .chars()
+            .take(100)
+            .collect();
+        let time = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok();
+        found.push((
+            time,
+            NativeSession {
+                id: id.to_owned(),
+                cwd: cwd.to_owned(),
+                label,
+            },
+        ));
+    }
+    found.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.id.cmp(&right.1.id))
+    });
+    Ok(found
+        .into_iter()
+        .take(100)
+        .map(|(_, session)| session)
+        .collect())
+}
+
+pub(crate) fn read_native_goal(
+    source: GoalSource,
+    id: &str,
+    cwd: &str,
+    env: &[(String, String)],
+) -> Result<GoalState, SourceError> {
+    match source {
+        GoalSource::ClaudeTranscript => {
+            let binding = resolve_exact(Runtime::Claude, id, cwd, env)?;
+            let mut file = match std::fs::File::open(&binding.path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(GoalState::default());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let len = file.metadata()?.len();
+            let start = len.saturating_sub(8 * 1024 * 1024);
+            file.seek(SeekFrom::Start(start))?;
+            let mut tail = Vec::new();
+            file.take(len - start).read_to_end(&mut tail)?;
+            for line in tail.rsplit(|byte| *byte == b'\n') {
+                let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                    continue;
+                };
+                if record["type"] != "attachment"
+                    || record["sessionId"] != id
+                    || record["isSidechain"] == true
+                {
+                    continue;
+                }
+                let goal = &record["attachment"];
+                if goal["type"] != "goal_status" || goal["sentinel"] != true {
+                    continue;
+                }
+                let Some(met) = goal["met"].as_bool() else {
+                    continue;
+                };
+                return Ok(GoalState {
+                    current: if met {
+                        None
+                    } else {
+                        goal["condition"].as_str().map(|objective| Goal {
+                            objective: objective.into(),
+                            status: "active".into(),
+                        })
+                    },
+                });
+            }
+            if start == 0 {
+                Ok(GoalState::default())
+            } else {
+                Err(SourceError::IdentityUnavailable)
+            }
+        }
+        GoalSource::OpenCodePlugin => {
+            use rusqlite::OptionalExtension as _;
+            let binding = resolve_exact(Runtime::Opencode, id, cwd, env)?;
+            let db = rusqlite::Connection::open_with_flags(
+                &binding.path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            db.busy_timeout(std::time::Duration::from_millis(100))?;
+            // OpenCode 2.3.0's plugin host UTF-16-hex encodes the plugin ID
+            // and GoalPlugin stores under session:<native session ID>.
+            let key =
+                format!("plugin:006f00700065006e0063006f00640065002e0067006f0061006c:session:{id}");
+            let goal: Option<String> = db
+                .query_row("SELECT value FROM kv WHERE key=?1", [key], |row| row.get(0))
+                .optional()?;
+            let Some(goal) = goal else {
+                return Ok(GoalState::default());
+            };
+            let current = serde_json::from_str(&goal)
+                .map_err(|error| SourceError::UnsupportedSchema(error.to_string()))?;
+            Ok(GoalState {
+                current: Some(current),
+            })
+        }
+    }
 }
 
 /// Resume refuses to launch the same native ID into a different storage root.

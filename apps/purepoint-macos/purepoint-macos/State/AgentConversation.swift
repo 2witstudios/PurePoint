@@ -22,12 +22,14 @@ final class AgentConversation {
         let text: String
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
+        let expectedSessionId: String?
         let expectedTurnId: String?
         let followUpTurnId: String?
         let queueNext: Bool
 
         func matches(_ other: Submission) -> Bool {
             text == other.text && attachments == other.attachments && mentions == other.mentions
+                && expectedSessionId == other.expectedSessionId
                 && queueNext == other.queueNext && (expectedTurnId == nil) == (other.expectedTurnId == nil)
         }
     }
@@ -145,7 +147,8 @@ final class AgentConversation {
             return false
         }
         let submission = Submission(
-            text: text, attachments: attachments, mentions: mentions, expectedTurnId: expectedTurnId,
+            text: text, attachments: attachments, mentions: mentions,
+            expectedSessionId: snapshot?.thread.nativeSessionId, expectedTurnId: expectedTurnId,
             followUpTurnId: followUpTurnId, queueNext: queueNext)
         let previous = pendingSubmissions.first { $0.value.matches(submission) }
         let requestId = previous?.key ?? UUID().uuidString
@@ -155,11 +158,11 @@ final class AgentConversation {
         if let expectedTurnId = pending.expectedTurnId {
             request = .conversationSubmitSteered(
                 agentId: agentId, requestId: requestId, text: text, attachments: attachments,
-                mentions: mentions, expectedTurnId: expectedTurnId)
+                mentions: mentions, expectedTurnId: expectedTurnId, expectedSessionId: pending.expectedSessionId)
         } else {
             request = .conversationSubmit(
                 agentId: agentId, requestId: requestId, text: text, attachments: attachments,
-                mentions: mentions, followUpTurnId: pending.followUpTurnId)
+                mentions: mentions, followUpTurnId: pending.followUpTurnId, expectedSessionId: pending.expectedSessionId)
         }
         do {
             switch try await client.send(request) {
@@ -171,7 +174,8 @@ final class AgentConversation {
             case .error("PARSE_ERROR", let message)
                 where pending.expectedTurnId == nil && message.contains("unknown variant `conversation_submit`"):
                 let legacy = DaemonRequest.conversationSend(
-                    agentId: agentId, text: text, attachments: attachments, mentions: mentions)
+                    agentId: agentId, text: text, attachments: attachments, mentions: mentions,
+                    expectedSessionId: pending.expectedSessionId)
                 guard case .conversationSent(let id, _)? = await transmit(legacy, via: client), id == agentId else {
                     return false
                 }

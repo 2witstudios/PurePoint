@@ -650,8 +650,17 @@ nonisolated struct ConversationAccount: Decodable, Equatable, Sendable {
     let plan: String?
 }
 
+nonisolated struct ConversationGoalState: Decodable, Equatable, Sendable {
+    nonisolated struct Goal: Decodable, Equatable, Sendable {
+        let objective: String
+        let status: String
+    }
+
+    let current: Goal?
+}
+
 private enum ConversationSessionKeys: String, CodingKey {
-    case title, commands, models, modes, usage, account
+    case title, commands, models, modes, usage, account, goal
     case currentModel = "current_model"
     case currentMode = "current_mode"
     case rateLimit = "rate_limit"
@@ -670,6 +679,7 @@ nonisolated struct ConversationSessionInfo: Decodable, Equatable, Sendable {
     var rateLimit: ConversationRateLimit?
     var mcpServers: [ConversationMcpServer] = []
     var account: ConversationAccount?
+    var goal: ConversationGoalState?
 
     init() {}
 
@@ -690,6 +700,7 @@ nonisolated struct ConversationSessionInfo: Decodable, Equatable, Sendable {
         if let value = update.rateLimit { rateLimit = value }
         if let value = update.mcpServers { mcpServers = value }
         if let value = update.account { account = value }
+        if let value = update.goal { goal = value }
     }
 }
 
@@ -705,6 +716,7 @@ nonisolated struct ConversationSessionInfoUpdate: Decodable, Equatable, Sendable
     var rateLimit: ConversationRateLimit?
     var mcpServers: [ConversationMcpServer]?
     var account: ConversationAccount?
+    var goal: ConversationGoalState?
 
     init() {}
 
@@ -720,6 +732,7 @@ nonisolated struct ConversationSessionInfoUpdate: Decodable, Equatable, Sendable
         rateLimit = try? c.decodeIfPresent(ConversationRateLimit.self, forKey: .rateLimit)
         mcpServers = try? c.decodeIfPresent([ConversationMcpServer].self, forKey: .mcpServers)
         account = try? c.decodeIfPresent(ConversationAccount.self, forKey: .account)
+        goal = try? c.decodeIfPresent(ConversationGoalState.self, forKey: .goal)
     }
 }
 

@@ -143,6 +143,7 @@ final class PhoneConversation: AgentConversationControls {
         let attachments: [ConversationAttachment]
         let mentions: [ConversationMention]
         let mode: TrackedSendMode
+        let expectedSessionId: String?
     }
     @ObservationIgnored private var pendingSteering:
         [(submission: SteeringSubmission, requestId: String, expectedTurnId: String?)] = []
@@ -303,7 +304,8 @@ final class PhoneConversation: AgentConversationControls {
     func send(text: String, attachments: [ConversationAttachment], mentions: [ConversationMention]) async -> Bool {
         let submission = SteeringSubmission(
             text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-            attachments: attachments, mentions: mentions, mode: .followUp)
+            attachments: attachments, mentions: mentions, mode: .followUp,
+            expectedSessionId: snapshot?.thread.nativeSessionId)
         if let turnId = pendingSteering.first(where: { $0.submission == submission })?.expectedTurnId
             ?? snapshot?.nativeFollowUpTurnId {
             return await submitSteering(text: text, attachments: attachments, mentions: mentions,
@@ -323,7 +325,8 @@ final class PhoneConversation: AgentConversationControls {
         sending = true
         defer { sending = false }
         do {
-            let fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
+            var fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
+            fields["expected_session_id"] = snapshot?.thread.nativeSessionId
             let reply = try await relay("conversation_send", fields)
             guard reply["type"].text == "conversation_sent", reply["agent_id"].text == scope.agent else {
                 throw AgentControlFailure(message: "The computer sent an unexpected conversation reply.")
@@ -354,7 +357,9 @@ final class PhoneConversation: AgentConversationControls {
         guard canAct, !sending, !text.isEmpty || !attachments.isEmpty else { return false }
         sending = true
         defer { sending = false }
-        let submission = SteeringSubmission(text: text, attachments: attachments, mentions: mentions, mode: mode)
+        let submission = SteeringSubmission(
+            text: text, attachments: attachments, mentions: mentions, mode: mode,
+            expectedSessionId: snapshot?.thread.nativeSessionId)
         let pending = pendingSteering.first(where: { $0.submission == submission })
             ?? (submission: submission, requestId: UUID().uuidString, expectedTurnId: expectedTurnId)
         if !pendingSteering.contains(where: { $0.requestId == pending.requestId }) {
@@ -363,6 +368,7 @@ final class PhoneConversation: AgentConversationControls {
         do {
             var fields = try PhoneConversationRules.sendFields(text: text, attachments: attachments, mentions: mentions)
             fields["request_id"] = pending.requestId
+            fields["expected_session_id"] = pending.submission.expectedSessionId
             fields[mode == .steer ? "expected_turn_id" : "follow_up_turn_id"] = pending.expectedTurnId
             let reply = try await relay(mode == .steer ? "conversation_submit_steered" : "conversation_submit", fields)
             guard canAct else { return false }

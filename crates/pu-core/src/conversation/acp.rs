@@ -12,7 +12,10 @@ use serde_json::{Value, json};
 
 use super::PreparedAttachment;
 use super::acp_form::Form;
-use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
+use super::driver::{
+    GoalCommand, GoalSource, NativeSession, Turns, content_text, native_goal, pretty, replace_diff,
+    scoped, slash_command, str_at,
+};
 
 /// An option this driver adds when the agent offers no way to say no. The
 /// protocol always accepts a cancelled outcome, so every request can be declined.
@@ -30,10 +33,12 @@ const COMPACTION_META: &str = "opencode/compaction";
 
 enum Call {
     Initialize,
+    ListSessions(String),
     OpenSession {
         loading: bool,
     },
     Prompt,
+    Goal,
     FollowUp {
         item: Box<Item>,
     },
@@ -106,11 +111,17 @@ pub struct AcpDriver {
     session_id: Option<String>,
     open_error: Option<String>,
     can_load: bool,
+    can_list: bool,
+    goal_actions: Vec<String>,
+    claude_goal_storage: bool,
+    goal_state: Option<super::GoalState>,
+    opencode_goal_plugin: bool,
     can_delete: bool,
     initialized: bool,
     auth_hint: String,
     /// True while the agent replays an earlier session's history on load.
     replaying: bool,
+    replay: Option<super::Conversation>,
     /// The current turn's message, held until the session is open.
     unsent: Option<(UserMessage, Vec<PreparedAttachment>)>,
     /// Images and mentions sent with a message, by turn ID. Made into
@@ -159,10 +170,16 @@ impl AcpDriver {
             session_id: None,
             open_error: None,
             can_load: false,
+            can_list: false,
+            goal_actions: Vec::new(),
+            claude_goal_storage: false,
+            goal_state: None,
+            opencode_goal_plugin: false,
             can_delete: false,
             initialized: false,
             auth_hint: String::new(),
             replaying: false,
+            replay: None,
             unsent: None,
             extras: HashMap::new(),
             own_sends: 0,
@@ -295,9 +312,119 @@ impl AcpDriver {
             return;
         }
         if let Some((message, attachments)) = self.unsent.take() {
+            if let (Some("goal"), argument) = slash_command(&message.text) {
+                let command = GoalCommand::parse(argument);
+                if !self.goal_actions.is_empty() {
+                    self.goal_control(&session_id, command, out);
+                    return;
+                }
+                if self.goal_source() != Some(GoalSource::OpenCodePlugin) {
+                    self.finish_goal(
+                        Some("This adapter did not advertise a supported goal command.".into()),
+                        out,
+                    );
+                    return;
+                }
+                if command == GoalCommand::Read {
+                    if let Some(turn_id) = self.turn() {
+                        out.push(Effect::NativeGoalRead {
+                            source: GoalSource::OpenCodePlugin,
+                            turn_id,
+                        });
+                    }
+                    self.finish_goal(None, out);
+                    return;
+                }
+            }
             let prompt = self.prompt(&message, &attachments, out);
             let params = json!({"sessionId": session_id, "prompt": prompt});
             out.push(self.call(Call::Prompt, "session/prompt", params));
+        }
+    }
+
+    fn goal_control(&mut self, session_id: &str, command: GoalCommand, out: &mut Vec<Effect>) {
+        let (action, objective) = match command {
+            GoalCommand::Read => {
+                if self.claude_goal_storage
+                    && self.goal_state.is_none()
+                    && let Some(turn_id) = self.turn()
+                {
+                    out.push(Effect::NativeGoalRead {
+                        source: GoalSource::ClaudeTranscript,
+                        turn_id,
+                    });
+                    self.finish_goal(None, out);
+                    return;
+                }
+                let text = self.goal_state.as_ref().map_or_else(
+                    || "The adapter has not reported its goal state.".into(),
+                    |goal| {
+                        goal.current.as_ref().map_or_else(
+                            || "No goal is set.".into(),
+                            |goal| format!("Goal {}: {}", goal.status, goal.objective),
+                        )
+                    },
+                );
+                self.notices += 1;
+                out.push(self.notice(
+                    &scoped(&self.options.id_scope, &format!("goal:{}", self.notices)),
+                    NoticeLevel::Info,
+                    text,
+                ));
+                self.finish_goal(None, out);
+                return;
+            }
+            GoalCommand::Set(objective) => ("set", Some(objective)),
+            GoalCommand::Pause => ("pause", None),
+            GoalCommand::Resume => ("resume", None),
+            GoalCommand::Clear => ("clear", None),
+        };
+        if !self.goal_actions.iter().any(|accepted| accepted == action) {
+            self.finish_goal(
+                Some(format!("This adapter does not support goal {action}.")),
+                out,
+            );
+            return;
+        }
+        let mut params = json!({"sessionId": session_id, "action": action});
+        if let Some(objective) = objective {
+            params["objective"] = objective.into();
+        }
+        out.push(self.call(Call::Goal, "_session/goal", params));
+    }
+
+    fn finish_goal(&mut self, error: Option<String>, out: &mut Vec<Effect>) {
+        if error.is_none()
+            && let Some((event, _)) = self.turns.acknowledge()
+        {
+            out.push(event);
+        }
+        if let Some(turn_id) = self.turns.finish() {
+            out.push(Effect::event(Event::TurnEnded {
+                turn_id,
+                status: if error.is_some() {
+                    TurnStatus::Failed
+                } else {
+                    TurnStatus::Completed
+                },
+                ended_at_ms: None,
+                stop_reason: None,
+                failure: error.as_ref().map(|_| FailureKind::Other),
+                retry_at_ms: None,
+                error,
+                usage: None,
+            }));
+        }
+        self.pump(out);
+    }
+
+    fn report_goal(&mut self, value: &Value, out: &mut Vec<Effect>) {
+        if let Some(goal) = native_goal(value) {
+            self.goal_state = Some(goal.clone());
+            out.push(session(SessionInfoUpdate {
+                goal: Some(goal),
+                ..Default::default()
+            }));
         }
     }
 
@@ -464,6 +591,11 @@ impl AcpDriver {
                 return;
             }
             "session_info_update" => {
+                if !self.goal_actions.is_empty()
+                    && let Some(value) = update["_meta"].get("goal")
+                {
+                    self.report_goal(value, out);
+                }
                 if let Some(title) = update["title"].as_str() {
                     out.push(session(SessionInfoUpdate {
                         title: Some(title.to_owned()),
@@ -477,6 +609,9 @@ impl AcpDriver {
             _ => {}
         }
         if self.replaying {
+            if self.replay.is_some() {
+                self.replay_update(update);
+            }
             return;
         }
         // The first update after a prompt shows the agent has taken it.
@@ -527,6 +662,66 @@ impl AcpDriver {
         }
     }
 
+    fn replay_update(&mut self, update: &Value) {
+        let mut effects = Vec::new();
+        match str_at(update, "sessionUpdate") {
+            "user_message_chunk" => {
+                self.close_message(&mut effects);
+                let text = content_text(&update["content"]);
+                if text.is_empty() {
+                    return;
+                }
+                let native = str_at(update, "messageId");
+                let id = if native.is_empty() {
+                    self.message_seq += 1;
+                    format!("history-user:{}", self.message_seq)
+                } else {
+                    format!("history-user:{native}")
+                };
+                let id = scoped(&self.options.id_scope, &id);
+                let replay = self.replay.as_ref().expect("checked by caller");
+                if let Some(mut item) = replay
+                    .snapshot()
+                    .items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .cloned()
+                {
+                    if let ItemBody::UserMessage { text: previous, .. } = &mut item.body {
+                        previous.push_str(&text);
+                    }
+                    effects.push(Effect::event(Event::Item { item }));
+                } else {
+                    effects.push(Effect::event(Event::Item {
+                        item: Item::new(
+                            id,
+                            None,
+                            ItemStatus::Completed,
+                            ItemBody::UserMessage {
+                                text,
+                                attachments: None,
+                                mentions: None,
+                            },
+                        ),
+                    }));
+                }
+            }
+            "agent_message_chunk" => self.chunk(update, false, &mut effects),
+            "agent_thought_chunk" => self.chunk(update, true, &mut effects),
+            "tool_call" | "tool_call_update" => self.tool_update(update, &mut effects),
+            "session_info_update" => {
+                self.compaction(&update["_meta"][COMPACTION_META], &mut effects)
+            }
+            _ => {}
+        }
+        let replay = self.replay.as_mut().expect("checked by caller");
+        for effect in effects {
+            if let Effect::Event(event) = effect {
+                replay.apply(&event, 0);
+            }
+        }
+    }
+
     /// OpenCode's compaction metadata: `started`, then `completed`, under
     /// the message that holds the summary. One divider item for both.
     fn compaction(&mut self, meta: &Value, out: &mut Vec<Effect>) {
@@ -568,6 +763,22 @@ impl AcpDriver {
                 kind: CommandKind::Command,
             })
             .collect();
+        if self.can_load && self.can_list && !self.options.require_exact_resume {
+            super::driver::session_commands(&mut self.commands);
+        }
+        self.commands.retain(|command| {
+            command.name != "goal" || self.opencode_goal_plugin || !self.goal_actions.is_empty()
+        });
+        if !self.goal_actions.is_empty()
+            && !self.commands.iter().any(|command| command.name == "goal")
+        {
+            self.commands.push(SessionCommand {
+                name: "goal".into(),
+                description: "Show or change the session goal".into(),
+                argument_hint: Some("[objective | clear]".into()),
+                kind: CommandKind::Command,
+            });
+        }
         out.push(session(SessionInfoUpdate {
             commands: Some(self.commands.clone()),
             ..Default::default()
@@ -871,6 +1082,11 @@ impl AcpDriver {
         msg: &UserMessage,
         attachments: &[PreparedAttachment],
     ) -> Result<Vec<Effect>, DriverError> {
+        if slash_command(&msg.text).0 == Some("goal")
+            && (!msg.attachments.is_empty() || !msg.mentions.is_empty())
+        {
+            return Err(DriverError::InvalidDecision("/goal takes text only".into()));
+        }
         if msg.attachments.len() != attachments.len()
             || attachments
                 .iter()
@@ -979,6 +1195,13 @@ impl AcpDriver {
             if self.can_load {
                 params["sessionId"] = session_id.into();
                 self.replaying = true;
+                if self.options.import_history {
+                    self.replay = Some(super::Conversation::new(
+                        "",
+                        self.thread.clone(),
+                        self.capabilities(),
+                    ));
+                }
                 out.push(self.call(Call::OpenSession { loading: true }, "session/load", params));
                 return;
             }
@@ -1034,6 +1257,7 @@ impl AcpDriver {
                 let agent = &result["agentCapabilities"];
                 self.initialized = true;
                 self.can_load = agent["loadSession"].as_bool().unwrap_or(false);
+                self.can_list = agent["sessionCapabilities"]["list"].is_object();
                 self.can_delete = agent["sessionCapabilities"]["delete"].is_object();
                 self.prompt_image = agent["promptCapabilities"]["image"]
                     .as_bool()
@@ -1044,6 +1268,26 @@ impl AcpDriver {
                 // ACP's embeddedContext alone says nothing about audience
                 // handling. OpenCode documents an assistant-only text part.
                 let info = &result["agentInfo"];
+                let goal = &result["_meta"]["goal"];
+                if goal["version"] == 1 && goal["controlMethod"] == "_session/goal" {
+                    self.goal_actions = goal["actions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|action| matches!(*action, "set" | "clear" | "pause" | "resume"))
+                        .map(str::to_owned)
+                        .collect();
+                }
+                self.claude_goal_storage = info["name"] == "@agentclientprotocol/claude-agent-acp"
+                    && !self.goal_actions.is_empty();
+                self.opencode_goal_plugin = info["name"] == "OpenCode"
+                    && info["version"]
+                        .as_str()
+                        .and_then(super::version_parts)
+                        .is_some_and(|version| {
+                            version.as_slice() >= &[2, 3, 0] && version.first() == Some(&2)
+                        });
                 self.assistant_workspace_context = self.prompt_embedded
                     && info["name"].as_str() == Some("OpenCode")
                     && info["version"]
@@ -1067,6 +1311,23 @@ impl AcpDriver {
                     .map(|m| str_at(m, "description").to_owned())
                     .unwrap_or_default();
                 self.open_session(out);
+            }
+            Call::ListSessions(request_id) => {
+                let result = match (error, result["sessions"].as_array()) {
+                    (Some(error), _) => Err(error),
+                    (None, None) => Err("The adapter returned an invalid session list.".into()),
+                    (None, Some(sessions)) => Ok(sessions
+                        .iter()
+                        .filter_map(|session| {
+                            Some(NativeSession {
+                                id: session["sessionId"].as_str()?.to_owned(),
+                                cwd: session["cwd"].as_str()?.to_owned(),
+                                label: str_at(session, "title").to_owned(),
+                            })
+                        })
+                        .collect()),
+                };
+                out.push(Effect::NativeSessions { request_id, result });
             }
             Call::OpenSession { loading } => {
                 self.replaying = false;
@@ -1094,11 +1355,45 @@ impl AcpDriver {
                 } else {
                     str_at(result, "sessionId").to_owned()
                 };
+                if loading
+                    && result["sessionId"]
+                        .as_str()
+                        .is_some_and(|actual| actual != id)
+                {
+                    self.open_failed(
+                        "The adapter opened a different session than requested.".into(),
+                        out,
+                    );
+                    return;
+                }
                 if id.is_empty() {
                     self.open_failed("The agent returned no session id".into(), out);
                     return;
                 }
                 self.session_id = Some(id.clone());
+                if let Some(mut replay) = self.replay.take() {
+                    let mut effects = Vec::new();
+                    self.close_message(&mut effects);
+                    for effect in effects {
+                        if let Effect::Event(event) = effect {
+                            replay.apply(&event, 0);
+                        }
+                    }
+                    self.tools.clear();
+                    out.push(Effect::NativeHistory(
+                        super::Conversation::from_snapshot(replay.snapshot().clone())
+                            .snapshot()
+                            .items
+                            .clone(),
+                    ));
+                }
+                if !self.goal_actions.is_empty() {
+                    if let Some(value) = result["_meta"].get("goal") {
+                        self.report_goal(value, out);
+                    } else if !loading {
+                        self.report_goal(&Value::Null, out);
+                    }
+                }
                 let model = result["configOptions"]
                     .as_array()
                     .and_then(|options| {
@@ -1186,6 +1481,7 @@ impl AcpDriver {
                 }
                 self.pump(out);
             }
+            Call::Goal => self.finish_goal(error, out),
             Call::Prompt => {
                 self.close_message(out);
                 let interrupted = self.turns.interrupting;
@@ -1823,6 +2119,26 @@ impl Driver for AcpDriver {
 
     fn session_opened(&self) -> bool {
         self.session_id.is_some() && !self.broken()
+    }
+
+    fn list_sessions(&mut self, request_id: String) -> Result<Vec<Effect>, DriverError> {
+        if !self.can_list {
+            return Err(DriverError::Unsupported("listing native sessions"));
+        }
+        let cwd = self.options.cwd.clone();
+        Ok(vec![self.call(
+            Call::ListSessions(request_id),
+            "session/list",
+            json!({"cwd": cwd}),
+        )])
+    }
+
+    fn goal_source(&self) -> Option<GoalSource> {
+        if self.claude_goal_storage {
+            return Some(GoalSource::ClaudeTranscript);
+        }
+        (self.opencode_goal_plugin && self.commands.iter().any(|command| command.name == "goal"))
+            .then_some(GoalSource::OpenCodePlugin)
     }
 }
 

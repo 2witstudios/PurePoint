@@ -33,6 +33,76 @@ fn options() -> OpenOptions {
 }
 
 #[test]
+fn given_a_claude_goal_extension_should_use_negotiated_actions_and_provider_updates() {
+    let mut h = Harness::open(
+        OpenOptions {
+            require_exact_resume: true,
+            ..options()
+        },
+        json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "Claude Agent"},
+            "agentCapabilities": {"loadSession": true},
+            "_meta": {"goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set", "clear"]}},
+        }),
+        json!({}),
+    );
+    for (text, action, objective, state) in [
+        (
+            "/goal Finish the fixture",
+            "set",
+            Some("Finish the fixture"),
+            json!({"objective":"Finish the fixture","status":"active"}),
+        ),
+        ("/goal clear", "clear", None, Value::Null),
+    ] {
+        h.send(UserMessage {
+            text: text.into(),
+            ..Default::default()
+        });
+        let call = h.last_write().clone();
+        assert_eq!(call["method"], "_session/goal");
+        assert_eq!(call["params"]["action"], action);
+        assert_eq!(call["params"]["objective"].as_str(), objective);
+        let session = h.snapshot().thread.native_session_id.clone().unwrap();
+        h.feed(json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":session,"update":{"sessionUpdate":"session_info_update","_meta":{"goal":state}},
+        }}));
+        h.feed(json!({"jsonrpc":"2.0","id":call["id"],"result":{}}));
+        assert_eq!(
+            h.snapshot()
+                .session
+                .goal
+                .as_ref()
+                .unwrap()
+                .current
+                .as_ref()
+                .map(|goal| goal.objective.as_str()),
+            objective
+        );
+        assert_eq!(
+            h.snapshot().turn.as_ref().unwrap().status,
+            TurnStatus::Completed
+        );
+    }
+    let before = h.writes.len();
+    h.send(UserMessage {
+        text: "/goal pause".into(),
+        ..Default::default()
+    });
+    assert_eq!(h.writes.len(), before);
+    assert_eq!(
+        h.snapshot().turn.as_ref().unwrap().status,
+        TurnStatus::Failed
+    );
+    assert!(
+        h.writes
+            .iter()
+            .all(|frame| frame["method"] != "session/prompt")
+    );
+}
+
+#[test]
 fn given_an_acp_steering_handshake_should_enable_only_known_managed_adapters() {
     // given
     for (name, extension, point_guard, expected) in [
@@ -217,7 +287,12 @@ impl Harness {
     fn absorb(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
+                Effect::Steer { .. }
+                | Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory(_) => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -495,7 +570,9 @@ fn given_opencode_startup_should_report_commands_models_modes_usage_cost_and_tur
         [
             ("init", CommandKind::Command),
             ("review", CommandKind::Command),
-            ("compact", CommandKind::Command)
+            ("compact", CommandKind::Command),
+            ("new", CommandKind::Command),
+            ("resume", CommandKind::Command)
         ]
     );
     assert_eq!(session.commands[2].description, "Compact the session");

@@ -13,7 +13,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::{Value, json};
 
 use super::PreparedAttachment;
-use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
+use super::driver::{
+    GoalCommand, Turns, content_text, pretty, replace_diff, scoped, slash_command, str_at,
+};
 use super::{
     Account, Capabilities, CommandKind, Cost, Decision, Driver, DriverError, DriverKind, Effect,
     Event, FailureKind, FileChange, FileChangeKind, Hunk, Item, ItemBody, ItemStatus, McpServer,
@@ -220,6 +222,19 @@ impl ClaudeDriver {
         message: &UserMessage,
         attachments: &[PreparedAttachment],
     ) -> Result<Vec<Effect>, DriverError> {
+        if matches!(
+            slash_command(&message.text).0,
+            Some("model" | "permissions" | "effort")
+        ) {
+            return Err(DriverError::InvalidDecision(
+                "Use the model and mode controls in chat.".into(),
+            ));
+        }
+        if slash_command(&message.text).0 == Some("goal")
+            && (!message.attachments.is_empty() || !message.mentions.is_empty())
+        {
+            return Err(DriverError::InvalidDecision("/goal takes text only".into()));
+        }
         let (mut outgoing, item) = Self::prepare_message(ids, message, attachments)?;
         let mut out = vec![Effect::event(Event::Item { item })];
         outgoing.queued = self.busy();
@@ -440,9 +455,56 @@ impl ClaudeDriver {
         {
             return;
         }
+        if self
+            .held
+            .front()
+            .is_some_and(|message| slash_command(&message.text).0 == Some("goal"))
+            && !self.initialized
+        {
+            return;
+        }
         let Some(message) = self.held.pop_front() else {
             return;
         };
+        if let (Some("goal"), argument) = slash_command(&message.text) {
+            let error = if !self
+                .commands
+                .iter()
+                .any(|command| command["name"] == "goal" && command["builtin"] == true)
+            {
+                Some("This Claude Code build did not advertise its native goal command.")
+            } else if matches!(
+                GoalCommand::parse(argument),
+                GoalCommand::Pause | GoalCommand::Resume
+            ) {
+                Some("Claude Code supports /goal <condition> and /goal clear.")
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                if message.queued {
+                    out.push(Effect::event(Event::Unqueued {
+                        id: message.ids.message_id.clone(),
+                    }));
+                }
+                out.push(Effect::event(Event::Item {
+                    item: Item::new(
+                        self.id("goal-unavailable"),
+                        None,
+                        ItemStatus::Completed,
+                        ItemBody::Notice {
+                            level: NoticeLevel::Error,
+                            text: error.into(),
+                        },
+                    ),
+                }));
+                out.push(Effect::ControlComplete {
+                    message_id: message.ids.message_id,
+                    error: Some(error.into()),
+                });
+                return;
+            }
+        }
         if let Some(turn_id) = self.open_turn(&message) {
             if message.queued {
                 out.push(Effect::event(Event::Unqueued {
@@ -488,6 +550,7 @@ impl ClaudeDriver {
             new.filter(|v| old.as_ref() != Some(v))
         }
         let changed = SessionInfoUpdate {
+            goal: keep_some(update.goal, &s.goal),
             title: keep_some(update.title, &s.title),
             commands: keep(update.commands, &s.commands),
             models: keep(update.models, &s.models),
@@ -523,7 +586,7 @@ impl ClaudeDriver {
             .iter()
             .filter_map(|c| {
                 let name = str_at(c, "name");
-                if name.is_empty() {
+                if name.is_empty() || matches!(name, "model" | "permissions" | "effort" | "clear") {
                     return None;
                 }
                 let hint = str_at(c, "argumentHint");
@@ -546,6 +609,7 @@ impl ClaudeDriver {
             .slash_commands
             .iter()
             .map(String::as_str)
+            .filter(|name| !matches!(*name, "model" | "permissions" | "effort" | "clear"))
             .chain(["context", "cost", "compact"])
         {
             if !commands.iter().any(|command| command.name == name) {
@@ -557,6 +621,7 @@ impl ClaudeDriver {
                 });
             }
         }
+        super::driver::session_commands(&mut commands);
         commands
     }
 
@@ -1670,6 +1735,17 @@ impl Driver for ClaudeDriver {
         !self.initialized
     }
 
+    fn session_opened(&self) -> bool {
+        self.initialized && self.thread.native_session_id.is_some()
+    }
+
+    fn goal_source(&self) -> Option<super::driver::GoalSource> {
+        self.commands
+            .iter()
+            .any(|command| command["name"] == "goal" && command["builtin"] == true)
+            .then_some(super::driver::GoalSource::ClaudeTranscript)
+    }
+
     fn handle(&mut self, frame: &Value) -> Vec<Effect> {
         let mut out = Vec::new();
         // Frames from a subagent carry the tool call that spawned it; their
@@ -1722,6 +1798,25 @@ impl Driver for ClaudeDriver {
                 _ => {}
             },
             "rate_limit_event" => self.rate_limit(frame, &mut out),
+            "active_goal" if root => {
+                let Some(value) = frame.get("value") else {
+                    return out;
+                };
+                let current = value["condition"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(|objective| super::Goal {
+                        objective: objective.to_owned(),
+                        status: "active".into(),
+                    });
+                self.publish(
+                    SessionInfoUpdate {
+                        goal: Some(super::GoalState { current }),
+                        ..Default::default()
+                    },
+                    &mut out,
+                );
+            }
             "stream_event" => self.stream_event(&frame["event"], parent, &mut out),
             "assistant" => self.assistant(frame, parent, &mut out),
             "user" => self.user(frame, root, &mut out),

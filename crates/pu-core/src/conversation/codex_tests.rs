@@ -80,7 +80,12 @@ impl Replay {
     fn apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
+                Effect::Steer { .. }
+                | Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory(_) => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -803,6 +808,87 @@ fn given_codex_updates_should_report_names_notices_search_plans_and_model_capabi
     };
     assert!(replay.driver.send_message(&image).is_err());
     assert!(replay.writes.is_empty());
+}
+
+#[test]
+fn given_a_goal_should_use_native_thread_state_without_starting_a_model_turn() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let prior_turn = replay.snapshot().turn;
+    let thread_id = replay.snapshot().thread.native_session_id.unwrap();
+    for (text, method, params, result) in [
+        (
+            "/goal Verify the fixture",
+            "thread/goal/set",
+            json!({"threadId": thread_id, "objective":"Verify the fixture", "status":"active"}),
+            json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"active"}}),
+        ),
+        (
+            "/goal pause",
+            "thread/goal/set",
+            json!({"threadId": thread_id, "status":"paused"}),
+            json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"paused"}}),
+        ),
+        (
+            "/goal",
+            "thread/goal/get",
+            json!({"threadId": thread_id}),
+            json!({"goal":{"threadId":thread_id,"objective":"Verify the fixture","status":"paused"}}),
+        ),
+        (
+            "/goal clear",
+            "thread/goal/clear",
+            json!({"threadId": thread_id}),
+            json!({"cleared":true}),
+        ),
+    ] {
+        replay.text(text);
+        let call = replay.writes.pop_front().unwrap();
+        assert_eq!(call["method"], method);
+        assert_eq!(call["params"], params);
+        replay.feed(json!({"id":call["id"], "result":result}));
+        assert!(replay.writes.is_empty());
+    }
+    let snapshot = replay.snapshot();
+    assert_eq!(snapshot.session.goal, Some(GoalState::default()));
+    assert_eq!(snapshot.turn, prior_turn);
+    assert!(
+        snapshot
+            .session
+            .commands
+            .iter()
+            .any(|command| command.name == "goal")
+    );
+}
+
+#[test]
+fn given_combined_instruction_advisory_should_keep_only_actionable_warnings_in_chat() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let thread_id = replay.snapshot().thread.native_session_id.unwrap();
+    let advisory = "Combined user instructions use 40123 bytes, above the 32768-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.";
+    let truncation =
+        "Project instructions in AGENTS.md were truncated at the project_doc_max_bytes limit.";
+    let other_warning =
+        "Combined user instructions use 40123 bytes, and context compaction is required.";
+    for message in [advisory, truncation, other_warning] {
+        replay.feed(json!({"method": "warning", "params": {
+            "threadId": thread_id, "message": message,
+        }}));
+    }
+    let snapshot = replay.snapshot();
+    let warnings: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Notice {
+                level: NoticeLevel::Warning,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings, [truncation, other_warning]);
 }
 
 #[test]

@@ -16,6 +16,65 @@ use super::{
     UserMessage,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GoalCommand {
+    Read,
+    Set(String),
+    Pause,
+    Resume,
+    Clear,
+}
+
+impl GoalCommand {
+    pub(super) fn parse(argument: &str) -> Self {
+        match argument {
+            "" => Self::Read,
+            "pause" => Self::Pause,
+            "resume" => Self::Resume,
+            "clear" => Self::Clear,
+            _ => Self::Set(argument.to_owned()),
+        }
+    }
+}
+
+pub(super) fn native_goal(value: &Value) -> Option<super::GoalState> {
+    if value.is_null() {
+        return Some(super::GoalState::default());
+    }
+    Some(super::GoalState {
+        current: Some(super::Goal {
+            objective: value["objective"].as_str()?.to_owned(),
+            status: value["status"].as_str()?.to_owned(),
+        }),
+    })
+}
+
+pub(super) fn slash_command(text: &str) -> (Option<&str>, &str) {
+    let text = text.trim();
+    let Some(command) = text.strip_prefix('/') else {
+        return (None, text);
+    };
+    let (name, arguments) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    ((!name.is_empty()).then_some(name), arguments.trim())
+}
+
+pub(super) fn session_commands(commands: &mut Vec<super::SessionCommand>) {
+    for (name, description, hint) in [
+        ("new", "Start a new session", None),
+        ("resume", "Choose an earlier session", Some("[session ID]")),
+    ] {
+        commands.retain(|command| command.name != name);
+        commands.push(super::SessionCommand {
+            name: name.into(),
+            description: description.into(),
+            argument_hint: hint.map(str::to_owned),
+            kind: super::CommandKind::Command,
+        });
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PermissionMode {
     /// Leave approvals to the agent's own configuration.
@@ -78,6 +137,8 @@ pub struct OpenOptions {
     pub require_exact_resume: bool,
     /// On automatic recovery, initialize but do not create a native session.
     pub restore_only: bool,
+    /// Import history when explicitly switching to another native session.
+    pub import_history: bool,
     /// A session ID chosen up front, for agents that accept one.
     pub session_id: Option<String>,
     pub permission: PermissionMode,
@@ -100,6 +161,19 @@ pub struct SendIds {
     pub turn_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeSession {
+    pub id: String,
+    pub cwd: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalSource {
+    ClaudeTranscript,
+    OpenCodePlugin,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     /// One frame for the agent's stdin.
@@ -108,6 +182,20 @@ pub enum Effect {
     /// The provider owns this input and has supplied no receiving turn.
     NativeInboxAccepted {
         message_id: String,
+    },
+    /// A native command reached its own completion boundary without a prompt turn.
+    ControlComplete {
+        message_id: String,
+        error: Option<String>,
+    },
+    NativeSessions {
+        request_id: String,
+        result: Result<Vec<NativeSession>, String>,
+    },
+    NativeHistory(Vec<Item>),
+    NativeGoalRead {
+        source: GoalSource,
+        turn_id: String,
     },
     /// Native disposition of a steer whose fallback queue is owned by the host.
     Steer {
@@ -191,6 +279,16 @@ pub trait Driver: Send {
     /// The current process confirmed a native session independently of a turn.
     fn session_opened(&self) -> bool {
         false
+    }
+    fn list_sessions(&mut self, _request_id: String) -> Result<Vec<Effect>, DriverError> {
+        Err(DriverError::Unsupported("listing native sessions"))
+    }
+    /// Native working directory confirmed by the open response, when supplied.
+    fn native_cwd(&self) -> Option<&str> {
+        None
+    }
+    fn goal_source(&self) -> Option<GoalSource> {
+        None
     }
 
     // Conversation controls (protocol 17). Each defaults to "unsupported";

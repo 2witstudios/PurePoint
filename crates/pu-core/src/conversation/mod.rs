@@ -682,11 +682,31 @@ pub struct Account {
     pub plan: Option<String>,
 }
 
+/// Provider-reported state, scoped to the current native session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Goal {
+    pub objective: String,
+    pub status: String,
+}
+
+/// An empty current goal means the provider confirmed that it has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GoalState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub current: Option<Goal>,
+}
+
 /// What the agent has said about its session: title, what can be invoked,
 /// models, modes, usage and account. Every field is empty until it says.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub goal: Option<GoalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
@@ -725,6 +745,9 @@ impl SessionInfo {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfoUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub goal: Option<GoalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
@@ -781,6 +804,7 @@ impl SessionInfo {
         set_some(&mut self.rate_limit, &update.rate_limit);
         set(&mut self.mcp_servers, &update.mcp_servers);
         set_some(&mut self.account, &update.account);
+        set_some(&mut self.goal, &update.goal);
         *self != before
     }
 }
@@ -1015,6 +1039,10 @@ pub enum Event {
     Delivery {
         delivery: Box<Delivery>,
     },
+    /// Internal signal to replace the transcript with a fresh snapshot.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    SnapshotChanged,
     /// An event type added after this client was built (CONV-006): read so
     /// the rest of the stream still decodes, and ignored. Never sent.
     #[serde(other)]

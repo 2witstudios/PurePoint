@@ -199,7 +199,7 @@ impl Conversation {
     /// need not publish it.
     pub fn apply(&mut self, event: &Event, now_ms: i64) -> bool {
         let changed = match event {
-            Event::Unknown => false,
+            Event::SnapshotChanged | Event::Unknown => false,
             Event::Delivery { delivery } => {
                 let key = delivery.request_id.clone();
                 if self.snapshot.deliveries.get(&key) == Some(delivery.as_ref()) {

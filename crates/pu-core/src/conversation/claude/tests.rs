@@ -108,7 +108,11 @@ impl Live {
         for effect in effects {
             match effect {
                 Effect::Steer { outcome, .. } => self.steering.push(outcome),
-                Effect::NativeInboxAccepted { .. } => {}
+                Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory(_) => {}
                 Effect::Write(frame) => {
                     self.writes.push(frame.clone());
                     if let Some(at) = self.deferred.iter().position(|d| *d == frame) {
@@ -718,6 +722,45 @@ fn given_a_model_change_should_show_it_only_once_claude_confirms_it() {
     );
     let update = session_updates(&confirmed);
     assert_eq!(update[0].current_model.as_deref(), Some("sonnet"));
+}
+
+#[test]
+fn given_native_goal_discovery_should_use_the_structured_local_command_and_goal_frames() {
+    let mut driver = ClaudeDriver::new(options());
+    let message = UserMessage {
+        text: "/goal Finish the fixture".into(),
+        ..Default::default()
+    };
+    let held = driver.send_message(&message, &[]).unwrap();
+    assert!(writes(&held).is_empty());
+    let ready = driver.handle(&json!({"type":"control_response","response":{
+        "request_id":"pu-init","subtype":"success","response":{
+            "commands":[{"name":"goal","builtin":true}],
+        },
+    }}));
+    assert_eq!(
+        writes(&ready)[0]["message"]["content"][0]["text"],
+        message.text
+    );
+    let active = effect_events(
+        driver.handle(&json!({"type":"active_goal","value":{"condition":"Finish the fixture"}})),
+    );
+    assert_eq!(
+        session_updates(&active)[0]
+            .goal
+            .as_ref()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            .objective,
+        "Finish the fixture"
+    );
+    let cleared = effect_events(driver.handle(&json!({"type":"active_goal","value":null})));
+    assert_eq!(
+        session_updates(&cleared)[0].goal,
+        Some(crate::conversation::GoalState::default())
+    );
 }
 
 #[test]

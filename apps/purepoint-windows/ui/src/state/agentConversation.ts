@@ -118,7 +118,10 @@ export function useAgentConversation(
           const latest = response.snapshot;
           // A full reply to this poll is authoritative. A daemon restart can restore
           // an earlier revision, or reach the same revision with different history.
-          const recovered = held !== null && latest.revision <= held.revision;
+          const recovered =
+            held !== null &&
+            (latest.revision <= held.revision ||
+              latest.thread.native_session_id !== held.thread.native_session_id);
           if (recovered) historyRequest = null;
           const previous = recovered ? null : held;
           const first = latest.items[0]?.id;
@@ -209,7 +212,12 @@ export function useAgentConversation(
         }
         if (response.type !== 'conversation' || response.snapshot.agent_id !== agentId) return;
         const page = response.snapshot;
-        if (page.revision < revision || page.items.some((item) => item.id === before)) return;
+        if (
+          page.thread.native_session_id !== held.thread.native_session_id ||
+          page.revision < revision ||
+          page.items.some((item) => item.id === before)
+        )
+          return;
         const present = new Set(held.items.map((item) => item.id));
         const older = page.items.filter((item) => !present.has(item.id));
         if (older.length > 0) beforePrepend();
@@ -258,11 +266,12 @@ export function useAgentConversation(
           response.code === 'PARSE_ERROR' &&
           response.message.includes('unknown variant `conversation_submit`');
         if (legacySubmit) {
-          const { agent_id, text, attachments, mentions } = request;
+          const { agent_id, text, attachments, mentions, expected_session_id } = request;
           response = await client.send({
             type: 'conversation_send',
             agent_id,
             text,
+            ...(expected_session_id === undefined ? {} : { expected_session_id }),
             ...(attachments === undefined ? {} : { attachments }),
             ...(mentions === undefined ? {} : { mentions }),
           });
@@ -341,6 +350,9 @@ export function useAgentConversation(
       const message = {
         agent_id: agentId,
         text,
+        ...(snapshot?.thread.native_session_id === undefined
+          ? {}
+          : { expected_session_id: snapshot.thread.native_session_id }),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(mentions.length > 0 ? { mentions } : {}),
       };
@@ -350,6 +362,7 @@ export function useAgentConversation(
 
       const payload = JSON.stringify([
         agentId,
+        message.expected_session_id,
         text,
         attachments,
         mentions,
@@ -381,7 +394,7 @@ export function useAgentConversation(
       if (sent) pendingSubmissions.current.delete(payload);
       return sent;
     },
-    [agentId, directSend, perform],
+    [agentId, directSend, perform, snapshot?.thread.native_session_id],
   );
   const setModel = useCallback(
     (model: string) => perform({ type: 'conversation_set_model', agent_id: agentId, model }),
