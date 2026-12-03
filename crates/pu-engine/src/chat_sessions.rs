@@ -1036,7 +1036,11 @@ while IFS= read -r frame; do
     id=$(printf '%s\n' "$frame" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
     case "$frame" in
         *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
-        *'"method":"thread/start"'*) printf '{"id":%s,"result":{"thread":{"id":"native-%s"}}}\n' "$id" "$count" ;;
+        *'"method":"thread/start"'*)
+            if [ ! -f "$PWD/hold-candidate" ]; then
+                printf '{"id":%s,"result":{"thread":{"id":"native-%s"}}}\n' "$id" "$count"
+            fi
+            ;;
         *'"method":"thread/name/set"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
         *'"method":"thread/read"'*'native-1'*)
             printf '{"id":%s,"result":{"thread":{"id":"native-1","cwd":"%s"}}}\n' "$id" "$PWD"
@@ -1202,6 +1206,10 @@ done
             .await
             .is_err()
         );
+        {
+            let inner = chat.inner.lock().await;
+            assert!(ChatSession::check_expected_session(&inner, None).is_ok());
+        }
         assert!(chat.updates_since(original.revision, false).await.is_none());
         chat.stop().await;
         drop(chat);
@@ -1324,6 +1332,107 @@ done
         stopper.await.unwrap();
         assert!(chat.inner.lock().await.process.is_none());
         assert!(!dir.path().join("frames").exists());
+    }
+
+    #[tokio::test]
+    async fn given_a_started_switch_cancelled_by_stop_should_fence_its_already_read_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = fixture(dir.path(), None);
+        chat.send("original").await.unwrap();
+        let original = until(&chat, |snapshot| {
+            snapshot
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.status == TurnStatus::Completed)
+        })
+        .await;
+        std::fs::write(dir.path().join("hold-candidate"), "").unwrap();
+        let switch = tokio::spawn({
+            let chat = chat.clone();
+            async move {
+                chat.submit_tracked_bound(
+                    "cancelled-switch",
+                    "new".into(),
+                    UserMessage {
+                        text: "/new".into(),
+                        ..Default::default()
+                    },
+                    SubmitMode::Fifo,
+                    Some("native-1"),
+                )
+                .await
+            }
+        });
+        let frame = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let written = std::fs::read_to_string(dir.path().join("frames")).unwrap();
+                if let Some(request) = written
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|frame| frame["method"] == "thread/start")
+                    .nth(1)
+                {
+                    break serde_json::to_vec(&json!({
+                        "id": request["id"], "result": { "thread": {"id": "native-late"} }
+                    }))
+                    .unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let (stop, stopped) = oneshot::channel();
+        let (done, exited) = watch::channel(false);
+        // Hold actual process termination so it cannot mask frame admission.
+        let mut control = {
+            let mut held = chat.control.lock().unwrap();
+            let generation = held.as_ref().unwrap().generation;
+            held.replace(Control {
+                generation,
+                stop: Some(stop),
+                done: exited,
+            })
+            .unwrap()
+        };
+        let (read, is_read) = oneshot::channel();
+        let (deliver, may_deliver) = oneshot::channel();
+        let late_frame = tokio::spawn({
+            let chat = chat.clone();
+            let generation = control.generation;
+            async move {
+                read.send(()).unwrap();
+                may_deliver.await.unwrap();
+                let mut failed_open = false;
+                chat.handle_line(generation, &frame, &mut failed_open, true)
+                    .await
+            }
+        });
+        is_read.await.unwrap();
+        let stopper = tokio::spawn({
+            let chat = chat.clone();
+            async move { chat.stop().await }
+        });
+        stopped.await.unwrap();
+        let receipt = switch.await.unwrap().unwrap();
+        assert_eq!(receipt.state, DeliveryState::Failed);
+        let cancelled = chat.snapshot().await;
+        assert_eq!(
+            cancelled.thread.native_session_id,
+            original.thread.native_session_id
+        );
+        assert_eq!(cancelled.items, original.items);
+        deliver.send(()).unwrap();
+        let accepted = late_frame.await.unwrap();
+        assert_eq!(chat.snapshot().await, cancelled);
+        assert!(!accepted);
+        done.send_replace(true);
+        stopper.await.unwrap();
+        let _ = control.stop.take().unwrap().send(());
+        tokio::time::timeout(Duration::from_secs(5), control.done.wait_for(|done| *done))
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

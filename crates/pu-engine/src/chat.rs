@@ -2545,6 +2545,10 @@ impl ChatSession {
         inner.shutting_down |= shutdown;
         let switching = inner.session_switch.is_some();
         if switching {
+            // A candidate may already have read a frame. Retire its
+            // generation before releasing the lock or waiting for its exit.
+            inner.generation += 1;
+            inner.process.take();
             self.fail_switch(
                 &mut inner,
                 ChatError::InvalidState("The chat stopped while switching sessions.".into()),

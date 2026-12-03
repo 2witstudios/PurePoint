@@ -354,6 +354,20 @@ test("ordinary follow-up relays the observed turn and strips managed sender attr
   assert.equal(forwarded.sender_agent_id, undefined);
 });
 
+test("chat bindings preserve an explicit empty ID and legacy omission", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  for (const op of ["conversation_send", "conversation_submit", "conversation_submit_steered"]) {
+    const shape = sample(op);
+    await c.request({ ...shape, expected_session_id: "" });
+    await c.request(shape);
+    const forwarded = f.local.requests.filter(({ type }) => type === op);
+    assert.equal(forwarded.length, 2);
+    assert.equal(forwarded[0].expected_session_id, "");
+    assert.equal(Object.hasOwn(forwarded[1], "expected_session_id"), false);
+  }
+});
+
 test("steering relays the durable outcome and cannot supply a managed sender", async (t) => {
   const f = await fixture(t), c = client(f);
   t.after(c.connection.dispose);

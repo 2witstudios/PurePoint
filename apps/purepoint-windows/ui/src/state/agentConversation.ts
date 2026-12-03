@@ -340,14 +340,13 @@ export function useAgentConversation(
       string,
       {
         requestId: string;
-        expectedSessionId: string | undefined;
+        expectedSessionId: string;
         expectedTurnId: string | undefined;
         followUpTurnId: string | undefined;
       }
     >(),
   );
-  const expectedSessionId =
-    snapshot === null ? undefined : (snapshot.thread.native_session_id ?? '');
+  const expectedSessionId = snapshot?.thread.native_session_id ?? '';
   const send = useCallback(
     async (
       text: string,
@@ -369,12 +368,12 @@ export function useAgentConversation(
           perform({
             type: 'conversation_send',
             ...message,
-            ...(expectedSessionId ? { expected_session_id: expectedSessionId } : {}),
+            expected_session_id: expectedSessionId,
           })
         );
       }
 
-      const submissionKey = (sessionId: string | undefined) =>
+      const submissionKey = (sessionId: string) =>
         JSON.stringify([
           agentId,
           sessionId,
@@ -387,7 +386,7 @@ export function useAgentConversation(
       const currentKey = submissionKey(expectedSessionId);
       // A lost first receipt can be retried after the bootstrap ID arrives.
       // Preserve the original binding, which also participates in its fingerprint.
-      const pendingKey = [currentKey, submissionKey(''), submissionKey(undefined)].find((key) =>
+      const pendingKey = [currentKey, submissionKey('')].find((key) =>
         pendingSubmissions.current.has(key),
       );
       const payload = pendingKey ?? currentKey;
@@ -400,9 +399,7 @@ export function useAgentConversation(
       pendingSubmissions.current.set(payload, pending);
       const submission = {
         ...message,
-        ...(pending.expectedSessionId === undefined
-          ? {}
-          : { expected_session_id: pending.expectedSessionId }),
+        expected_session_id: pending.expectedSessionId,
         request_id: pending.requestId,
         ui: true,
       };

@@ -191,7 +191,7 @@ describe('ACP Point Guard composer', () => {
     expect(await screen.findByText('Point Guard chat permission changed.')).toBeInTheDocument();
     const request = [
       'point_guard_send',
-      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release' },
+      { agent_id: 'pg-1', session: 'pg-1', text: 'Check the release', expected_session_id: '' },
     ];
     const mutations = () =>
       chat.pointGuardRequest.mock.calls.filter(
