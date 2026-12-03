@@ -108,7 +108,8 @@ function QueueRow({
   onSendNow?: ((id: string) => void) | undefined;
   onUnqueue?: ((id: string) => void) | undefined;
 }) {
-  const sender = senderLabel(message.sender) ?? 'You';
+  const sender =
+    message.sender?.source === 'ui' ? 'You' : (senderLabel(message.sender) ?? 'Unattributed');
   const steering = steeringLabel(delivery);
   const status = steering ?? (message.state === 'handed_over' ? 'Awaiting agent' : 'Queued');
   return (

@@ -478,7 +478,7 @@ struct AgentChatQueue: View {
         let status = steering ?? (message.state == "handed_over" ? "Awaiting agent" : "Queued")
         return HStack(spacing: AgentChatTheme.space8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(message.sender?.label ?? "You") · \(status)")
+                Text("\(message.senderLabel) · \(status)")
                     .foregroundStyle(AgentChatTheme.textSecondary)
                     .lineLimit(1)
                 Text("“\(preview)\(suffix)”").lineLimit(1)

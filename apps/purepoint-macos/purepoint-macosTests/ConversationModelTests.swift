@@ -342,6 +342,18 @@ struct ConversationModelTests {
         #expect(snapshot.session.models.map(\.label) == ["Opus"])
     }
 
+    @Test func givenQueuedSendersShouldLabelOnlyExplicitUISubmissionsAsYou() throws {
+        let json = #"""
+        [
+          {"id":"legacy","text":"unattributed"},
+          {"id":"ui","text":"from a UI","sender":{"source":"ui"}},
+          {"id":"agent","text":"from an agent","sender":{"source":"managed_agent","name":"Builder"}}
+        ]
+        """#
+        let queued = try JSONDecoder().decode([ConversationQueuedMessage].self, from: Data(json.utf8))
+        #expect(queued.map(\.senderLabel) == ["Unattributed", "You", "Builder"])
+    }
+
     @Test func givenQueuedMessagesShouldKeepOrderReplaceByIdAndDropUnqueued() throws {
         var snapshot = try decodeSnapshot()
 
