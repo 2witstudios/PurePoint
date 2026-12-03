@@ -4739,6 +4739,7 @@ mod windows_probe_tests {
     use super::*;
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    use std::time::Duration;
     use windows_sys::Win32::System::Console::GetConsoleWindow;
     use windows_sys::Win32::System::Threading::DETACHED_PROCESS;
     use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
