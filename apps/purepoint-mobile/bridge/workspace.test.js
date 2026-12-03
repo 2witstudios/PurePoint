@@ -339,7 +339,22 @@ test("a complete fleet review cannot combine inventories for different registrat
     machines: [machine],
   } = await connection.request({ op: "agents" });
   assert.equal(machine.metadataStatus, "partial");
+  assert.equal(machine.projectListAuthoritative, false);
   assert.equal(machine.projects[0].id, "/registered");
+
+  // A complete projects snapshot can predate an unrelated project in
+  // both other reports. It cannot be used to evict the cached project.
+  f.inventory((request, reply) =>
+    request.kind === "projects"
+      ? { ...reply, complete: true, projects: [] }
+      : reply,
+  );
+  const {
+    machines: [missingProject],
+  } = await connection.request({ op: "agents" });
+  assert.equal(missingProject.metadataStatus, "partial");
+  assert.equal(missingProject.projectListAuthoritative, false);
+  assert.deepEqual(missingProject.projects, []);
 
   f.inventory((request, reply) =>
     request.kind === "worktrees"

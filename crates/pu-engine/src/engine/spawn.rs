@@ -260,7 +260,13 @@ impl Engine {
             return undo(e.to_string()).await;
         }
         if prompt.trim().is_empty() {
-            tokio::spawn(async move { session.start_early().await });
+            let activity = self.project_activity_lock(&project_root);
+            tokio::spawn(async move {
+                // Removal can win the lock after Spawn returns. Retiring the
+                // session then disables this deferred start.
+                let _activity = activity.lock_owned().await;
+                session.start_early().await;
+            });
         }
         self.notify_status_change(&project_root).await;
         Response::SpawnResult {

@@ -3435,6 +3435,99 @@ done
     }
 
     #[tokio::test]
+    async fn given_removal_queued_during_blank_chat_spawn_should_discard_the_early_launch() {
+        let (engine, project, tmp) = project().await;
+        let engine = std::sync::Arc::new(engine);
+        let root = engine.registered_projects()[0].clone();
+        let marker = tmp.path().join("provider-launched");
+        std::fs::write(
+            tmp.path().join("agent.sh"),
+            format!("touch '{}'; exec sleep 300\n", marker.display()),
+        )
+        .unwrap();
+
+        let manifest_path = pu_core::paths::manifest_path(Path::new(&root));
+        let manifest_lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(manifest_path.with_extension("json.lock"))
+            .unwrap();
+        fs4::FileExt::lock(&manifest_lock).unwrap();
+        let status = engine.status_channels.lock().await;
+        let spawn = {
+            let engine = engine.clone();
+            tokio::spawn(async move { spawned(&engine, &project, "").await })
+        };
+        let session = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(chat) = engine.project_chats(&root).pop() {
+                    break chat;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // While Spawn owns project activity, queue removal before letting
+        // Spawn commit its manifest and schedule the detached early start.
+        let remove = engine.handle_prepared_request(Request::RemoveProject {
+            project_root: root.clone(),
+            suspend_agents: true,
+        });
+        tokio::pin!(remove);
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(remove.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(manifest_lock);
+        let project = Path::new(&root);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if pu_core::manifest::read_manifest(project)
+                    .is_ok_and(|m| m.find_agent(&session.agent_id).is_some())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::write(&manifest_path, b"unreadable metadata").unwrap();
+
+        // Status publication is still holding Spawn's root lock. A detached
+        // task must respect it, even when the manifest no longer names the chat.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_err(),
+            "early start bypassed project activity"
+        );
+        drop(status);
+        assert_eq!(spawn.await.unwrap(), session.agent_id);
+        assert!(matches!(
+            remove.await,
+            Response::ProjectRemoved { removed: true, .. }
+        ));
+        // Take the activity lock after the queued launch has had its turn.
+        let _activity = engine.lock_project(&root).await;
+        assert!(!session.has_live_process().await);
+        assert!(!marker.exists());
+        assert_eq!(
+            std::fs::read(manifest_path).unwrap(),
+            b"unreadable metadata"
+        );
+    }
+
+    #[tokio::test]
     async fn given_a_slow_blank_start_should_return_spawn_and_stop_the_agent_on_kill() {
         let (engine, project, tmp) = project().await;
         let pid_path = tmp.path().join("opening.pid");

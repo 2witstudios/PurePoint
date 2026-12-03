@@ -297,7 +297,7 @@ import UserNotifications
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed while refreshing. Operation may already have committed; check status.") }
         return value
     }
-    func applyProjectRemoval(machine: String, project: String) {
+    private func applyProjectRemoval(machine: String, project: String) {
         projectsRemovedDuringRefresh[machine, default: []].insert(project)
         guard let index = machines.firstIndex(where: { $0.id == machine }) else { return }
         if let selected, selected.machine == machine,
@@ -387,11 +387,19 @@ import UserNotifications
         machines[index] = current
         return true
     }
-    func operationStatus(_ id: String) async throws -> WorkspaceOperation {
+    func operationStatus(
+        _ id: String, projectRemoval: (machine: String, project: String)? = nil
+    ) async throws -> WorkspaceOperation {
         guard connected, permission != .off, let request else { throw AgentControlFailure(message: "Reconnect with terminal access to check status.") }
         let token = generation, revision = permissionRevision
         let value = try await request("workspace.operation", ["operationId": id]).decode(WorkspaceOperation.self)
-        guard token == generation, revision == permissionRevision, permission != .off else { throw AgentControlFailure(message: "Connection or read permission changed. Check status again.") }; return value
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Check status again.")
+        }
+        if let projectRemoval, value.operationId == id, value.state == "succeeded" {
+            applyProjectRemoval(machine: projectRemoval.machine, project: projectRemoval.project)
+        }
+        return value
     }
     private var inventoryCacheKey: String { "pi.workspaceInventory.v1." + Data(host.utf8).base64EncodedString() }
 

@@ -186,9 +186,7 @@ export async function projectMetadata(
     !worktrees.value.complete;
   return {
     metadataStatus: complete ? "complete" : "partial",
-    projectListAuthoritative:
-      projects.status === "fulfilled" &&
-      (projects.value.complete || knownUnavailable),
+    projectListAuthoritative: complete || knownUnavailable,
     metadataError: complete
       ? null
       : knownUnavailable

@@ -102,34 +102,36 @@ impl Engine {
         }
         let mut reads = tokio::task::JoinSet::new();
         for root in self.registered_projects() {
+            let activity = self.project_activity_lock(&root);
             reads.spawn(async move {
+                let activity = tokio::time::timeout(Duration::from_secs(2), activity.lock_owned())
+                    .await
+                    .ok()?;
                 let path = PathBuf::from(&root);
                 let read = tokio::task::spawn_blocking(move || was_removed(&path));
                 let removed = matches!(
                     tokio::time::timeout(Duration::from_secs(2), read).await,
                     Ok(Ok(true))
                 );
-                removed.then_some(root)
+                removed.then_some((root, activity))
             });
         }
         let mut removed = Vec::new();
+        let mut activities = Vec::new();
         while let Some(result) = reads.join_next().await {
-            if let Ok(Some(root)) = result {
+            if let Ok(Some((root, activity))) = result {
                 removed.push(root);
+                activities.push(activity);
             }
         }
-        // The removal re-checks each manifest under the update lock; a mount that went
-        // stale since must not keep the projects stream closed.
-        match tokio::time::timeout(
-            Duration::from_secs(5),
-            self.unregister_projects(removed, Unregister::IfRemoved),
-        )
-        .await
+        // Keep the locks from the manifest check through registry publication.
+        if let Err(error) = self
+            .unregister_projects(removed, Unregister::LegacyMigration)
+            .await
         {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => tracing::warn!("failed to drop removed projects from the registry: {e}"),
-            Err(_) => tracing::warn!("dropping removed projects from the registry timed out"),
+            tracing::warn!("failed to drop removed projects from the registry: {error}");
         }
+        drop(activities);
         self.registry_ready.send_replace(true);
     }
 
@@ -141,19 +143,23 @@ impl Engine {
 
     /// The lock covers process creation and removal for one canonical project.
     pub(super) async fn lock_project(&self, root: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        self.project_activity_lock(root).lock_owned().await
+    }
+
+    pub(super) fn project_activity_lock(
+        &self,
+        root: &str,
+    ) -> std::sync::Arc<tokio::sync::Mutex<()>> {
         let key = project_key(root);
-        let lock = {
-            let mut locks = self.project_activity.lock().unwrap();
-            locks.retain(|_, lock| lock.strong_count() != 0);
-            if let Some(lock) = locks.get(&key).and_then(std::sync::Weak::upgrade) {
-                lock
-            } else {
-                let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
-                locks.insert(key, std::sync::Arc::downgrade(&lock));
-                lock
-            }
-        };
-        lock.lock_owned().await
+        let mut locks = self.project_activity.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = locks.get(&key).and_then(std::sync::Weak::upgrade) {
+            lock
+        } else {
+            let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+            locks.insert(key, std::sync::Arc::downgrade(&lock));
+            lock
+        }
     }
 
     pub(super) fn project_removed(&self, root: &str) -> Option<Response> {
@@ -165,10 +171,16 @@ impl Engine {
             .removed
             .iter()
             .any(|root| project_key(root) == key);
-        removed.then(|| Self::inventory_error(
+        removed.then(|| Self::removed_project_error(root))
+    }
+
+    fn removed_project_error(root: &str) -> Response {
+        Self::inventory_error(
             "PROJECT_REMOVED",
-            format!("{root} was removed. Reopen it with an updated PurePoint app or run `pu projects add` with an updated CLI."),
-        ))
+            format!(
+                "{root} was removed. Reopen it with an updated PurePoint app or run `pu projects add` with an updated CLI."
+            ),
+        )
     }
 
     /// Mutate a snapshot, persist it, then publish it. A failed write leaves both
@@ -199,26 +211,34 @@ impl Engine {
         .map_err(std::io::Error::other)?
     }
 
-    /// Init is the explicit entry point for adding or reopening a project.
-    pub(super) async fn register_project(&self, root: &str) -> Result<(), Response> {
+    /// Only explicit reopen may clear a tombstone, including inside the writer.
+    pub(super) async fn register_project(
+        &self,
+        root: &str,
+        explicit: bool,
+    ) -> Result<(), Response> {
         let root = root.to_owned();
         let home = self.home.clone();
         self.update_project_registry(move |next| {
             let root = Path::new(&root).canonical()?;
             if is_too_broad_project_root(&root, home.as_deref()) {
-                return Ok(((), false));
+                return Ok((Ok(()), false));
             }
-            manifest::read_manifest(&root).map_err(std::io::Error::other)?;
             let root = root.to_string_lossy().into_owned();
-            if next.registered.iter().any(|r| same_path(r, &root)) {
-                return Ok(((), false));
+            let key = project_key(&root);
+            if !explicit && next.removed.iter().any(|root| project_key(root) == key) {
+                return Ok((Err(Self::removed_project_error(&root)), false));
             }
-            next.removed.retain(|r| !same_path(r, &root));
+            manifest::read_manifest(Path::new(&root)).map_err(std::io::Error::other)?;
+            if next.registered.iter().any(|r| same_path(r, &root)) {
+                return Ok((Ok(()), false));
+            }
+            next.removed.retain(|root| project_key(root) != key);
             next.registered.push(root);
-            Ok(((), true))
+            Ok((Ok(()), true))
         })
         .await
-        .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))
+        .map_err(|e| Self::inventory_error("IO_ERROR", e.to_string()))?
     }
 
     /// Roots left out of the request retain their relative order.
@@ -260,8 +280,7 @@ impl Engine {
         self.update_project_registry(move |next| {
             let mut removed = Vec::new();
             next.registered.retain(|root| {
-                let remove = roots.iter().any(|r| same_path(r, root))
-                    && (mode == Unregister::Always || was_removed(Path::new(root)));
+                let remove = roots.iter().any(|r| project_key(r) == project_key(root));
                 if remove {
                     removed.push(root.clone());
                 }
@@ -269,7 +288,7 @@ impl Engine {
             });
             next.removed.extend(removed.iter().cloned());
             // Commit the legacy conversion even if no project needed pruning.
-            let changed = !removed.is_empty() || mode == Unregister::IfRemoved;
+            let changed = !removed.is_empty() || mode == Unregister::LegacyMigration;
             Ok((removed, changed))
         })
         .await
@@ -960,12 +979,11 @@ fn was_removed(root: &Path) -> bool {
     root.is_dir() && matches!(pu_core::paths::manifest_path(root).try_exists(), Ok(false))
 }
 
-/// Whether `unregister_projects` re-checks, under the update lock, that each
-/// root is still a removed folder: one reopened since it was seen stays.
+/// Whether to write the current registry format even if membership is unchanged.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unregister {
     Always,
-    IfRemoved,
+    LegacyMigration,
 }
 
 fn write_registry(path: &Path, projects: &impl serde::Serialize) -> std::io::Result<()> {
@@ -1186,7 +1204,7 @@ mod tests {
         engine.home = Some(home.clone());
         for root in [home.clone(), home.parent().unwrap().to_path_buf()] {
             engine
-                .register_project(&root.to_string_lossy())
+                .register_project(&root.to_string_lossy(), false)
                 .await
                 .unwrap();
         }
@@ -1949,6 +1967,82 @@ mod tests {
             "{response:?}"
         );
         engine.kill_all_sessions(Duration::from_millis(10)).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_legacy_restore_during_prune_should_not_recreate_a_removed_manifest() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("registry.json");
+        let root = tmp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonical().unwrap();
+        let name = root.to_string_lossy().into_owned();
+        std::fs::write(&path, serde_json::to_vec(&[&name]).unwrap()).unwrap();
+        let engine = std::sync::Arc::new(Engine::with_project_registry(path).unwrap());
+        let activity = engine.project_activity_lock(&name);
+        let writer = engine.project_registry_updates.lock().await;
+        engine.start_registry_prune();
+        // Prune has claimed the root but is blocked before publishing removal.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while activity.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("prune must claim project activity before waiting on the writer");
+        let legacy_init = engine.handle_prepared_request(Request::Init {
+            project_root: name.clone(),
+        });
+        tokio::pin!(legacy_init);
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(legacy_init.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(!pu_core::paths::manifest_path(&root).exists());
+        drop(writer);
+        let response = legacy_init.await;
+        assert!(
+            matches!(&response, Response::Error { code, .. } if code == "PROJECT_REMOVED"),
+            "{response:?}"
+        );
+        assert!(!pu_core::paths::manifest_path(&root).exists());
+        assert!(engine.registered_projects().is_empty());
+
+        // A valid manifest appearing after the caller's first check still
+        // cannot bypass the writer's tombstone check.
+        std::fs::create_dir(pu_core::paths::pu_dir(&root)).unwrap();
+        manifest::write_manifest(&root, &Manifest::new(name.clone())).unwrap();
+        assert!(matches!(engine.register_project(&name, false).await,
+            Err(Response::Error { code, .. }) if code == "PROJECT_REMOVED"));
+        assert!(engine.registered_projects().is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_missing_manifest_on_explicit_reopen_should_keep_the_saved_config_bytes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let engine = Engine::new();
+        let root = init(&engine, &temp.path().join("project")).await;
+        let path = Path::new(&root);
+        let config = pu_core::paths::config_path(path);
+        let original = b"# project-specific settings\r\ndefaultAgent: terminal\r\n";
+        std::fs::write(&config, original).unwrap();
+        std::fs::remove_file(pu_core::paths::manifest_path(path)).unwrap();
+        assert!(matches!(
+            engine.handle_remove_project(&root, false).await,
+            Response::ProjectRemoved { removed: true, .. }
+        ));
+        assert!(matches!(
+            engine
+                .handle_request(Request::ReopenProject {
+                    project_root: root.clone()
+                })
+                .await,
+            Response::InitResult { created: true }
+        ));
+        assert_eq!(std::fs::read(config).unwrap(), original);
+        assert_eq!(engine.registered_projects(), vec![root]);
     }
 
     #[cfg(unix)]

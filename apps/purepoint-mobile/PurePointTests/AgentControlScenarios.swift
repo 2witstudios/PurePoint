@@ -572,6 +572,11 @@ extension AgentControlScenarios {
 
 extension AgentControlScenarios {
     static func removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects() async throws {
+        try await removalInvalidatesAStaleRefresh(recovering: false)
+        try await removalInvalidatesAStaleRefresh(recovering: true)
+    }
+
+    private static func removalInvalidatesAStaleRefresh(recovering: Bool) async throws {
         let (model, bridge, defaults, suite) = try await setup()
         defer { defaults.removePersistentDomain(forName: suite) }
         let both = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true},{"id":"/other","name":"Other","available":true}],"worktrees":[]}]}"#
@@ -582,9 +587,18 @@ extension AgentControlScenarios {
         bridge.holdInventory = true
         let flight = Task { await model.refresh() }
         try await wait { !bridge.inventories.isEmpty }
-        let receipt = try await model.workspaceRequest("workspace.removeProject", fields: [
-            "operationId": "remove-project", "machine": "local", "projectId": "/repo", "confirm": true,
-        ])
+        let receipt: WorkspaceOperation
+        if recovering {
+            let recovery = Task { try await model.operationStatus("remove-project", projectRemoval: ("local", "/repo")) }
+            try await wait { !bridge.managementStatuses.isEmpty }
+            bridge.managementStatuses.removeFirst().resume(
+                returning: try json(#"{"operationId":"remove-project","state":"succeeded"}"#))
+            receipt = try await recovery.value
+        } else {
+            receipt = try await model.workspaceRequest("workspace.removeProject", fields: [
+                "operationId": "remove-project", "machine": "local", "projectId": "/repo", "confirm": true,
+            ])
+        }
         try check(receipt.state == "succeeded", "The daemon confirmed removal")
         try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "Removal immediately invalidates only the target")
         bridge.inventories.removeFirst().resume(returning: try json(both))

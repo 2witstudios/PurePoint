@@ -1191,13 +1191,18 @@ impl Engine {
     }
 
     async fn open_project(&self, root: &str, explicit: bool) -> Response {
+        if !explicit {
+            // A legacy restore cannot recreate a manifest that startup is
+            // checking for the legacy removal marker.
+            self.registry_ready().await;
+        }
         let _activity = self.lock_project(root).await;
         if !explicit && let Some(error) = self.project_removed(root) {
             return error;
         }
         let response = self.handle_init(root).await;
         if matches!(response, Response::InitResult { .. })
-            && let Err(error) = self.register_project(root).await
+            && let Err(error) = self.register_project(root, explicit).await
         {
             return error;
         }

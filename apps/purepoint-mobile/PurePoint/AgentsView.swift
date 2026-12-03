@@ -328,7 +328,9 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                 }
             } catch {
                 result.state = "uncertain"; result.message = error.localizedDescription
-                if error.localizedDescription.contains("workspace_duplicate"), let status = try? await model.operationStatus(launch.id) {
+                if error.localizedDescription.contains("workspace_duplicate"), model.bridgeIdentity == launch.host,
+                   let status = try? await model.operationStatus(
+                    launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil) {
                     result.state = status.state; result.message = status.message
                 }
             }
@@ -354,7 +356,8 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     func checkStatus(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
         do {
-            let status = try await model.operationStatus(launch.id)
+            let status = try await model.operationStatus(
+                launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil)
             guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
             if launch.kind == "removeProject", status.state == "succeeded" {
                 await model.refresh()
