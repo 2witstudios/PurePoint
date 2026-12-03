@@ -1451,9 +1451,11 @@ impl ChatSession {
                 }));
             }
         } else {
-            inner
+            let entry = inner
                 .queue
-                .retain(|entry| entry.ids.message_id != message_id);
+                .iter()
+                .position(|entry| entry.ids.message_id == message_id)
+                .and_then(|at| inner.queue.remove(at));
             if outcome == SteerOutcome::Uncertain {
                 delivery.state = DeliveryState::Uncertain;
                 delivery.error =
@@ -1461,6 +1463,20 @@ impl ChatSession {
                 effects.push(Effect::event(Event::Unqueued {
                     id: message_id.to_owned(),
                 }));
+                if let Some(entry) = entry {
+                    let preview: String = entry.text().chars().take(160).collect();
+                    effects.push(Effect::event(Event::Item {
+                        item: pu_core::conversation::Item::new(
+                            format!("steer-uncertain:{message_id}"),
+                            None,
+                            ItemStatus::Completed,
+                            ItemBody::Notice {
+                                level: NoticeLevel::Warning,
+                                text: format!("Steering outcome uncertain for “{preview}”"),
+                            },
+                        ),
+                    }));
+                }
             }
         }
         effects.push(Self::delivery_event(delivery));
