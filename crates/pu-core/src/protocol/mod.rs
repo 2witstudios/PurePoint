@@ -217,6 +217,10 @@ pub enum Request {
     ConversationSend {
         agent_id: String,
         text: String,
+        /// Bind to the displayed native ID. An empty string binds to no native ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// Files uploaded with `attach_file`, sent only to an agent that
         /// reports `attachments`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -232,6 +236,9 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// Prefer non-interrupting delivery to the running turn.
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -258,6 +265,9 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// A composer can bind the action to the turn the person saw.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]

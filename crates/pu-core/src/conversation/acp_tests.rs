@@ -33,6 +33,161 @@ fn options() -> OpenOptions {
 }
 
 #[test]
+fn given_a_claude_goal_extension_should_use_negotiated_actions_and_provider_updates() {
+    let mut h = Harness::open(
+        OpenOptions {
+            require_exact_resume: true,
+            ..options()
+        },
+        json!({
+            "protocolVersion": 1,
+            "agentInfo": {"name": "Claude Agent"},
+            "agentCapabilities": {"loadSession": true},
+            "_meta": {"goal": {"version": 1, "controlMethod": "_session/goal", "actions": ["set", "clear"]}},
+        }),
+        json!({}),
+    );
+    for (text, action, objective, state) in [
+        (
+            "/goal Finish the fixture",
+            "set",
+            Some("Finish the fixture"),
+            json!({"objective":"Finish the fixture","status":"active"}),
+        ),
+        ("/goal clear", "clear", None, Value::Null),
+    ] {
+        h.send(UserMessage {
+            text: text.into(),
+            ..Default::default()
+        });
+        let call = h.last_write().clone();
+        assert_eq!(call["method"], "_session/goal");
+        assert_eq!(call["params"]["action"], action);
+        assert_eq!(call["params"]["objective"].as_str(), objective);
+        let session = h.snapshot().thread.native_session_id.clone().unwrap();
+        h.feed(json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":session,"update":{"sessionUpdate":"session_info_update","_meta":{"goal":state}},
+        }}));
+        h.feed(json!({"jsonrpc":"2.0","id":call["id"],"result":{}}));
+        assert_eq!(
+            h.snapshot()
+                .session
+                .goal
+                .as_ref()
+                .unwrap()
+                .current
+                .as_ref()
+                .map(|goal| goal.objective.as_str()),
+            objective
+        );
+        assert_eq!(
+            h.snapshot().turn.as_ref().unwrap().status,
+            TurnStatus::Completed
+        );
+        let text = if objective.is_some() {
+            "Goal active: Finish the fixture"
+        } else {
+            "Goal cleared."
+        };
+        assert!(h.snapshot().items.iter().any(|item| matches!(&item.body,
+            ItemBody::Notice { text: notice, .. } if notice == text)));
+    }
+    let before = h.writes.len();
+    h.send(UserMessage {
+        text: "/goal pause".into(),
+        ..Default::default()
+    });
+    assert_eq!(h.writes.len(), before);
+    assert_eq!(
+        h.snapshot().turn.as_ref().unwrap().status,
+        TurnStatus::Failed
+    );
+    assert!(
+        h.writes
+            .iter()
+            .all(|frame| frame["method"] != "session/prompt")
+    );
+}
+
+#[test]
+fn given_explicit_acp_resume_should_wait_for_the_scoped_native_index_before_load() {
+    let mut h = Harness::new(OpenOptions {
+        resume: Some("target".into()),
+        import_history: true,
+        ..options()
+    });
+    let initialize = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc":"2.0","id":initialize,"result":{
+        "protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}
+    }}));
+    let list = h.last_write().clone();
+    assert_eq!(list["method"], "session/list");
+    assert_eq!(list["params"], json!({"cwd":"/work"}));
+    h.feed(
+        json!({"jsonrpc":"2.0","id":list["id"],"result":{"sessions":[
+            {"sessionId":"other","cwd":"/work","title":"Current worktree"}
+        ]}}),
+    );
+    assert!(h.driver.broken());
+    assert!(
+        h.writes
+            .iter()
+            .all(|frame| frame["method"] != "session/load")
+    );
+}
+
+#[test]
+fn given_opencode_native_replay_should_retain_image_only_input_and_split_text_around_tools() {
+    let mut h = Harness::new(OpenOptions {
+        resume: Some("target".into()),
+        import_history: true,
+        ..options()
+    });
+    let initialize = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc":"2.0","id":initialize,"result":{
+        "protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"2.3.0"},
+        "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}
+    }}));
+    let list = h.last_write()["id"].clone();
+    h.feed(json!({"jsonrpc":"2.0","id":list,"result":{
+        "sessions":[{"sessionId":"target","cwd":"/work"}]
+    }}));
+    let load = h.last_write().clone();
+    assert_eq!(load["method"], "session/load");
+    for update in [
+        json!({"sessionUpdate":"user_message_chunk","messageId":"u","content":{"type":"text","text":""}}),
+        json!({"sessionUpdate":"user_message_chunk","messageId":"u","content":{"type":"image","mimeType":"image/png","data":"fixture"}}),
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"Check"}}),
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"ing"}}),
+        json!({"sessionUpdate":"tool_call","toolCallId":"tool","title":"Fixture tool","status":"completed"}),
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"Done"}}),
+    ] {
+        h.feed(json!({"method":"session/update","params":{"sessionId":"target","update":update}}));
+    }
+    let effects = h
+        .driver
+        .handle(&json!({"jsonrpc":"2.0","id":load["id"],"result":{}}));
+    let items = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::NativeHistory { items, .. } => Some(items),
+            _ => None,
+        })
+        .expect("native session/load replay");
+    let bodies: Vec<_> = items.iter().map(|item| &item.body).collect();
+    assert!(
+        matches!(bodies.as_slice(), [
+        ItemBody::UserMessage { text: user, .. },
+        ItemBody::AssistantMessage { text: before },
+        ItemBody::Tool { name, .. },
+        ItemBody::AssistantMessage { text: after }
+    ] if user == "[Image attachment]" && before == "Checking" && name == "Fixture tool" && after == "Done"),
+        "{bodies:?}"
+    );
+    assert_ne!(items[1].id, items[3].id);
+}
+
+#[test]
 fn given_an_acp_steering_handshake_should_enable_only_known_managed_adapters() {
     // given
     for (name, extension, point_guard, expected) in [
@@ -217,7 +372,12 @@ impl Harness {
     fn absorb(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
+                Effect::Steer { .. }
+                | Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory { .. } => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -495,7 +655,9 @@ fn given_opencode_startup_should_report_commands_models_modes_usage_cost_and_tur
         [
             ("init", CommandKind::Command),
             ("review", CommandKind::Command),
-            ("compact", CommandKind::Command)
+            ("compact", CommandKind::Command),
+            ("new", CommandKind::Command),
+            ("resume", CommandKind::Command)
         ]
     );
     assert_eq!(session.commands[2].description, "Compact the session");

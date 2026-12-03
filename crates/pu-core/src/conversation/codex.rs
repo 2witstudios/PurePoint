@@ -35,15 +35,19 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{Value, json};
 
 use super::PreparedAttachment;
-use super::driver::{Turns, content_text, pretty, scoped, str_at};
+use super::driver::{
+    GoalCommand, NativeSession, Turns, content_text, native_goal, pretty, scoped, slash_command,
+    str_at,
+};
+use super::input::SENDER_CONTEXT_PREFIX;
 use super::{
     Account, Capabilities, CodexSandbox, CommandKind, Decision, Driver, DriverError, DriverKind,
-    Effect, Event, FailureKind, FileChange, FileChangeKind, Hunk, Item, ItemBody, ItemStatus,
-    McpServer, McpServerStatus, ModeOption, ModelOption, NoticeLevel, OpenOptions, OptionKind,
-    PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RateLimit, RateLimitStatus,
-    RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds, SessionCommand,
-    SessionInfoUpdate, Thread, TokenCounts, ToolCategory, TurnStatus, Usage, UserMessage,
-    WebResult,
+    Effect, Event, FailureKind, FileChange, FileChangeKind, GoalState, Hunk, Item, ItemBody,
+    ItemStatus, McpServer, McpServerStatus, ModeOption, ModelOption, NoticeLevel, OpenOptions,
+    OptionKind, PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RateLimit,
+    RateLimitStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds, Sender,
+    SessionCommand, SessionInfoUpdate, Thread, TokenCounts, ToolCategory, TurnStatus, Usage,
+    UserMessage, WebResult,
 };
 
 /// What the driver asks Codex about the session once its thread is open,
@@ -58,6 +62,9 @@ const SESSION_READS: [&str; 5] = [
 
 /// The share of a usage limit past which it is shown as close.
 const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
+const MAX_NATIVE_HISTORY_TURNS: usize = 1000;
+// Leave one transcript slot for the notice when older history is omitted.
+const MAX_NATIVE_HISTORY_ITEMS: usize = super::MAX_TRANSCRIPT_ITEMS - 1;
 
 enum Call {
     Initialize,
@@ -65,6 +72,14 @@ enum Call {
         open_thread: bool,
     },
     OpenThread,
+    VerifyResumeScope,
+    PersistFresh,
+    ListSessions(String),
+    History,
+    Goal {
+        message_id: Option<String>,
+        clear: bool,
+    },
     /// A turn (`turn/start` or `review/start`), with the held settings it
     /// carries.
     StartTurn(Settings),
@@ -183,6 +198,10 @@ enum Work {
         message: UserMessage,
     },
     Compact(UserMessage),
+    Goal {
+        command: GoalCommand,
+        message: UserMessage,
+    },
 }
 
 struct Waiting {
@@ -212,6 +231,10 @@ pub struct CodexDriver {
     turns: Turns,
     thread: Thread,
     thread_id: Option<String>,
+    native_cwd: Option<String>,
+    goal_supported: bool,
+    history_turns: usize,
+    history: VecDeque<Item>,
     /// Why the thread could not be opened; every message then fails with it.
     open_error: Option<String>,
     native_turn: Option<String>,
@@ -233,6 +256,7 @@ pub struct CodexDriver {
     current_model: Option<String>,
     initialized: bool,
     models_read: bool,
+    skills_read: bool,
     /// The thread's reasoning effort, kept across a model change.
     effort: Option<String>,
     current_mode: Option<Mode>,
@@ -265,11 +289,16 @@ impl CodexDriver {
             current_model: options.model.clone(),
             initialized: false,
             models_read: false,
+            skills_read: false,
             current_mode: Mode::from_permission(options.permission),
             options,
             turns: Turns::default(),
             thread,
             thread_id: None,
+            native_cwd: None,
+            goal_supported: false,
+            history_turns: 0,
+            history: VecDeque::new(),
             open_error: None,
             native_turn: None,
             waiting: VecDeque::new(),
@@ -507,6 +536,15 @@ impl CodexDriver {
         }
         let (command, rest) = slash_command(&msg.text);
         let work = match command {
+            Some("goal") => {
+                if !msg.attachments.is_empty() || !msg.mentions.is_empty() {
+                    return Err(DriverError::InvalidDecision("/goal takes text only".into()));
+                }
+                Work::Goal {
+                    command: GoalCommand::parse(rest),
+                    message: msg.clone(),
+                }
+            }
             Some("compact")
                 if msg.attachments.is_empty() && msg.mentions.is_empty() && rest.is_empty() =>
             {
@@ -517,6 +555,21 @@ impl CodexDriver {
                     instructions: (!rest.is_empty()).then(|| rest.to_owned()),
                     message: msg.clone(),
                 }
+            }
+            Some("compact" | "review") => {
+                return Err(DriverError::InvalidDecision(
+                    "Use /compact or /review [instructions] without attachments or mentions."
+                        .into(),
+                ));
+            }
+            Some(name)
+                if self.skills_read
+                    && !name.contains('/')
+                    && !self.skills.iter().any(|(skill, _)| skill == name) =>
+            {
+                return Err(DriverError::InvalidDecision(format!(
+                    "/{name} is not available in Codex managed chat."
+                )));
             }
             _ => Work::Message {
                 message: msg.clone(),
@@ -709,6 +762,33 @@ impl CodexDriver {
         if self.compacting {
             return;
         }
+        if self.calls.values().any(|call| {
+            matches!(
+                call,
+                Call::Goal {
+                    message_id: Some(_),
+                    ..
+                }
+            )
+        }) {
+            return;
+        }
+        if self.turn().is_none()
+            && let Some(Waiting {
+                work: Work::Goal { .. },
+                ..
+            }) = self.waiting.front()
+            && let Some(waiting) = self.waiting.pop_front()
+            && let Work::Goal { command, .. } = waiting.work
+        {
+            out.extend(waiting.tracked.then(|| {
+                Effect::event(Event::Unqueued {
+                    id: waiting.ids.message_id.clone(),
+                })
+            }));
+            out.push(self.goal_request(&thread_id, command, Some(waiting.ids.message_id)));
+            return;
+        }
         self.begin_next(out);
         // Stopped before it was ever sent: end it here.
         if self.unsent.is_some() && self.turns.interrupting {
@@ -721,11 +801,26 @@ impl CodexDriver {
                 message: msg,
                 paths,
             }) => {
-                if !msg.attachments.is_empty() && !self.models_read {
+                let slash = slash_command(&msg.text)
+                    .0
+                    .filter(|name| !name.contains('/'));
+                if (!msg.attachments.is_empty() && !self.models_read)
+                    || (slash.is_some() && !self.skills_read)
+                {
                     self.unsent = Some(Work::Message {
                         message: msg,
                         paths,
                     });
+                    return;
+                }
+                if let Some(name) = slash
+                    && !self.skills.iter().any(|(skill, _)| skill == name)
+                {
+                    self.end_turn(
+                        TurnStatus::Failed,
+                        Some(format!("/{name} is not available in Codex managed chat.")),
+                        out,
+                    );
                     return;
                 }
                 if !msg.attachments.is_empty() && !self.takes_images() {
@@ -790,6 +885,7 @@ impl CodexDriver {
                     json!({"threadId": thread_id}),
                 ));
             }
+            Some(Work::Goal { .. }) => unreachable!("goals are handled before opening a turn"),
             None => {}
         }
     }
@@ -797,6 +893,12 @@ impl CodexDriver {
     /// Open the next waiting message's turn, if Codex is free.
     fn begin_next(&mut self, out: &mut Vec<Effect>) {
         if self.unsent.is_some() || self.turns.current().is_some() || self.compacting {
+            return;
+        }
+        if matches!(
+            self.waiting.front().map(|waiting| &waiting.work),
+            Some(Work::Goal { .. })
+        ) {
             return;
         }
         let Some(waiting) = self.waiting.pop_front() else {
@@ -933,6 +1035,119 @@ impl CodexDriver {
                 }
                 self.opened(id, result, out);
             }
+            Call::VerifyResumeScope => {
+                let thread = &result["thread"];
+                let cwd = str_at(thread, "cwd");
+                if let Some(error) = error {
+                    self.open_failed(format!("Codex could not look up the session: {error}"), out);
+                } else if cwd.is_empty() || thread["id"].as_str() != self.options.resume.as_deref()
+                {
+                    self.open_failed("Codex could not confirm the session scope.".into(), out);
+                } else {
+                    self.native_cwd = Some(cwd.to_owned());
+                    out.push(self.open_thread());
+                }
+            }
+            Call::PersistFresh => {
+                if let Some(error) = error {
+                    self.open_failed(
+                        format!("Codex could not save the new session: {error}"),
+                        out,
+                    );
+                }
+            }
+            Call::ListSessions(request_id) => {
+                let result = match (error, result["data"].as_array()) {
+                    (Some(error), _) => Err(error),
+                    (None, None) => Err("Codex returned an invalid thread list.".into()),
+                    (None, Some(threads)) => Ok(threads
+                        .iter()
+                        .filter(|thread| {
+                            thread["parentThreadId"].is_null()
+                                && thread["agentRole"].is_null()
+                                && thread["ephemeral"].as_bool() != Some(true)
+                        })
+                        .filter_map(|thread| {
+                            Some(NativeSession {
+                                id: thread["id"].as_str()?.to_owned(),
+                                cwd: thread["cwd"].as_str()?.to_owned(),
+                                label: ["name", "preview"]
+                                    .into_iter()
+                                    .map(|key| str_at(thread, key))
+                                    .find(|label| !label.is_empty())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                            })
+                        })
+                        .collect()),
+                };
+                out.push(Effect::NativeSessions { request_id, result });
+            }
+            Call::History => {
+                if let Some(error) = error {
+                    self.open_failed(
+                        format!("Codex could not read the resumed history: {error}"),
+                        out,
+                    );
+                    return;
+                }
+                let Some(turns) = result["data"].as_array() else {
+                    self.open_failed("Codex returned an invalid history page.".into(), out);
+                    return;
+                };
+                self.history_turns += turns.len();
+                let mut truncated = false;
+                let items = history_items(&self.options.id_scope, turns.iter().rev());
+                for item in items.into_iter().rev() {
+                    if self.history.len() == MAX_NATIVE_HISTORY_ITEMS {
+                        truncated = true;
+                        break;
+                    }
+                    self.history.push_front(item);
+                }
+                let next = result["nextCursor"].as_str().filter(|_| !turns.is_empty());
+                if let Some(cursor) = next
+                    && self.history_turns < MAX_NATIVE_HISTORY_TURNS
+                    && self.history.len() < MAX_NATIVE_HISTORY_ITEMS
+                {
+                    out.push(self.history_page(Some(cursor)));
+                } else {
+                    let history = std::mem::take(&mut self.history);
+                    out.push(Effect::NativeHistory {
+                        items: history.into(),
+                        limited: truncated || next.is_some(),
+                    });
+                }
+            }
+            Call::Goal { message_id, clear } => {
+                let goal = if clear && result["cleared"].is_boolean() {
+                    Some(GoalState::default())
+                } else {
+                    result.get("goal").and_then(native_goal)
+                };
+                if let Some(goal) = &goal {
+                    self.report_goal(goal.clone(), out);
+                }
+                if let Some(message_id) = message_id {
+                    let error = error.or_else(|| {
+                        goal.is_none()
+                            .then(|| "Codex did not confirm the goal state.".into())
+                    });
+                    let text = match (&error, goal.and_then(|goal| goal.current)) {
+                        (Some(error), _) => error.clone(),
+                        (None, Some(goal)) => format!("Goal {}: {}", goal.status, goal.objective),
+                        (None, None) => "No goal is set.".into(),
+                    };
+                    let level = if error.is_some() {
+                        NoticeLevel::Error
+                    } else {
+                        NoticeLevel::Info
+                    };
+                    out.push(self.notice(message_id.clone(), level, &text, None));
+                    out.push(Effect::ControlComplete { message_id, error });
+                }
+                self.pump(out);
+            }
             Call::StartTurn(settings) => match error {
                 Some(error) => {
                     out.push(self.selection());
@@ -1009,14 +1224,13 @@ impl CodexDriver {
                 }
             }
             Call::Read(read) => {
-                if matches!(read, Read::Models) {
-                    self.models_read = true;
-                    if error.is_none() {
-                        self.read_result(read, result, out);
-                    }
-                    self.pump(out);
-                } else if error.is_none() {
+                self.models_read |= matches!(read, Read::Models);
+                self.skills_read |= matches!(read, Read::Skills);
+                if error.is_none() {
                     self.read_result(read, result, out);
+                }
+                if matches!(read, Read::Models | Read::Skills) {
+                    self.pump(out);
                 }
             }
             Call::Other => {}
@@ -1091,8 +1305,17 @@ impl CodexDriver {
         }
         match &self.options.resume {
             Some(thread_id) => {
+                if self.options.import_history && self.native_cwd.is_none() {
+                    return self.call(
+                        Call::VerifyResumeScope,
+                        "thread/read",
+                        json!({
+                            "threadId": thread_id, "includeTurns": false,
+                        }),
+                    );
+                }
                 params["threadId"] = thread_id.clone().into();
-                params["excludeTurns"] = true.into();
+                params["excludeTurns"] = (!self.options.import_history).into();
                 self.call(Call::OpenThread, "thread/resume", params)
             }
             None => self.call(Call::OpenThread, "thread/start", params),
@@ -1124,6 +1347,7 @@ impl CodexDriver {
     /// rest of the session, and send what is waiting.
     fn opened(&mut self, id: String, result: &Value, out: &mut Vec<Effect>) {
         self.thread_id = Some(id.clone());
+        self.native_cwd = result["thread"]["cwd"].as_str().map(str::to_owned);
         let model = str_at(result, "model");
         let effort = str_at(result, "reasoningEffort");
         if !effort.is_empty() {
@@ -1142,6 +1366,32 @@ impl CodexDriver {
             self.thread = thread.clone();
             out.push(Effect::event(Event::Thread { thread }));
         }
+        if self.options.resume.is_some() && self.options.import_history {
+            if result["thread"]["historyMode"] == "paginated" {
+                out.push(self.history_page(None));
+            } else if let Some(turns) = result["thread"]["turns"].as_array() {
+                let skipped_turns = turns.len().saturating_sub(MAX_NATIVE_HISTORY_TURNS);
+                let mut items = history_items(&self.options.id_scope, &turns[skipped_turns..]);
+                let skipped_items = items.len().saturating_sub(MAX_NATIVE_HISTORY_ITEMS);
+                items.drain(..skipped_items);
+                out.push(Effect::NativeHistory {
+                    items,
+                    limited: skipped_turns != 0 || skipped_items != 0,
+                });
+            }
+        }
+        if self.options.persist_fresh && self.options.resume.is_none() {
+            // Codex has no rollout to resume until its first persisted operation.
+            // A native title materializes the thread without writing a message.
+            out.push(self.call(
+                Call::PersistFresh,
+                "thread/name/set",
+                json!({
+                    "threadId": self.thread_id,
+                    "name": "New session",
+                }),
+            ));
+        }
         let approval = result["approvalPolicy"].as_str().unwrap_or("");
         if self.options.permission != PermissionMode::Plan {
             self.thread_sandbox = reported_sandbox(result);
@@ -1158,7 +1408,76 @@ impl CodexDriver {
         out.push(self.read(Read::Account, SESSION_READS[2], json!({})));
         out.push(self.read(Read::RateLimits, SESSION_READS[3], Value::Null));
         out.push(self.read(Read::Mcp, SESSION_READS[4], json!({})));
+        if self
+            .options
+            .agent_version
+            .as_deref()
+            .and_then(super::version_parts)
+            .is_some_and(|version| version.as_slice() >= &[0, 173, 0])
+        {
+            let thread_id = self.thread_id.clone().expect("set above");
+            out.push(self.goal_request(&thread_id, GoalCommand::Read, None));
+        }
         self.pump(out);
+    }
+
+    fn history_page(&mut self, cursor: Option<&str>) -> Effect {
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "sortDirection": "desc",
+            "itemsView": "full",
+            "limit": 100,
+        });
+        if let Some(cursor) = cursor {
+            params["cursor"] = cursor.into();
+        }
+        self.call(Call::History, "thread/turns/list", params)
+    }
+
+    fn goal_request(
+        &mut self,
+        thread: &str,
+        command: GoalCommand,
+        message_id: Option<String>,
+    ) -> Effect {
+        let mut params = json!({"threadId": thread});
+        let clear = command == GoalCommand::Clear;
+        if command != GoalCommand::Read {
+            params["origin"] = "user".into();
+        }
+        let method = match command {
+            GoalCommand::Read => "thread/goal/get",
+            GoalCommand::Clear => "thread/goal/clear",
+            GoalCommand::Set(objective) => {
+                params["objective"] = objective.into();
+                params["status"] = "active".into();
+                "thread/goal/set"
+            }
+            GoalCommand::Pause | GoalCommand::Resume => {
+                params["status"] = if command == GoalCommand::Pause {
+                    "paused"
+                } else {
+                    "active"
+                }
+                .into();
+                "thread/goal/set"
+            }
+        };
+        self.call(Call::Goal { message_id, clear }, method, params)
+    }
+
+    fn report_goal(&mut self, goal: GoalState, out: &mut Vec<Effect>) {
+        let commands = if self.goal_supported {
+            None
+        } else {
+            self.goal_supported = true;
+            Some(self.commands())
+        };
+        out.push(self.session(SessionInfoUpdate {
+            goal: Some(goal),
+            commands,
+            ..Default::default()
+        }));
     }
 
     /// Codex started a turn with held settings: they are now current.
@@ -1195,6 +1514,14 @@ impl CodexDriver {
                 kind: CommandKind::Command,
             },
         ];
+        if self.goal_supported {
+            commands.push(SessionCommand {
+                name: "goal".into(),
+                description: "Show or change the session goal".into(),
+                argument_hint: Some("[objective | pause | resume | clear]".into()),
+                kind: CommandKind::Command,
+            });
+        }
         for (name, _) in &self.skills {
             if commands.iter().all(|c| c.name != *name) {
                 let description = self
@@ -1210,6 +1537,7 @@ impl CodexDriver {
                 });
             }
         }
+        super::driver::session_commands(&mut commands);
         commands
     }
 
@@ -1513,11 +1841,19 @@ impl CodexDriver {
             }
             "warning" => {
                 let text = str_at(params, "message");
-                if !text.is_empty() {
+                if !text.is_empty() && !combined_instructions_advisory(text) {
                     self.warnings += 1;
                     let id = scoped(scope, &format!("warning-{}", self.warnings));
                     out.push(self.notice(id, NoticeLevel::Warning, text, parent));
                 }
+            }
+            "thread/goal/updated" if parent.is_none() => {
+                if let Some(goal) = params.get("goal").and_then(native_goal) {
+                    self.report_goal(goal, out);
+                }
+            }
+            "thread/goal/cleared" if parent.is_none() => {
+                self.report_goal(GoalState::default(), out);
             }
             "error" => {
                 let text = str_at(&params["error"], "message");
@@ -1872,6 +2208,7 @@ impl Waiting {
         match &self.work {
             Work::Message { message, .. }
             | Work::Review { message, .. }
+            | Work::Goal { message, .. }
             | Work::Compact(message) => message,
         }
     }
@@ -1970,10 +2307,15 @@ impl Driver for CodexDriver {
 
     fn starting(&self) -> bool {
         !self.initialized
-            || self
-                .calls
-                .values()
-                .any(|call| matches!(call, Call::OpenThread | Call::ProbeSandbox { .. }))
+            || self.calls.values().any(|call| {
+                matches!(
+                    call,
+                    Call::OpenThread
+                        | Call::VerifyResumeScope
+                        | Call::PersistFresh
+                        | Call::ProbeSandbox { .. }
+                )
+            })
     }
 
     fn activate(&mut self) -> Vec<Effect> {
@@ -2034,12 +2376,11 @@ impl Driver for CodexDriver {
     }
 
     fn can_steer(&self, message: &UserMessage) -> bool {
-        let (command, rest) = slash_command(&message.text);
-        let native_control = message.attachments.is_empty()
-            && message.mentions.is_empty()
-            && (command == Some("review") || (command == Some("compact") && rest.is_empty()));
         self.steer_target().is_some()
-            && !native_control
+            && !message.text.trim_start().starts_with('!')
+            && slash_command(&message.text)
+                .0
+                .is_none_or(|name| name.contains('/'))
             && (message.attachments.is_empty() || self.takes_images())
     }
 
@@ -2224,10 +2565,42 @@ impl Driver for CodexDriver {
             || self.compacting
             || self.steering()
             || self.in_flight_settings().is_some()
+            || self.calls.values().any(|call| {
+                matches!(
+                    call,
+                    Call::Goal {
+                        message_id: Some(_),
+                        ..
+                    }
+                )
+            })
     }
 
     fn broken(&self) -> bool {
         self.open_error.is_some()
+    }
+
+    fn session_opened(&self) -> bool {
+        self.thread_id.is_some()
+            && !self
+                .calls
+                .values()
+                .any(|call| matches!(call, Call::History | Call::PersistFresh))
+    }
+
+    fn native_cwd(&self) -> Option<&str> {
+        self.native_cwd.as_deref()
+    }
+
+    fn list_sessions(&mut self, request_id: String) -> Result<Vec<Effect>, DriverError> {
+        let cwd = self.options.cwd.clone();
+        Ok(vec![self.call(
+            Call::ListSessions(request_id),
+            "thread/list",
+            json!({
+                "cwd": cwd, "limit": 100,
+            }),
+        )])
     }
 }
 
@@ -2251,14 +2624,20 @@ fn private_paths(
         .collect()
 }
 
-fn slash_command(text: &str) -> (Option<&str>, &str) {
-    match text.trim().strip_prefix('/') {
-        Some(after) => match after.split_once(char::is_whitespace) {
-            Some((name, rest)) => (Some(name), rest.trim()),
-            None => (Some(after), ""),
-        },
-        None => (None, ""),
-    }
+fn combined_instructions_advisory(text: &str) -> bool {
+    // Codex already loaded these instructions. The trace retains the frame
+    // while project-file truncation and other warnings still reach the chat.
+    let Some((bytes, budget)) = text
+        .strip_prefix("Combined user instructions use ")
+        .and_then(|text| text.split_once(" bytes, above the "))
+        .and_then(|(bytes, rest)| {
+            rest.strip_suffix("-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.")
+                .map(|budget| (bytes, budget))
+        })
+    else {
+        return false;
+    };
+    matches!((bytes.parse::<usize>(), budget.parse::<usize>()), (Ok(bytes), Ok(budget)) if bytes > budget && budget > 0)
 }
 
 fn id_key(id: &Value) -> Option<String> {
@@ -2528,6 +2907,55 @@ fn parse_hunks(diff: &str) -> Vec<Hunk> {
 }
 
 /// Map one Codex thread item. `None` for items the conversation does not show.
+fn history_items<'a>(scope: &str, turns: impl IntoIterator<Item = &'a Value>) -> Vec<Item> {
+    let mut out = Vec::new();
+    for turn in turns {
+        let turn_id = scoped(scope, str_at(turn, "id"));
+        for native in turn["items"].as_array().into_iter().flatten() {
+            if native["type"] == "userMessage" {
+                let parts = native["content"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                // Codex stores the separate PurePoint context input alongside
+                // the visible text. Keep literal text, including a sole part
+                // that happens to begin with the marker.
+                let visible = match parts.split_last() {
+                    Some((last, visible))
+                        if !visible.is_empty()
+                            && str_at(last, "text")
+                                .strip_prefix(SENDER_CONTEXT_PREFIX)
+                                .is_some_and(|json| {
+                                    serde_json::from_str::<Sender>(json).is_ok()
+                                }) =>
+                    {
+                        visible
+                    }
+                    _ => parts,
+                };
+                let text = visible
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                out.push(Item::new(
+                    scoped(scope, str_at(native, "id")),
+                    Some(turn_id.clone()),
+                    ItemStatus::Completed,
+                    ItemBody::UserMessage {
+                        text,
+                        attachments: None,
+                        mentions: None,
+                    },
+                ));
+            } else if let Some(item) = item(scope, native, true, Some(turn_id.clone())) {
+                out.push(item);
+            }
+        }
+    }
+    out
+}
+
 fn item(scope: &str, native: &Value, completed: bool, turn_id: Option<String>) -> Option<Item> {
     let id = str_at(native, "id");
     if id.is_empty() {

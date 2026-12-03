@@ -143,6 +143,7 @@ export function mergeSessionInfo(
   if (update.usage !== undefined) merged.usage = update.usage;
   if (update.rate_limit !== undefined) merged.rate_limit = update.rate_limit;
   if (update.account !== undefined) merged.account = update.account;
+  if (update.goal !== undefined) merged.goal = update.goal;
   // An emptied list is left out, as the daemon writes it.
   if (update.commands !== undefined) {
     if (update.commands.length > 0) merged.commands = update.commands;

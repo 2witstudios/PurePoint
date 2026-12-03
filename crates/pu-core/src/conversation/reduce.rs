@@ -3,13 +3,10 @@
 use std::collections::HashMap;
 
 use super::{
-    CONVERSATION_SCHEMA_VERSION, Capabilities, Event, Item, ItemBody, ItemStatus, RequestStatus,
-    Snapshot, Thread, Turn, TurnStatus,
+    CONVERSATION_SCHEMA_VERSION, Capabilities, Event, Item, ItemBody, ItemStatus,
+    MAX_TRANSCRIPT_ITEMS, RequestStatus, Snapshot, Thread, Turn, TurnStatus,
 };
 
-/// Oldest items are dropped past this count so one long session cannot grow
-/// the daemon without bound.
-const MAX_ITEMS: usize = 5_000;
 /// Per-item cap on streamed text and output.
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
@@ -199,7 +196,7 @@ impl Conversation {
     /// need not publish it.
     pub fn apply(&mut self, event: &Event, now_ms: i64) -> bool {
         let changed = match event {
-            Event::Unknown => false,
+            Event::SnapshotChanged | Event::Unknown => false,
             Event::Delivery { delivery } => {
                 let key = delivery.request_id.clone();
                 if self.snapshot.deliveries.get(&key) == Some(delivery.as_ref()) {
@@ -379,9 +376,7 @@ impl Conversation {
         let id = item.id.clone();
         self.snapshot.items.push(item);
         self.index.insert(id, self.snapshot.items.len() - 1);
-        if self.snapshot.items.len() > MAX_ITEMS {
-            let excess = self.snapshot.items.len() - MAX_ITEMS;
-            self.snapshot.items.drain(..excess);
+        if self.snapshot.retain_latest_items(MAX_TRANSCRIPT_ITEMS) != 0 {
             self.reindex();
         }
         true
@@ -679,17 +674,17 @@ mod tests {
     fn given_more_items_than_the_cap_should_drop_the_oldest_and_still_update_the_rest() {
         // given
         let mut c = conversation();
-        for n in 0..MAX_ITEMS + 3 {
+        for n in 0..MAX_TRANSCRIPT_ITEMS + 3 {
             c.apply(&message(&format!("m{n}"), "x", ItemStatus::Completed), 1);
         }
 
         // when
-        let last = format!("m{}", MAX_ITEMS + 2);
+        let last = format!("m{}", MAX_TRANSCRIPT_ITEMS + 2);
         c.apply(&message(&last, "updated", ItemStatus::Completed), 2);
 
         // then
         let s = c.snapshot();
-        assert_eq!(s.items.len(), MAX_ITEMS);
+        assert_eq!(s.items.len(), MAX_TRANSCRIPT_ITEMS);
         assert_eq!(s.items[0].id, "m3");
         assert_eq!(
             s.items.last().unwrap().body,

@@ -27,6 +27,8 @@ pub use input::{Attachment, Mention, Sender, SenderSource, UserMessage};
 pub use reduce::Conversation;
 
 pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
+/// Maximum number of transcript items retained by the daemon.
+pub const MAX_TRANSCRIPT_ITEMS: usize = 5_000;
 
 /// Which protocol the daemon speaks to the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -682,11 +684,31 @@ pub struct Account {
     pub plan: Option<String>,
 }
 
+/// Provider-reported state, scoped to the current native session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Goal {
+    pub objective: String,
+    pub status: String,
+}
+
+/// An empty current goal means the provider confirmed that it has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct GoalState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub current: Option<Goal>,
+}
+
 /// What the agent has said about its session: title, what can be invoked,
 /// models, modes, usage and account. Every field is empty until it says.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub goal: Option<GoalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
@@ -725,6 +747,9 @@ impl SessionInfo {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionInfoUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub goal: Option<GoalState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
@@ -781,6 +806,7 @@ impl SessionInfo {
         set_some(&mut self.rate_limit, &update.rate_limit);
         set(&mut self.mcp_servers, &update.mcp_servers);
         set_some(&mut self.account, &update.account);
+        set_some(&mut self.goal, &update.goal);
         *self != before
     }
 }
@@ -925,13 +951,16 @@ pub(crate) fn is_zero(n: &u64) -> bool {
 }
 
 impl Snapshot {
+    /// Remove the oldest items beyond this limit and return the number removed.
+    pub fn retain_latest_items(&mut self, limit: usize) -> usize {
+        let removed = self.items.len().saturating_sub(limit);
+        self.items.drain(..removed);
+        removed
+    }
+
     /// The same conversation with only its newest `limit` items.
     pub fn tail(mut self, limit: usize) -> Self {
-        if self.items.len() > limit {
-            let cut = self.items.len() - limit;
-            self.items.drain(..cut);
-            self.omitted_items += cut as u64;
-        }
+        self.omitted_items += self.retain_latest_items(limit) as u64;
         self
     }
 
@@ -1015,6 +1044,10 @@ pub enum Event {
     Delivery {
         delivery: Box<Delivery>,
     },
+    /// Internal signal to replace the transcript with a fresh snapshot.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    SnapshotChanged,
     /// An event type added after this client was built (CONV-006): read so
     /// the rest of the stream still decodes, and ignored. Never sent.
     #[serde(other)]

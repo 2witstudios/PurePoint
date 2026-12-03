@@ -163,9 +163,9 @@ struct ConversationModelTests {
               "expected_turn_id": "turn-known"]),
             (.conversationSubmitSteered(
                 agentId: "ag-1", requestId: "req-1", text: "steer", attachments: [],
-                mentions: [], expectedTurnId: "turn-known"),
+                mentions: [], expectedTurnId: "turn-known", expectedSessionId: "native-A"),
              ["type": "conversation_submit_steered", "agent_id": "ag-1", "request_id": "req-1",
-              "text": "steer", "expected_turn_id": "turn-known", "ui": true]),
+              "text": "steer", "expected_turn_id": "turn-known", "expected_session_id": "native-A", "ui": true]),
             (.conversationUnqueue(agentId: "ag-1", queuedId: "user-2"),
              ["type": "conversation_unqueue", "agent_id": "ag-1", "queued_id": "user-2"]),
             (.conversationCompact(agentId: "ag-1"), ["type": "conversation_compact", "agent_id": "ag-1"]),

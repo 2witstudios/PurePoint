@@ -35,9 +35,13 @@ private func thought(_ id: String, _ value: String = "", status: ConversationIte
 }
 
 final class AgentChatHistoryTests: XCTestCase {
-    private func makeSnapshot(_ ids: [String], omitted: Int, revision: Int) throws -> ConversationSnapshot {
+    private func makeSnapshot(
+        _ ids: [String], omitted: Int, revision: Int, nativeSessionId: String? = nil
+    ) throws -> ConversationSnapshot {
+        var thread = ["driver": "claude"]
+        thread["native_session_id"] = nativeSessionId
         let payload: [String: Any] = [
-            "agent_id": "agent", "revision": revision, "thread": ["driver": "claude"],
+            "agent_id": "agent", "revision": revision, "thread": thread,
             "capabilities": [:], "requests": [],
             "items": ids.map { ["id": $0, "status": "completed", "type": "assistant_message", "text": $0] },
             "omitted_items": omitted,
@@ -89,6 +93,14 @@ final class AgentChatHistoryTests: XCTestCase {
         XCTAssertEqual(reconnected.items.map(\.id), ["a", "b", "c", "d", "e"])
         XCTAssertEqual(reconnected.revision, 15)
         XCTAssertNil(reconnected.historyCursor)
+    }
+
+    func testNativeSessionSwitchRejectsAnOlderPageEvenWhenItemIDsOverlap() throws {
+        let old = try makeSnapshot(["old", "boundary"], omitted: 0, revision: 8, nativeSessionId: "A")
+        var current = try makeSnapshot(["boundary", "new"], omitted: 2, revision: 9, nativeSessionId: "B")
+        current.retainHistory(from: old)
+        XCTAssertFalse(current.prependHistory(old, before: "boundary"))
+        XCTAssertEqual(current.items.map(\.id), ["boundary", "new"])
     }
 }
 
