@@ -382,7 +382,7 @@ describe('Hotkeys', () => {
     }
     expect(opened).toEqual([]);
     // Ctrl+wheel over the sidebar, both ways.
-    const outline = await $('[role="tree"][aria-label="Projects"]').getLocation();
+    const outline = await $('[role="tree"][aria-label="Environments"]').getLocation();
     for (const deltaY of [-300, 300]) {
       await browser.performActions([
         {

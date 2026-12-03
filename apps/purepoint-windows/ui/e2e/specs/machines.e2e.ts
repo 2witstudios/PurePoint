@@ -107,7 +107,8 @@ describe('Machines', () => {
     await expect(palette).toBeDisplayed();
     await expect(palette.$('span=Terminal')).toBeDisplayed();
     await expect(palette.$('span=Worktree')).not.toBeExisting();
-    await palette.$('span=Add Project…').click();
+    await palette.$('span=Add Project…').doubleClick();
+    await expect(palette).not.toBeExisting();
     const picker = $('[data-testid="remote-folder-picker"]');
     await expect(picker).toBeDisplayed();
     // It starts at the machine user's home, listing folders through the machine's daemon.
@@ -134,7 +135,9 @@ describe('Machines', () => {
     await browser.keys(['Control', 'Shift', 'n']);
     const palette = $('[data-testid="command-palette"]');
     await expect(palette.$('.palette-scope')).toHaveText(expect.stringContaining('local / Home'));
-    await palette.$('span=Terminal').click();
+    await palette.$('span=Terminal').doubleClick();
+    await expect(palette.$('textarea[aria-label="Prompt"]')).toBeFocused();
+    await browser.keys(['Enter']);
     await expect(palette).not.toBeExisting({ wait: 15_000 });
 
     let homeAgentId = '';
