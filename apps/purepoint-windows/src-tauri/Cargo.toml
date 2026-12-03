@@ -10,14 +10,14 @@ edition = "2024"
 license = "MIT"
 # Matches the root rust-toolchain.toml. Edition 2024 resolves dependencies
 # MSRV-aware (resolver 3), so Cargo.lock picks crate versions that build on it.
-rust-version = "1.89"
+rust-version = "1.91"
 publish = false
 
 [lib]
 name = "purepoint_windows_lib"
 
 [build-dependencies]
-# Tauri 2.12 raised its MSRV to 1.90; stay on 2.11 until the root toolchain moves.
+# Keep Tauri and its plugins on the versions used by the Windows app.
 tauri-build = { version = "~2.6", features = [] }
 
 [dependencies]
@@ -32,7 +32,7 @@ serde_json = "1"
 base64 = "0.22"
 # Resolves `git` and `gh` on PATH (WIN-8.1).
 which = "8"
-# Project watchers (WIN-5.6); the same major as pu-engine, pinned to the root lock.
+# Project watchers (WIN-5.6); versioned in the Windows app workspace.
 notify = "8.2"
 # Attach `client_id`s are `win:<uuid>` (WIN-5.4); the version Tauri already locks.
 uuid = { version = "1", features = ["v4"] }

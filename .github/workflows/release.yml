@@ -411,7 +411,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # rust-toolchain.toml pins 1.89 for every in-repo cargo call, so the
+      # rust-toolchain.toml pins 1.91 for every in-repo cargo call, so the
       # targets installed above land on 1.94.0 while the build runs on the
       # pinned toolchain. Add the target there too, as the macOS build phase
       # does for its Apple targets.

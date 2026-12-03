@@ -67,7 +67,7 @@ Three steps. That's it.
 <details>
 <summary>Build from source</summary>
 
-Prerequisites: macOS, Rust 1.89+, Xcode, [just](https://github.com/casey/just). For Windows, see [Build from source on Windows](docs/guide/windows.md#install).
+Prerequisites: macOS, Rust 1.91+, Xcode, [just](https://github.com/casey/just). For Windows, see [Build from source on Windows](docs/guide/windows.md#install).
 
 ```sh
 git clone https://github.com/2witstudios/purepoint.git

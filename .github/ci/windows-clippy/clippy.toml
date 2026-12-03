@@ -1,4 +1,4 @@
-msrv = "1.89"
+msrv = "1.91"
 
 # The CI step checks production Rust targets. Test fixtures can launch a
 # console or a detached process on purpose.

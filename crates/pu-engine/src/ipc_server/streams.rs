@@ -508,6 +508,31 @@ where
     Ok((Box::new(poller), true))
 }
 
+fn queue_fs_event(
+    event: notify::Result<notify::Event>,
+    tx: &tokio::sync::mpsc::Sender<Vec<std::path::PathBuf>>,
+    overflowed: &std::sync::atomic::AtomicBool,
+) {
+    use notify::EventKind;
+    use std::sync::atomic::Ordering;
+
+    let paths = match event {
+        Ok(event) if !event.need_rescan() => {
+            if matches!(event.kind, EventKind::Access(_)) {
+                return;
+            }
+            event.paths
+        }
+        _ => {
+            overflowed.store(true, Ordering::Relaxed);
+            Vec::new()
+        }
+    };
+    if tx.try_send(paths).is_err() {
+        overflowed.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Streaming file-watch subscription: pushes coalesced `FsEvent`s for changes
 /// under `root` until the client disconnects (or sends anything).
 pub(super) async fn handle_fs_stream(
@@ -518,7 +543,6 @@ pub(super) async fn handle_fs_stream(
     root: &str,
     recursive: bool,
 ) {
-    use notify::EventKind;
     use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -532,8 +556,7 @@ pub(super) async fn handle_fs_stream(
     };
     let root_str = root.to_string_lossy().into_owned();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<std::path::PathBuf>>(FS_EVENT_QUEUE);
-    // A full queue or a watcher error means events were lost: report the root
-    // so the client rescans instead of trusting a partial picture.
+    // A rescan event, watcher error, or full queue invalidates the root.
     let overflowed = Arc::new(AtomicBool::new(false));
     let overflow_flag = overflowed.clone();
     let watch_root = root.clone();
@@ -541,19 +564,7 @@ pub(super) async fn handle_fs_stream(
         let handler = move || {
             let tx = tx.clone();
             let overflow_flag = overflow_flag.clone();
-            move |res: notify::Result<notify::Event>| {
-                let paths = match res {
-                    Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
-                    Ok(event) => event.paths,
-                    Err(_) => {
-                        overflow_flag.store(true, Ordering::Relaxed);
-                        Vec::new()
-                    }
-                };
-                if tx.try_send(paths).is_err() {
-                    overflow_flag.store(true, Ordering::Relaxed);
-                }
-            }
+            move |event| queue_fs_event(event, &tx, &overflow_flag)
         };
         watch_dir(&watch_root, recursive, FS_POLL_INTERVAL, handler, |h| {
             // Never follow a symlink out of the root (inotify and kqueue would).
@@ -922,6 +933,21 @@ mod watch_tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(30));
     }
     use std::sync::mpsc;
+
+    #[test]
+    fn given_pathless_rescan_should_wake_stream_and_invalidate_root() {
+        use notify::event::Flag;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let overflowed = AtomicBool::new(false);
+        let event = notify::Event::new(notify::EventKind::Other).set_flag(Flag::Rescan);
+
+        queue_fs_event(Ok(event), &tx, &overflowed);
+
+        assert_eq!(rx.try_recv().unwrap(), Vec::<std::path::PathBuf>::new());
+        assert!(overflowed.load(Ordering::Relaxed));
+    }
 
     fn collector() -> (
         impl Fn() -> mpsc::Sender<notify::Result<notify::Event>>,
