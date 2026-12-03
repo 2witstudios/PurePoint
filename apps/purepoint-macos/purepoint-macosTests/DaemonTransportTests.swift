@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Network
+import Observation
 import SwiftTerm
 import Testing
 
@@ -134,7 +135,8 @@ private func expectHealth(_ response: DaemonResponse) {
 
 struct DaemonTransportTests {
 
-    @MainActor @Test func spawningFromWorkspaceSelectionAddsATabToTheFocusedPane() async throws {
+    @MainActor @Test(.timeLimit(.minutes(1)))
+    func spawningFromWorkspaceSelectionAddsATabToTheFocusedPane() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-tabs-\(UUID())")
         let registry = WorkspaceRegistry()
         defer {
@@ -170,7 +172,10 @@ struct DaemonTransportTests {
         }
         project.createAgent(agent: "claude", prompt: "", selection: .workspace(id))
 
-        await waitUntil { registry.workspaceId(forAgent: "ag-chat") == id }
+        // The spawn reply binds the reserved tab asynchronously. Wait for that registry update.
+        let placements = Observations { registry.workspaceId(forAgent: "ag-chat") }
+        let placedWorkspace = await placements.compactMap { $0 }.first { _ in true }
+        #expect(placedWorkspace == id)
         let workspace = try #require(registry.workspace(id: id))
         #expect(workspace.panes[split.focusedLeafId]?.tabs.map(\.content) == [.empty, .agent("ag-chat")])
         #expect(workspace.surface(id: original.id)?.content == .empty)
