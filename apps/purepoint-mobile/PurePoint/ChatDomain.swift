@@ -415,8 +415,8 @@ enum IncomingRecord: Sendable {
 // spend 5s on health, 5s on agents and 5s on parallel project/worktree reads.
 // Allow 30s beyond that 120s schedule for projection and transport. Prompt
 // delivery and workspace spawn independently permit360s dispatch plus overhead.
-// Other fixed workspace mutations allow up to80s bridge waits plus20s margin;
-// catalog/status and unrelated RPCs retain the generic deadline.
+// Scoped workspace preflight can spend up to 25s verifying the target and catalog.
+// Short mutations allow 65s at dispatch; read-only workspace calls retain 35s.
 enum MobileRPCTiming {
     static func timeoutNanoseconds(for operation: String) -> UInt64 {
         switch operation {

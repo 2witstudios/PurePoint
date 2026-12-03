@@ -70,6 +70,7 @@ export type Request =
   | { type: 'reorder_projects'; project_roots: Array<string> }
   | { type: 'health' }
   | { type: 'init'; project_root: string }
+  | { type: 'reopen_project'; project_root: string }
   | {
       type: 'remove_project';
       project_root: string;

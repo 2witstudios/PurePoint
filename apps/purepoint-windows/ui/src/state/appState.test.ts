@@ -126,7 +126,14 @@ describe('AppState project management', () => {
   });
 
   it('removes a project through the daemon', async () => {
-    const { app, requests } = setup();
+    const { app, requests } = setup(() => ({
+      type: 'project_removed',
+      removed: true,
+      project_root: 'C:\\a',
+      suspended: [],
+      killed: [],
+    }));
+    app.updatePointGuardRoot('C:\\a');
     app.openProject('C:\\a');
     const project = app.projects[0] as ProjectState;
     await app.removeProject(project);
@@ -134,6 +141,7 @@ describe('AppState project management', () => {
       { type: 'remove_project', project_root: 'C:\\a', suspend_agents: true },
     ]);
     expect(app.projects).toEqual([]);
+    expect(app.projectState(project.projectRoot)).toBe(project);
   });
 
   it('shows a local removal failure from the sidebar action', async () => {

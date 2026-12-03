@@ -12,18 +12,25 @@ import Foundation
         var managementStatuses: [CheckedContinuation<JSONValue, Error>] = []
         var inventory = ""
         var holdInventory = false
+        var scopedInventory = ""
+        var holdScopedInventory = false
+        var scopedInventories: [CheckedContinuation<JSONValue, Error>] = []
         var failAttach = false
         var worktreeRemovalReceipt: JSONValue = .object([:])
         var inventories: [CheckedContinuation<JSONValue, Error>] = []
-        static func permissionJSON() throws -> JSONValue { try AgentControlScenarios.json(#"{"terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true}}"#) }
+        static func permissionJSON() throws -> JSONValue { try AgentControlScenarios.json(#"{"terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true,"scopedInventory":true}}"#) }
         func request(_ op: String, _ fields: [String: Any]) async throws -> JSONValue {
             operations.append((op, fields))
             switch op {
             case "permissions": return try Self.permissionJSON()
             case "workspace.spawn": return try await withCheckedThrowingContinuation { launches.append($0) }
             case "workspace.removeWorktreeLocal": return worktreeRemovalReceipt
+            case "workspace.removeProject": return try AgentControlScenarios.json(#"{"operationId":"remove-project","state":"succeeded"}"#)
             case "workspace.rename": return try AgentControlScenarios.json(#"{"operationId":"operation-one","state":"succeeded"}"#)
             case "workspace.operation": return try await withCheckedThrowingContinuation { managementStatuses.append($0) }
+            case "workspace.inventory":
+                if holdScopedInventory { return try await withCheckedThrowingContinuation { scopedInventories.append($0) } }
+                return try AgentControlScenarios.json(scopedInventory)
             case "agents":
                 if holdInventory { return try await withCheckedThrowingContinuation { inventories.append($0) } }
                 return try JSONDecoder().decode(JSONValue.self, from: Data(inventory.utf8))
@@ -521,6 +528,32 @@ extension AgentControlScenarios {
         bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true}],"worktrees":[]}]}"#
         let success = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
         try check(success, "Current complete target inventory permits deliberate separate operation")
+        try check(!bridge.operations.contains { $0.0 == "workspace.inventory" }, "Complete fleet refresh must remain sufficient")
+        bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true},{"id":"/missing","name":"Missing","available":false}],"worktrees":[]}]}"#
+        bridge.scopedInventory = #"{"machine":"local","project":{"id":"/repo","name":"Repo","available":true},"agents":[{"id":"ag-found","name":"Found","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"wt-found","screenAware":true}],"worktrees":[{"projectId":"/repo","id":"wt-found","name":"Found","path":"/repo/.pu/worktrees/wt-found","branch":"pu/found","status":"active","agentIds":["ag-found"]}]}"#
+        let partial = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
+        try check(partial, "Complete scoped inventory must permit review on a partial machine")
+        try check(model.machines[0].agents.map(\.id) == ["ag-found"] && model.machines[0].worktrees?.map(\.id) == ["wt-found"], "Review must show the fresh scoped agents and worktrees")
+        try check(model.machines[0].registeredProjects?.count == 2 && !model.machines[0].complete, "Scoped review must retain other projects and partial fleet status")
+        let unavailable = await model.refreshWorkspaceForReview(machine: "local", project: "/missing")
+        try check(!unavailable, "An unavailable project cannot count as reviewed")
+        bridge.holdScopedInventory = true
+        let scoped = Task { await model.refreshWorkspaceForReview(machine: "local", project: "/repo") }
+        try await wait { bridge.scopedInventories.count == 1 }
+        try model.receive(event(#"{"type":"permissions","terminals":"control","workspaceManagement":false,"workspace":{"version":1,"management":true,"scopedInventory":true}}"#))
+        bridge.scopedInventories.removeFirst().resume(returning: try json(bridge.scopedInventory))
+        let revoked = await scoped.value
+        try check(!revoked && model.machines[0].agents.isEmpty, "Grant changes must fence a late scoped review result")
+        try model.receive(event(#"{"type":"permissions","terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true,"scopedInventory":true}}"#))
+        bridge.holdScopedInventory = false
+        bridge.scopedInventory = ""
+        let failedScope = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
+        try check(!failedScope, "A failed scoped read cannot count as reviewed")
+        try check(!bridge.operations.contains { $0.0 == "workspace.spawn" }, "Review does not replay the launch")
+        try model.receive(event(#"{"type":"permissions","terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true}}"#))
+        let scopedReadCount = bridge.operations.filter { $0.0 == "workspace.inventory" }.count
+        let oldBridge = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
+        try check(!oldBridge && bridge.operations.filter { $0.0 == "workspace.inventory" }.count == scopedReadCount, "An older bridge must retain the complete fleet requirement")
         bridge.holdInventory = true
         let held = Task { await model.refresh() }
         try await wait { bridge.inventories.count == 1 }
@@ -538,6 +571,49 @@ extension AgentControlScenarios {
 }
 
 extension AgentControlScenarios {
+    static func removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects() async throws {
+        try await removalInvalidatesAStaleRefresh(recovering: false)
+        try await removalInvalidatesAStaleRefresh(recovering: true)
+    }
+
+    private static func removalInvalidatesAStaleRefresh(recovering: Bool) async throws {
+        let (model, bridge, defaults, suite) = try await setup()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let both = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true},{"id":"/other","name":"Other","available":true}],"worktrees":[]}]}"#
+        bridge.inventory = both
+        _ = await model.refresh()
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/repo", "/other"], "The fleet starts with both projects")
+
+        bridge.holdInventory = true
+        let flight = Task { await model.refresh() }
+        try await wait { !bridge.inventories.isEmpty }
+        let receipt: WorkspaceOperation
+        if recovering {
+            let recovery = Task { try await model.operationStatus("remove-project", projectRemoval: ("local", "/repo")) }
+            try await wait { !bridge.managementStatuses.isEmpty }
+            bridge.managementStatuses.removeFirst().resume(
+                returning: try json(#"{"operationId":"remove-project","state":"succeeded"}"#))
+            receipt = try await recovery.value
+        } else {
+            receipt = try await model.workspaceRequest("workspace.removeProject", fields: [
+                "operationId": "remove-project", "machine": "local", "projectId": "/repo", "confirm": true,
+            ])
+        }
+        try check(receipt.state == "succeeded", "The daemon confirmed removal")
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "Removal immediately invalidates only the target")
+        bridge.inventories.removeFirst().resume(returning: try json(both))
+        _ = await flight.value
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "A stale reply cannot resurrect the target")
+
+        bridge.holdInventory = false
+        bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","projectListAuthoritative":false,"agents":[],"projects":[],"worktrees":[]}]}"#
+        _ = await model.refresh()
+        try check(model.machines.first?.registeredProjects?.map(\.id) == ["/other"], "An incomplete membership read keeps unrelated projects")
+        bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","projectListAuthoritative":true,"agents":[],"projects":[],"worktrees":[]}]}"#
+        _ = await model.refresh()
+        try check(model.machines.first?.registeredProjects?.isEmpty == true, "An authoritative registry can evict a project even when other metadata is partial")
+    }
+
     static func duplicateInventoryKeepsFirstScopedIdentity() async throws {
         let (model, bridge, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }

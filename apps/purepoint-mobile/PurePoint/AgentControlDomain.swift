@@ -16,15 +16,16 @@ struct AgentMachine: Codable, Identifiable, Sendable {
     let screenMayBeInexact: Bool
     let error: String?
     let complete: Bool
-    let agents: [ControlledAgent]
+    var agents: [ControlledAgent]
 
     var registeredProjects: [WorkspaceProject]?
     var worktrees: [WorkspaceWorktree]?
     var metadataStatus: String?
     var metadataError: String?
+    var projectListAuthoritative: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError
+        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative
         case registeredProjects = "projects"
     }
 
@@ -381,6 +382,12 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let status: String
     let agentIds: [String]
 }
+struct WorkspaceInventory: Decodable, Sendable {
+    let machine: String
+    let project: WorkspaceProject
+    let agents: [ControlledAgent]
+    let worktrees: [WorkspaceWorktree]
+}
 struct WorkspaceCatalog: Decodable, Sendable {
     struct Agent: Decodable, Identifiable, Sendable { let id: String; let name: String; let available: Bool }
     struct Preset: Decodable, Identifiable, Sendable { let id: String; let name: String; let agentType: String; let prompt: String }
@@ -471,7 +478,8 @@ extension AgentInventory {
                 agents: machine.agents.filter { seenAgents.insert($0.id).inserted },
                 registeredProjects: machine.registeredProjects?.filter { seenProjects.insert($0.id).inserted },
                 worktrees: machine.worktrees?.filter { seenWorktrees.insert(WorkspaceLocation.key([$0.projectId, $0.id])).inserted },
-                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError)
+                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError,
+                projectListAuthoritative: machine.projectListAuthoritative)
         })
     }
 }

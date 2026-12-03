@@ -11,6 +11,7 @@ import UserNotifications
     /// Whether the bridge can save a machine's project order.
     @Published private(set) var projectOrderSupported = false
     @Published private(set) var localWorktreeRemovalSupported = false
+    @Published private(set) var scopedWorkspaceInventorySupported = false
     @Published private(set) var permission: AgentTerminalPermission = .off
     @Published private(set) var machines: [AgentMachine] = []
     @Published private(set) var connected = false
@@ -44,6 +45,7 @@ import UserNotifications
     private var refreshRevision = 0
     /// Bumped by each project reorder; an inventory fetched across one keeps the order on screen.
     private var projectOrderRevision = 0
+    private var projectsRemovedDuringRefresh: [String: Set<String>] = [:]
     /// Project reorders sent but not yet answered.
     private var projectOrdersPending = 0
     private var pendingOpen: AgentPendingOpen?
@@ -230,7 +232,7 @@ import UserNotifications
         let sameHost = self.host == host
         resumeScope = sameHost ? resume : nil
         self.request = request; self.connected = connected
-        self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; permissionRevision += 1; terminalPermissionRevision += 1
+        self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; scopedWorkspaceInventorySupported = false; permissionRevision += 1; terminalPermissionRevision += 1
         loading = false; error = nil; discovering = connected
         guard connected else { return }
         let token = generation
@@ -256,6 +258,7 @@ import UserNotifications
             workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
             projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
             localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
+            scopedWorkspaceInventorySupported = (try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false
             applyPermission(AgentTerminalPermission(rawValue: envelope.terminals ?? "") ?? .off)
             return
         }
@@ -271,6 +274,7 @@ import UserNotifications
         workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
         projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
         localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
+        scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
     }
     var canManage: Bool { connected && permission == .control && workspaceManagement && workspaceSupported }
     var bridgeIdentity: String { host }
@@ -285,10 +289,43 @@ import UserNotifications
         let token = generation, revision = permissionRevision
         let value = try await request(operation, fields).decode(WorkspaceOperation.self)
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed. Outcome uncertain; inspect Projects before launching again.") }
+        if operation == "workspace.removeProject", value.state == "succeeded",
+           let machine = fields["machine"] as? String, let project = fields["projectId"] as? String {
+            applyProjectRemoval(machine: machine, project: project)
+        }
         await refresh()
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed while refreshing. Operation may already have committed; check status.") }
         return value
     }
+    private func applyProjectRemoval(machine: String, project: String) {
+        projectsRemovedDuringRefresh[machine, default: []].insert(project)
+        guard let index = machines.firstIndex(where: { $0.id == machine }) else { return }
+        if let selected, selected.machine == machine,
+           machines[index].agents.contains(where: { $0.id == selected.agent && $0.projectRoot == project }) {
+            closeScreen()
+        }
+        if let scope = resumeScope, scope.machine == machine,
+           machines[index].agents.contains(where: { $0.id == scope.agent && $0.projectRoot == project }) {
+            resumeScope = nil
+        }
+        machines[index] = Self.withoutProjects([project], in: machines[index])
+        storeInventoryCache()
+    }
+
+    private static func withoutProjects(_ projects: Set<String>, in machine: AgentMachine) -> AgentMachine {
+        var result = machine
+        result.registeredProjects?.removeAll { projects.contains($0.id) }
+        result.worktrees?.removeAll { projects.contains($0.projectId) }
+        result.agents.removeAll { $0.projectRoot.map { projects.contains($0) } ?? false }
+        return result
+    }
+
+    private func storeInventoryCache() {
+        if let data = try? JSONEncoder().encode(AgentInventory(machines: machines)) {
+            defaults.set(data, forKey: inventoryCacheKey)
+        }
+    }
+
     var canReorderProjects: Bool { canManage && projectOrderSupported }
     /// Saves a machine's project order on that machine, so every device lists it the same way.
     func reorderProjects(machine: String, projectIds: [String]) async throws {
@@ -320,16 +357,49 @@ import UserNotifications
     }
     func refreshWorkspaceForReview(machine: String, project: String) async -> Bool {
         let token = generation, revision = permissionRevision
-        guard canManage, await refresh(), token == generation, revision == permissionRevision, canManage,
-              let current = machines.first(where: { $0.id == machine }), current.online, current.complete,
-              current.metadataStatus == "complete", current.registeredProjects?.contains(where: { $0.id == project && $0.available }) == true else { return false }
+        guard canManage, let request, await refresh(), token == generation, revision == permissionRevision, canManage,
+              let index = machines.firstIndex(where: { $0.id == machine }),
+              machines[index].online,
+              let projects = machines[index].registeredProjects,
+              projects.contains(where: { $0.id == project && $0.available }) else { return false }
+        let status = machines[index].metadataStatus
+        if machines[index].complete, status == "complete" { return true }
+        guard scopedWorkspaceInventorySupported, status == "partial" || status == "complete",
+              !inventoryInFlight else { return false }
+
+        inventoryInFlight = true
+        defer { if token == generation { inventoryInFlight = false } }
+        guard let scoped = try? await request("workspace.inventory", ["machine": machine, "projectId": project]).decode(WorkspaceInventory.self),
+              token == generation, revision == permissionRevision, canManage,
+              scoped.machine == machine, scoped.project.id == project, scoped.project.available,
+              scoped.agents.allSatisfy({ $0.projectRoot == project }),
+              scoped.worktrees.allSatisfy({ $0.projectId == project }) else { return false }
+
+        // Preserve the fleet's partial status and merge only the reviewed project.
+        // Resolve its position again in case a reorder finished during the scoped read.
+        var current = machines[index]
+        guard let currentProjectIndex = current.registeredProjects?.firstIndex(where: { $0.id == project }) else { return false }
+        current.registeredProjects?[currentProjectIndex] = scoped.project
+        let scopedAgentIds = Set(scoped.agents.map(\.id))
+        current.agents.removeAll { $0.projectRoot == project || scopedAgentIds.contains($0.id) }
+        current.agents.append(contentsOf: scoped.agents)
+        current.worktrees = (current.worktrees ?? []).filter { $0.projectId != project } + scoped.worktrees
+        machines[index] = current
         return true
     }
-    func operationStatus(_ id: String) async throws -> WorkspaceOperation {
+    func operationStatus(
+        _ id: String, projectRemoval: (machine: String, project: String)? = nil
+    ) async throws -> WorkspaceOperation {
         guard connected, permission != .off, let request else { throw AgentControlFailure(message: "Reconnect with terminal access to check status.") }
         let token = generation, revision = permissionRevision
         let value = try await request("workspace.operation", ["operationId": id]).decode(WorkspaceOperation.self)
-        guard token == generation, revision == permissionRevision, permission != .off else { throw AgentControlFailure(message: "Connection or read permission changed. Check status again.") }; return value
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Check status again.")
+        }
+        if let projectRemoval, value.operationId == id, value.state == "succeeded" {
+            applyProjectRemoval(machine: projectRemoval.machine, project: projectRemoval.project)
+        }
+        return value
     }
     private var inventoryCacheKey: String { "pi.workspaceInventory.v1." + Data(host.utf8).base64EncodedString() }
 
@@ -364,6 +434,7 @@ import UserNotifications
         defer { if generation == owningGeneration { inventoryInFlight = false } }
         refreshRevision += 1; let revision = refreshRevision; let token = generation
         let orderRevision = projectOrderRevision
+        projectsRemovedDuringRefresh = [:]
         loading = true
         do {
             let data = try await request("agents", [:])
@@ -371,9 +442,34 @@ import UserNotifications
             guard token == generation, revision == refreshRevision, permission != .off else { return false }
             let prior = machines
             machines = inventory.machines.map { machine in
-                guard (!machine.online || machine.metadataStatus == "error"), let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
-                return AgentMachine(id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion, screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false, agents: cached.agents, registeredProjects: cached.registeredProjects, worktrees: cached.worktrees, metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
+                guard let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
+                if !machine.online || machine.metadataStatus == "error" {
+                    return AgentMachine(
+                        id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion,
+                        screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false,
+                        agents: cached.agents, registeredProjects: cached.registeredProjects, worktrees: cached.worktrees,
+                        metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
+
+                }
+                var result = machine
+                let registered = Set(result.registeredProjects?.map(\.id) ?? [])
+                if machine.projectListAuthoritative ?? (machine.metadataStatus == "complete") {
+                    let disappeared = Set(cached.registeredProjects?.map(\.id) ?? []).subtracting(registered)
+                    result = Self.withoutProjects(disappeared, in: result)
+                } else if machine.metadataStatus == "partial", let projects = cached.registeredProjects {
+                    // Partial metadata can update known rows but cannot prove that a project left.
+                    result.registeredProjects = (result.registeredProjects ?? []) + projects.filter { !registered.contains($0.id) }
+                }
+                if machine.metadataStatus == "partial", let worktrees = cached.worktrees {
+                    let retainedRoots = Set(result.registeredProjects?.map(\.id) ?? [])
+                    let observed = Set(result.worktrees?.map { WorkspaceLocation.key([$0.projectId, $0.id]) } ?? [])
+                    result.worktrees = (result.worktrees ?? []) + worktrees.filter {
+                        retainedRoots.contains($0.projectId) && !observed.contains(WorkspaceLocation.key([$0.projectId, $0.id]))
+                    }
+                }
+                return result
             }.map { machine in
+                let machine = Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine)
                 // Fetched across a reorder: its project order may predate it, so keep the one on screen.
                 guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
                       let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),
@@ -386,7 +482,7 @@ import UserNotifications
                     right = $1.agents.contains { $0.phase == "dialog" }
                 return left != right ? left : $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
-            if let data = try? JSONEncoder().encode(AgentInventory(machines: machines)) { defaults.set(data, forKey: inventoryCacheKey) }
+            storeInventoryCache()
             loading = false
             resumeAfterReconnect()
             return true

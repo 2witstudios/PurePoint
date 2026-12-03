@@ -47,6 +47,12 @@ Desktop App
 
 ! [APP-013] Point Guard exposes a labeled New Chat button above the transcript in both expanded and collapsed conversation-sidebar states. It creates a native Pi session, using the existing explicit Stop confirmation when Pi is busy. The pane tab strip's plus button continues to create workspace tabs; Point Guard tabs share the current global Pi conversation and its persisted messages, including explicitly requested /pointguard info reports. Startup and new-session hooks seed personal files without emitting diagnostics.
 
+### Project registration and removal
+
+Removing a project updates the registry of its daemon for all connected clients. The sidebar follows the registry again after reconnect and restart. The confirmation explains that running agents are suspended where possible and that sessions that cannot be resumed are stopped. The checkout, Git data, worktrees, layouts and `.pu/` are available when the user explicitly opens the project again.
+
+Point Guard chat and its working-folder selection remain available after removal. Restoring that selection, discovering a registered project, and reconnecting all work without registering a folder. A removed folder must be opened explicitly before it can run ordinary project agents again.
+
 ! [APP-001] Multi-project: AppState holds array of ProjectState, one per git root. Cross-project queries via `agent(byId:)`. Project persistence via UserDefaults. Unified state with per-project instances.
 
 ! [APP-002] Daemon required. Auto-started on project open via `DaemonLifecycle` with `--managed` flag. On app quit, sends `Request::Shutdown` to stop the daemon and all agents. Graceful degradation when daemon is unreachable — sidebar shows empty state, project picker available.

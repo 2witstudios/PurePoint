@@ -60,7 +60,7 @@ Alternative considered: a dedicated mTLS worker protocol with enrollment, ledger
 
 - Given a new machine with a reachable SSH alias and a running daemon, should list its registered projects, worktrees and agents under that machine in the sidebar.
 - Given a reachable machine whose daemon is stopped, should show it as connected with the daemon stopped and offer Start daemon; should not start it automatically.
-- Given a remote daemon with a different protocol version, should show the machine as incompatible and make no other requests.
+- Given a remote daemon with an unsupported protocol version, should show the machine as incompatible and make no other requests.
 - Given an unreachable machine, should show it offline and retry with backoff without blocking local projects.
 - Given a remote agent, should attach, send input, resize and kill it exactly like a local agent.
 - Given a remote terminal, should open clicked web URLs and OSC 8 hyperlinks on the viewing Mac. Text selection and Cmd+C/Cmd+V use that Mac's clipboard; ordinary clicks and drags are not sent to the remote TUI. Option-click/drag opts into remote mouse handling; Command-click stays local. Native selection covers the displayed terminal buffer, so scroll a fullscreen TUI to the desired text before selecting it.
@@ -175,6 +175,14 @@ The Windows app and `pu --machine` run `ssh.exe -T -o BatchMode=yes -o ConnectTi
 **Liveness.** The client sends `ping` every 5 s. Two pings in a row unanswered within 10 s each mean the session is dead: the client ends `ssh.exe`, fails every channel and reconnects through the supervisor. The relay exits (status 1) after 60 s with nothing received on stdin, so a relay left by a vanished client does not keep holding daemon connections. Both sides write `ping`, `pong` and `window` ahead of queued `data` (they carry no channel bytes, so reordering them is safe), so bulk data on a slow link cannot hold a `pong` past its timeout.
 
 **Windows client.** The app's per-machine session runs `ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none <ssh_host> <mux relay>`, where `<mux relay>` is the wrapped command above for a Unix machine and `pu daemon proxy --mux` for a Windows machine. Every probe, request, subscription and attach for the machine is a channel. Opening a channel while the session is down waits for it, up to the request's own timeout.
+
+### Project registry
+
+Protocol 18 clients can connect to a protocol 17 remote daemon and fall back to `init` when that daemon rejects the new picker request. Durable removal and stale-init protection require the protocol 18 daemon.
+
+Each daemon owns the ordered, persistent registry of its projects. **Remove Project** on any client unregisters the selected project from that daemon. Clients follow the registry on reconnect or when it changes. A partial manifest inventory can supply available rows, while the project registry determines removals. Keep unrelated cached rows when membership cannot be determined.
+
+Removal preserves the checkout, Git data, worktrees, layouts and `.pu/`. Explicit Open Project or `pu projects add` registers the saved project again. **Hide Project** stays a device-local choice. See [Removing and reopening projects](cli.md#removing-and-reopening-projects) for the suspend and retry behavior.
 
 ### Daemon file and git requests (protocol version 9)
 

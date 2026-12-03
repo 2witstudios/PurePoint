@@ -2,28 +2,16 @@ import Foundation
 
 extension MachineState {
     /// Open a folder on this machine as a project: register it with the machine's daemon
-    /// (`init`, the request the Mac sends when it opens a local project), then re-read the
+    /// (`reopen_project`), then re-read the
     /// daemon's projects so it joins the sidebar under this machine. Throws the daemon's
     /// message when it refuses the folder. `client` defaults to the machine's daemon.
     func openProject(root: String, client: DaemonClient? = nil) async throws {
         let client = client ?? endpoint.makeClient()
-        var attempt = 0
-        while true {
-            let response = try await client.send(.initProject(projectRoot: root))
-            switch response {
-            case .initResult:
-                break
-            // At its connection limit: transient, so back off and retry, as the Mac's open does.
-            case .error(let code, _) where code == "BUSY" && attempt < 4:
-                attempt += 1
-                try await Task.sleep(for: .seconds(attempt))
-                continue
-            case .error(_, let message):
-                throw MachineOpenProjectError(message: message)
-            default:
-                throw MachineOpenProjectError(message: "\(machine.name) did not register \(root).")
-            }
-            break
+        let response = try await client.sendProjectRegistration(.reopenProject(projectRoot: root))
+        switch response {
+        case .initResult: break
+        case .error(_, let message): throw MachineOpenProjectError(message: message)
+        default: throw MachineOpenProjectError(message: "\(machine.name) did not register \(root).")
         }
         // A folder the user hid earlier comes back when they open it again.
         unhideProject(root: root)
@@ -40,13 +28,38 @@ extension MachineState {
     func removeProject(root: String, suspendAgents: Bool, client: DaemonClient? = nil) async throws {
         try await (client ?? endpoint.makeClient()).removeProject(
             root: root, suspendAgents: suspendAgents, daemonName: machine.name)
-        // Nothing left to hide: a later open shows it again everywhere.
-        unhideProject(root: root)
+        applyRemovedProject(root: root)
         if state.isDaemonRunning { await refreshProjects() }
     }
 }
 
 extension DaemonClient {
+    /// BUSY refuses before dispatch. A lost reply might have committed, so
+    /// retry only BUSY and the legacy daemon's explicit unknown request.
+    func sendProjectRegistration(
+        _ request: DaemonRequest,
+        sleep: @Sendable (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) async throws -> DaemonResponse {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var reply = try await send(request)
+            if case .reopenProject(let root) = request,
+                case .error("PARSE_ERROR", let message) = reply,
+                message.hasPrefix("unknown variant `reopen_project`")
+            {
+                try Task.checkCancellation()
+                reply = try await send(.initProject(projectRoot: root))
+            }
+            if case .error("BUSY", _) = reply, attempt < 4 {
+                attempt += 1
+                try await sleep(attempt)
+            } else {
+                return reply
+            }
+        }
+    }
+
     /// Ask this daemon to forget a project (`remove_project`), throwing its refusal.
     func removeProject(root: String, suspendAgents: Bool, daemonName: String) async throws {
         switch try await send(.removeProject(projectRoot: root, suspendAgents: suspendAgents)) {

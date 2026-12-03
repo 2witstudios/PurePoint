@@ -269,6 +269,7 @@ impl Engine {
         project_root: &str,
         target: SuspendTarget,
     ) -> Response {
+        let _activity = self.lock_project(project_root).await;
         let m = match self.read_manifest_async(project_root).await {
             Ok(m) => m,
             Err(e) => return Self::error_response(&e),
@@ -298,43 +299,49 @@ impl Engine {
                 .collect(),
         };
 
+        let suspended = match self.persist_suspension(project_root, &agent_ids).await {
+            Ok(ids) => ids,
+            Err(error) => return Self::error_response(&error),
+        };
+        self.kill_agents(&suspended).await;
+        self.stop_chats(project_root, &suspended).await;
+        self.notify_status_change(project_root).await;
+        Response::SuspendResult { suspended }
+    }
+
+    /// Save resumable state before stopping processes. The exit watcher ignores
+    /// suspended agents, so their termination cannot mark them broken.
+    pub(super) async fn persist_suspension(
+        &self,
+        project_root: &str,
+        agent_ids: &[String],
+    ) -> Result<Vec<String>, PuError> {
         if agent_ids.is_empty() {
-            return Response::SuspendResult { suspended: vec![] };
+            return Ok(Vec::new());
         }
-
-        self.kill_agents(&agent_ids).await;
-
-        // Update manifest: mark as suspended, clear pid, set suspended_at.
-        // Status stays as-is (Waiting); suspended flag is metadata.
-        let suspended = agent_ids.clone();
-        let pr = project_root.to_string();
-        let suspended_for_manifest = suspended.clone();
+        let root = project_root.to_owned();
+        let ids = agent_ids.to_vec();
         tokio::task::spawn_blocking(move || {
-            manifest::update_manifest(Path::new(&pr), move |mut m| {
+            let mut suspended = Vec::new();
+            manifest::update_manifest(Path::new(&root), |mut m| {
                 let now = chrono::Utc::now();
-                for id in &suspended_for_manifest {
-                    if let Some(agent) = m.find_agent_mut(id) {
+                for id in ids {
+                    if let Some(agent) = m.find_agent_mut(&id) {
                         agent.status = AgentStatus::Running;
                         agent.suspended = true;
                         agent.pid = None;
                         agent.suspended_at = Some(now);
-                        // The kill above may have let the natural-exit watcher
-                        // record an exit first; a suspended agent hasn't exited.
                         agent.exit_code = None;
                         agent.completed_at = None;
+                        suspended.push(id);
                     }
                 }
                 m
-            })
-            .ok();
+            })?;
+            Ok(suspended)
         })
         .await
-        .ok();
-
-        self.stop_chats(project_root, &agent_ids).await;
-        self.notify_status_change(project_root).await;
-
-        Response::SuspendResult { suspended }
+        .map_err(|error| PuError::Io(std::io::Error::other(error)))?
     }
 
     pub(super) async fn handle_resume(&self, project_root: &str, agent_id: &str) -> Response {
@@ -347,6 +354,10 @@ impl Engine {
                 message: format!("agent {agent_id} is already being resumed"),
             };
         };
+        let _activity = self.lock_project(project_root).await;
+        if let Some(error) = self.project_removed(project_root) {
+            return error;
+        }
         if self.sessions.lock().await.contains_key(agent_id) {
             return Response::Error {
                 code: "INVALID_STATE".into(),
@@ -386,7 +397,7 @@ impl Engine {
         if agent_entry.mode.is_chat() {
             let pr = project_root.to_string();
             let id = agent_id.to_string();
-            tokio::task::spawn_blocking(move || {
+            let result = tokio::task::spawn_blocking(move || {
                 manifest::update_manifest(Path::new(&pr), move |mut m| {
                     if let Some(agent) = m.find_agent_mut(&id) {
                         agent.suspended = false;
@@ -394,10 +405,13 @@ impl Engine {
                     }
                     m
                 })
-                .ok();
             })
             .await
-            .ok();
+            .map_err(|error| PuError::Io(std::io::Error::other(error)))
+            .and_then(|result| result);
+            if let Err(error) = result {
+                return Self::error_response(&error);
+            }
             self.notify_status_change(project_root).await;
             return Response::ResumeResult {
                 agent_id: agent_id.to_string(),

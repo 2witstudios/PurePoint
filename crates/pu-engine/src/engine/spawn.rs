@@ -260,7 +260,38 @@ impl Engine {
             return undo(e.to_string()).await;
         }
         if prompt.trim().is_empty() {
-            tokio::spawn(async move { session.start_early().await });
+            let activity = self.project_activity_lock(&project_root);
+            #[cfg(test)]
+            let probe = self.early_chat_start_probe.lock().unwrap().take();
+            tokio::spawn(async move {
+                // Removal can win the lock after Spawn returns. Retiring the
+                // session then disables this deferred start.
+                let permit = activity.lock_owned();
+                #[cfg(test)]
+                let (permit, finished) = if let Some((waiting, finished)) = probe {
+                    use std::future::Future;
+                    use std::task::Poll;
+                    tokio::pin!(permit);
+                    let first =
+                        std::future::poll_fn(|cx| Poll::Ready(permit.as_mut().poll(cx))).await;
+                    let _ = waiting.send(first.is_pending());
+                    let permit = match first {
+                        Poll::Pending => permit.await,
+                        Poll::Ready(permit) => permit,
+                    };
+                    (permit, Some(finished))
+                } else {
+                    (permit.await, None)
+                };
+                #[cfg(not(test))]
+                let permit = permit.await;
+                session.start_early().await;
+                drop(permit);
+                #[cfg(test)]
+                if let Some(finished) = finished {
+                    let _ = finished.send(());
+                }
+            });
         }
         self.notify_status_change(&project_root).await;
         Response::SpawnResult {
@@ -336,6 +367,10 @@ impl Engine {
             placement,
             mode,
         } = params;
+        let _activity = self.lock_project(&project_root).await;
+        if let Some(error) = self.project_removed(&project_root) {
+            return error;
+        }
         let root_path = Path::new(&project_root);
 
         // Ensure initialized
