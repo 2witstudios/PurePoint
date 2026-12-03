@@ -1539,7 +1539,9 @@ describe('AgentChatView: composer', () => {
     const draft = await screen.findByRole('combobox', { name: 'Message Claude' });
     fireEvent.change(draft, { target: { value: 'Follow up during the tool' } });
     fireEvent.keyDown(draft, { key: 'Enter' });
-    await waitFor(() => expect(draft).toHaveValue(''));
+    await waitFor(() => {
+      expect(draft).toHaveValue('');
+    });
     expect(sent).toContainEqual(
       expect.objectContaining({
         type: 'conversation_submit',
@@ -1552,7 +1554,9 @@ describe('AgentChatView: composer', () => {
     fireEvent.change(draft, { target: { value: 'Wait until it finishes' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Queue for next turn' }));
-    await waitFor(() => expect(draft).toHaveValue(''));
+    await waitFor(() => {
+      expect(draft).toHaveValue('');
+    });
     const queued = sent.find(
       (request) =>
         request.type === 'conversation_submit' && request.text === 'Wait until it finishes',
