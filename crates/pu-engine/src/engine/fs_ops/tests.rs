@@ -614,7 +614,8 @@ fn given_ancestor_of_a_root_should_refuse_delete() {
     let project = tmp.path().canonical().unwrap().join("p");
     let worktree = project.join(".pu/worktrees/wt-1");
     std::fs::create_dir_all(&worktree).unwrap();
-    std::fs::write(project.join(".pu/manifest.json"), "{}").unwrap();
+    let manifest = pu_core::paths::manifest_path(&project);
+    std::fs::write(&manifest, "{}").unwrap();
     let roots = FsRoots {
         writable: vec![worktree.clone(), project.clone()],
         all: vec![worktree.clone(), project.clone()],
@@ -627,7 +628,7 @@ fn given_ancestor_of_a_root_should_refuse_delete() {
         assert_error(fs_delete(&p(&path), &roots), "path_not_allowed");
     }
     assert!(worktree.exists());
-    let resp = fs_delete(&p(&project.join(".pu/manifest.json")), &roots);
+    let resp = fs_delete(&p(&manifest), &roots);
     assert!(matches!(resp, Response::Ok), "{resp:?}");
 }
 

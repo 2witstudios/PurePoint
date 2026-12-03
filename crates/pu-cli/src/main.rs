@@ -126,6 +126,9 @@ enum Commands {
         /// Read this worktree ID. Without it, use the current managed checkout
         #[arg(short, long, value_name = "ID")]
         worktree: Option<String>,
+        /// Verify a child PR still targets the recorded branch
+        #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..))]
+        verify_pr: Option<u64>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1045,9 +1048,11 @@ async fn async_main() {
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
         Commands::MigrateWorktrees { .. } => unreachable!("handled locally above"),
-        Commands::WorktreeBase { worktree, json } => {
-            commands::worktrees::base(&socket, worktree, json).await
-        }
+        Commands::WorktreeBase {
+            worktree,
+            verify_pr,
+            json,
+        } => commands::worktrees::base(&socket, worktree, verify_pr, json).await,
         Commands::Spawn {
             prompt,
             agent,

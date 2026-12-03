@@ -75,7 +75,7 @@ async function projectOrder(): Promise<string[]> {
 
 describe('Sidebar menus', () => {
   const fixture = DaemonFixture.existing();
-  const manifest = join(fixture.projectRoot, '.pu', 'manifest.json');
+  const manifest = join(fixture.projectRoot, '.pu', 'manifest-v2.json');
   let spawned = '';
   let first = '';
 

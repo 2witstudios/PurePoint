@@ -4,6 +4,32 @@ import Foundation
 
 struct DaemonWorkspaceServiceTests {
 
+    #if os(macOS)
+    @MainActor @Test(.timeLimit(.minutes(1)))
+    func givenMissingV2ManifestShouldWatchItsCreationAndAtomicReplacement() async throws {
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent("manifest-watch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: project) }
+        let folder = project.appendingPathComponent(".pu")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let manifest = URL(fileURLWithPath: DaemonWorkspaceService().manifestPath(projectRoot: project.path))
+        #expect(manifest.lastPathComponent == "manifest-v2.json")
+        var snapshots: [String] = []
+        let watcher = ManifestWatcher(path: manifest.path) {
+            if let snapshot = try? String(contentsOf: manifest, encoding: .utf8) { snapshots.append(snapshot) }
+        }
+        defer { watcher.stop() }
+
+        for expected in ["migrated", "updated"] {
+            try Data(expected.utf8).write(to: manifest, options: .atomic)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !snapshots.contains(expected), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(snapshots.contains(expected))
+        }
+    }
+    #endif
+
     // Helper: decode a WorktreeEntry array from JSON
     private func decodeWorktrees(_ json: String) throws -> [WorktreeEntry] {
         try JSONDecoder().decode([WorktreeEntry].self, from: json.data(using: .utf8)!)

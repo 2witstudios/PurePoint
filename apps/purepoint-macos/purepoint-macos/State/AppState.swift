@@ -82,6 +82,8 @@ final class AppState {
     var pendingSelectWorktree: SidebarSelection?
     /// Workspace to select once the sidebar has it — used to restore the last session.
     var pendingSelectWorkspaceId: String?
+    private var pendingWorktreeRestore: SidebarSelection?
+    @ObservationIgnored private var didRestoreSidebarSelection = false
     var pendingSignalDestination: AgentSignalDestination?
     var pendingFocusAgentId: String?
 
@@ -624,6 +626,7 @@ final class AppState {
     /// in the sidebar. Terminal, agent, worktree, and project selections resolve to their owning
     /// project; nav and nil selections preserve the last-known project.
     func updateActiveProject(for selection: SidebarSelection?) {
+        pendingWorktreeRestore = nil
         activeSidebarSelection = selection
 
         switch selection {
@@ -767,7 +770,7 @@ final class AppState {
     /// Must complete before the process exits — uses DispatchSemaphore to block.
     func shutdownWithSuspend() {
         pointGuardService.stopForTermination()
-        persistSelectedAgent()
+        persistSidebarSelection()
         registry?.saveAll()
 
         for project in managedProjects {
@@ -829,7 +832,7 @@ final class AppState {
     func scenePhaseChanged(_ phase: ScenePhase) {
         let returned = AppActivity.shared.apply(phase)
         if phase == .background {
-            persistSelectedAgent()
+            persistSidebarSelection()
             registry?.saveAll()
         } else if returned {
             refreshAfterBackground()
@@ -854,18 +857,42 @@ final class AppState {
     // MARK: - Selection Persistence
 
     private static let activeWorkspaceKey = "PurePointActiveWorkspaceId"
+    private static let activeWorktreeKey = "PurePointActiveWorktree"
 
-    private func persistSelectedAgent() {
-        UserDefaults.standard.set(registry?.activeWorkspaceId, forKey: Self.activeWorkspaceKey)
+    func persistSidebarSelection(defaults: UserDefaults = .standard) {
+        // A remote host might still be connecting when the app backgrounds or quits.
+        let worktreeSelection = pendingWorktreeRestore ?? activeSidebarSelection
+        if case .worktree(let id, let projectId?) = worktreeSelection {
+            defaults.set(["id": id, "projectId": projectId], forKey: Self.activeWorktreeKey)
+            defaults.removeObject(forKey: Self.activeWorkspaceKey)
+        } else {
+            defaults.removeObject(forKey: Self.activeWorktreeKey)
+            defaults.set(registry?.activeWorkspaceId, forKey: Self.activeWorkspaceKey)
+        }
     }
 
-    /// Remember the workspace that was on screen so the UI can select it once it exists.
-    /// Reconcile may not have run for every project yet, so existence is not checked here.
-    @discardableResult
-    func restoreActiveWorkspace() -> String? {
-        guard let savedId = UserDefaults.standard.string(forKey: Self.activeWorkspaceKey) else { return nil }
-        pendingSelectWorkspaceId = savedId
-        return savedId
+    /// Queue the last selection once. The initial project and machine snapshots may still be loading.
+    func restoreSidebarSelection(defaults: UserDefaults = .standard) {
+        guard !didRestoreSidebarSelection else { return }
+        didRestoreSidebarSelection = true
+        guard activeSidebarSelection == .nav(.dashboard) else { return }
+        if let saved = defaults.dictionary(forKey: Self.activeWorktreeKey),
+            let id = saved["id"] as? String, let projectId = saved["projectId"] as? String,
+            !id.isEmpty, !projectId.isEmpty
+        {
+            pendingWorktreeRestore = .worktree(id, projectId: projectId)
+        } else {
+            pendingSelectWorkspaceId = defaults.string(forKey: Self.activeWorkspaceKey)
+        }
+    }
+
+    /// Restore only against the exact visible project, including its owning machine.
+    var worktreeSelectionToRestore: SidebarSelection? {
+        guard case .worktree(let id, let projectId?) = pendingWorktreeRestore,
+            let project = (projects + remoteProjects).first(where: { $0.projectId == projectId }),
+            !project.isUnavailable, project.worktrees.contains(where: { $0.id == id })
+        else { return nil }
+        return pendingWorktreeRestore
     }
 
     /// The pending workspace to select, once the registry has it. The pending ID is cleared

@@ -123,6 +123,61 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
+    @Test func givenASavedWorktreeShouldWaitForItsExactAvailableProject() throws {
+        let suite = "worktree-restore-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = PointGuardRoutingService()
+        let selected = AppState(service: service)
+        let scope = SidebarSelection.worktree("wt-shared", projectId: "/expected")
+        selected.updateActiveProject(for: scope)
+        selected.persistSidebarSelection(defaults: defaults)
+
+        let restored = AppState(service: service)
+        let other = ProjectState(projectRoot: "/other", service: service, registry: nil)
+        let target = ProjectState(projectRoot: "/expected", service: service, registry: nil)
+        let worktree = WorktreeModel(
+            id: "wt-shared", name: "slice", path: "/tmp/slice", branch: "pu/slice", status: "active", agents: [])
+        other.worktrees = [worktree]
+        restored.projects = [other]
+        restored.restoreSidebarSelection(defaults: defaults)
+        #expect(restored.worktreeSelectionToRestore == nil)
+
+        target.worktrees = [worktree]
+        target.isUnavailable = true
+        restored.projects.append(target)
+        #expect(restored.worktreeSelectionToRestore == nil)
+        target.isUnavailable = false
+        #expect(restored.worktreeSelectionToRestore == scope)
+
+        restored.updateActiveProject(for: scope)
+        #expect(restored.activeProjectRoot == target.projectId)
+        #expect(restored.worktreeSelectionToRestore == nil)
+    }
+
+    @Test func givenNavigationWhileWaitingShouldNotRestoreTheWorktreeLater() throws {
+        let suite = "worktree-restore-navigation-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = PointGuardRoutingService()
+        let selected = AppState(service: service)
+        selected.updateActiveProject(for: .worktree("wt-slice", projectId: "/expected"))
+        selected.persistSidebarSelection(defaults: defaults)
+
+        let restored = AppState(service: service)
+        restored.restoreSidebarSelection(defaults: defaults)
+        restored.updateActiveProject(for: .project("/other"))
+        let target = ProjectState(projectRoot: "/expected", service: service, registry: nil)
+        target.worktrees = [
+            WorktreeModel(
+                id: "wt-slice", name: "slice", path: "/tmp/slice", branch: "pu/slice", status: "active", agents: [])
+        ]
+        restored.projects = [target]
+
+        #expect(restored.worktreeSelectionToRestore == nil)
+        #expect(restored.activeProjectRoot == "/other")
+    }
+
     @Test func splitsUsePiFolderDespiteSelectedProject() throws {
         try withState { state, registry, root in
             state.openProject(root + "-project")

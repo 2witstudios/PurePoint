@@ -58,11 +58,6 @@ impl Engine {
     ) -> Result<WorktreeBase, Response> {
         let root_path = Path::new(project_root);
         let Some(parent_id) = parent_worktree_id else {
-            // Reject a manifest awaiting migration before the caller can
-            // create a Git checkout and try to register it in that manifest.
-            self.read_manifest_async(project_root)
-                .await
-                .map_err(|error| Self::error_response(&error))?;
             let branch = match base {
                 Some(b) => b,
                 None => git::resolve_base_ref(root_path, "HEAD")
@@ -149,12 +144,8 @@ impl Engine {
         }
         let root_path = Path::new(project_root);
 
-        // Ensure initialized
-        if !paths::manifest_path(root_path).exists() {
-            return Response::Error {
-                code: "NOT_INITIALIZED".into(),
-                message: "not initialized — run `pu init` first".into(),
-            };
+        if let Err(error) = self.read_manifest_async(project_root).await {
+            return Self::error_response(&error);
         }
 
         // Load config for env_files
@@ -589,6 +580,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn given_a_pending_or_conflicting_migration_should_refuse_init_and_mutations_before_git()
+    {
+        let (engine, root, parent, _temp) = worktree_fixture().await;
+        let project = Path::new(&root);
+        let current_path = paths::manifest_path(project);
+        let legacy_path = paths::legacy_manifest_path(project);
+        let backup_path = paths::manifest_backup_path(project);
+        let current = std::fs::read(&current_path).unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_slice(&current).unwrap();
+        legacy["worktrees"] = legacy["worktreesById"].take();
+        legacy.as_object_mut().unwrap().remove("worktreesById");
+        legacy["version"] = 1.into();
+        let legacy = serde_json::to_vec(&legacy).unwrap();
+        std::fs::remove_file(&current_path).unwrap();
+        std::fs::write(&legacy_path, &legacy).unwrap();
+        git(project, &["branch", "pu/colliding"]);
+
+        for (location, has_v2, expected) in [
+            (&legacy_path, false, "MANIFEST_MIGRATION_REQUIRED"),
+            (&backup_path, false, "MANIFEST_MIGRATION_REQUIRED"),
+            (&legacy_path, true, "MANIFEST_LEGACY_CONFLICT"),
+        ] {
+            let mut spawn = terminal_spawn(&root, &parent);
+            if let Request::Spawn { worktree, name, .. } = &mut spawn {
+                *worktree = None;
+                *name = Some("colliding".into());
+            }
+            if has_v2 {
+                std::fs::write(&current_path, &current).unwrap();
+                std::fs::write(location, &legacy).unwrap();
+            } else if location == &backup_path {
+                std::fs::rename(&legacy_path, &backup_path).unwrap();
+            }
+
+            for request in [
+                Request::Init {
+                    project_root: root.clone(),
+                },
+                Request::ReopenProject {
+                    project_root: root.clone(),
+                },
+                Request::CreateWorktree {
+                    project_root: root.clone(),
+                    name: Some("colliding".into()),
+                    base: None,
+                },
+                spawn,
+                create_child(&root, &parent, "colliding", None),
+            ] {
+                let response = engine.handle_request(request).await;
+                assert!(
+                    matches!(
+                        &response, Response::Error { code, .. } if code == expected
+                    ),
+                    "{response:?}"
+                );
+            }
+            assert_eq!(current_path.exists(), has_v2);
+            assert_eq!(std::fs::read(location).unwrap(), legacy);
+            assert_eq!(engine.registered_projects(), [root.as_str()]);
+            git(
+                project,
+                &["show-ref", "--verify", "refs/heads/pu/colliding"],
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn given_an_initial_chat_send_error_should_remove_only_the_new_child_checkout() {
+        let (engine, root, parent, _temp) = worktree_fixture().await;
+        let project = Path::new(&root);
+        let parent_path = paths::worktree_path(project, &parent);
+        std::fs::write(
+            paths::config_path(project),
+            "agents:\n  fake:\n    name: fake\n    command: git\n    driver: acp\n",
+        )
+        .unwrap();
+        let spawn = |worktree: Option<&str>| {
+            serde_json::from_value(serde_json::json!({
+                "type": "spawn", "project_root": root, "worktree": worktree,
+                "name": "chat-child", "agent": "fake", "mode": "chat",
+                "prompt": "/new unexpected", "no_trigger": true,
+            }))
+            .unwrap()
+        };
+        let nested = Request::NestedWorktree {
+            project_root: root.clone(),
+            parent_worktree_id: parent.clone(),
+            request: Box::new(spawn(None)),
+        };
+
+        // This invalid native-chat command is rejected by the real send path
+        // after registration and before starting the configured program.
+        for request in [nested, spawn(Some(&parent))] {
+            let response = engine.handle_request(request).await;
+            assert!(
+                matches!(
+                    &response, Response::Error { code, message }
+                        if code == "SPAWN_FAILED" && message.contains("Usage: /new")
+                            && !message.contains("cleanup")
+                ),
+                "{response:?}"
+            );
+        }
+
+        let snapshot = manifest::read_manifest(project).unwrap();
+        assert_eq!(snapshot.worktrees.len(), 1);
+        assert!(snapshot.worktrees[&parent].agents.is_empty());
+        assert!(parent_path.is_dir());
+        assert_eq!(
+            std::fs::read_dir(parent_path.parent().unwrap())
+                .unwrap()
+                .count(),
+            1
+        );
+        let branches = std::process::Command::new("git")
+            .args(["branch", "--list", "pu/chat-child"])
+            .current_dir(project)
+            .output()
+            .unwrap();
+        assert!(branches.status.success());
+        assert!(branches.stdout.is_empty(), "{branches:?}");
+        assert!(matches!(
+            engine.handle_request(remove_local(&root, &parent)).await,
+            Response::DeleteWorktreeResult {
+                directory_removed: true,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
     async fn given_a_parent_with_its_own_commit_should_create_children_at_that_tip_and_require_leaf_first_cleanup()
      {
         let (engine, root, parent, _temp) = worktree_fixture().await;
@@ -616,8 +739,10 @@ mod tests {
         assert_eq!(entry.parent_worktree_id.as_deref(), Some(parent.as_str()));
         assert_eq!(entry.base_branch.as_deref(), Some("pu/locked"));
         assert_eq!(
-            std::fs::read_to_string(Path::new(&entry.path).join("parent.txt")).unwrap(),
-            "committed in parent\n"
+            std::fs::read_to_string(Path::new(&entry.path).join("parent.txt"))
+                .unwrap()
+                .trim_end(),
+            "committed in parent"
         );
         assert!(matches!(
             engine.handle_request(remove_local(&root, &parent)).await,
@@ -746,7 +871,7 @@ mod tests {
     async fn given_a_manifest_write_failure_should_report_partial_removal_and_allow_retry() {
         let (engine, root, worktree_id, _temp) = worktree_fixture().await;
         let root_path = Path::new(&root);
-        let lock_path = paths::manifest_path(root_path).with_extension("json.lock");
+        let lock_path = paths::manifest_lock_path(root_path);
         pu_core::fs_retry::remove_file(&lock_path).unwrap();
         std::fs::create_dir(&lock_path).unwrap();
 

@@ -99,7 +99,7 @@ nonisolated enum ClaudeConversationIndex {
             let manifestPath =
                 currentURL
                 .appendingPathComponent(".pu", isDirectory: true)
-                .appendingPathComponent("manifest.json")
+                .appendingPathComponent(DaemonWorkspaceService.manifestFilename)
                 .path
 
             if fileManager.fileExists(atPath: manifestPath) {

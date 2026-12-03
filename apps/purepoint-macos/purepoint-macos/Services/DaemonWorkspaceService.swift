@@ -1,12 +1,14 @@
 import Foundation
 
 nonisolated struct DaemonWorkspaceService: WorkspaceService {
+    static let manifestFilename = "manifest-v2.json"
     var client = DaemonEndpoint.local.makeClient()
 
     func manifestPath(projectRoot: String) -> String {
-        (projectRoot as NSString)
-            .appendingPathComponent(".pu")
-            .appending("/manifest.json")
+        URL(fileURLWithPath: projectRoot, isDirectory: true)
+            .appendingPathComponent(".pu", isDirectory: true)
+            .appendingPathComponent(Self.manifestFilename)
+            .path
     }
 
     func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot {

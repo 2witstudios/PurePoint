@@ -4,7 +4,7 @@ PurePoint's macOS app provides a graphical workspace for managing agents.
 
 ## Opening a project
 
-Launch PurePoint from Applications. Add a project directory. The app reads `.pu/manifest.json` to discover existing worktrees and agents.
+Launch PurePoint from Applications. Add a project directory. The app reads `.pu/manifest-v2.json` to discover existing worktrees and agents.
 
 Multiple projects can be open simultaneously, each with its own agents and worktrees.
 

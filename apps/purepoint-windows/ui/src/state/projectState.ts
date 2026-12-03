@@ -27,7 +27,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { AgentStatusReport, Request, Response, WorktreeEntry } from '../protocol';
 import type { CommandPaletteResult } from '../model/commandPalette';
 import { lastPathComponent, projectKey, projectKeyId } from '../model/projectKey';
-import type { ProjectSnapshot, SidebarSelection } from '../model/sidebarItem';
+import type { ProjectSnapshot, SidebarSelection, WorktreeDestination } from '../model/sidebarItem';
 import {
   loadRemoteLayout,
   workspacesFromText,
@@ -108,7 +108,7 @@ export interface ProjectStateOwner {
   closeProject?(root: string): boolean;
   setActiveProjectRoot(root: string | null): void;
   setPendingSelectAgentId(agentId: string | null): void;
-  setPendingSelectWorktreeId(worktreeId: string | null): void;
+  setPendingWorktreeDestination(destination: WorktreeDestination | null): void;
 }
 
 export interface ProjectStateFields {
@@ -799,7 +799,10 @@ export class ProjectState {
       if (this.owner?.projectState(this.projectId) != null) {
         this.owner.setActiveProjectRoot(this.projectId);
       }
-      this.owner?.setPendingSelectWorktreeId(response.worktree_id);
+      this.owner?.setPendingWorktreeDestination({
+        projectId: this.projectId,
+        worktreeId: response.worktree_id,
+      });
     });
   }
 

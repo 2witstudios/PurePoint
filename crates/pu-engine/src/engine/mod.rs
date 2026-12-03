@@ -1284,6 +1284,17 @@ impl Engine {
             let root = Path::new(&project_root);
             let pu_dir = paths::pu_dir(root);
 
+            match pu_core::manifest::read_manifest(root) {
+                Ok(_) => {
+                    Self::reconcile_agents_on_init(&project_root, |id| {
+                        sessions.blocking_lock().contains_key(id)
+                    });
+                    return Response::InitResult { created: false };
+                }
+                Err(pu_core::error::PuError::NotInitialized) => {}
+                Err(error) => return Self::error_response(&error),
+            }
+
             if let Err(e) = std::fs::create_dir_all(&pu_dir) {
                 return Response::Error {
                     code: "IO_ERROR".into(),

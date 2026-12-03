@@ -17,12 +17,28 @@ pub(super) fn project() -> Result<String, CliError> {
     }
     // Local terminals have no managed-agent environment. Ask Git to find
     // the primary checkout from a subdirectory or a linked worktree.
-    Ok(commands::channel::resolve_root(None, None, Path::new(&route)).unwrap_or(route))
+    match commands::channel::resolve_root(None, None, Path::new(&route)) {
+        Ok(root) => Ok(root),
+        Err(error @ CliError::WorkspaceManifest(_)) => Err(error),
+        Err(_) => Ok(route),
+    }
 }
 
 pub(super) fn current_worktree(project_root: &str) -> Result<Option<String>, CliError> {
     let cwd = std::env::current_dir()?;
     worktree_at(Path::new(project_root), &cwd)
+}
+
+fn checked_out_branch(cwd: &Path) -> Result<String, CliError> {
+    let head = commands::project_command("git", cwd)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()?;
+    if !head.status.success() {
+        return Err(CliError::Other(
+            "the worktree has no checked-out branch; restore the recorded branch before opening a PR".into(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&head.stdout).trim_end().to_owned())
 }
 
 fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliError> {
@@ -33,8 +49,7 @@ fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliErr
     if !cwd.starts_with(&managed) || cwd == managed {
         return Ok(None);
     }
-    let top = pu_core::process::command("git")
-        .current_dir(cwd)
+    let top = commands::project_command("git", &cwd)
         .args(["rev-parse", "--show-toplevel"])
         .output()?;
     if !top.status.success() {
@@ -51,12 +66,22 @@ fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliErr
     Ok(None)
 }
 
-pub async fn base(socket: &Path, worktree: Option<String>, json: bool) -> Result<(), CliError> {
+pub async fn base(
+    socket: &Path,
+    worktree: Option<String>,
+    verify_pr: Option<u64>,
+    json: bool,
+) -> Result<(), CliError> {
+    if verify_pr.is_some() && crate::machine_target::is_remote() {
+        return Err(CliError::Other(
+            "run --verify-pr on the host that owns the checkout".into(),
+        ));
+    }
     let project_root = tokio::task::spawn_blocking(project)
         .await
         .map_err(std::io::Error::other)??;
-    let worktree_id = match worktree {
-        Some(id) => id,
+    let (worktree_id, checked_out_ref) = match worktree {
+        Some(id) => (id, None),
         None if crate::machine_target::is_remote() => {
             return Err(CliError::Other(
                 "pass --worktree ID to query a worktree on another machine".into(),
@@ -64,16 +89,19 @@ pub async fn base(socket: &Path, worktree: Option<String>, json: bool) -> Result
         }
         None => {
             let root = project_root.clone();
-            tokio::task::spawn_blocking(move || current_worktree(&root))
-                .await
-                .map_err(std::io::Error::other)??
-                .ok_or_else(|| {
+            tokio::task::spawn_blocking(move || {
+                let cwd = std::env::current_dir()?;
+                let id = worktree_at(Path::new(&root), &cwd)?.ok_or_else(|| {
                     CliError::Other("run inside a managed worktree or pass --worktree ID".into())
-                })?
+                })?;
+                Ok::<_, CliError>((id, Some(checked_out_branch(&cwd)?)))
+            })
+            .await
+            .map_err(std::io::Error::other)??
         }
     };
     let request = Request::Inventory {
-        project_root: Some(project_root),
+        project_root: Some(project_root.clone()),
         kind: InventoryKind::Worktrees,
         state: None,
     };
@@ -93,9 +121,26 @@ pub async fn base(socket: &Path, worktree: Option<String>, json: bool) -> Result
         .into_iter()
         .find(|entry| entry.id == worktree_id)
         .ok_or_else(|| CliError::Other(format!("worktree {worktree_id} not found")))?;
+    if let Some(branch) = checked_out_ref
+        && branch != format!("refs/heads/{}", entry.branch)
+    {
+        return Err(CliError::Other(format!(
+            "worktree {worktree_id} is checked out at {branch}; expected {}",
+            entry.branch
+        )));
+    }
     let base = entry.base_branch.ok_or_else(|| {
         CliError::Other(format!("worktree {worktree_id} has no recorded Git base"))
     })?;
+    if let Some(number) = verify_pr {
+        if entry.parent_worktree_id.is_none() {
+            return Err(CliError::Other(
+                "--verify-pr requires a child worktree with a recorded parent".into(),
+            ));
+        }
+        let pr = read_pr_branches(Path::new(&project_root), number).await?;
+        verify_pr_branches(&pr, number, &entry.branch, &base)?;
+    }
     if json {
         println!(
             "{}",
@@ -108,6 +153,63 @@ pub async fn base(socket: &Path, worktree: Option<String>, json: bool) -> Result
         );
     } else {
         println!("{base}");
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrBranches {
+    base_ref_name: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+}
+
+async fn read_pr_branches(project: &Path, number: u64) -> Result<PrBranches, CliError> {
+    let mut command = tokio::process::Command::from(commands::project_command("gh", project));
+    let output = command
+        .args([
+            "pr",
+            "view",
+            &number.to_string(),
+            "--json",
+            "baseRefName,headRefName,isCrossRepository",
+        ])
+        .env_remove("GH_REPO")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let timeout = std::time::Duration::from_secs(30);
+    let output = tokio::time::timeout(timeout, output)
+        .await
+        .map_err(|_| CliError::RequestTimeout(timeout.as_secs()))??;
+    if !output.status.success() {
+        return Err(CliError::Other(format!(
+            "could not verify PR #{number}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn verify_pr_branches(
+    pr: &PrBranches,
+    number: u64,
+    branch: &str,
+    base: &str,
+) -> Result<(), CliError> {
+    let base = base.strip_prefix("refs/heads/").unwrap_or(base);
+    if pr.is_cross_repository || pr.head_ref_name != branch || pr.base_ref_name != base {
+        let suffix = if pr.is_cross_repository {
+            " in a different repository"
+        } else {
+            ""
+        };
+        return Err(CliError::Other(format!(
+            "PR #{number} has head {} and base {}{suffix}. Expected head {branch} and base {base} in this repository",
+            pr.head_ref_name, pr.base_ref_name
+        )));
     }
     Ok(())
 }
@@ -223,6 +325,17 @@ mod tests {
         );
         assert_eq!(worktree_at(&root, &root).unwrap(), None);
 
+        let current = pu_core::paths::manifest_path(&root);
+        let legacy = pu_core::paths::legacy_manifest_path(&root);
+        std::fs::rename(&current, &legacy).unwrap();
+        assert!(matches!(
+            commands::channel::resolve_root(None, None, &nested),
+            Err(CliError::WorkspaceManifest(
+                pu_core::error::PuError::ManifestMigrationRequired
+            ))
+        ));
+        std::fs::rename(&legacy, &current).unwrap();
+
         git(&nested, &["init", "--quiet"]);
         assert_eq!(worktree_at(&root, &nested).unwrap(), None);
     }
@@ -233,5 +346,37 @@ mod tests {
         assert_eq!(overrides["wt-1"], None);
         assert_eq!(overrides["wt-2"].as_deref(), Some("wt-1"));
         assert!(migration_overrides(vec!["wt-1=root".into(), "wt-1=wt-2".into()]).is_err());
+    }
+
+    #[test]
+    fn given_a_child_pr_should_verify_its_expected_head_base_and_repository() {
+        let pr = |head: &str, base: &str, is_cross_repository| PrBranches {
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+            is_cross_repository,
+        };
+        assert!(
+            verify_pr_branches(
+                &pr("pu/slice", "pu/feature", false),
+                42,
+                "pu/slice",
+                "refs/heads/pu/feature"
+            )
+            .is_ok()
+        );
+        for wrong in [
+            pr("pu/slice", "main", false),
+            pr("pu/other", "pu/feature", false),
+            pr("pu/slice", "pu/feature", true),
+        ] {
+            let error = verify_pr_branches(&wrong, 42, "pu/slice", "pu/feature").unwrap_err();
+            assert!(error.to_string().contains("PR #42"), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("Expected head pu/slice and base pu/feature"),
+                "{error}"
+            );
+        }
     }
 }

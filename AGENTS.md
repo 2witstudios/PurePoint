@@ -13,6 +13,17 @@ See `vision.md` for the full product vision.
 - **Config dir**: `.pu/` (replaces the old ppg / pure-point-guard / `.ppg/`)
 - **Branch naming**: `pu/{name}`
 
+## Pull Requests From Nested Worktrees
+
+Before running a PR or handoff workflow in a managed worktree, resolve the
+recorded target with `pu worktree-base --json`. For a child, use its
+`base_branch` as the receiving branch even when a generic workflow defaults
+to main. Confirm the parent branch is published to the receiving repository
+before creating the PR. After opening or updating a child PR and before
+handoff, run `pu worktree-base --verify-pr <number>` from the child checkout.
+A changed receiver or head requires explicit resolution before delivery.
+See [Nested worktrees and pull requests](docs/guide/workflows/nested-worktrees.md).
+
 ## Reading Protocol
 
 All specs live in `docs/` as markdown. Read what you need for the task at hand:

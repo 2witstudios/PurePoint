@@ -181,8 +181,9 @@ export function showNewAgentPalette(app: AppState): void {
     app.newPointGuardTab();
     return;
   }
-  const active = app.activeProjectRoot;
-  const project = active === null ? (app.projects[0] ?? null) : app.projectState(active);
+  const projectId =
+    (selection?.kind === 'worktree' ? selection.projectId : undefined) ?? app.activeProjectRoot;
+  const project = projectId === null ? (app.projects[0] ?? null) : app.projectState(projectId);
   if (project === null) return;
   showForProject(app, project, selection, true, true);
 }
@@ -193,6 +194,12 @@ export function openCommandPalette(app: AppState, request: CommandPaletteRequest
     showNewAgentPalette(app);
     return;
   }
+  if (
+    request.selection?.kind === 'worktree' &&
+    request.selection.projectId !== undefined &&
+    request.selection.projectId !== request.projectId
+  )
+    return;
   const project = app.projectState(request.projectId);
   if (project === null) return;
   showForProject(

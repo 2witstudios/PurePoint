@@ -1,12 +1,14 @@
 # Manifest Schema
 
-The manifest at `.pu/manifest.json` is the single source of truth for workspace state. It is managed by the daemon; do not edit it directly.
+The manifest at `.pu/manifest-v2.json` is the source of truth for workspace state. The daemon manages it.
 
 All fields use camelCase JSON serialization. The daemon requires version 2. Run
 `pu migrate-worktrees` to preview and `pu migrate-worktrees --apply` to convert
-from version 1. Stop the project's writers before applying. The command saves
-`.pu/manifest.v1.json.bak` before replacing the manifest. The renamed required
-worktree map keeps older writers from loading the new file.
+from version 1. Stop the project's writers before applying. Migration moves
+`.pu/manifest.json` to `.pu/manifest.v1.json.bak` before publishing the new file.
+With the legacy pathname absent, legacy create and spawn requests refuse before
+acting on Git. A retry can finish from the backup after an interrupted conversion.
+The updated daemon refuses an independently recreated legacy manifest alongside v2.
 
 ## Root object
 

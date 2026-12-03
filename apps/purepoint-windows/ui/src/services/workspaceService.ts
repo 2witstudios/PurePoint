@@ -60,10 +60,10 @@ function separatorOf(root: string): string {
   return root.includes('/') && !root.includes('\\') ? '/' : '\\';
 }
 
-/** `<projectRoot>/.pu/manifest.json`, with the root's own separator. */
+/** `<projectRoot>/.pu/manifest-v2.json`, with the root's own separator. */
 export function manifestPath(projectRoot: string): string {
   const separator = separatorOf(projectRoot);
-  return [projectRoot.replace(/[\\/]+$/, ''), '.pu', 'manifest.json'].join(separator);
+  return [projectRoot.replace(/[\\/]+$/, ''), '.pu', 'manifest-v2.json'].join(separator);
 }
 
 /**

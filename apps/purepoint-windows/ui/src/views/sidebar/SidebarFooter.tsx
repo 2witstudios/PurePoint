@@ -31,7 +31,7 @@ export function footerActiveProjectId(
       return root === null ? null : (app.projectState(root)?.projectId ?? null);
     }
     case 'worktree':
-      return app.projectStateForWorktree(selection.id)?.projectId ?? null;
+      return app.projectStateForWorktree(selection.id, selection.projectId)?.projectId ?? null;
     case 'project':
     case 'channel':
       return app.projectState(selection.id)?.projectId ?? null;

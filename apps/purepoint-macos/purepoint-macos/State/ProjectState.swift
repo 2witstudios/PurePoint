@@ -202,7 +202,7 @@ final class ProjectState: Identifiable {
                         if case .error(_, let message) = reply { throw MachineOpenProjectError(message: message) }
                         throw MachineOpenProjectError(message: "The daemon did not open \(root).")
                     }
-                    self.isRegistering = false
+                    self.isRegistering = self.registrationRequest != nil
                 } catch {
                     guard !Task.isCancelled else { return }
                     self.isRegistering = false
@@ -236,6 +236,11 @@ final class ProjectState: Identifiable {
             do {
                 let snapshot = try await svc.loadWorkspace(projectRoot: root)
                 guard !Task.isCancelled else { return }
+                if self.registrationRequest != nil {
+                    // Migration may have completed before the watcher was installed.
+                    self.startWatching()
+                    return
+                }
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
             } catch {

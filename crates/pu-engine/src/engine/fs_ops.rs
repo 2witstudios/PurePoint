@@ -177,7 +177,7 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
             continue;
         };
         // However it got registered (legacy registry entry, auto-registration of a
-        // directory with a `.pu/manifest.json` such as `$HOME`), a root this broad
+        // directory with a PurePoint manifest such as `$HOME`), a root this broad
         // would expose the whole home directory: it is never an fs root.
         if is_too_broad_project_root(&canonical, home) {
             continue;

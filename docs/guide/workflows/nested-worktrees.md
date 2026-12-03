@@ -25,7 +25,7 @@ that Git base. `--worktree <id>` joins an existing checkout.
 2. In the child checkout, run `pu worktree-base --json`. Use its `base_branch`
    as the PR base. For example, run `gh pr create --base pu/featurebranch` for
    a child of `pu/featurebranch` with that recorded base.
-3. Verify the live base and head with `gh pr view --json baseRefName,headRefName`.
+3. Verify the live base and head with `pu worktree-base --verify-pr <number>`.
    Resolve a mismatch before handing off or merging. Required checks and review
    rules must cover the receiving branch. GitHub Actions branch filters on
    `pull_request` match the receiving branch.
@@ -40,14 +40,21 @@ descendants first. Bulk cleanup visits child checkouts before their parents.
 
 ## Upgrade an existing project
 
-Quit any app or daemon managing the project on its host before applying the
-migration. Run the updated CLI in the primary project checkout. Preview with
+Quit all PurePoint apps and stop all PurePoint daemons that manage the project on
+its host before applying the migration. Run the updated CLI in the primary
+project checkout. Preview with
 `pu migrate-worktrees`. This reports candidates based on recorded Git bases
 and preserves unresolved bases. To correct an old relationship, repeat
 `--parent CHILD=PARENT` with worktree IDs. Use `--parent CHILD=root` to keep a
 worktree at the project level.
 
 When the preview looks right, run the same command with `--apply`. The command
-backs up version 1 at `.pu/manifest.v1.json.bak` and replaces only the
-manifest. Agent IDs, worktree paths and checkout contents remain available to the
-updated daemon. Restart clients and the daemon on the same release.
+moves version 1 to `.pu/manifest.v1.json.bak` and publishes
+`.pu/manifest-v2.json`. Agent IDs, worktree paths and checkout contents stay
+intact. Restart clients and the daemon on the same release. An interrupted
+migration can resume from the backup by repeating `--apply`.
+
+To roll back before doing any v2 work, stop all versions, move
+`.pu/manifest-v2.json` aside and restore the backup as `.pu/manifest.json`
+before launching the older app or running its `init` command. The backup only
+contains pre-upgrade state.

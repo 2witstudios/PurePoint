@@ -1,12 +1,11 @@
 use std::path::Path;
-use std::process::Command;
 
 use pu_core::manifest::read_manifest;
 use pu_core::protocol::{Request, Response};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-fn git(root: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+fn git_output(root: &Path, args: &[&str]) -> std::process::Output {
+    pu_core::process::command("git")
         .current_dir(root)
         .args([
             "-c",
@@ -17,7 +16,11 @@ fn git(root: &Path, args: &[&str]) -> String {
         .args(["-c", "core.hooksPath=.git/unused-hooks"])
         .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = git_output(root, args);
     assert!(
         output.status.success(),
         "{args:?}: {}",
@@ -36,20 +39,30 @@ async fn send(socket: &Path, request: &Request) -> Response {
     serde_json::from_str(&reply).unwrap()
 }
 
-fn cli(socket: Option<&Path>, root: &Path, cwd: &Path, args: &[&str]) -> serde_json::Value {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pu"));
+fn cli_output(
+    socket: Option<&Path>,
+    root: Option<&Path>,
+    cwd: &Path,
+    args: &[&str],
+) -> std::process::Output {
+    let mut command = pu_core::process::command(env!("CARGO_BIN_EXE_pu"));
     if let Some(socket) = socket {
         command.arg("--socket").arg(socket);
     }
-    let output = command
-        .arg("--project")
-        .arg(root)
+    if let Some(root) = root {
+        command.arg("--project").arg(root);
+    }
+    command
         .args(args)
         .current_dir(cwd)
         .env_remove("PU_PROJECT_ROOT")
         .env_remove("PU_AGENT_ID")
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn cli(socket: Option<&Path>, root: Option<&Path>, cwd: &Path, args: &[&str]) -> serde_json::Value {
+    let output = cli_output(socket, root, cwd, args);
     assert!(
         output.status.success(),
         "{args:?}: {}",
@@ -64,6 +77,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
     let root = tmp.path().join("project");
     let remote = tmp.path().join("remote.git");
     let review = tmp.path().join("review");
+    let divergent = tmp.path().join("divergent");
     let socket = tmp.path().join("pu.sock");
     std::fs::create_dir(&root).unwrap();
     let root = pu_core::canon::canonicalize(root).unwrap();
@@ -115,7 +129,12 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         .unwrap()
         .remove("parentWorktreeId");
     legacy["worktrees"] = old_worktrees;
-    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(
+        pu_core::paths::legacy_manifest_path(&root),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
     assert!(matches!(
         send(&socket, &Request::Status { project_root: project_root.clone(), agent_id: None }).await,
         Response::Error { code, .. } if code == "MANIFEST_MIGRATION_REQUIRED"
@@ -123,12 +142,14 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
     assert_eq!(
         cli(
             None,
-            &root,
+            Some(&root),
             &root,
             &["migrate-worktrees", "--apply", "--json"]
         )["applied"],
         true
     );
+    assert!(path.is_file());
+    assert!(!pu_core::paths::legacy_manifest_path(&root).exists());
 
     let parent = pu_core::paths::worktree_path(&root, &parent_id);
     std::fs::write(parent.join("parent.txt"), "integration context\n").unwrap();
@@ -151,18 +172,38 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
             panic!("child was not created: {response:?}");
         };
         let checkout = pu_core::paths::worktree_path(&root, &worktree_id);
-        let base = cli(
-            Some(&socket),
-            &root,
-            &checkout,
-            &["worktree-base", "--json"],
-        );
+        let base = cli(Some(&socket), None, &checkout, &["worktree-base", "--json"]);
         assert_eq!(base["base_branch"], "pu/integration");
         assert_eq!(base["parent_worktree_id"], parent_id);
+        git(&checkout, &["checkout", "--detach"]);
+        let detached = cli_output(Some(&socket), None, &checkout, &["worktree-base", "--json"]);
+        assert!(!detached.status.success());
+        assert!(String::from_utf8_lossy(&detached.stderr).contains("no checked-out branch"));
+        git(&checkout, &["checkout", &format!("pu/{name}")]);
         assert!(checkout.join("parent.txt").is_file());
         std::fs::write(checkout.join(file), "reviewed change\n").unwrap();
         git(&checkout, &["add", file]);
         git(&checkout, &["commit", "-m", file]);
+        let response = send(
+            &socket,
+            &Request::Diff {
+                project_root: project_root.clone(),
+                worktree_id: Some(worktree_id.clone()),
+                stat: false,
+            },
+        )
+        .await;
+        let Response::DiffResult { diffs } = response else {
+            panic!("child diff was unavailable: {response:?}");
+        };
+        let [diff] = diffs.as_slice() else {
+            panic!("expected one child diff")
+        };
+        assert_eq!(diff.error, None);
+        assert_eq!(diff.base_branch.as_deref(), Some("pu/integration"));
+        assert_eq!(diff.files_changed, 1);
+        assert!(diff.diff_output.contains(&format!("+++ b/{file}")));
+        assert!(!diff.diff_output.contains("parent.txt"));
         git(&checkout, &["push", "origin", "HEAD"]);
         child_ids.push(worktree_id);
     }
@@ -177,6 +218,21 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
             review.to_str().unwrap(),
         ],
     );
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "--branch",
+            "pu/integration",
+            remote.to_str().unwrap(),
+            divergent.to_str().unwrap(),
+        ],
+    );
+    git(
+        &divergent,
+        &["commit", "--allow-empty", "-m", "divergent local work"],
+    );
+    let divergent_tip = git(&divergent, &["rev-parse", "HEAD"]);
     for (child, file) in [
         ("integration-first", "first.txt"),
         ("integration-second", "second.txt"),
@@ -192,6 +248,12 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         git(&review, &["merge", "--no-ff", "--no-edit", &remote_child]);
     }
     git(&review, &["push", "origin", "pu/integration"]);
+    let rejected = git_output(
+        &divergent,
+        &["pull", "--ff-only", "origin", "pu/integration"],
+    );
+    assert!(!rejected.status.success());
+    assert_eq!(git(&divergent, &["rev-parse", "HEAD"]), divergent_tip);
     assert!(git(&parent, &["status", "--short"]).is_empty());
     git(&parent, &["pull", "--ff-only", "origin", "pu/integration"]);
     assert!(parent.join("first.txt").is_file() && parent.join("second.txt").is_file());

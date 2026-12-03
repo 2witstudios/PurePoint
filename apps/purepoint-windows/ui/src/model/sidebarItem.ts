@@ -61,6 +61,11 @@ export type SidebarSelection =
   | { readonly kind: 'channel'; readonly id: string }
   | { readonly kind: 'project'; readonly id: string };
 
+export interface WorktreeDestination {
+  readonly projectId: string;
+  readonly worktreeId: string;
+}
+
 export const selection = {
   nav: (item: SidebarNavItem): SidebarSelection => ({ kind: 'nav', item }),
   workspace: (id: string): SidebarSelection => ({ kind: 'workspace', id }),

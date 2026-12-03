@@ -193,6 +193,68 @@ import Foundation
         try check(model.selected == nil && bridge.opens.isEmpty, "Another host never reopens the dropped agent")
     }
 
+    static func relaunchedSelectionUsesExactNestedDestination() async throws {
+        let suite = "phone-worktree-selection-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let bridge = Bridge()
+        func machine(_ id: String, _ project: String, agentWorktree: String = "wt-child") -> String {
+            #"""
+            {"id":"\#(id)","name":"\#(id)","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete",
+             "projects":[{"id":"\#(project)","name":"Repo","available":true}],
+             "worktrees":[
+              {"projectId":"\#(project)","id":"wt-parent","name":"Parent","path":"/parent","branch":"pu/parent","status":"active","agentIds":[]},
+              {"projectId":"\#(project)","id":"wt-child","name":"Child","path":"/child","branch":"pu/child","status":"active","agentIds":["a"],"parentWorktreeId":"wt-parent"}],
+             "agents":[{"id":"a","name":"Agent","agentType":"claude","state":"running","projectRoot":"\#(project)","worktreeId":"\#(agentWorktree)","screenAware":false}]}
+            """#
+        }
+        func snapshot(_ target: String) -> String {
+            "{\"machines\":[\(machine("duplicate", "/other")),\(target)]}"
+        }
+        let exact = snapshot(machine("local", "/repo"))
+        bridge.inventory = exact
+        let initial = AgentControlModel(defaults: defaults)
+        initial.transport(host: "host-a", connected: true, request: bridge.request)
+        try await wait { initial.machines.count == 2 }
+        let original = initial.machines.first { $0.id == "local" }!
+        initial.open(machine: original, agent: original.agents[0], context: initial.contextToken)
+        try await wait { bridge.opens.count == 1 }
+        try finishOpen(bridge)
+        try await wait { initial.streamId != nil }
+        initial.transport(host: "host-a", connected: false)
+
+        let restarted = AgentControlModel(defaults: defaults)
+        restarted.transport(host: "host-b", connected: true, request: bridge.request)
+        try await wait { restarted.machines.count == 2 }
+        try check(restarted.selected == nil && bridge.opens.isEmpty, "A different host with matching IDs must not restore")
+        bridge.inventory = snapshot(machine("local", "/different"))
+        restarted.transport(host: "host-a", connected: true, request: bridge.request)
+        try await wait { restarted.machines.contains { $0.agents.first?.projectRoot == "/different" } }
+        try check(restarted.selected == nil && bridge.opens.isEmpty, "A reassigned project must not restore")
+        bridge.inventory = snapshot(machine("local", "/repo", agentWorktree: "wt-parent"))
+        _ = await restarted.refresh()
+        try check(restarted.selected == nil && bridge.opens.isEmpty, "A reused agent ID under a different worktree must not restore")
+        bridge.inventory = exact
+        _ = await restarted.refresh()
+        try await wait { bridge.opens.count == 1 }
+        try check(restarted.selected == AgentScope(host: "host-a", machine: "local", agent: "a"), "The exact project and worktree must restore")
+        try check(restarted.agent?.worktreeId == "wt-child", "Restoration must select the nested worktree agent")
+        try finishOpen(bridge)
+        try await wait { restarted.streamId != nil }
+        restarted.transport(host: "host-a", connected: false)
+
+        let navigated = AgentControlModel(defaults: defaults)
+        bridge.holdInventory = true
+        navigated.transport(host: "host-a", connected: true, request: bridge.request)
+        try await wait { bridge.inventories.count == 1 }
+        navigated.cancelPendingAgentRestore()
+        bridge.holdInventory = false
+        bridge.inventories.removeFirst().resume(returning: try json(exact))
+        try await wait { navigated.machines.contains { $0.id == "local" && $0.online } }
+        try check(navigated.selected == nil && bridge.opens.isEmpty, "Explicit navigation must cancel a pending restoration")
+        navigated.transport(host: "", connected: false)
+    }
+
     static func reconnectSkipsDroppedAgentMissingFromInventory() async throws {
         let (model, bridge, defaults, suite) = try await setup()
         defer { model.transport(host: "", connected: false); defaults.removePersistentDomain(forName: suite) }

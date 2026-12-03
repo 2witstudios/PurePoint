@@ -9,17 +9,7 @@ pub use worktree_migration::{WorktreeMigrationReport, migrate_worktrees};
 
 pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     let content = read_manifest_text(project_root)?;
-    let mut manifest: Manifest = serde_json::from_str(&content).map_err(|error| {
-        #[derive(serde::Deserialize)]
-        struct Version {
-            version: u32,
-        }
-        if serde_json::from_str::<Version>(&content).is_ok_and(|header| header.version == 1) {
-            PuError::ManifestMigrationRequired
-        } else {
-            PuError::Json(error)
-        }
-    })?;
+    let mut manifest: Manifest = serde_json::from_str(&content)?;
     manifest.validate_worktrees()?;
     for agent in agents_mut(&mut manifest) {
         agent.signal = None;
@@ -37,18 +27,26 @@ pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
 }
 
 fn read_manifest_text(project_root: &Path) -> Result<String, PuError> {
-    let path = paths::manifest_path(project_root);
-    std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            PuError::NotInitialized
-        } else {
-            PuError::Io(e)
+    let legacy_exists = paths::legacy_manifest_path(project_root).try_exists()?;
+    match std::fs::read_to_string(paths::manifest_path(project_root)) {
+        Ok(_) if legacy_exists => Err(PuError::ManifestLegacyConflict),
+        Ok(content) => Ok(content),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if legacy_exists || paths::manifest_backup_path(project_root).try_exists()? {
+                Err(PuError::ManifestMigrationRequired)
+            } else {
+                Err(PuError::NotInitialized)
+            }
         }
-    })
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuError> {
     manifest.validate_worktrees()?;
+    if paths::legacy_manifest_path(project_root).try_exists()? {
+        return Err(PuError::ManifestLegacyConflict);
+    }
     // AgentEntry is also live wire data. The on-disk projection preserves the
     // original state vocabulary and leaves unresolved work inert on downgrade.
     let mut persisted = manifest.clone();
@@ -116,13 +114,11 @@ pub fn update_manifest(
 }
 
 fn lock_manifest(project_root: &Path) -> Result<std::fs::File, PuError> {
-    let path = paths::manifest_path(project_root);
-
     // Lock the manifest during update. The lock file is never deleted: unlinking
     // it while another writer waits on it would let a third writer lock a fresh
     // file, and two writers would then both "hold" the lock.
     use fs4::FileExt;
-    let lock_path = path.with_extension("json.lock");
+    let lock_path = paths::manifest_lock_path(project_root);
     let lock_file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

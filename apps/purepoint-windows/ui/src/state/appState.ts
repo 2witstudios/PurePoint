@@ -41,11 +41,18 @@ import { isPointGuard, workspaceSurfaces } from '../model/workspace';
 import type { AgentSignalNotifications } from '../services/agentSignalNotifications';
 import { parseProjectKey, projectKey, projectKeyId } from '../model/projectKey';
 import { ProjectOrderSaver, movingProject, sortedByProjectOrder } from '../model/projectOrder';
-import type { MachineSnapshot, ProjectSnapshot, SidebarSelection } from '../model/sidebarItem';
+import type {
+  MachineSnapshot,
+  ProjectSnapshot,
+  SidebarSelection,
+  WorktreeDestination,
+} from '../model/sidebarItem';
 import { selection as sidebarSelection } from '../model/sidebarItem';
 import { updateActiveProject } from '../model/sidebarOutline';
 import {
+  loadWorktreeSelection,
   loadWorkspaceSelection,
+  saveWorktreeSelection,
   saveWorkspaceSelection,
   type SelectionStorage,
 } from '../model/workspaceSelection';
@@ -139,7 +146,7 @@ export interface AppStateFields {
   readonly showSettings: boolean;
   /** Agent ID a spawn just returned. Resolved to its workspace once the manifest lands. */
   readonly pendingSelectAgentId: string | null;
-  readonly pendingSelectWorktreeId: string | null;
+  readonly pendingWorktreeDestination: WorktreeDestination | null;
   /** Workspace to select once the sidebar has it: used to restore the last session. */
   readonly pendingSelectWorkspaceId: string | null;
   readonly pendingFocusAgentId: string | null;
@@ -284,6 +291,7 @@ export class AppState implements ProjectStateOwner {
   private readonly signalNotifications: AgentSignalNotifications | null;
   /** Whether the main window has focus; assumed until the window reports otherwise. */
   private windowFocused = true;
+  private savedWorktreeDestination: WorktreeDestination | null;
 
   constructor(options: AppStateOptions = {}) {
     this.registry = options.registry ?? null;
@@ -297,6 +305,7 @@ export class AppState implements ProjectStateOwner {
       });
     this.followsLocalDaemon = options.followsLocalDaemon ?? true;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
+    this.savedWorktreeDestination = loadWorktreeSelection(this.storage);
     this.homeDirectory = options.homeDirectory ?? null;
     this.pathExists = options.pathExists ?? (() => true);
     this.machineDirectory = options.machines ?? null;
@@ -320,7 +329,7 @@ export class AppState implements ProjectStateOwner {
       daemonConnection: { state: 'idle' },
       showSettings: false,
       pendingSelectAgentId: null,
-      pendingSelectWorktreeId: null,
+      pendingWorktreeDestination: null,
       pendingSelectWorkspaceId: null,
       pendingFocusAgentId: null,
       pendingSignalDestination: null,
@@ -409,8 +418,8 @@ export class AppState implements ProjectStateOwner {
     this.store.setState({ pendingSelectAgentId: agentId });
   }
 
-  setPendingSelectWorktreeId(worktreeId: string | null): void {
-    this.store.setState({ pendingSelectWorktreeId: worktreeId });
+  setPendingWorktreeDestination(destination: WorktreeDestination | null): void {
+    this.store.setState({ pendingWorktreeDestination: destination });
   }
 
   setPendingFocusAgentId(agentId: string | null): void {
@@ -1031,7 +1040,9 @@ export class AppState implements ProjectStateOwner {
     return this.managedProjects.find((project) => project.agent(agentId) !== null) ?? null;
   }
 
-  projectStateForWorktree(worktreeId: string): ProjectState | null {
+  projectStateForWorktree(worktreeId: string, projectId?: string): ProjectState | null {
+    // A newly created worktree can be selected before its snapshot arrives.
+    if (projectId !== undefined) return this.projectState(projectId);
     return (
       this.managedProjects.find((project) =>
         project.worktrees.some((worktree) => worktree.id === worktreeId),
@@ -1279,6 +1290,27 @@ export class AppState implements ProjectStateOwner {
   }
 
   // MARK: Selection persistence
+
+  rememberWorktreeSelection(selection: SidebarSelection | null): void {
+    this.savedWorktreeDestination = null;
+    const destination =
+      selection?.kind === 'worktree' && selection.projectId !== undefined
+        ? { projectId: selection.projectId, worktreeId: selection.id }
+        : null;
+    saveWorktreeSelection(destination, this.storage);
+  }
+
+  /** A saved row can only be restored from a fresh snapshot of its owning project. */
+  takeRestorableWorktreeDestination(): WorktreeDestination | null {
+    const saved = this.savedWorktreeDestination;
+    if (saved === null) return null;
+    const project = this.projectState(saved.projectId);
+    if (project === null || project.isUnavailable || !project.hasLoadedWorktrees) return null;
+    this.savedWorktreeDestination = null;
+    if (project.worktrees.some(({ id }) => id === saved.worktreeId)) return saved;
+    saveWorktreeSelection(null, this.storage);
+    return null;
+  }
 
   private persistSelectedAgent(): void {
     saveWorkspaceSelection(this.registry?.activeWorkspaceId ?? null, this.storage);

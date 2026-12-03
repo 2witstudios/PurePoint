@@ -20,11 +20,9 @@ const LONGPATHS: &[&str] = if cfg!(windows) {
 /// Run git with no stdin (it can never stop to prompt) and a timeout, killing
 /// it if the timeout fires so it cannot pin a request forever.
 async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, std::io::Error> {
-    let mut command = tokio::process::Command::from(pu_core::process::command("git"));
+    let mut command = scoped_git_command(cwd);
     command
-        .args(LONGPATHS)
         .args(args)
-        .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         // An empty GIT_ASKPASS makes git skip core.askPass and SSH_ASKPASS,
@@ -54,6 +52,13 @@ async fn git_output(args: &[&str], cwd: &Path) -> Result<std::process::Output, s
                 format!("git {} timed out", args.join(" ")),
             )
         })?
+}
+
+fn scoped_git_command(cwd: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::from(pu_core::process::command("git"));
+    clear_hook_git_env(&mut command);
+    command.args(LONGPATHS).current_dir(cwd);
+    command
 }
 
 /// The daemon may run under launchd with a minimal PATH, so hooks git runs
@@ -178,20 +183,27 @@ pub(crate) async fn create_child_worktree(
     commit: &str,
 ) -> std::io::Result<()> {
     let path_arg = path.to_string_lossy();
-    let result = run_git(&["worktree", "add", "-b", branch, &path_arg, commit], root).await;
+    let created = run_git(&["worktree", "add", "-b", branch, &path_arg, commit], root).await;
     // A post-checkout hook can fail after Git creates the checkout. The
     // destination is unique to this attempt, so only undo a verified checkout.
-    if result.is_err()
-        && worktree_branch_tip(root, path, branch)
-            .await
-            .as_deref()
-            .ok()
-            == Some(commit)
-        && remove_worktree(root, path).await.is_ok()
-    {
+    let (result, own_checkout) = match created {
+        Ok(_) => (
+            worktree_branch_tip(root, path, branch).await.map(|_| ()),
+            true,
+        ),
+        Err(error) => (
+            Err(error),
+            worktree_branch_tip(root, path, branch)
+                .await
+                .as_deref()
+                .ok()
+                == Some(commit),
+        ),
+    };
+    if result.is_err() && own_checkout && remove_worktree(root, path).await.is_ok() {
         let _ = delete_local_branch(root, branch).await;
     }
-    result.map(|_| ())
+    result
 }
 
 /// Install into Git's effective default hooks directory. Linked worktrees
@@ -378,12 +390,9 @@ pub(crate) async fn hook_index_entries(cwd: &Path, index: &Path) -> std::io::Res
 }
 
 fn hook_git_command(cwd: &Path) -> tokio::process::Command {
-    let mut command = tokio::process::Command::from(pu_core::process::command("git"));
-    clear_hook_git_env(&mut command);
+    let mut command = scoped_git_command(cwd);
     command
-        .args(LONGPATHS)
         .args(GUARD)
-        .current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
@@ -458,7 +467,7 @@ pub struct DiffOutput {
     pub deletions: usize,
 }
 
-/// Diff requests reach worktree paths from `.pu/manifest.json`, which a client
+/// Diff requests reach worktree paths from the project manifest, which a client
 /// can write: never use a bare repository planted there, or its fsmonitor.
 const GUARD: &[&str] = &[
     "-c",
@@ -656,6 +665,75 @@ mod tests {
         let result = create_worktree(tmp.path(), &wt_path, "pu/test-branch", "HEAD").await;
         assert!(result.is_ok(), "create_worktree failed: {result:?}");
         assert!(wt_path.exists());
+    }
+
+    #[tokio::test]
+    async fn given_inherited_git_overrides_should_create_and_remove_child_in_the_requested_repository()
+     {
+        const FIXTURE: &str = "PU_TEST_NESTED_GIT_SCOPE";
+        if let Some(fixture) = std::env::var_os(FIXTURE) {
+            let fixture = PathBuf::from(fixture);
+            let root = fixture.join("project");
+            let other = fixture.join("other");
+            let path = root.join("child");
+            let branch = "pu/scope-child";
+            let commit = run_git(&["rev-parse", "HEAD"], &root).await.unwrap();
+
+            create_child_worktree(&root, &path, branch, &commit)
+                .await
+                .unwrap();
+            let registered = run_git(&["worktree", "list", "--porcelain"], &other)
+                .await
+                .unwrap();
+            assert!(
+                !registered.contains("refs/heads/pu/scope-child"),
+                "{registered}"
+            );
+            let verified = worktree_branch_tip(&root, &path, branch).await.unwrap();
+            assert_eq!(verified, commit);
+
+            remove_worktree(&root, &path).await.unwrap();
+            delete_local_branch(&root, branch).await.unwrap();
+            assert!(!path.exists());
+            return;
+        }
+
+        let fixture = TempDir::new().unwrap();
+        let root = fixture.path().join("project");
+        let other = fixture.path().join("other");
+        std::fs::create_dir(&root).unwrap();
+        init_git_repo(&root);
+        run_git(
+            &[
+                "clone",
+                "--quiet",
+                root.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+            fixture.path(),
+        )
+        .await
+        .unwrap();
+        // Give the subprocess genuine foreign repository overrides without
+        // changing the environment shared by the other test threads.
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git::tests::given_inherited_git_overrides_should_create_and_remove_child_in_the_requested_repository",
+                "--nocapture",
+            ])
+            .env(FIXTURE, fixture.path())
+            .env("GIT_DIR", other.join(".git"))
+            .env("GIT_WORK_TREE", &other)
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[cfg(windows)]

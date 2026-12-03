@@ -185,7 +185,7 @@ impl Engine {
             }
         };
 
-        let undo = async |message: String| {
+        let undo_unregistered = async |message: String| {
             self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
                 .await;
             if created_worktree {
@@ -205,7 +205,7 @@ impl Engine {
             && let Err(e) =
                 Self::save_chat_args(Self::chat_args_path(root_path, &agent_id), extra_args).await
         {
-            return undo(format!("failed to save chat launch arguments: {e}")).await;
+            return undo_unregistered(format!("failed to save chat launch arguments: {e}")).await;
         }
 
         let wt_id_for_manifest = worktree_id.clone();
@@ -242,26 +242,59 @@ impl Engine {
         .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))));
 
         if let Err(e) = manifest_result {
-            return undo(format!("failed to update manifest: {e}")).await;
+            return undo_unregistered(format!("failed to update manifest: {e}")).await;
         }
         if !prompt.trim().is_empty()
             && let Err(e) = session.send(&prompt).await
         {
-            let pr = project_root.clone();
-            let id = agent_id.clone();
-            tokio::task::spawn_blocking(move || {
-                manifest::update_manifest(Path::new(&pr), move |mut m| {
-                    m.agents.shift_remove(&id);
-                    for wt in m.worktrees.values_mut() {
-                        wt.agents.shift_remove(&id);
+            let mut message = e.to_string();
+            if let Some(id) = worktree_id.as_deref().filter(|_| created_worktree) {
+                // The child is already registered, so undo it through the
+                // normal removal path. Its gate is distinct from the parent's
+                // shared gate held by the spawn, and deletion never pushes here.
+                let removed = self.handle_delete_worktree(&project_root, id, false).await;
+                match removed {
+                    Response::DeleteWorktreeResult {
+                        directory_removed: true,
+                        branch_deleted: true,
+                        error: None,
+                        ..
+                    } => {}
+                    Response::DeleteWorktreeResult {
+                        error: Some(error), ..
                     }
-                    m
+                    | Response::Error { message: error, .. } => {
+                        message.push_str(&format!("; cleanup of worktree {id} failed: {error}"));
+                    }
+                    _ => message.push_str(&format!(
+                        "; PurePoint could not finish removing worktree {id} and its local branch"
+                    )),
+                }
+            } else {
+                let pr = project_root.clone();
+                let id = agent_id.clone();
+                let removed = tokio::task::spawn_blocking(move || {
+                    manifest::update_manifest(Path::new(&pr), move |mut m| {
+                        m.agents.shift_remove(&id);
+                        for wt in m.worktrees.values_mut() {
+                            wt.agents.shift_remove(&id);
+                        }
+                        m
+                    })
                 })
-                .ok();
-            })
-            .await
-            .ok();
-            return undo(e.to_string()).await;
+                .await
+                .unwrap_or_else(|error| Err(PuError::Io(std::io::Error::other(error))));
+                if let Err(error) = removed {
+                    message.push_str(&format!("; cleanup of agent {agent_id} failed: {error}"));
+                }
+                self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
+                    .await;
+                self.notify_status_change(&project_root).await;
+            }
+            return Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message,
+            };
         }
         if prompt.trim().is_empty() {
             let activity = self.project_activity_lock(&project_root);
@@ -378,12 +411,8 @@ impl Engine {
         }
         let root_path = Path::new(&project_root);
 
-        // Ensure initialized
-        if !paths::manifest_path(root_path).exists() {
-            return Response::Error {
-                code: "NOT_INITIALIZED".into(),
-                message: "not initialized — run `pu init` first".into(),
-            };
+        if let Err(error) = self.read_manifest_async(&project_root).await {
+            return Self::error_response(&error);
         }
 
         // Resolve agent config (strict: surface YAML parse errors)

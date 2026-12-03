@@ -294,6 +294,7 @@ export const decodeWorktreeEntry: Decoder<WorktreeEntry> = (v, p) => {
     path: at(o, 'path', string, p),
     branch: at(o, 'branch', string, p),
     baseBranch: at(o, 'baseBranch', optional(string, null), p),
+    parentWorktreeId: at(o, 'parentWorktreeId', optional(string, null), p),
     status: at(o, 'status', oneOf(WORKTREE_STATUSES), p),
     agents: at(o, 'agents', optional(record(decodeAgentEntry), {}), p),
     createdAt: at(o, 'createdAt', string, p),

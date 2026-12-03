@@ -36,7 +36,7 @@ export interface Released {
   released: number;
 }
 
-/** Watches `<projectRoot>\.pu\manifest.json` (ProjectState refreshes on change). */
+/** Watches `<projectRoot>\.pu\manifest-v2.json` (ProjectState refreshes on change). */
 export function watchManifest(projectRoot: string): Promise<WatchId> {
   return invoke<WatchId>('watch_manifest', { projectRoot });
 }

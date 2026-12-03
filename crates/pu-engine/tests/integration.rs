@@ -77,7 +77,7 @@ async fn given_full_lifecycle_should_init_status_and_shutdown() {
     assert!(matches!(resp, Response::InitResult { created: false }));
 
     // Manifest exists on disk
-    assert!(project.join(".pu/manifest.json").exists());
+    assert!(pu_core::paths::manifest_path(&project).exists());
     assert!(project.join(".pu/config.yaml").exists());
 
     // Status (empty)
@@ -127,7 +127,7 @@ async fn given_manifest_should_be_readable_by_macos_app() {
     .await;
 
     // Read the manifest as raw JSON and verify camelCase format
-    let content = std::fs::read_to_string(project.join(".pu/manifest.json")).unwrap();
+    let content = std::fs::read_to_string(pu_core::paths::manifest_path(&project)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&content).unwrap();
 
     assert!(v.get("projectRoot").is_some());

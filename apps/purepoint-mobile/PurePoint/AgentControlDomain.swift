@@ -470,6 +470,31 @@ struct WorkspaceLocation: Equatable, Sendable {
     }
 }
 
+struct WorkspaceAgentDestination: Codable, Equatable, Sendable {
+    let host: String
+    let machine: String
+    let project: String
+    let worktree: String?
+    let agent: String
+
+    var scope: AgentScope { AgentScope(host: host, machine: machine, agent: agent) }
+
+    func matchingAgent(in machine: AgentMachine) -> ControlledAgent? {
+        guard machine.id == self.machine else { return nil }
+        return machine.agents.first { $0.id == agent && $0.projectRoot == project && $0.worktreeId == worktree }
+    }
+
+    func resolve(host: String, machines: [AgentMachine]) -> (AgentMachine, ControlledAgent)? {
+        guard self.host == host,
+              let machine = machines.first(where: { $0.id == self.machine }),
+              machine.online, machine.complete, machine.metadataStatus == "complete",
+              machine.registeredProjects?.contains(where: { $0.id == project && $0.available }) == true,
+              worktree == nil || machine.worktrees?.contains(where: { $0.id == worktree && $0.projectId == project }) == true,
+              let agent = matchingAgent(in: machine) else { return nil }
+        return (machine, agent)
+    }
+}
+
 struct WorkspaceNavigationMemory: Equatable, Sendable {
     var projectAnchors: [String: String] = [:]
     var workspaceAnchors: [String: String] = [:]

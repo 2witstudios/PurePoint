@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -10,7 +9,7 @@ use crate::error::PuError;
 use crate::paths;
 use crate::types::{Manifest, WORKTREE_MANIFEST_VERSION};
 
-use super::{lock_manifest, read_manifest_text, write_atomic};
+use super::{lock_manifest, read_manifest, write_atomic};
 
 type Object = IndexMap<String, Box<RawValue>>;
 
@@ -45,20 +44,24 @@ pub fn migrate_worktrees(
     apply: bool,
     overrides: &BTreeMap<String, Option<String>>,
 ) -> Result<WorktreeMigrationReport, PuError> {
+    if !paths::pu_dir(project_root).try_exists()? {
+        return Err(PuError::NotInitialized);
+    }
     // Preview only reads the atomic file. Apply shares the lock used by all
     // manifest transactions so the backup reflects the exact replaced bytes.
     let _lock = apply.then(|| lock_manifest(project_root)).transpose()?;
-    let original = read_manifest_text(project_root)?;
-    let mut document: Object = serde_json::from_str(&original)?;
-    let version = field::<u32>(&document, "version")?;
+    let current = paths::manifest_path(project_root);
+    let legacy_path = paths::legacy_manifest_path(project_root);
+    let backup_path = paths::manifest_backup_path(project_root);
+    let legacy_exists = legacy_path.try_exists()?;
     let mut report = WorktreeMigrationReport {
         applied: false,
-        already_migrated: version == WORKTREE_MANIFEST_VERSION,
+        already_migrated: current.try_exists()?,
         backup: None,
         worktrees: Vec::new(),
     };
     if report.already_migrated {
-        serde_json::from_str::<Manifest>(&original)?.validate_worktrees()?;
+        read_manifest(project_root)?;
         if !overrides.is_empty() {
             return Err(PuError::InvalidArgument(
                 "worktree parent overrides require a version 1 manifest".into(),
@@ -66,6 +69,20 @@ pub fn migrate_worktrees(
         }
         return Ok(report);
     }
+    let source = if legacy_exists {
+        &legacy_path
+    } else {
+        &backup_path
+    };
+    let original = std::fs::read_to_string(source).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            PuError::NotInitialized
+        } else {
+            PuError::Io(error)
+        }
+    })?;
+    let mut document: Object = serde_json::from_str(&original)?;
+    let version = field::<u32>(&document, "version")?;
     if version != 1 || document.contains_key("worktreesById") {
         return Err(PuError::InvalidArgument(format!(
             "unsupported worktree migration source (manifest version {version})"
@@ -77,7 +94,7 @@ pub fn migrate_worktrees(
     if let Some(id) = overrides.keys().find(|id| !legacy.contains_key(*id)) {
         return Err(PuError::WorktreeNotFound(id.clone()));
     }
-    let remote_refs = remote_refs(project_root);
+    let refs = repository_refs(project_root);
     let mut by_branch = BTreeMap::<&str, Vec<&str>>::new();
     for (id, entry) in &legacy {
         by_branch.entry(&entry.branch).or_default().push(id);
@@ -87,11 +104,16 @@ pub fn migrate_worktrees(
         let (parent, disposition) = if let Some(parent) = overrides.get(id) {
             (parent.as_deref(), "override")
         } else if let Some(base) = base {
-            let inferred = parent_candidates(base, &by_branch, &remote_refs);
-            match inferred.as_slice() {
-                [parent] if *parent != id => (Some(*parent), "matched_base"),
-                [] => (None, "unmatched_base"),
-                _ => (None, "ambiguous_base"),
+            match recorded_branch(base, &refs) {
+                Err(()) => (None, "ambiguous_base"),
+                Ok(branch) => match branch
+                    .and_then(|name| by_branch.get(name))
+                    .map_or(&[][..], Vec::as_slice)
+                {
+                    [parent] if *parent != id => (Some(*parent), "matched_base"),
+                    [] => (None, "unmatched_base"),
+                    _ => (None, "ambiguous_base"),
+                },
             }
         } else {
             (None, "no_base")
@@ -122,22 +144,27 @@ pub fn migrate_worktrees(
     serde_json::from_str::<Manifest>(&migrated)?.validate_worktrees()?;
 
     if apply {
-        let manifest_path = paths::manifest_path(project_root);
-        let backup_path = manifest_path.with_extension("v1.json.bak");
-        match std::fs::read(&backup_path) {
-            Ok(data) if data == original.as_bytes() => {}
-            Ok(_) => {
-                return Err(PuError::InvalidArgument(format!(
-                    "a different backup already exists at {}",
-                    backup_path.display()
-                )));
+        if legacy_exists {
+            // Old creation code checks only for the legacy pathname before
+            // touching Git. Withdraw that pathname before publishing v2.
+            match std::fs::read(&backup_path) {
+                Ok(data) if data == original.as_bytes() => {
+                    crate::fs_retry::remove_file(&legacy_path)?;
+                }
+                Ok(_) => {
+                    return Err(PuError::InvalidArgument(format!(
+                        "a different backup already exists at {}",
+                        backup_path.display()
+                    )));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    crate::fs_retry::rename(&legacy_path, &backup_path)?;
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                write_atomic(&backup_path, original.as_bytes())?;
-            }
-            Err(error) => return Err(error.into()),
         }
-        write_atomic(&manifest_path, migrated.as_bytes())?;
+        // An interrupted migration can resume from the backup alone.
+        write_atomic(&current, migrated.as_bytes())?;
         report.applied = true;
         report.backup = Some(backup_path);
     }
@@ -151,39 +178,52 @@ fn field<T: serde::de::DeserializeOwned>(document: &Object, name: &str) -> Resul
     Ok(serde_json::from_str(value.get())?)
 }
 
-fn parent_candidates<'a>(
-    base: &str,
-    by_branch: &BTreeMap<&str, Vec<&'a str>>,
-    remote_refs: &HashSet<String>,
-) -> Vec<&'a str> {
-    let local = base.strip_prefix("refs/heads/").unwrap_or(base);
-    let remote = base.strip_prefix("refs/remotes/").unwrap_or(base);
-    let mut candidates = by_branch.get(local).cloned().unwrap_or_default();
-    if remote_refs.contains(remote)
-        && let Some((_, branch)) = remote.split_once('/')
-        && let Some(matches) = by_branch.get(branch)
-    {
-        candidates.extend(matches);
+fn recorded_branch<'a>(base: &str, refs: &'a HashSet<String>) -> Result<Option<&'a str>, ()> {
+    // Git also accepts tags and other namespaces as short start points. A
+    // matching managed branch alone says nothing about which ref v1 used.
+    let names = [
+        base.to_owned(),
+        format!("refs/{base}"),
+        format!("refs/tags/{base}"),
+        format!("refs/heads/{base}"),
+        format!("refs/remotes/{base}"),
+        format!("refs/remotes/{base}/HEAD"),
+    ];
+    let mut matches = names.iter().filter_map(|name| refs.get(name));
+    let Some(name) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(());
     }
-    candidates.sort_unstable();
-    candidates.dedup();
-    candidates
+    let branch = name.strip_prefix("refs/heads/").or_else(|| {
+        let (_, branch) = name.strip_prefix("refs/remotes/")?.split_once('/')?;
+        refs.contains(&format!("refs/heads/{branch}"))
+            .then_some(branch)
+    });
+    Ok(branch)
 }
 
-fn remote_refs(project_root: &Path) -> HashSet<String> {
-    Command::new("git")
-        .args(["for-each-ref", "--format=%(refname)", "refs/remotes"])
+fn repository_refs(project_root: &Path) -> HashSet<String> {
+    let mut command = crate::process::command("git");
+    command
+        .args(["for-each-ref", "--format=%(refname)"])
         .current_dir(project_root)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_NAMESPACE");
+    if let Some(parent) = project_root.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    command
         .output()
         .ok()
         .filter(|output| output.status.success())
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
-                .filter_map(|line| line.strip_prefix("refs/remotes/").map(str::to_owned))
+                .map(str::to_owned)
                 .collect()
         })
         .unwrap_or_default()
@@ -193,6 +233,31 @@ fn remote_refs(project_root: &Path) -> HashSet<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn git(root: &Path, args: &[&str]) {
+        let out = crate::process::command("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(["-c", "core.hooksPath=.git/unused-hooks"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn repo(root: &Path) {
+        git(root, &["init", "-b", "main"]);
+        git(root, &["commit", "--allow-empty", "-m", "initial"]);
+    }
 
     fn legacy_worktree(id: &str, branch: &str, base: &str) -> serde_json::Value {
         json!({
@@ -209,7 +274,7 @@ mod tests {
         }))
         .unwrap();
         std::fs::create_dir_all(paths::pu_dir(root)).unwrap();
-        std::fs::write(paths::manifest_path(root), &original).unwrap();
+        std::fs::write(paths::legacy_manifest_path(root), &original).unwrap();
         original
     }
 
@@ -217,6 +282,8 @@ mod tests {
     fn given_old_manifest_should_preview_and_migrate_once_without_guessing_from_names() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
+        repo(path);
+        git(path, &["branch", "pu/integration"]);
         let mut child =
             legacy_worktree("wt-child", "pu/name-unrelated", "refs/heads/pu/integration");
         child["agents"]["ag-child"] = json!({
@@ -241,9 +308,13 @@ mod tests {
         let preview = migrate_worktrees(path, false, &BTreeMap::new()).unwrap();
         assert_eq!(preview.worktrees.len(), 3);
         assert!(!preview.applied);
-        assert_eq!(read_manifest_text(path).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(paths::legacy_manifest_path(path)).unwrap(),
+            original
+        );
 
         let applied = migrate_worktrees(path, true, &BTreeMap::new()).unwrap();
+        assert!(!paths::legacy_manifest_path(path).exists());
         assert_eq!(
             std::fs::read_to_string(applied.backup.unwrap()).unwrap(),
             original
@@ -274,13 +345,17 @@ mod tests {
                 .len(),
             3
         );
-        assert!(serde_json::from_str::<OldReader>(&read_manifest_text(path).unwrap()).is_err());
+        let current = std::fs::read_to_string(paths::manifest_path(path)).unwrap();
+        assert!(serde_json::from_str::<OldReader>(&current).is_err());
     }
 
     #[test]
     fn given_inferred_cycle_should_require_explicit_correction_before_writing() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
+        repo(path);
+        git(path, &["branch", "pu/a"]);
+        git(path, &["branch", "pu/b"]);
         let original = write_legacy(
             path,
             json!({
@@ -292,7 +367,10 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("cycle"));
-        assert_eq!(read_manifest_text(path).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(paths::legacy_manifest_path(path)).unwrap(),
+            original
+        );
         migrate_worktrees(path, true, &BTreeMap::from([("wt-b".into(), None)])).unwrap();
         let updated = super::super::read_manifest(path).unwrap();
         assert_eq!(
@@ -300,5 +378,69 @@ mod tests {
             Some("wt-b")
         );
         assert_eq!(updated.worktrees["wt-b"].parent_worktree_id, None);
+    }
+
+    #[test]
+    fn given_interrupted_cutover_should_resume_without_recreating_the_legacy_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let original = write_legacy(path, json!({}));
+        let backup = paths::manifest_backup_path(path);
+        std::fs::rename(paths::legacy_manifest_path(path), &backup).unwrap();
+        assert!(matches!(
+            read_manifest(path),
+            Err(PuError::ManifestMigrationRequired)
+        ));
+        let applied = migrate_worktrees(path, true, &BTreeMap::new()).unwrap();
+        assert_eq!(applied.backup.as_deref(), Some(backup.as_path()));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+        assert!(!paths::legacy_manifest_path(path).exists());
+        std::fs::write(paths::legacy_manifest_path(path), original).unwrap();
+        assert!(matches!(
+            read_manifest(path),
+            Err(PuError::ManifestLegacyConflict)
+        ));
+        assert!(matches!(
+            migrate_worktrees(path, true, &BTreeMap::new()),
+            Err(PuError::ManifestLegacyConflict)
+        ));
+    }
+
+    #[test]
+    fn given_short_base_matching_a_tag_and_branch_should_preserve_unresolved_base() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        repo(path);
+        git(path, &["tag", "pu/integration"]);
+        git(
+            path,
+            &["commit", "--allow-empty", "-m", "different parent tip"],
+        );
+        git(path, &["branch", "pu/integration"]);
+        git(
+            path,
+            &["update-ref", "refs/remotes/origin/pu/integration", "HEAD"],
+        );
+        write_legacy(
+            path,
+            json!({
+                "wt-parent": legacy_worktree("wt-parent", "pu/integration", "main"),
+                "wt-legacy": legacy_worktree("wt-legacy", "pu/legacy", "pu/integration"),
+                "wt-tracking": legacy_worktree("wt-tracking", "pu/tracking", "origin/pu/integration"),
+            }),
+        );
+        let report = migrate_worktrees(path, true, &BTreeMap::new()).unwrap();
+        let unresolved = report
+            .worktrees
+            .iter()
+            .find(|entry| entry.worktree_id == "wt-legacy")
+            .unwrap();
+        assert_eq!(unresolved.disposition, "ambiguous_base");
+        let manifest = super::super::read_manifest(path).unwrap();
+        let legacy = &manifest.worktrees["wt-legacy"];
+        assert_eq!(legacy.base_branch.as_deref(), Some("pu/integration"));
+        assert_eq!(legacy.parent_worktree_id, None);
+        let tracking = &manifest.worktrees["wt-tracking"];
+        assert_eq!(tracking.parent_worktree_id.as_deref(), Some("wt-parent"));
     }
 }

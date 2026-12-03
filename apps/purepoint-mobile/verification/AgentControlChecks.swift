@@ -24,6 +24,8 @@ import Foundation
         precondition(marked.resendNeedsConfirmation)
         try await AgentControlScenarios.relaunchKeepsResendConfirmation()
         try await AgentControlScenarios.allPromptOutcomesAndNoResend()
+        try await AgentControlScenarios.reconnectReopensDroppedAgentOnlyOnSameHost()
+        try await AgentControlScenarios.relaunchedSelectionUsesExactNestedDestination()
         try await AgentControlScenarios.closeUsesOriginatingTransportAndNeverLeavesPendingDraft()
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()
         try await AgentControlScenarios.eventsBeforeReceiptAndReset()

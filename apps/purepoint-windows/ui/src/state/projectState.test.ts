@@ -96,7 +96,7 @@ function owner(): ProjectStateOwner & {
   toasts: string[];
   active: string | null;
   pendingAgent: string | null;
-  pendingWorktree: string | null;
+  pendingWorktree: { projectId: string; worktreeId: string } | null;
   project: unknown;
 } {
   const o = {
@@ -107,7 +107,7 @@ function owner(): ProjectStateOwner & {
     },
     active: null as string | null,
     pendingAgent: null as string | null,
-    pendingWorktree: null as string | null,
+    pendingWorktree: null as { projectId: string; worktreeId: string } | null,
     project: null as unknown,
     setDaemonError(message: string | null) {
       o.errors.push(message);
@@ -121,8 +121,8 @@ function owner(): ProjectStateOwner & {
     setPendingSelectAgentId(id: string | null) {
       o.pendingAgent = id;
     },
-    setPendingSelectWorktreeId(id: string | null) {
-      o.pendingWorktree = id;
+    setPendingWorktreeDestination(destination: { projectId: string; worktreeId: string } | null) {
+      o.pendingWorktree = destination;
     },
   };
   return o;
@@ -506,7 +506,8 @@ describe('ProjectState', () => {
     expect(o.pendingAgent).toBe('ag-new');
     expect(o.active).toBe(root);
     project.createWorktree('feature');
-    await until(() => o.pendingWorktree === 'wt-9');
+    await until(() => o.pendingWorktree !== null);
+    expect(o.pendingWorktree).toEqual({ projectId: root, worktreeId: 'wt-9' });
   });
 
   it('routes palette results', async () => {

@@ -218,9 +218,13 @@ export function ContentView() {
   }, [app, selection]);
 
   // A workspace row picks that workspace's pane grid; Ctrl+click has nothing to add to it.
-  const selectFromSidebar = useCallback((next: SidebarSelection | null) => {
-    setSelection(next);
-  }, []);
+  const select = useCallback(
+    (next: SidebarSelection | null) => {
+      app.rememberWorktreeSelection(next);
+      setSelection(next);
+    },
+    [app],
+  );
 
   // A workspace that closed (its last tab went) falls back to the dashboard, as the Mac's
   // `workspacesByProject` observer does.
@@ -228,23 +232,23 @@ export function ContentView() {
     const registry = app.registry;
     if (registry === null || selection?.kind !== 'workspace') return;
     const check = () => {
-      if (registry.workspace(selection.id) === null)
-        setSelection(sidebarSelection.nav('dashboard'));
+      if (registry.workspace(selection.id) === null) select(sidebarSelection.nav('dashboard'));
     };
     return registry.store.subscribe(check);
-  }, [app, selection]);
+  }, [app, select, selection]);
 
-  // Swift `.onChange(of: appState.pendingSelectWorktreeId)`.
-  useEffect(
-    () =>
-      app.store.subscribe((state) => {
-        const worktreeId = state.pendingSelectWorktreeId;
-        if (worktreeId === null) return;
-        app.setPendingSelectWorktreeId(null);
-        setSelection(sidebarSelection.worktree(worktreeId, state.activeProjectRoot ?? undefined));
-      }),
-    [app],
-  );
+  useEffect(() => {
+    const selectPending = () => {
+      const pending = app.store.getState().pendingWorktreeDestination;
+      const destination = pending ?? app.takeRestorableWorktreeDestination();
+      if (destination === null) return;
+      select(sidebarSelection.worktree(destination.worktreeId, destination.projectId));
+      if (pending !== null) app.setPendingWorktreeDestination(null);
+    };
+    const unsubscribe = app.store.subscribe(selectPending);
+    selectPending();
+    return unsubscribe;
+  }, [app, select]);
 
   // Swift `selectPendingAgentIfReady`: a just-spawned agent's workspace becomes the selection
   // once the manifest lands and reconcile gives it one.
@@ -259,7 +263,7 @@ export function ContentView() {
       app.setPendingSelectAgentId(null);
       app.setPendingFocusAgentId(agentId);
       const workspace = registry.workspace(workspaceId);
-      setSelection(
+      select(
         workspace !== null && isPointGuard(workspace)
           ? sidebarSelection.nav('dashboard')
           : sidebarSelection.workspace(workspaceId),
@@ -276,7 +280,7 @@ export function ContentView() {
       unsubscribeApp();
       unsubscribeRegistry?.();
     };
-  }, [app]);
+  }, [app, select]);
 
   // Swift `.onChange(of: appState.pendingSignalDestination)` → `selectSignalDestination` (WIN-7.7):
   // a notification's agent becomes the selection, its tab selected and its pane focused.
@@ -292,16 +296,16 @@ export function ContentView() {
             ? sidebarSelection.nav('dashboard')
             : sidebarSelection.workspace(target.workspaceId);
         // takeSignalDestination already selected the agent's tab and focused its pane.
-        setSelection(next);
+        select(next);
       }),
-    [app],
+    [app, select],
   );
 
   const runCommand = useCallback(
     (command: AppCommand) => {
       const actions = createAppActions({
         selectNav: (item) => {
-          setSelection(sidebarSelection.nav(item));
+          select(sidebarSelection.nav(item));
         },
         toggleSidebar: (action) => {
           useSidebarVisibilityStore.getState().toggleFor(action);
@@ -338,7 +342,7 @@ export function ContentView() {
       });
       actions[command]();
     },
-    [app],
+    [app, select],
   );
 
   // Every shortcut, from the key binding store (Swift `HotkeyMonitor`, services/hotkeys.ts).
@@ -359,7 +363,7 @@ export function ContentView() {
         {sidebarShown && (
           <>
             <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1}>
-              <SidebarView selection={selection} onSelectionChange={selectFromSidebar} />
+              <SidebarView selection={selection} onSelectionChange={select} />
             </aside>
             <SidebarResizer />
           </>
