@@ -752,7 +752,7 @@ describe('SidebarOutlineViewController', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('deletes a worktree with Delete after its confirmation', () => {
+  it('removes a worktree locally only with Delete after its confirmation', () => {
     const { store } = memoryStore();
     const { project } = fixture();
     const onDeleteWorktree = vi.fn();
@@ -764,7 +764,7 @@ describe('SidebarOutlineViewController', () => {
     });
 
     fireEvent.keyDown(tree(), { key: 'Delete' });
-    let dialog = screen.getByRole('alertdialog', { name: 'Delete worktree branch-1?' });
+    let dialog = screen.getByRole('alertdialog', { name: 'Remove branch-1 locally only?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(onDeleteWorktree).not.toHaveBeenCalled();
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -772,10 +772,10 @@ describe('SidebarOutlineViewController', () => {
     fireEvent.keyDown(tree(), { key: 'Delete' });
     dialog = screen.getByRole('alertdialog');
     expect(dialog).toHaveTextContent(
-      'This will kill 1 running agent, remove the worktree directory, and delete the branch locally and from GitHub.',
+      'This will stop 1 running agent. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.',
     );
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
-    expect(onDeleteWorktree).toHaveBeenCalledWith(project.projectId, 'wt-1');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove Locally Only' }));
+    expect(onDeleteWorktree).toHaveBeenCalledWith(project.projectId, 'wt-1', true);
   });
 
   it('removes a project or a machine with Delete after its confirmation', () => {

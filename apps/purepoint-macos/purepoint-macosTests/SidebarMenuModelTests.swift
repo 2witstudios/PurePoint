@@ -68,7 +68,7 @@ struct SidebarMenuModelTests {
         #expect(titles(SidebarMenus.contextMenu(for: nodes[0])) == ["Kill All Agents (1)", "-"] + remoteProjectActions)
         #expect(
             titles(SidebarMenus.contextMenu(for: nodes[0].children[0]))
-                == ["Kill All Agents (1)", "-", "Delete Worktree\u{2026}"])
+                == ["Kill All Agents (1)", "-", "Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
         #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0].children[0])) == ["Rename\u{2026}", "-", "Kill Agent"])
         #expect(SidebarMenus.contextMenu(for: nodes[1]).isEmpty)
         #expect(
@@ -88,7 +88,7 @@ struct SidebarMenuModelTests {
         let project = makeProject(root: "/tmp/dead", worktreeCount: 1, status: .broken)
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
         #expect(titles(SidebarMenus.contextMenu(for: nodes[0])) == remoteProjectActions)
-        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == ["Delete Worktree\u{2026}"])
+        #expect(titles(SidebarMenus.contextMenu(for: nodes[0].children[0])) == ["Remove Locally Only\u{2026}", "Remove Locally and From GitHub\u{2026}"])
     }
 
     @Test func givenAProjectDropShouldMoveItOnlyWithinItsOwnSection() {
@@ -124,12 +124,13 @@ struct SidebarMenuModelTests {
         let worktree = project.worktrees[0]
 
         #expect(
-            SidebarConfirmation.deleteWorktree(worktree)
+            SidebarConfirmation.deleteWorktree(worktree, localOnly: true)
                 == SidebarConfirmation(
-                    title: "Delete worktree branch-0?",
+                    title: "Remove branch-0 locally only?",
                     message:
-                        "This will kill 1 running agent, remove the worktree directory, and delete the branch locally and from GitHub.",
-                    confirmTitle: "Delete"))
+                        "This will stop 1 running agent. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.",
+                    confirmTitle: "Remove Locally Only"))
+        #expect(SidebarConfirmation.deleteWorktree(worktree, localOnly: false).confirmTitle == "Remove Locally and From GitHub")
         #expect(SidebarConfirmation.killWorktreeAgents(worktree).confirmTitle == "Kill All")
         #expect(SidebarConfirmation.closeWorkspace(agentCount: 3).message == "This will kill 3 agents across its panes.")
         // Hiding changes nothing on the machine.

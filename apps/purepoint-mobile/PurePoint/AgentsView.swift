@@ -227,7 +227,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         case "createWorktree": return "Creating \(name ?? "worktree")"
         case "rename": return "Renaming \(label)"
         case "stop": return "Stopping \(label)"
-        case "removeProject": return "Removing \(label)"
+        case "removeProject", "removeWorktreeLocal": return "Removing \(label)"
         default: return label
         }
     }
@@ -243,7 +243,8 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         }
         if let name, kind == "createWorktree" || kind == "rename" { fields["name"] = name }
         if let agentId { fields["agentId"] = agentId }
-        if kind == "stop" || kind == "removeProject" { fields["confirm"] = true }
+        if kind == "removeWorktreeLocal", let worktree { fields["worktreeId"] = worktree }
+        if kind == "stop" || kind == "removeProject" || kind == "removeWorktreeLocal" { fields["confirm"] = true }
         return fields
     }
 }
@@ -295,7 +296,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
 
     func run(_ launch: QuickLaunch, model: AgentControlModel, open: @escaping (AgentMachine, ControlledAgent) -> Void) {
         guard model.canManage, model.bridgeIdentity == launch.host else {
-            failure = "Launching, renaming and stopping need Full access for this phone, set on the computer you paired with."; return
+            failure = "Managing workspaces needs Full access for this phone, set on the computer you paired with."; return
         }
         if launch.createsWork, let blocker = blocking(WorkspaceTarget(host: launch.host, machine: launch.machine, machineName: launch.machineName, project: launch.project, projectName: launch.projectName, worktree: launch.worktree)) {
             if blocker.state == "pending" { failure = "\(blocker.title) is still in progress here." } else { presentReview(blocker) }
@@ -622,6 +623,7 @@ struct HomeView: View {
     @State private var stopping: AgentShortcut?
     @State private var reordering: AgentMachine?
     @State private var removing: WorkspaceTarget?
+    @State private var removingWorktree: WorkspaceTarget?
 
     var body: some View {
         ScrollView {
@@ -662,7 +664,28 @@ struct HomeView: View {
         } message: {
             Text(removing.map { "It disappears from PurePoint on every device connected to \($0.machineName). Its agents are suspended and can be resumed once the project is added again; a session the project does not record is stopped. The folder and .pu/ are kept." } ?? "")
         }
-        .onChange(of: model.bridgeIdentity) { _, _ in collapsed = []; launchTarget = nil; renaming = nil; stopping = nil; removing = nil; reordering = nil }
+        .confirmationDialog(
+            removingWorktree.map { "Remove \($0.branch ?? "worktree") locally on \($0.machineName)?" } ?? "",
+            isPresented: Binding(get: { removingWorktree != nil }, set: { if !$0 { removingWorktree = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove locally only", role: .destructive) {
+                guard let target = removingWorktree, let worktree = target.worktree else { return }
+                actions.run(
+                    QuickLaunch(
+                        id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName,
+                        project: target.project, projectName: target.projectName, worktree: worktree, branch: target.branch,
+                        kind: "removeWorktreeLocal", label: target.branch ?? "worktree"),
+                    model: model, open: openAgent)
+                removingWorktree = nil
+            }
+            Button("Cancel", role: .cancel) { removingWorktree = nil }
+        } message: {
+            Text("Running agents in this worktree will stop. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.")
+        }
+        .onChange(of: model.bridgeIdentity) { _, _ in
+            collapsed = []; launchTarget = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
+        }
     }
 
     // MARK: Rows
@@ -801,7 +824,13 @@ struct HomeView: View {
             }
             plusButton("New in \(worktree.branch)") { launchTarget = target }.disabled(!available || !active || !model.canManage)
         }.padding(.leading, 32).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
-        .contextMenu { Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage) }
+        .contextMenu {
+            Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage)
+            if model.localWorktreeRemovalSupported {
+                Button("Remove locally only…", systemImage: "trash", role: .destructive) { removingWorktree = target }
+                    .disabled(!available || !model.canManage || machine.metadataStatus != "complete")
+            }
+        }
         if !collapsed.contains(worktreeKey) {
             ForEach(agents) { agent in agentRow(machine, agent, indent: 74) }
             startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: 74)

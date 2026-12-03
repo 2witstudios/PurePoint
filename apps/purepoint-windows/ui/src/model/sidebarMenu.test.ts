@@ -47,7 +47,8 @@ describe('SidebarMenuModelTests', () => {
     expect(titles(contextMenu(worktreeRow))).toEqual([
       'Kill All Agents (1)',
       '-',
-      'Delete Worktree…',
+      'Remove Locally Only…',
+      'Remove Locally and From GitHub…',
     ]);
     expect(titles(contextMenu(row(worktreeRow.children[0])))).toEqual([
       'Rename…',
@@ -84,7 +85,10 @@ describe('SidebarMenuModelTests', () => {
     const project = makeProject('/tmp/dead', { worktreeCount: 1, status: 'broken' });
     const nodes = buildSidebarTree([project], [], {});
     expect(titles(contextMenu(row(nodes[0])))).toEqual(remoteProjectActions);
-    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual(['Delete Worktree…']);
+    expect(titles(contextMenu(row(nodes[0]?.children[0])))).toEqual([
+      'Remove Locally Only…',
+      'Remove Locally and From GitHub…',
+    ]);
   });
 
   it('givenAProjectDropShouldMoveItOnlyWithinItsOwnSection', () => {
@@ -127,7 +131,12 @@ describe('SidebarMenuModelTests', () => {
       isEnabled: true,
     });
     expect(contextMenu(worktreeRow)[2]).toMatchObject({
-      action: { kind: 'deleteWorktree', projectId: project.projectId, worktreeId: 'wt-0' },
+      action: {
+        kind: 'deleteWorktree',
+        projectId: project.projectId,
+        worktreeId: 'wt-0',
+        localOnly: true,
+      },
     });
     expect(
       contextMenu(row(nodes[0]), { siblingProjectIds: () => [project.projectId, 'other'] }),
@@ -146,12 +155,15 @@ describe('SidebarMenuModelTests', () => {
     const worktree = project.worktrees[0];
     if (worktree === undefined) throw new Error('no worktree');
 
-    expect(sidebarConfirmation.deleteWorktree(worktree)).toEqual({
-      title: 'Delete worktree branch-0?',
+    expect(sidebarConfirmation.deleteWorktree(worktree, true)).toEqual({
+      title: 'Remove branch-0 locally only?',
       message:
-        'This will kill 1 running agent, remove the worktree directory, and delete the branch locally and from GitHub.',
-      confirmTitle: 'Delete',
+        'This will stop 1 running agent. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.',
+      confirmTitle: 'Remove Locally Only',
     });
+    expect(sidebarConfirmation.deleteWorktree(worktree, false).confirmTitle).toBe(
+      'Remove Locally and From GitHub',
+    );
     expect(sidebarConfirmation.killWorktreeAgents(worktree).confirmTitle).toBe('Kill All');
     expect(sidebarConfirmation.closeWorkspace(3).message).toBe(
       'This will kill 3 agents across its panes.',

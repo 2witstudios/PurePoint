@@ -16,13 +16,13 @@ Location: {project_root}/.pu/worktrees/{worktree-id}/  (e.g. .pu/worktrees/wt-ab
 
 ## Research Notes
 
-**Rename and delete:** `Request::Rename` and `Request::DeleteWorktree` protocol handlers implemented in the engine. Sidebar context menus wire rename/delete into macOS client. CLI exposes worktree deletion via `pu clean --worktree <id>` (or `pu clean --all` for all worktrees), which sends `DeleteWorktree` to the daemon, kills associated agents, and removes the git branch.
+**WT-002 removal scope:** The existing `delete_worktree` request includes a soft-failing push to delete the branch from `origin`. Serde rejects an unknown request type on older daemons, while a new field on `delete_worktree` could be ignored and leave the push active. A distinct `delete_worktree_local` request can share the existing filesystem removal and lock retry path while omitting all remote Git operations.
 
 **Delete operation sequence:**
 1. Kill all agents running in the worktree
 2. Remove git worktree directory
 3. Delete local branch
-4. Delete remote branch (if exists)
+4. Attempt remote branch deletion only for `delete_worktree`
 5. Remove worktree entry from manifest
 
 **Stale cleanup:** Stale worktree cleanup on spawn implemented in engine — removes orphaned worktree directories.
@@ -30,6 +30,13 @@ Location: {project_root}/.pu/worktrees/{worktree-id}/  (e.g. .pu/worktrees/wt-ab
 **Build caches (implemented 2026-10-12):** Agents spawned or resumed in a worktree get `CARGO_TARGET_DIR=<worktree>/target`, overriding any inherited value, so their Rust builds are isolated per worktree and the cache is deleted with the worktree (`git worktree remove --force` takes untracked files). Root agents keep the project's own target dir. The daemon sweeps at startup and every 30 minutes: it removes `purepoint-*-target` Cargo caches in `/tmp` and `$TMPDIR` (the old per-agent convention) once nothing has been written to them for 6 hours; when free space on `/` is under 20 GiB the idle limit drops to 30 minutes and idle `<worktree>/target` caches of registered projects are removed too. A dir is only removed if it carries Cargo's `CACHEDIR.TAG` or `.rustc_info.json`, is not a symlink, and no process holds an flock on any of its `.cargo-lock` files.
 
 **Shared access:** Current implementation supports multiple agents per worktree (worktree has `agents: IndexMap`, insertion-order preserved).
+
+## Owner Decision
+
+! [WT-002] Offer a local-only removal for one exact worktree on its owning machine — people can reclaim local disk and keep a published branch. The owner decided this scope independently of the broader cleanup policy, which remains at SEED.
+
+- REQ-WT-001: Given a user choosing Remove Locally Only in the macOS, shared iPad, Windows or paired iPhone workspace sidebar, should confirm that running agents will stop and that unsaved changes and local-only commits may be lost. On confirmation, remove the worktree directory and local branch and keep the remote branch. Cancel should send no mutation. The paired phone requires the existing Full access grant and offers local-only worktree removal.
+- REQ-WT-002: Given an unsupported daemon or a removal that fails, disconnects or is retried, should report refusal or failure and keep any retry local-only. Where remote removal already exists, keep it explicitly labeled. The CLI supports `pu clean --worktree <id> --local-only` and `pu clean --all --local-only`. Without the flag, the CLI uses its existing remote-inclusive removal.
 
 ## Open Questions
 

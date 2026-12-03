@@ -540,13 +540,25 @@ describe('ProjectState', () => {
 
   it('sends worktree removals through the watcher release', async () => {
     const { project, calls, requests } = setup(() => ({ type: 'ok' }));
-    project.deleteWorktree('wt-1');
+    project.deleteWorktree('wt-1', false);
+    project.deleteWorktree('wt-3', true);
     project.killWorktreeAgents('wt-2');
     project.renameAgent('ag-1', 'new');
     project.killAllAgents();
-    await until(() => requests.length === 4);
-    expect(calls).toEqual(['send delete_worktree', 'send kill', 'send rename', 'send kill']);
-    expect(requests[1]).toEqual({ type: 'kill', project_root: root, target: { worktree: 'wt-2' } });
+    await until(() => requests.length === 5);
+    expect(calls).toEqual([
+      'send delete_worktree',
+      'send delete_worktree_local',
+      'send kill',
+      'send rename',
+      'send kill',
+    ]);
+    expect(requests[1]).toEqual({
+      type: 'delete_worktree_local',
+      project_root: root,
+      worktree_id: 'wt-3',
+    });
+    expect(requests[2]).toEqual({ type: 'kill', project_root: root, target: { worktree: 'wt-2' } });
   });
 
   it('reserves a tab, writes the layout, and binds the spawned agent to it', async () => {

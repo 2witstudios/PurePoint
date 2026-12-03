@@ -61,7 +61,7 @@ Key behaviors:
 | `pu pulse` | `--json` | Workspace overview (agents, runtimes, git stats) |
 | `pu diff` | `--worktree <id>`, `--stat`, `--json` | Show git diffs across worktrees |
 | `pu watch` | `--interval <ms>` (default 800) | Live TUI dashboard |
-| `pu clean` | `--worktree <id>`, `--all`, `--json` | Remove worktrees, agents, and branches |
+| `pu clean` | `--worktree <id>`, `--all`, `--local-only`, `--json` | Remove worktrees, agents, and branches. Pass `--local-only` to keep remote branches. |
 | `pu prompt list` | `--json` | List saved prompt templates |
 | `pu prompt show <name>` | `--json` | Show prompt template details |
 | `pu prompt create <name>` | `--body`, `--description`, `--agent`, `--scope`, `--json` | Create prompt template |

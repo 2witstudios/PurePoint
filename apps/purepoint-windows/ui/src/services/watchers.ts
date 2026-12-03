@@ -4,7 +4,7 @@
 // raises one Tauri event per write burst, which the `on*` listeners receive.
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { Request } from '../protocol';
+import type { Request, Response } from '../protocol';
 
 export type WatchId = number;
 
@@ -104,20 +104,24 @@ export function discardWatchers(token: number): Promise<boolean> {
 
 /**
  * The WIN-3.13 contract (REQ-WINAPP-043): releases the watchers under `path`, runs `request`
- * (the `delete_worktree`, `kill` or `clean` that removes the worktree), and re-creates the
- * watchers if it fails. The request's rejection is passed through unchanged.
+ * and re-creates the watchers if the request or filesystem removal fails.
  */
-export async function withWatchersReleased<T>(path: string, request: () => Promise<T>): Promise<T> {
+async function withWatchersReleased(
+  path: string,
+  request: () => Promise<Response>,
+): Promise<Response> {
   const { token } = await releaseWatchers(path);
-  let result: T;
+  let removed = false;
   try {
-    result = await request();
-  } catch (error) {
-    await restoreWatchers(token).catch(() => 0);
-    throw error;
+    const response = await request();
+    removed =
+      response.type !== 'error' &&
+      (response.type !== 'delete_worktree_result' || response.directory_removed);
+    return response;
+  } finally {
+    if (removed) await discardWatchers(token).catch(() => false);
+    else await restoreWatchers(token).catch(() => 0);
   }
-  await discardWatchers(token).catch(() => false);
-  return result;
 }
 
 /** `pu_core::paths::worktree_path`: `<projectRoot>\.pu\worktrees\<id>`. */
@@ -130,7 +134,7 @@ export function worktreePath(projectRoot: string, worktreeId: string): string {
  * request removes no worktree. `kill` of all worktrees releases the whole worktrees dir.
  */
 export function releasePathFor(request: Request): string | null {
-  if (request.type === 'delete_worktree') {
+  if (request.type === 'delete_worktree' || request.type === 'delete_worktree_local') {
     return worktreePath(request.project_root, request.worktree_id);
   }
   if (request.type === 'kill') {
@@ -144,10 +148,10 @@ export function releasePathFor(request: Request): string | null {
 }
 
 /** Sends `request` through `send`, releasing the watchers of the worktree it removes. */
-export function sendReleasingWatchers<T>(
+export function sendReleasingWatchers(
   request: Request,
-  send: (request: Request) => Promise<T>,
-): Promise<T> {
+  send: (request: Request) => Promise<Response>,
+): Promise<Response> {
   const path = releasePathFor(request);
   return path === null ? send(request) : withWatchersReleased(path, () => send(request));
 }

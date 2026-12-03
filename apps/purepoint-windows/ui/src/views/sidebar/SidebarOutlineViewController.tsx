@@ -170,7 +170,7 @@ export interface SidebarOutlineCallbacks {
   readonly onKillWorkspace?: (projectId: string, workspaceId: string) => void;
   /** Rename a workspace's primary agent: (project, agent, new name). */
   readonly onRenameAgent?: (projectId: string, agentId: string, name: string) => void;
-  readonly onDeleteWorktree?: (projectId: string, worktreeId: string) => void;
+  readonly onDeleteWorktree?: (projectId: string, worktreeId: string, localOnly: boolean) => void;
   readonly onRemoveProject?: (projectId: string) => void;
   readonly onRemoveMachine?: (machineId: string) => void;
   /** Enter on a machine row (Swift `toggleConnection(of:)`). */

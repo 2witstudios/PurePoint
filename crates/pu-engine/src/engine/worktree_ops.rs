@@ -135,6 +135,7 @@ impl Engine {
         &self,
         project_root: &str,
         worktree_id: &str,
+        delete_remote: bool,
     ) -> Response {
         let m = match self.read_manifest_async(project_root).await {
             Ok(m) => m,
@@ -224,8 +225,9 @@ impl Engine {
         let branch = wt.branch.clone();
         let branch_deleted = git::delete_local_branch(root_path, &branch).await.is_ok();
 
-        // 4. Delete remote branch (soft-fail)
-        let remote_deleted = git::delete_remote_branch(root_path, &branch).await.is_ok();
+        // 4. Only the explicit remote-removal operation may push.
+        let remote_deleted =
+            delete_remote && git::delete_remote_branch(root_path, &branch).await.is_ok();
 
         // 5. Remove worktree from manifest
         let wt_id = worktree_id.to_string();
@@ -401,7 +403,7 @@ mod lock_tests {
         std::fs::write(&held, b"busy").unwrap();
         let mut holder = hold_open(&held);
 
-        let delete = Request::DeleteWorktree {
+        let delete = Request::DeleteWorktreeLocal {
             project_root: root.clone(),
             worktree_id: worktree_id.clone(),
         };

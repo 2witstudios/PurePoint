@@ -31,7 +31,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     var onRenameAgent: ((ProjectState, String, String) -> Void)?
 
     /// Callback for deleting a worktree (full cleanup).
-    var onDeleteWorktree: ((ProjectState, String) -> Void)?
+    var onDeleteWorktree: ((ProjectState, String, Bool) -> Void)?
 
     /// Callback for killing all agents in a project.
     var onKillAllProjectAgents: ((ProjectState) -> Void)?

@@ -875,7 +875,14 @@ impl Engine {
                 project_root,
                 worktree_id,
             } => {
-                self.handle_delete_worktree(&project_root, &worktree_id)
+                self.handle_delete_worktree(&project_root, &worktree_id, true)
+                    .await
+            }
+            Request::DeleteWorktreeLocal {
+                project_root,
+                worktree_id,
+            } => {
+                self.handle_delete_worktree(&project_root, &worktree_id, false)
                     .await
             }
             // Template CRUD

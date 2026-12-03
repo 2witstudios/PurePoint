@@ -144,6 +144,22 @@ async function fixture(t) {
           send({ type: "kill_result", killed: [r.target.agent] });
         else if (r.type === "create_worktree")
           send({ type: "create_worktree_result", worktree_id: "wt-created" });
+        else if (r.type === "delete_worktree_local")
+          send(
+            legacy
+              ? {
+                  type: "error",
+                  code: "PARSE_ERROR",
+                  message: "unknown variant delete_worktree_local",
+                }
+              : {
+                  type: "delete_worktree_result",
+                  worktree_id: r.worktree_id,
+                  directory_removed: true,
+                  branch_deleted: true,
+                  remote_deleted: false,
+                },
+          );
         else if (r.type === "remove_project")
           send({
             type: "project_removed",
@@ -708,7 +724,33 @@ test("real authenticated TLS WS old grants deny management, off leaks no fleet, 
     f.requests.some((r) => r.type === "spawn"),
     false,
   );
+  const removeWorktree = {
+    op: "workspace.removeWorktreeLocal",
+    operationId: "paired-remove-worktree",
+    machine: "local",
+    projectId: "/registered",
+    worktreeId: "wt-one",
+    confirm: true,
+  };
   await trust.setWorkspaceManagement(phone.deviceId, true);
+  await trust.setTerminals(phone.deviceId, "view");
+  assert.equal((await c.request(removeWorktree)).ok, false);
+  assert.equal(
+    f.requests.some((r) => r.type.startsWith("delete_worktree")),
+    false,
+  );
+  await trust.setTerminals(phone.deviceId, "control");
+  assert.equal((await c.request(removeWorktree)).data.state, "succeeded");
+  assert.deepEqual(
+    f.requests.filter((r) => r.type.startsWith("delete_worktree")),
+    [
+      {
+        type: "delete_worktree_local",
+        project_root: "/registered",
+        worktree_id: "wt-one",
+      },
+    ],
+  );
   const launched = await c.request(form());
   assert.equal(launched.data.state, "succeeded");
   c.ws.terminate();
@@ -1010,4 +1052,81 @@ test("project removal needs confirmation and a daemon that can forget projects f
     suspend_agents: true,
   };
   assert.deepEqual(sent, [expected, expected]);
+});
+
+test("local-only worktree removal requires confirmation, the exact target, and full grants", async (t) => {
+  const f = await fixture(t);
+  const c = f.connect();
+  t.after(c.dispose);
+  const request = {
+    op: "workspace.removeWorktreeLocal",
+    operationId: "remove-worktree-local",
+    machine: "local",
+    projectId: "/registered",
+    worktreeId: "wt-one",
+    confirm: true,
+  };
+
+  for (const [terminals, management] of [
+    ["view", true],
+    ["control", false],
+  ]) {
+    f.grant(terminals, management);
+    await assert.rejects(c.request(request), /workspace_permission/);
+    assert.deepEqual(f.requests, []);
+  }
+
+  f.grant("control", true);
+  for (const [operationId, change, message] of [
+    ["cancel-worktree", { confirm: false }, /confirmation/],
+    ["wrong-worktree", { worktreeId: "wt-missing" }, /workspace_target/],
+    ["wrong-project", { projectId: "/unregistered" }, /workspace_target/],
+    ["wrong-machine", { machine: "unregistered" }, /machine/i],
+  ]) {
+    const result = await c.request({ ...request, ...change, operationId });
+    assert.equal(result.state, "failed");
+    assert.match(result.message, message);
+  }
+  assert.equal(
+    f.requests.some((r) => r.type.startsWith("delete_worktree")),
+    false,
+  );
+
+  const result = await c.request(request);
+  assert.equal(result.state, "succeeded");
+  assert.deepEqual(
+    f.requests.filter((r) => r.type.startsWith("delete_worktree")),
+    [
+      {
+        type: "delete_worktree_local",
+        project_root: "/registered",
+        worktree_id: "wt-one",
+      },
+    ],
+  );
+});
+
+test("an old daemon refuses local-only worktree removal without a legacy fallback", async (t) => {
+  const f = await fixture(t);
+  f.legacy(true);
+  const c = f.connect();
+  t.after(c.dispose);
+  const request = {
+    op: "workspace.removeWorktreeLocal",
+    operationId: "old-daemon-worktree",
+    machine: "local",
+    projectId: "/registered",
+    worktreeId: "wt-one",
+    confirm: true,
+  };
+  const result = await c.request(request);
+  assert.equal(result.state, "failed");
+  assert.match(result.message, /workspace_unsupported: Update/);
+  assert.deepEqual(await c.request(request), result);
+  assert.deepEqual(
+    f.requests
+      .filter((r) => r.type.startsWith("delete_worktree"))
+      .map((r) => r.type),
+    ["delete_worktree_local"],
+  );
 });

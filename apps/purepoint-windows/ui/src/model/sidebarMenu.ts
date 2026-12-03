@@ -42,7 +42,12 @@ export type SidebarMenuAction =
       readonly agentIds: readonly string[];
     }
   | { readonly kind: 'killWorktreeAgents'; readonly projectId: string; readonly worktreeId: string }
-  | { readonly kind: 'deleteWorktree'; readonly projectId: string; readonly worktreeId: string }
+  | {
+      readonly kind: 'deleteWorktree';
+      readonly projectId: string;
+      readonly worktreeId: string;
+      readonly localOnly: boolean;
+    }
   | { readonly kind: 'killAllProjectAgents'; readonly projectId: string }
   | { readonly kind: 'retryLayout'; readonly projectId: string }
   | { readonly kind: 'hideProject'; readonly projectId: string }
@@ -217,7 +222,20 @@ function worktreeMenu(worktree: WorktreeModel, projectId: string): SidebarMenuEn
     );
     entries.push(SEPARATOR);
   }
-  entries.push(item('Delete Worktree…', { kind: 'deleteWorktree', projectId, worktreeId }));
+  entries.push(
+    item('Remove Locally Only…', {
+      kind: 'deleteWorktree',
+      projectId,
+      worktreeId,
+      localOnly: true,
+    }),
+    item('Remove Locally and From GitHub…', {
+      kind: 'deleteWorktree',
+      projectId,
+      worktreeId,
+      localOnly: false,
+    }),
+  );
   return entries;
 }
 
@@ -329,14 +347,17 @@ export const sidebarConfirmation = {
     );
   },
 
-  deleteWorktree(worktree: WorktreeModel): SidebarConfirmation {
+  deleteWorktree(worktree: WorktreeModel, localOnly: boolean): SidebarConfirmation {
     const alive = aliveCount(worktree.agents);
     const agentNote =
-      alive > 0 ? `This will kill ${String(alive)} running agent${plural(alive)}, ` : 'This will ';
+      alive > 0 ? `This will stop ${String(alive)} running agent${plural(alive)}. ` : '';
+    const remoteNote = localOnly
+      ? 'The GitHub branch will be kept.'
+      : 'The GitHub branch will also be deleted if it exists.';
     return confirmation(
-      `Delete worktree ${worktree.branch}?`,
-      `${agentNote}remove the worktree directory, and delete the branch locally and from GitHub.`,
-      'Delete',
+      `Remove ${worktree.branch} ${localOnly ? 'locally only' : 'locally and from GitHub'}?`,
+      `${agentNote}The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. ${remoteNote}`,
+      localOnly ? 'Remove Locally Only' : 'Remove Locally and From GitHub',
     );
   },
 

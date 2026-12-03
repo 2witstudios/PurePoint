@@ -467,6 +467,100 @@ fn init_git_repo(dir: &std::path::Path) {
     );
 }
 
+fn fixture_git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn bare_fixture_remote(root: &std::path::Path) -> TempDir {
+    let remote = TempDir::new().unwrap();
+    fixture_git(remote.path(), &["init", "--bare", "-q"]);
+    fixture_git(root, &["config", "--local", "protocol.allow", "never"]);
+    fixture_git(
+        root,
+        &["config", "--local", "protocol.file.allow", "always"],
+    );
+    fixture_git(
+        root,
+        &["remote", "add", "origin", remote.path().to_str().unwrap()],
+    );
+    remote
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_published_worktrees_should_only_delete_the_explicitly_selected_remote_branch() {
+    let h = TestHarness::new().await;
+    let root = std::path::PathBuf::from(h.project_root());
+    init_git_repo(&root);
+    let remote = bare_fixture_remote(&root);
+
+    for (name, local_only) in [("keep-published", true), ("delete-published", false)] {
+        let Response::CreateWorktreeResult { worktree_id } = h
+            .send(&Request::CreateWorktree {
+                project_root: h.project_root(),
+                name: Some(name.into()),
+                base: None,
+            })
+            .await
+        else {
+            panic!("expected worktree");
+        };
+        let branch_ref = format!("refs/heads/pu/{name}");
+        let path = pu_core::paths::worktree_path(&root, &worktree_id);
+        fixture_git(&root, &["push", "origin", &branch_ref]);
+        let published = fixture_git(remote.path(), &["show-ref", "--verify", &branch_ref]);
+        std::fs::write(path.join("unsaved.txt"), b"local work").unwrap();
+
+        let request = if local_only {
+            Request::DeleteWorktreeLocal {
+                project_root: h.project_root(),
+                worktree_id: worktree_id.clone(),
+            }
+        } else {
+            Request::DeleteWorktree {
+                project_root: h.project_root(),
+                worktree_id: worktree_id.clone(),
+            }
+        };
+        let result = h.send(&request).await;
+        assert!(
+            matches!(result, Response::DeleteWorktreeResult {
+            directory_removed: true, branch_deleted: true, remote_deleted, error: None, ..
+        } if remote_deleted != local_only),
+            "{result:?}"
+        );
+        assert!(!path.exists());
+        assert!(
+            !pu_core::manifest::read_manifest(&root)
+                .unwrap()
+                .worktrees
+                .contains_key(&worktree_id)
+        );
+        assert!(fixture_git(&root, &["for-each-ref", &branch_ref]).is_empty());
+        let remote_refs = fixture_git(remote.path(), &["for-each-ref", &branch_ref]);
+        if local_only {
+            assert!(!remote_refs.is_empty());
+            assert_eq!(
+                fixture_git(remote.path(), &["show-ref", "--verify", &branch_ref]),
+                published
+            );
+        } else {
+            assert!(remote_refs.is_empty());
+        }
+    }
+
+    h.shutdown().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manifest_entry() {
     let h = TestHarness::new().await;
@@ -487,6 +581,11 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
 
     let wt_path = pu_core::paths::worktree_path(&project_path, &wt_id);
     assert!(wt_path.exists());
+
+    let remote = bare_fixture_remote(&project_path);
+    let branch_ref = "refs/heads/pu/stale-test";
+    fixture_git(&project_path, &["push", "origin", branch_ref]);
+    let published = fixture_git(remote.path(), &["show-ref", "--verify", branch_ref]);
 
     // Strip write permission so neither `git worktree remove` nor the fallback
     // `remove_dir_all` can unlink the directory's contents — simulating the
@@ -511,7 +610,7 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
     };
 
     let resp = h
-        .send(&Request::DeleteWorktree {
+        .send(&Request::DeleteWorktreeLocal {
             project_root: h.project_root(),
             worktree_id: wt_id.clone(),
         })
@@ -545,6 +644,10 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         other => panic!("expected DeleteWorktreeResult, got {other:?}"),
     }
     assert!(wt_path.exists(), "directory should still be on disk");
+    assert_eq!(
+        fixture_git(remote.path(), &["show-ref", "--verify", branch_ref]),
+        published
+    );
 
     // The manifest must still list the worktree (marked Failed) so `pu status`/
     // `pu clean --all` can see and retry it, instead of orphaning it silently.
@@ -565,6 +668,29 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         }
         other => panic!("expected StatusReport, got {other:?}"),
     }
+
+    let retry = h
+        .send(&Request::DeleteWorktreeLocal {
+            project_root: h.project_root(),
+            worktree_id: wt_id,
+        })
+        .await;
+    assert!(
+        matches!(
+            retry,
+            Response::DeleteWorktreeResult {
+                directory_removed: true,
+                remote_deleted: false,
+                ..
+            }
+        ),
+        "{retry:?}"
+    );
+    assert!(!wt_path.exists());
+    assert_eq!(
+        fixture_git(remote.path(), &["show-ref", "--verify", branch_ref]),
+        published
+    );
 
     h.shutdown().await;
 }

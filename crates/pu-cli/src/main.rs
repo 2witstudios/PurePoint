@@ -400,7 +400,7 @@ enum Commands {
         #[command(subcommand)]
         action: commands::machine::MachineAction,
     },
-    /// Remove worktrees, their agents, and branches
+    /// Remove worktrees, stopping their agents and deleting local and remote branches by default
     Clean {
         /// Remove a specific worktree
         #[arg(long, conflicts_with = "all")]
@@ -408,6 +408,9 @@ enum Commands {
         /// Remove all worktrees
         #[arg(long)]
         all: bool,
+        /// Keep remote branches. Unsaved changes and local-only commits may be lost.
+        #[arg(long)]
+        local_only: bool,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -1312,8 +1315,9 @@ async fn async_main() {
         Commands::Clean {
             worktree,
             all,
+            local_only,
             json,
-        } => commands::clean::run(&socket, worktree, all, json).await,
+        } => commands::clean::run(&socket, worktree, all, local_only, json).await,
         Commands::Schedule { action } => match action {
             ScheduleAction::List { json } => commands::schedule::run_list(&socket, json).await,
             ScheduleAction::Create {

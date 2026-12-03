@@ -104,7 +104,12 @@ export function destructiveAction(node: SidebarNode): SidebarMenuAction | null {
         agentIds: workspaceAgentIds(node.workspace),
       };
     case 'worktree':
-      return { kind: 'deleteWorktree', projectId: node.projectId, worktreeId: node.worktree.id };
+      return {
+        kind: 'deleteWorktree',
+        projectId: node.projectId,
+        worktreeId: node.worktree.id,
+        localOnly: true,
+      };
     case 'project':
       return { kind: 'removeProject', projectId: node.project.projectId };
     case 'machine':
@@ -170,10 +175,11 @@ export function performSidebarMenuAction(
       return;
     }
     case 'deleteWorktree': {
-      const worktree = findWorktree(nodes, action.worktreeId);
-      if (worktree === null || findProject(nodes, action.projectId) === null) return;
-      confirm(sidebarConfirmation.deleteWorktree(worktree), () => {
-        callbacks.onDeleteWorktree?.(action.projectId, action.worktreeId);
+      const project = findProject(nodes, action.projectId);
+      const worktree = project?.worktrees.find((candidate) => candidate.id === action.worktreeId);
+      if (worktree === undefined) return;
+      confirm(sidebarConfirmation.deleteWorktree(worktree, action.localOnly), () => {
+        callbacks.onDeleteWorktree?.(action.projectId, action.worktreeId, action.localOnly);
       });
       return;
     }

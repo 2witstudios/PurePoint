@@ -407,6 +407,11 @@ pub enum Request {
         project_root: String,
         worktree_id: String,
     },
+    /// Separate wire operation so earlier daemons cannot run remote deletion.
+    DeleteWorktreeLocal {
+        project_root: String,
+        worktree_id: String,
+    },
     // Template/Prompt CRUD
     ListTemplates {
         project_root: String,
@@ -1098,6 +1103,7 @@ impl Request {
             | Self::AssignTrigger { project_root, .. }
             | Self::CreateWorktree { project_root, .. }
             | Self::DeleteWorktree { project_root, .. }
+            | Self::DeleteWorktreeLocal { project_root, .. }
             | Self::ListTemplates { project_root, .. }
             | Self::GetTemplate { project_root, .. }
             | Self::SaveTemplate { project_root, .. }

@@ -32,10 +32,11 @@ extension SidebarOutlineViewController {
             showConfirmation(.killWorktreeAgents(worktree)) {
                 self.onKillWorktreeAgents?(project, worktree.id)
             }
-        case (.deleteWorktree, .worktree(let worktree)):
-            guard let project = findProject(forWorktreeId: worktree.id) else { return }
-            showConfirmation(.deleteWorktree(worktree)) {
-                self.onDeleteWorktree?(project, worktree.id)
+        case (.deleteWorktree(let localOnly), .worktree(let worktree)):
+            let parent = SidebarTree.ancestors(where: { $0.rowKey == node.rowKey }, in: projectNodes).last
+            guard let parent, case .project(let project) = parent.kind else { return }
+            showConfirmation(.deleteWorktree(worktree, localOnly: localOnly)) {
+                self.onDeleteWorktree?(project, worktree.id, localOnly)
             }
         case (.killAllProjectAgents, .project(let project)):
             showConfirmation(.killAllProjectAgents(project)) {
