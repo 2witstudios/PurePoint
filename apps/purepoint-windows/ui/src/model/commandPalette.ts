@@ -126,7 +126,7 @@ export function itemIcon(
     case 'browser':
       return 'globe';
     case 'addProject':
-      return 'folder.badge.plus';
+      return 'folder';
     case 'file':
       return fileIcon(lastPathComponent(item.file.relativePath));
   }

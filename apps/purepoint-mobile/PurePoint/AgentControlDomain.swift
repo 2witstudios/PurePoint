@@ -19,13 +19,14 @@ struct AgentMachine: Codable, Identifiable, Sendable {
     var agents: [ControlledAgent]
 
     var registeredProjects: [WorkspaceProject]?
+    var machineHome: WorkspaceProject? = nil
     var worktrees: [WorkspaceWorktree]?
     var metadataStatus: String?
     var metadataError: String?
     var projectListAuthoritative: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative
+        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
         case registeredProjects = "projects"
     }
 

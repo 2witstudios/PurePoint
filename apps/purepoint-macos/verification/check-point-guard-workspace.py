@@ -43,7 +43,7 @@ let package = Package(
 
     shutil.copyfile(app / "verification/PointGuardRoutingStubs.swift", sources / "RoutingStubs.swift")
     project = (source / "State/ProjectState.swift").read_text()
-    spawn = project[project.index("    func spawnAgentForSurface("):
+    spawn = project[project.index("    private func spawnRequest("):
                     project.index("    func createWorktree(")]
     (sources / "SurfaceSpawn.swift").write_text("import Foundation\n@MainActor extension ProjectState {\n" + spawn + "}\n")
     connection = (source / "Services/DaemonConnection.swift").read_text()

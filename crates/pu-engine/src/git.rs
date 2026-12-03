@@ -153,13 +153,11 @@ pub(crate) async fn initialize_project(root: &Path) -> std::io::Result<()> {
         root,
     )
     .await
-    {
-        if run_git(&["rev-parse", "--verify", "HEAD"], root)
+        && run_git(&["rev-parse", "--verify", "HEAD"], root)
             .await
             .is_err()
-        {
-            return Err(error);
-        }
+    {
+        return Err(error);
     }
     Ok(())
 }

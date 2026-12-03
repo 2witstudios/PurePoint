@@ -360,13 +360,6 @@ impl Engine {
         if let Some(error) = self.project_removed(project_root) {
             return error;
         }
-        if self.sessions.lock().await.contains_key(agent_id) {
-            return Response::Error {
-                code: "INVALID_STATE".into(),
-                message: format!("agent {agent_id} is already running"),
-            };
-        }
-
         let root_path = Path::new(project_root);
 
         // 1. Read manifest, find the suspended agent
@@ -391,11 +384,29 @@ impl Engine {
             None => return Self::agent_not_found(agent_id),
         };
 
-        if !agent_entry.suspended {
-            return Response::Error {
-                code: "INVALID_STATE".into(),
-                message: "agent is not suspended".into(),
-            };
+        let home_terminal = self.is_machine_home(project_root)
+            && agent_entry.agent_type == "terminal"
+            && !agent_entry.mode.is_chat();
+        {
+            let mut sessions = self.sessions.lock().await;
+            if let Some(handle) = sessions.get(agent_id) {
+                if !home_terminal || handle.exit_rx.borrow().is_none() {
+                    return Response::Error {
+                        code: "INVALID_STATE".into(),
+                        message: format!("agent {agent_id} is already running"),
+                    };
+                }
+                // The exit monitor may not have published the final status yet.
+                // Its PID comparison fences it from the new launch.
+                sessions.remove(agent_id);
+            } else if !(agent_entry.suspended
+                || home_terminal && agent_entry.status == AgentStatus::Broken)
+            {
+                return Response::Error {
+                    code: "INVALID_STATE".into(),
+                    message: "agent is not suspended or an ended Home terminal".into(),
+                };
+            }
         }
 
         // A chat agent has no process to bring back: clearing the flag is the
@@ -637,6 +648,8 @@ impl Engine {
                     agent.suspended = false;
                     agent.pid = Some(pid);
                     agent.completed_at = None;
+                    agent.exit_code = None;
+                    agent.error = None;
                     agent.suspended_at = None;
                     if let Some(ref s) = sid {
                         agent.session_id = Some(s.clone());

@@ -978,6 +978,12 @@ impl Engine {
                 ));
             }
         }
+        let project_root = if project_root.is_none() && id.starts_with("ag-home-") {
+            self.restore_machine_home().await;
+            self.machine_home.get().map(|home| home.scope.clone())
+        } else {
+            project_root
+        };
         let report = self
             .inventory(project_root, InventoryKind::Agents, None)
             .await;

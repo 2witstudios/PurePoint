@@ -536,7 +536,13 @@ impl Engine {
             (None, None)
         };
 
-        let agent_id = pu_core::id::agent_id();
+        // Home IDs use a distinct namespace so a pairing bridge can fence
+        // conversation operations before forwarding an unscoped agent request.
+        let agent_id = if self.is_machine_home(&project_root) {
+            format!("ag-home-{}", pu_core::id::session_id())
+        } else {
+            pu_core::id::agent_id()
+        };
         let creating_new_worktree = !root && worktree.is_none();
         let agent_name = if creating_new_worktree {
             // Worktree spawns require a user-provided name (becomes the branch slug)

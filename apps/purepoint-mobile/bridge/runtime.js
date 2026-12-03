@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto";
 import { Rpc } from "./rpc.js";
 import { Controller } from "./controller.js";
 import { serve } from "./network.js";
+import { createDaemons } from "./daemon.js";
+import { probeHome } from "./machine-home.js";
 import { launchArguments, nativeSessions, ensureToken } from "./setup.js";
 import {
   openRuntimeState,
@@ -518,6 +520,12 @@ export async function runManaged(env = process.env, platform = platformDefaults(
             return { devices: trust.listDevices() };
           case "devices.workspaceManagement":
             return await setDeviceWorkspaceManagement(trust, r);
+          case "devices.machineHome": {
+            if (!uuid.test(r.deviceId) || typeof r.enabled !== "boolean" || typeof r.machineId !== "string")
+              throw new AdminError("invalid", "Exact device, machine and Home permission required");
+            const scope = r.enabled ? (await probeHome(await createDaemons().resolve(r.machineId))).scope : null;
+            return await trust.setMachineHome(r.deviceId, r.machineId, scope);
+          }
           case "devices.terminals":
             return await setDeviceTerminals(trust, r);
           case "devices.rename":

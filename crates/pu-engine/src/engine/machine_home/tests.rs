@@ -160,3 +160,54 @@ fn git(folder: &Path, args: &[&str]) -> String {
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
+
+#[tokio::test]
+async fn given_an_ended_home_terminal_should_reopen_it_under_the_same_agent_id() {
+    use std::time::Duration;
+
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let scope = &info["scope"];
+    let spawn = request(&engine, json!({
+        "type":"spawn_machine_home", "scope":scope, "request_id":"pwd-and-exit",
+        "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal","command":"pwd"}
+    })).await;
+    let Response::SpawnResult { agent_id, .. } = spawn else {
+        panic!("{spawn:?}")
+    };
+    let mut exit = engine.sessions.lock().await[&agent_id].exit_rx.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        exit.wait_for(|code| code.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let logs = request(&engine, json!({"type":"logs","agent_id":agent_id})).await;
+    assert!(
+        format!("{logs:?}").contains(&*home.canonicalize().unwrap().to_string_lossy()),
+        "{logs:?}"
+    );
+
+    let reopened = request(
+        &engine,
+        json!({"type":"resume","project_root":scope,"agent_id":agent_id}),
+    )
+    .await;
+    assert!(
+        matches!(reopened, Response::ResumeResult { agent_id: ref id, .. } if id == &agent_id),
+        "{reopened:?}"
+    );
+    let status =
+        serde_json::to_value(request(&engine, json!({"type":"status","project_root":scope})).await)
+            .unwrap();
+    assert_eq!(status["agents"][0]["id"], agent_id);
+    assert_eq!(status["agents"][0]["status"], "running");
+    engine
+        .shutdown(Duration::from_secs(4), Duration::from_millis(500))
+        .await;
+}

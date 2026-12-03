@@ -443,7 +443,7 @@ describe('SidebarOutlineViewController', () => {
     expect(workspaceRow.querySelector('[data-glyph="running"]')).not.toBeNull();
     expect(within(workspaceRow).queryByText('Running')).not.toBeInTheDocument();
 
-    expect(screen.getByText('Machines')).toBeInTheDocument();
+    expect(screen.getByText('Environments')).toBeInTheDocument();
     const machineRow = requireRow(machineKey(machine.id));
     expect(machineRow.querySelector('[data-symbol="desktopcomputer"]')).not.toBeNull();
     expect(machineRow.querySelector('.sidebar-machine-badge')).toHaveAttribute(
@@ -560,6 +560,7 @@ describe('SidebarOutlineViewController', () => {
     onSelectionChanged.mockClear();
     fireEvent.mouseDown(requireRow(machineKey(machine.id)), { button: 0 });
     expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.environment(machine.id));
+    view.update({ selection: sidebarSelection.environment(machine.id) });
     expect(requireRow(machineKey(machine.id))).toHaveAttribute('aria-selected', 'true');
 
     // The section title cannot be selected.
@@ -676,7 +677,7 @@ describe('SidebarOutlineViewController', () => {
     const machine = makeMachine('studio');
     const onToggleMachineConnection = vi.fn();
     const onSelectionChanged = vi.fn();
-    renderOutline({
+    const view = renderOutline({
       projects: [project],
       machines: [machine],
       selection: sidebarSelection.project(project.projectId),
@@ -687,7 +688,7 @@ describe('SidebarOutlineViewController', () => {
     fireEvent.keyDown(tree(), { key: 'Enter' });
     expect(onSelectionChanged).toHaveBeenCalledWith(sidebarSelection.project(project.projectId));
 
-    fireEvent.mouseDown(requireRow(machineKey(machine.id)), { button: 0 });
+    view.update({ selection: sidebarSelection.environment(machine.id) });
     fireEvent.keyDown(tree(), { key: 'Enter' });
     expect(onToggleMachineConnection).toHaveBeenCalledWith(machine.id);
   });
@@ -803,8 +804,7 @@ describe('SidebarOutlineViewController', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     expect(onRemoveProject).toHaveBeenCalledWith(project.projectId);
 
-    view.update({ selection: null });
-    fireEvent.mouseDown(requireRow(machineKey(machine.id)), { button: 0 });
+    view.update({ selection: sidebarSelection.environment(machine.id) });
     fireEvent.keyDown(tree(), { key: 'Delete' });
     screen.getByRole('alertdialog', { name: 'Remove studio?' });
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
@@ -937,14 +937,14 @@ describe('SidebarView', () => {
     expect(within(button).queryByRole('img')).not.toBeInTheDocument();
   });
 
-  it('shows "No project open" until a project opens, then its row', () => {
+  it('shows the local machine before a project opens and groups the project under it', () => {
     const app = renderShell();
-    expect(screen.getByText('No project open')).toBeInTheDocument();
+    expect(screen.getByText('Environments')).toBeInTheDocument();
+    expect(screen.getByRole('treeitem', { name: 'Windows (this machine)' })).toBeInTheDocument();
     act(() => {
       app.openProject('C:\\work\\purepoint');
     });
-    expect(screen.queryByText('No project open')).toBeNull();
-    expect(screen.getByRole('treeitem', { name: 'purepoint' })).toBeInTheDocument();
+    expect(screen.getByRole('treeitem', { name: 'purepoint' })).toHaveAttribute('aria-level', '2');
   });
 
   it('changes the detail as a project is selected, and back to a nav screen', () => {

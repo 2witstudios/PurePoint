@@ -50,7 +50,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm: "person.3"
         case .files: "folder"
         case .browser: "globe"
-        case .addProject: "folder.badge.plus"
+        case .addProject: "folder"
         case .file(let f): EditorLanguage.detect(from: (f.relativePath as NSString).lastPathComponent).icon
         }
     }

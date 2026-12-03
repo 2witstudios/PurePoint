@@ -135,6 +135,7 @@ actor DaemonProjectsSubscription {
     var projectId: String { projectRoot }
     var key: ProjectKey { ProjectKey(id: projectRoot) }
     var isRemote: Bool { false }
+    var isMachineHome: Bool { false }
     var isUnavailable = false
     let host: any ProjectHost = LocalProjectHost.shared
     let remoteLayoutSaver: RemoteLayoutSaver? = nil

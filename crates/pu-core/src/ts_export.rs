@@ -103,7 +103,7 @@ fn response_inputs() -> Vec<String> {
     vec![
         r#"{"type":"ok"}"#.into(),
         r#"{"type":"error","code":"NOT_FOUND","message":"no such agent"}"#.into(),
-        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":18,"projects":["/a"],"agent_count":2}"#.into(),
+        r#"{"type":"health_report","pid":1,"uptime_seconds":10,"protocol_version":19,"projects":["/a"],"agent_count":2}"#.into(),
         r#"{"type":"project_order","project_roots":["/b","/a"]}"#.into(),
         r#"{"type":"spawn_result","worktree_id":null,"agent_id":"ag-1","status":"running"}"#.into(),
         format!(

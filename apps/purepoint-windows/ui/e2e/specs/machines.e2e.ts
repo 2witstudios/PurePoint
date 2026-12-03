@@ -84,7 +84,7 @@ describe('Machines', () => {
 
   it('given the folder picker, should open a project on the machine', async () => {
     const machine = machineRow('local');
-    const add = machine.$('button[aria-label="Open Remote Project"]');
+    const add = machine.$('button[aria-label="Open Machine Launcher"]');
     const settings = '.sidebar-footer button[aria-label="Settings"]';
     const focusFooter = () =>
       browser.execute(
@@ -103,6 +103,11 @@ describe('Machines', () => {
     await focusFooter();
     await machine.moveTo();
     await add.click();
+    const palette = $('[data-testid="command-palette"]');
+    await expect(palette).toBeDisplayed();
+    await expect(palette.$('span=Terminal')).toBeDisplayed();
+    await expect(palette.$('span=Worktree')).not.toBeExisting();
+    await palette.$('span=Add Project…').click();
     const picker = $('[data-testid="remote-folder-picker"]');
     await expect(picker).toBeDisplayed();
     // It starts at the machine user's home, listing folders through the machine's daemon.

@@ -121,6 +121,16 @@ struct PointGuardSetupView: View {
         .onChange(of: service.auth["status"].text) { _, value in if value != "pending" { response = "" } }
         .sheet(isPresented: $showPhone) { PointGuardPhoneView(service: service, isPresented: $showPhone) }
     }
+    @Environment(AppState.self) private var appState: AppState?
+
+    private func deviceHomeToggle(_ device: PiJSONValue, id: String, machineId: String, name: String, busy: Bool) -> some View {
+        Toggle("Home on \(name)", isOn: Binding(
+            get: { device["machineHomes"][machineId].text != nil },
+            set: { enabled in Task { await service.setHomeAccess(id, machineId: machineId, enabled: enabled) } }
+        ))
+        .disabled(busy)
+    }
+
     private func deviceRow(id: String, _ device: PiJSONValue) -> some View {
         let busy = service.deviceUpdates.contains(id)
         let name = device["name"].text ?? "Phone"
@@ -143,6 +153,10 @@ struct PointGuardSetupView: View {
             }
             Text(PointGuardPhoneAccess.summary(terminals: level.terminals, workspaceManagement: level.workspaceManagement))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            deviceHomeToggle(device, id: id, machineId: "local", name: "this Mac", busy: busy)
+            ForEach(appState?.machines ?? []) { machine in
+                deviceHomeToggle(device, id: id, machineId: machine.id.uuidString.lowercased(), name: machine.machine.name, busy: busy)
+            }
         }
     }
     @ViewBuilder private var loginInteraction: some View {

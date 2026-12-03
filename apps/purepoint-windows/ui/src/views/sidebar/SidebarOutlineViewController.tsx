@@ -1039,7 +1039,7 @@ export function SidebarOutlineViewController({
         ref={scroller}
         className="sidebar-outline"
         role="tree"
-        aria-label="Projects"
+        aria-label="Environments"
         tabIndex={0}
         aria-activedescendant={
           selectedKey !== null && selectedIndex !== null && selectedIndex >= 0

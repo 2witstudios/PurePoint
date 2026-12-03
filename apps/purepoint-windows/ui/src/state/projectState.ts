@@ -684,6 +684,14 @@ export class ProjectState {
     );
   }
 
+  reopenHomeTerminal(agentId: string): void {
+    if (!this.isMachineHome) return;
+    this.sendDaemonRequest(
+      { type: 'resume', project_root: this.projectRoot, agent_id: agentId },
+      () => {},
+    );
+  }
+
   private scopedSpawn(launch: Extract<Request, { type: 'spawn' }>): Request {
     return this.isMachineHome ? spawnHomeRequest(this.projectRoot, launch) : launch;
   }
