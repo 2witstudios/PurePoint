@@ -311,18 +311,38 @@ pub(crate) async fn hook_index_entries(cwd: &Path, index: &Path) -> std::io::Res
 
 fn hook_git_command(cwd: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::from(pu_core::process::command("git"));
+    clear_hook_git_env(&mut command);
     command
         .args(LONGPATHS)
         .args(GUARD)
         .current_dir(cwd)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     command
+}
+
+/// The daemon may have been started by a hook in a different Git process.
+pub(crate) fn clear_hook_git_env(command: &mut tokio::process::Command) {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_QUARANTINE_PATH",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_GRAFT_FILE",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
+        command.env_remove(name);
+    }
 }
 
 pub async fn remove_worktree(repo_root: &Path, worktree_path: &Path) -> Result<(), std::io::Error> {

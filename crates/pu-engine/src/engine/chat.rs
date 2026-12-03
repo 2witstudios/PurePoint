@@ -3773,6 +3773,53 @@ esac
         assert_eq!(waiting.requests.len(), 1);
     }
     #[tokio::test]
+    async fn given_a_terminal_adapter_without_owned_state_should_report_unsupported() {
+        use pu_core::types::TriggerState;
+
+        let (engine, pr, tmp) = project().await;
+        let root = Path::new(&pr);
+        std::fs::write(tmp.path().join("agent.sh"), "sleep 30").unwrap();
+        let triggers = pu_core::paths::triggers_dir(root);
+        std::fs::create_dir_all(&triggers).unwrap();
+        std::fs::write(
+            triggers.join("terminal.yaml"),
+            r#"
+name: terminal
+on: agent_idle
+sequence:
+  - gate:
+      run: touch should-not-run
+"#,
+        )
+        .unwrap();
+        let engine = std::sync::Arc::new(engine);
+        engine.start_scheduler();
+        let response = engine
+            .handle_request(
+                serde_json::from_value(serde_json::json!({
+                    "type": "spawn", "project_root": pr, "agent": "fake", "root": true,
+                    "prompt": "", "mode": "terminal", "trigger": "terminal",
+                }))
+                .unwrap(),
+            )
+            .await;
+        let Response::SpawnResult { agent_id, .. } = response else {
+            panic!("{response:?}")
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status(&engine, &pr, &agent_id).await.trigger_state
+                != Some(TriggerState::Unsupported)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("terminal observation capability is reported");
+        assert!(!root.join("should-not-run").exists());
+        engine.kill_all_sessions(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
     async fn given_an_idle_trigger_should_run_gates_and_inject_only_after_turn_end() {
         use pu_core::types::TriggerState;
 

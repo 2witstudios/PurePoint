@@ -293,6 +293,33 @@ async fn given_overlapping_pushes_should_keep_separate_hook_inputs() {
 }
 
 #[tokio::test]
+async fn given_a_hook_for_an_unrelated_repository_should_refuse_the_project_gate() {
+    let fixture = Fixture::new().await;
+    fixture.hook("pre-commit", true);
+    fixture.gate("pre_commit", "touch mismatched");
+    let unrelated = fixture.root.join("unrelated");
+    std::fs::create_dir(&unrelated).unwrap();
+    fixture.git_ok(&["init", "-q", "unrelated"]).await;
+    std::fs::copy(
+        fixture.root.join(".git/hooks/pre-commit"),
+        unrelated.join(".git/hooks/pre-commit"),
+    )
+    .unwrap();
+    let mut command = fixture.git_command();
+    let output = command
+        .current_dir(&unrelated)
+        .args(["commit", "--allow-empty", "-qm", "must refuse"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("repository or worktree does not match")
+    );
+    assert!(!unrelated.join("mismatched").exists());
+}
+
+#[tokio::test]
 async fn given_manual_gate_should_preserve_phase_and_exit_status_without_hook_context() {
     let fixture = Fixture::new().await;
     fixture.gate("pre_commit", "test -z \"$PU_GIT_HOOK\"");

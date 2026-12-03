@@ -243,22 +243,15 @@ async fn run_with_context(
 ) -> Result<(i32, String, String), Box<dyn std::error::Error + Send + Sync>> {
     let mut child = shell.command(command);
     if !env.is_empty() {
-        // Resolve Git from the validated working directory, independent of daemon launch env.
+        crate::git::clear_hook_git_env(&mut child);
         for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_NAMESPACE",
-            "GIT_PREFIX",
             "PU_GIT_HOOK",
             "PU_GIT_PUSH_UPDATES_FILE",
             "PU_GIT_REMOTE_NAME",
         ] {
             child.env_remove(name);
         }
+        child.env("GIT_OPTIONAL_LOCKS", "0");
         child.envs(env.iter().copied());
     }
     let output = tokio::time::timeout(
