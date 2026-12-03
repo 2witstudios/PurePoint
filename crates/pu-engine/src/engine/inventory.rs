@@ -14,6 +14,9 @@ use super::fs_ops::is_too_broad_project_root;
 pub(super) struct ProjectRegistry {
     pub(super) registered: Vec<String>,
     removed: Vec<String>,
+    /// Observed legacy removals whose tombstones still need to be committed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    legacy_pending: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -33,7 +36,7 @@ impl Engine {
                 StoredRegistry::Legacy(registered) => (
                     ProjectRegistry {
                         registered,
-                        removed: Vec::new(),
+                        ..ProjectRegistry::default()
                     },
                     true,
                 ),
@@ -47,6 +50,7 @@ impl Engine {
             .registered
             .iter()
             .chain(&registry.removed)
+            .chain(&registry.legacy_pending)
             .any(|root| !Path::new(root).is_absolute())
         {
             return Err(std::io::Error::new(
@@ -77,10 +81,11 @@ impl Engine {
             }
         }
         registry.registered = ordered;
+        let needs_prune = legacy || !registry.legacy_pending.is_empty();
         *engine.project_registry.lock().unwrap() = registry;
         engine.project_registry_path = Some(path);
         // Only legacy clients represented removal by deleting a manifest.
-        engine.registry_ready.send_replace(!legacy);
+        engine.registry_scan_done.send_replace(!needs_prune);
         Ok(engine)
     }
 
@@ -89,7 +94,7 @@ impl Engine {
     /// delays nothing but itself; the project stream opens once this finishes.
     /// Does nothing for an engine without a loaded registry.
     pub fn start_registry_prune(self: &std::sync::Arc<Self>) {
-        if *self.registry_ready.borrow() {
+        if *self.registry_scan_done.borrow() {
             return;
         }
         let engine = std::sync::Arc::clone(self);
@@ -97,16 +102,26 @@ impl Engine {
     }
 
     pub(crate) async fn prune_removed_projects(&self) {
-        if *self.registry_ready.borrow() {
+        if *self.registry_scan_done.borrow() {
             return;
         }
+        let pending = self.project_registry.lock().unwrap().legacy_pending.clone();
+        let known_removals = !pending.is_empty();
+        let candidates = if known_removals {
+            pending
+        } else {
+            self.registered_projects()
+        };
         let mut reads = tokio::task::JoinSet::new();
-        for root in self.registered_projects() {
+        for root in candidates {
             let activity = self.project_activity_lock(&root);
             reads.spawn(async move {
                 let activity = tokio::time::timeout(Duration::from_secs(2), activity.lock_owned())
                     .await
                     .ok()?;
+                if known_removals {
+                    return Some((root, activity));
+                }
                 let path = PathBuf::from(&root);
                 let read = tokio::task::spawn_blocking(move || was_removed(&path));
                 let removed = matches!(
@@ -124,7 +139,18 @@ impl Engine {
                 activities.push(activity);
             }
         }
-        // Keep the locks from the manifest check through registry publication.
+        // Keep the project locks from the manifest check through publication.
+        // Record the guard under the writer before attempting the disk update,
+        // so a failed commit or an unrelated writer cannot lose the observation.
+        {
+            let _writer = self.project_registry_updates.lock().await;
+            let mut registry = self.project_registry.lock().unwrap();
+            for root in &removed {
+                if !registry.legacy_pending.contains(root) {
+                    registry.legacy_pending.push(root.clone());
+                }
+            }
+        }
         if let Err(error) = self
             .unregister_projects(removed, Unregister::LegacyMigration)
             .await
@@ -132,12 +158,13 @@ impl Engine {
             tracing::warn!("failed to drop removed projects from the registry: {error}");
         }
         drop(activities);
-        self.registry_ready.send_replace(true);
+        self.registry_scan_done.send_replace(true);
     }
 
-    /// Resolves once registered projects removed by older clients are dropped.
-    pub(crate) async fn registry_ready(&self) {
-        let mut ready = self.registry_ready.subscribe();
+    /// Resolves once the startup scan has recorded legacy removals. A failed
+    /// write leaves guarded roots registered until a later commit can remove them.
+    pub(crate) async fn wait_for_registry_scan(&self) {
+        let mut ready = self.registry_scan_done.subscribe();
         let _ = ready.wait_for(|ready| *ready).await;
     }
 
@@ -172,6 +199,29 @@ impl Engine {
             .iter()
             .any(|root| project_key(root) == key);
         removed.then(|| Self::removed_project_error(root))
+    }
+
+    pub(super) async fn finish_pending_legacy_removal(&self, root: &str) -> Result<(), Response> {
+        let key = project_key(root);
+        let pending = self
+            .project_registry
+            .lock()
+            .unwrap()
+            .legacy_pending
+            .iter()
+            .any(|root| project_key(root) == key);
+        if !pending {
+            return Ok(());
+        }
+        // The caller holds project activity. An explicit reopen must first
+        // commit this tombstone too, before it writes a replacement manifest.
+        self.unregister_projects(vec![root.to_owned()], Unregister::Always)
+            .await
+            .map(|_| ())
+            .map_err(|error| Self::inventory_error(
+                "PROJECT_REMOVAL_PENDING",
+                format!("Could not finish removing {root} from the legacy registry: {error}. The project remains registered. Retry when the registry is writable."),
+            ))
     }
 
     fn removed_project_error(root: &str) -> Response {
@@ -226,6 +276,19 @@ impl Engine {
             }
             let root = root.to_string_lossy().into_owned();
             let key = project_key(&root);
+            if next
+                .legacy_pending
+                .iter()
+                .any(|root| project_key(root) == key)
+            {
+                return Ok((
+                    Err(Self::inventory_error(
+                        "PROJECT_REMOVAL_PENDING",
+                        format!("Finish removing {root} before registering it again."),
+                    )),
+                    false,
+                ));
+            }
             if !explicit && next.removed.iter().any(|root| project_key(root) == key) {
                 return Ok((Err(Self::removed_project_error(&root)), false));
             }
@@ -286,6 +349,8 @@ impl Engine {
                 }
                 !remove
             });
+            next.legacy_pending
+                .retain(|root| !removed.iter().any(|r| project_key(r) == project_key(root)));
             next.removed.extend(removed.iter().cloned());
             // Commit the legacy conversion even if no project needed pruning.
             let changed = !removed.is_empty() || mode == Unregister::LegacyMigration;
@@ -1842,19 +1907,19 @@ mod tests {
         let engine = Engine::with_project_registry(registry).unwrap();
         let wait = Duration::from_millis(50);
         assert!(
-            tokio::time::timeout(wait, engine.registry_ready())
+            tokio::time::timeout(wait, engine.wait_for_registry_scan())
                 .await
                 .is_err()
         );
         engine.prune_removed_projects().await;
         assert!(
-            tokio::time::timeout(wait, engine.registry_ready())
+            tokio::time::timeout(wait, engine.wait_for_registry_scan())
                 .await
                 .is_ok()
         );
         // An in-memory engine has nothing to prune.
         assert!(
-            tokio::time::timeout(wait, Engine::new().registry_ready())
+            tokio::time::timeout(wait, Engine::new().wait_for_registry_scan())
                 .await
                 .is_ok()
         );
@@ -2017,6 +2082,89 @@ mod tests {
         assert!(matches!(engine.register_project(&name, false).await,
             Err(Response::Error { code, .. }) if code == "PROJECT_REMOVED"));
         assert!(engine.registered_projects().is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_failed_startup_prune_should_guard_legacy_init_until_durable_recovery() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("registry.json");
+        let root = temp.path().join("legacy-removed");
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonical().unwrap();
+        let name = root.to_string_lossy().into_owned();
+        let unrelated = init(&Engine::new(), &temp.path().join("keep")).await;
+        let original = serde_json::to_vec(&[&name, &unrelated]).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let blocked = path.with_extension("json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+
+        let engine = std::sync::Arc::new(Engine::with_project_registry(path.clone()).unwrap());
+        let writer = engine.project_registry_updates.lock().await;
+        let activity = engine.project_activity_lock(&name);
+        engine.start_registry_prune();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while activity.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let init_request = Request::Init {
+            project_root: name.clone(),
+        };
+        {
+            let queued = engine.handle_prepared_request(init_request.clone());
+            tokio::pin!(queued);
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                assert!(queued.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            drop(writer);
+            let reply = queued.await;
+            assert!(
+                matches!(&reply, Response::Error { code, message } if code == "PROJECT_REMOVAL_PENDING"
+                && message.contains("remains registered")),
+                "{reply:?}"
+            );
+        }
+        assert_eq!(
+            engine.registered_projects(),
+            vec![name.clone(), unrelated.clone()]
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let manifest = pu_core::paths::manifest_path(&root);
+        assert!(!manifest.exists());
+        assert!(matches!(
+            engine.handle_request(Request::ReopenProject { project_root: name.clone() }).await,
+            Response::Error { code, .. } if code == "PROJECT_REMOVAL_PENDING"
+        ));
+        assert!(!manifest.exists());
+
+        std::fs::remove_dir(&blocked).unwrap();
+        // A successful unrelated registry update must carry the guard through
+        // the format change, even if nobody has retried this root yet.
+        engine
+            .reorder_projects(vec![unrelated.clone()])
+            .await
+            .unwrap();
+        let persisted: ProjectRegistry =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted.registered, vec![unrelated.clone(), name.clone()]);
+        assert_eq!(persisted.legacy_pending, vec![name.clone()]);
+        drop(engine);
+
+        let restarted = std::sync::Arc::new(Engine::with_project_registry(path.clone()).unwrap());
+        restarted.start_registry_prune();
+        assert!(matches!(restarted.handle_request(init_request).await,
+            Response::Error { code, .. } if code == "PROJECT_REMOVED"));
+        assert!(!manifest.exists());
+        assert_eq!(restarted.registered_projects(), vec![unrelated]);
+        let persisted: ProjectRegistry =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(persisted.removed, vec![name]);
+        assert!(persisted.legacy_pending.is_empty());
     }
 
     #[tokio::test]

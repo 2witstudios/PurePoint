@@ -84,6 +84,12 @@ pub(super) struct SaveTriggerParams {
 type ChatFallbackKey = (String, String, String);
 type WorktreeActivity = std::sync::Mutex<HashMap<(String, String), Weak<RwLock<()>>>>;
 
+#[cfg(test)]
+type EarlyChatStartProbe = (
+    tokio::sync::oneshot::Sender<bool>,
+    tokio::sync::oneshot::Sender<()>,
+);
+
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
@@ -115,8 +121,8 @@ pub struct Engine {
     project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
     /// Signalled whenever a project is added, removed or reordered in the registry.
     projects_changed: tokio::sync::broadcast::Sender<()>,
-    /// False from loading a registry until its removed projects are dropped.
-    registry_ready: tokio::sync::watch::Sender<bool>,
+    /// Whether startup finished checking the legacy registry for removals.
+    registry_scan_done: tokio::sync::watch::Sender<bool>,
     /// Agents with a resume in progress, so two resumes of one agent can never
     /// both spawn `claude --resume` on the same transcript.
     resuming: Arc<std::sync::Mutex<HashSet<String>>>,
@@ -127,6 +133,8 @@ pub struct Engine {
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
+    #[cfg(test)]
+    early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
     point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
@@ -260,11 +268,13 @@ impl Engine {
             project_registry: Arc::default(),
             project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
-            registry_ready: tokio::sync::watch::Sender::new(true),
+            registry_scan_done: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
             chat_epochs: None,
+            #[cfg(test)]
+            early_chat_start_probe: Default::default(),
             point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
@@ -552,6 +562,7 @@ impl Engine {
                 state,
             } => Response::Inventory(self.inventory(project_root, kind, state).await),
             Request::ReorderProjects { project_roots } => {
+                self.wait_for_registry_scan().await;
                 match self.reorder_projects(project_roots).await {
                     Ok(project_roots) => Response::ProjectOrder { project_roots },
                     Err(response) => response,
@@ -576,6 +587,7 @@ impl Engine {
                 project_root,
                 suspend_agents,
             } => {
+                self.wait_for_registry_scan().await;
                 self.handle_remove_project(&project_root, suspend_agents)
                     .await
             }
@@ -1191,12 +1203,14 @@ impl Engine {
     }
 
     async fn open_project(&self, root: &str, explicit: bool) -> Response {
-        if !explicit {
-            // A legacy restore cannot recreate a manifest that startup is
-            // checking for the legacy removal marker.
-            self.registry_ready().await;
-        }
+        // An open cannot create a manifest before startup checks for the
+        // legacy removal marker. A guarded root must finish its old removal
+        // before either registration path can touch the checkout.
+        self.wait_for_registry_scan().await;
         let _activity = self.lock_project(root).await;
+        if let Err(error) = self.finish_pending_legacy_removal(root).await {
+            return error;
+        }
         if !explicit && let Some(error) = self.project_removed(root) {
             return error;
         }

@@ -261,11 +261,36 @@ impl Engine {
         }
         if prompt.trim().is_empty() {
             let activity = self.project_activity_lock(&project_root);
+            #[cfg(test)]
+            let probe = self.early_chat_start_probe.lock().unwrap().take();
             tokio::spawn(async move {
                 // Removal can win the lock after Spawn returns. Retiring the
                 // session then disables this deferred start.
-                let _activity = activity.lock_owned().await;
+                let permit = activity.lock_owned();
+                #[cfg(test)]
+                let (permit, finished) = if let Some((waiting, finished)) = probe {
+                    use std::future::Future;
+                    use std::task::Poll;
+                    tokio::pin!(permit);
+                    let first =
+                        std::future::poll_fn(|cx| Poll::Ready(permit.as_mut().poll(cx))).await;
+                    let _ = waiting.send(first.is_pending());
+                    let permit = match first {
+                        Poll::Pending => permit.await,
+                        Poll::Ready(permit) => permit,
+                    };
+                    (permit, Some(finished))
+                } else {
+                    (permit.await, None)
+                };
+                #[cfg(not(test))]
+                let permit = permit.await;
                 session.start_early().await;
+                drop(permit);
+                #[cfg(test)]
+                if let Some(finished) = finished {
+                    let _ = finished.send(());
+                }
             });
         }
         self.notify_status_change(&project_root).await;

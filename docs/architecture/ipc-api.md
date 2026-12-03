@@ -53,7 +53,7 @@ Simple operations (spawn, kill, status) vs complex streaming (live output, state
 
 **Client timeout:** CLI uses a 30-second request timeout (`pu-cli/src/client.rs`).
 
-**Protocol v18 project lifecycle.** `ReopenProject { project_root }` explicitly adds or reopens a project and returns `InitResult`. A project explicitly removed by `RemoveProject` remains absent across reconnect and restart. Legacy `Init` returns `PROJECT_REMOVED` for that root, so an older client's restore cannot add the project back. `SubscribeProjects` reports the durable ordered membership. A failed registry write publishes no membership change.
+**Protocol v18 project lifecycle.** `ReopenProject { project_root }` explicitly adds or reopens a project and returns `InitResult`. A project explicitly removed by `RemoveProject` remains absent across reconnect and restart. Legacy `Init` returns `PROJECT_REMOVED` for that root, so an older client's restore cannot add the project back. `SubscribeProjects` reports the durable ordered membership. A failed registry write publishes no membership change. When a legacy removal is detected during startup but its registry write fails, the root stays registered and requests to open it receive `PROJECT_REMOVAL_PENDING` until a retry can commit the removal.
 
 **Protocol v7 compatibility:** Adds `Inventory`/`ResolveAgent` requests and `Inventory`/`AgentResolved` responses. CLI command discovery requires an exact health-report version match. An incompatible daemon is rejected with update/restart guidance, preserving active sessions; a BUSY response does not establish compatibility and is returned without launching another daemon.
 

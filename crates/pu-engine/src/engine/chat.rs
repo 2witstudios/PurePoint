@@ -3455,6 +3455,9 @@ done
             .unwrap();
         fs4::FileExt::lock(&manifest_lock).unwrap();
         let status = engine.status_channels.lock().await;
+        let (waiting, reached_activity) = tokio::sync::oneshot::channel();
+        let (finished, finished_start) = tokio::sync::oneshot::channel();
+        *engine.early_chat_start_probe.lock().unwrap() = Some((waiting, finished));
         let spawn = {
             let engine = engine.clone();
             tokio::spawn(async move { spawned(&engine, &project, "").await })
@@ -3499,17 +3502,14 @@ done
         .unwrap();
         std::fs::write(&manifest_path, b"unreadable metadata").unwrap();
 
-        // Status publication is still holding Spawn's root lock. A detached
-        // task must respect it, even when the manifest no longer names the chat.
+        // Spawn still holds activity until status publication can finish.
+        // Observe the actual deferred task's first attempt to take that lock.
         assert!(
-            tokio::time::timeout(Duration::from_millis(200), async {
-                while !marker.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .is_err(),
-            "early start bypassed project activity"
+            tokio::time::timeout(Duration::from_secs(5), reached_activity)
+                .await
+                .unwrap()
+                .unwrap(),
+            "early launch must wait for project activity"
         );
         drop(status);
         assert_eq!(spawn.await.unwrap(), session.agent_id);
@@ -3517,8 +3517,10 @@ done
             remove.await,
             Response::ProjectRemoved { removed: true, .. }
         ));
-        // Take the activity lock after the queued launch has had its turn.
-        let _activity = engine.lock_project(&root).await;
+        tokio::time::timeout(Duration::from_secs(5), finished_start)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!session.has_live_process().await);
         assert!(!marker.exists());
         assert_eq!(
