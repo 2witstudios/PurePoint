@@ -554,6 +554,13 @@ export function workspaceConnection({
       entry.result = {
         operationId: r.operationId,
         state: "succeeded",
+        ...(r.op === "workspace.removeWorktreeLocal" &&
+        reply.branch_deleted === false
+          ? {
+              message:
+                "The worktree directory was removed, but its local branch remains.",
+            }
+          : {}),
         detail: {
           ...(reply.agent_id
             ? { agentId: reply.agent_id }

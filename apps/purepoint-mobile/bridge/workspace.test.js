@@ -15,7 +15,7 @@ import { serve } from "./network.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 
-async function fixture(t) {
+async function fixture(t, { branchDeleted = true } = {}) {
   const home = await privateTemp("mw-");
   const events = new EventEmitter();
   const sockets = new Set(),
@@ -156,7 +156,7 @@ async function fixture(t) {
                   type: "delete_worktree_result",
                   worktree_id: r.worktree_id,
                   directory_removed: true,
-                  branch_deleted: true,
+                  branch_deleted: branchDeleted,
                   remote_deleted: false,
                 },
           );
@@ -1122,6 +1122,40 @@ test("an old daemon refuses local-only worktree removal without a legacy fallbac
   const result = await c.request(request);
   assert.equal(result.state, "failed");
   assert.match(result.message, /workspace_unsupported: Update/);
+  assert.deepEqual(await c.request(request), result);
+  assert.deepEqual(
+    f.requests
+      .filter((r) => r.type.startsWith("delete_worktree"))
+      .map((r) => r.type),
+    ["delete_worktree_local"],
+  );
+});
+
+test("worktree removal reports a retained local branch without retrying directory removal", async (t) => {
+  const f = await fixture(t, { branchDeleted: false });
+  const c = f.connect();
+  t.after(c.dispose);
+  const request = {
+    op: "workspace.removeWorktreeLocal",
+    operationId: "retained-local-branch",
+    machine: "local",
+    projectId: "/registered",
+    worktreeId: "wt-one",
+    confirm: true,
+  };
+  const result = await c.request(request);
+  assert.equal(result.state, "succeeded");
+  assert.equal(
+    result.message,
+    "The worktree directory was removed, but its local branch remains.",
+  );
+  assert.deepEqual(
+    await c.request({
+      op: "workspace.operation",
+      operationId: request.operationId,
+    }),
+    result,
+  );
   assert.deepEqual(await c.request(request), result);
   assert.deepEqual(
     f.requests

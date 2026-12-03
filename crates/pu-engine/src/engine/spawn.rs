@@ -656,6 +656,29 @@ impl Engine {
             )
         };
 
+        let worktree_guard = if let Some(id) = worktree.as_deref() {
+            let Ok(guard) = self.worktree_activity(&project_root, id).try_read_owned() else {
+                return Response::Error {
+                    code: "WORKTREE_BUSY".into(),
+                    message: format!("worktree {id} is being removed"),
+                };
+            };
+            let current = match self.read_manifest_async(&project_root).await {
+                Ok(current) => current,
+                Err(error) => return Self::error_response(&error),
+            };
+            if !current.worktrees.contains_key(id) || !paths::worktree_path(root_path, id).is_dir()
+            {
+                return Response::Error {
+                    code: "SPAWN_FAILED".into(),
+                    message: format!("worktree {id} does not exist"),
+                };
+            }
+            Some(guard)
+        } else {
+            None
+        };
+
         // Determine working directory
         let (cwd, worktree_id) = if root || worktree.is_some() {
             // Spawn in project root or existing worktree
@@ -1003,6 +1026,8 @@ impl Engine {
         }
         self.notify_status_change(&project_root).await;
 
+        // Removal can now see and stop this agent even while prompt delivery waits.
+        drop(worktree_guard);
         if confirmed_prompt {
             let delivered = self.deliver_text(&agent_id, prompt).await;
             self.pending_initial_inputs.lock().await.remove(&agent_id);

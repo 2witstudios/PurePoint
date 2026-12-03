@@ -12,6 +12,23 @@ use crate::git;
 use super::Engine;
 
 impl Engine {
+    pub(super) fn worktree_activity(
+        &self,
+        project_root: &str,
+        worktree_id: &str,
+    ) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+        let mut active = self.worktree_activity.lock().unwrap();
+        active.retain(|_, gate| gate.strong_count() > 0);
+        let slot = active
+            .entry((project_root.to_owned(), worktree_id.to_owned()))
+            .or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let gate = std::sync::Arc::new(tokio::sync::RwLock::new(()));
+            *slot = std::sync::Arc::downgrade(&gate);
+            gate
+        })
+    }
+
     pub(super) async fn handle_create_worktree(
         &self,
         project_root: &str,
@@ -137,6 +154,11 @@ impl Engine {
         worktree_id: &str,
         delete_remote: bool,
     ) -> Response {
+        // Wait for in-flight spawns to publish their agents before taking the snapshot.
+        let _removing = self
+            .worktree_activity(project_root, worktree_id)
+            .write_owned()
+            .await;
         let m = match self.read_manifest_async(project_root).await {
             Ok(m) => m,
             Err(e) => return Self::error_response(&e),
@@ -157,6 +179,7 @@ impl Engine {
         let agent_ids: Vec<String> = wt.agents.keys().cloned().collect();
         let killed = self.kill_agents(&agent_ids).await;
         wait_for_agents_to_exit(&killed, AGENT_EXIT_WAIT).await;
+        self.stop_chats(project_root, &agent_ids).await;
 
         // 2. Remove git worktree directory
         let root_path = Path::new(project_root);
@@ -233,15 +256,16 @@ impl Engine {
         let wt_id = worktree_id.to_string();
         let killed_agents = agent_ids.clone();
         let pr = project_root.to_string();
-        tokio::task::spawn_blocking(move || {
+        let manifest_result = tokio::task::spawn_blocking(move || {
             manifest::update_manifest(Path::new(&pr), move |mut m| {
                 m.worktrees.shift_remove(&wt_id);
                 m
             })
-            .ok();
         })
-        .await
-        .ok();
+        .await;
+        if matches!(manifest_result, Ok(Ok(_))) {
+            self.remove_chats(project_root, &agent_ids).await;
+        }
 
         self.notify_status_change(project_root).await;
 
@@ -302,11 +326,15 @@ async fn wait_for_agents_to_exit(
     }
 }
 
-#[cfg(all(test, windows))]
-mod lock_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
+    use pu_core::canon::CanonicalPath;
     use pu_core::protocol::{Request, Response};
+    #[cfg(windows)]
     use std::io::{BufRead, Write};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
@@ -322,39 +350,15 @@ mod lock_tests {
         );
     }
 
-    /// PowerShell opens `path` with no sharing until a line arrives on stdin.
-    fn hold_open(path: &Path) -> std::process::Child {
-        let script = format!(
-            "$f = [System.IO.File]::Open('{}', 'Open', 'Read', 'None'); \
-             [Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); \
-             [void][Console]::In.ReadLine(); $f.Close()",
-            path.display().to_string().replace('\'', "''")
-        );
-        let mut child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        std::io::BufReader::new(child.stdout.as_mut().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert_eq!(line.trim(), "ready");
-        child
-    }
-
-    /// WIN-3.13: a file in the worktree held open by another process makes
-    /// deletion fail with an error naming that file, and keeps the worktree
-    /// retryable; once the file is closed, the retried delete succeeds.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn given_file_held_open_in_worktree_should_name_it_then_delete_after_close() {
+    async fn worktree_fixture() -> (Arc<Engine>, String, String, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("project");
         std::fs::create_dir(&project).unwrap();
+        let project = project.canonical().unwrap();
         git(&project, &["init", "-q"]);
         git(&project, &["commit", "--allow-empty", "-qm", "fixture"]);
-        let engine = Engine::with_project_registry(temp.path().join("registry.json")).unwrap();
+        let engine = Arc::new(Engine::new());
+        engine.login_env.set(std::env::vars().collect()).unwrap();
         let root = project.to_string_lossy().into_owned();
         assert!(matches!(
             engine
@@ -399,6 +403,167 @@ mod lock_tests {
             m
         })
         .unwrap();
+        (engine, root, worktree_id, temp)
+    }
+
+    fn terminal_spawn(root: &str, worktree_id: &str) -> Request {
+        #[cfg(unix)]
+        let command = "/bin/sleep 30";
+        #[cfg(windows)]
+        let command = "powershell.exe -NoProfile -NonInteractive -Command Start-Sleep 30";
+        serde_json::from_value(serde_json::json!({
+            "type": "spawn", "project_root": root, "worktree": worktree_id,
+            "agent": "terminal", "prompt": "", "no_trigger": true, "command": command,
+        }))
+        .unwrap()
+    }
+
+    fn remove_local(root: &str, worktree_id: &str) -> Request {
+        Request::DeleteWorktreeLocal {
+            project_root: root.into(),
+            worktree_id: worktree_id.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_deleted_worktree_should_reject_spawn_even_if_its_path_exists() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let removed = engine
+            .handle_request(remove_local(&root, &worktree_id))
+            .await;
+        assert!(matches!(
+            removed,
+            Response::DeleteWorktreeResult {
+                directory_removed: true,
+                ..
+            }
+        ));
+        std::fs::create_dir_all(paths::worktree_path(Path::new(&root), &worktree_id)).unwrap();
+
+        let response = engine
+            .handle_request(terminal_spawn(&root, &worktree_id))
+            .await;
+        engine.kill_all_sessions(Duration::from_millis(50)).await;
+        assert!(
+            matches!(&response, Response::Error { code, message }
+            if code == "SPAWN_FAILED" && message.contains(&worktree_id)),
+            "{response:?}"
+        );
+        assert!(
+            !manifest::read_manifest(Path::new(&root))
+                .unwrap()
+                .worktrees
+                .contains_key(&worktree_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn given_removal_is_in_progress_should_refuse_a_spawn_in_that_worktree() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let activity = engine.worktree_activity(&root, &worktree_id);
+        // Pause removal after it has claimed the worktree, before it kills agents.
+        let sessions = engine.sessions.lock().await;
+        let delete = remove_local(&root, &worktree_id);
+        let removal = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.handle_request(delete).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while activity.try_read().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("removal claimed the worktree");
+
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            engine.handle_request(terminal_spawn(&root, &worktree_id)),
+        )
+        .await;
+        drop(sessions);
+        let removed = removal.await.unwrap();
+        assert!(matches!(response, Ok(Response::Error { code, .. }) if code == "WORKTREE_BUSY"));
+        assert!(matches!(
+            removed,
+            Response::DeleteWorktreeResult {
+                directory_removed: true,
+                ..
+            }
+        ));
+        assert!(engine.sessions.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn given_spawn_is_in_progress_should_remove_the_agent_it_registers() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let activity = engine.worktree_activity(&root, &worktree_id);
+        // Keep the spawn from registering its PTY until removal is queued.
+        let sessions = engine.sessions.lock().await;
+        let spawn = terminal_spawn(&root, &worktree_id);
+        let launch = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.handle_request(spawn).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while activity.try_write().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("spawn claimed the worktree");
+
+        let removal = engine.handle_request(remove_local(&root, &worktree_id));
+        tokio::pin!(removal);
+        let while_spawning = tokio::time::timeout(Duration::from_millis(50), &mut removal).await;
+        drop(sessions);
+        assert!(
+            while_spawning.is_err(),
+            "removal completed before the spawn registered"
+        );
+        let (spawned, removed) = tokio::join!(launch, removal);
+        let Response::SpawnResult { agent_id, .. } = spawned.unwrap() else {
+            panic!("expected a terminal spawn");
+        };
+        assert!(
+            matches!(removed, Response::DeleteWorktreeResult { directory_removed: true, ref killed_agents, .. }
+                if killed_agents == &[agent_id]),
+            "{removed:?}"
+        );
+        assert!(engine.sessions.lock().await.is_empty());
+    }
+
+    #[cfg(windows)]
+    /// PowerShell opens `path` with no sharing until a line arrives on stdin.
+    fn hold_open(path: &Path) -> std::process::Child {
+        let script = format!(
+            "$f = [System.IO.File]::Open('{}', 'Open', 'Read', 'None'); \
+             [Console]::Out.WriteLine('ready'); [Console]::Out.Flush(); \
+             [void][Console]::In.ReadLine(); $f.Close()",
+            path.display().to_string().replace('\'', "''")
+        );
+        let mut child = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "ready");
+        child
+    }
+
+    /// WIN-3.13: a file in the worktree held open by another process makes
+    /// deletion fail with an error naming that file, and keeps the worktree
+    /// retryable; once the file is closed, the retried delete succeeds.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn given_file_held_open_in_worktree_should_name_it_then_delete_after_close() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let wt_path = paths::worktree_path(Path::new(&root), &worktree_id);
         let held = wt_path.join("held.log");
         std::fs::write(&held, b"busy").unwrap();
         let mut holder = hold_open(&held);

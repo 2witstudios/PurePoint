@@ -315,6 +315,9 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                 result.state = receipt.state; result.message = receipt.message
                 if receipt.state == "succeeded" {
                     dismiss(result)
+                    if launch.kind == "removeWorktreeLocal", let warning = receipt.message {
+                        failure = warning
+                    }
                     if launch.opensAgent, let agentId = receipt.detail?.agentId, model.contextToken == context,
                        let machine = model.machines.first(where: { $0.id == launch.machine }),
                        let agent = machine.agents.first(where: { $0.id == agentId }) { open(machine, agent) }
