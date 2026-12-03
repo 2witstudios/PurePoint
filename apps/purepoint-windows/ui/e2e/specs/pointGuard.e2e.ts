@@ -145,9 +145,9 @@ describe('Point Guard', () => {
     const backend = $('form:has(select[aria-label="Point Guard backend"])');
     await backend.$('select').selectByAttribute('value', 'custom');
     await backend.$('input[required]').setValue(process.execPath);
-    await backend.$('textarea').setValue(
-      join(workspace.appDir, 'ui', 'e2e', 'fixtures', 'pointGuardAdapter.mjs'),
-    );
+    await backend
+      .$('textarea')
+      .setValue(join(workspace.appDir, 'ui', 'e2e', 'fixtures', 'pointGuardAdapter.mjs'));
     const apply = backend.$('button[type="submit"]');
     await apply.click();
     await expect(apply).toBeEnabled();
