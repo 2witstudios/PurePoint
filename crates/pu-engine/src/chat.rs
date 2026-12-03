@@ -905,10 +905,7 @@ impl ChatSession {
             .deliveries
             .get(request_id)
             .cloned();
-        if receipt
-            .as_ref()
-            .is_some_and(|receipt| !receipt.state.pending())
-        {
+        if receipt.as_ref().is_some_and(|receipt| !receipt.pending()) {
             // A settled receipt must survive a crash before the manifest advances.
             self.persist_delivery(&mut inner).await?;
         }

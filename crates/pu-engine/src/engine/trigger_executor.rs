@@ -216,13 +216,17 @@ impl Engine {
                             return;
                         }
                     };
-                    let settled = match receipt.map(|receipt| receipt.state) {
-                        Some(
+                    let settled = match receipt
+                        .map(|receipt| (receipt.state, receipt.native_inbox_accepted))
+                    {
+                        Some((_, true)) => TriggerState::Unsupported,
+                        Some((
                             DeliveryState::Queued
                             | DeliveryState::Starting
                             | DeliveryState::Accepted,
-                        ) => return,
-                        Some(DeliveryState::Completed) => {
+                            false,
+                        )) => return,
+                        Some((DeliveryState::Completed, false)) => {
                             if !self
                                 .finish_trigger_step(project, &candidate, *advance)
                                 .await
@@ -231,7 +235,6 @@ impl Engine {
                             }
                             continue;
                         }
-                        Some(DeliveryState::HandedOff) => TriggerState::Unsupported,
                         _ => TriggerState::Failed,
                     };
                     self.stop_trigger(project, &candidate, settled).await;

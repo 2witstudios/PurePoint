@@ -91,6 +91,8 @@ pub enum TriggerCheckpoint {
         request_id: String,
         advance: bool,
     },
+    /// On-disk marker for an unsupported trigger, stored with a legacy state.
+    Unsupported,
 }
 
 /// The app tab an agent was spawned for. The daemon only stores it: every app watching the
