@@ -1,13 +1,39 @@
 //! Plain-text rendering of a chat agent's conversation.
 
 use pu_core::conversation::{
-    FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, PlanStatus, RuntimeRequest, Snapshot,
-    ToolCategory, TurnStatus,
+    Delivery, DeliveryState, FileChangeKind, Item, ItemBody, ItemStatus, NoticeLevel, PlanStatus,
+    RuntimeRequest, Snapshot, ToolCategory, TurnStatus,
 };
 use pu_core::read::clean_text;
 
 const MAX_OUTPUT_LINES: usize = 20;
 const MAX_DIFF_LINES: usize = 40;
+
+pub fn format_delivery(agent_id: &str, delivery: &Delivery) -> String {
+    let state = match delivery.state {
+        DeliveryState::Queued => "Queued",
+        DeliveryState::Starting => "Awaiting agent acknowledgement",
+        DeliveryState::Accepted => "Accepted",
+        DeliveryState::Completed => "Completed",
+        DeliveryState::Failed => "Failed",
+        DeliveryState::Interrupted => "Interrupted",
+        DeliveryState::Withdrawn => "Withdrawn",
+        DeliveryState::Uncertain => "Delivery unknown",
+    };
+    let mut line = format!(
+        "{state} for {agent_id} (request {}, message {}, turn {})",
+        delivery.request_id, delivery.message_id, delivery.turn_id
+    );
+    if let Some(reason) = delivery
+        .error
+        .as_deref()
+        .or(delivery.stop_reason.as_deref())
+    {
+        line.push_str(": ");
+        line.push_str(&clean_text(reason));
+    }
+    line
+}
 
 fn indent(text: &str, max_lines: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();

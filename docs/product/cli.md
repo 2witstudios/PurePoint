@@ -55,7 +55,7 @@ Key behaviors:
 | `pu deny <agent_id>` | `--request <id>`, `--reason <text>`, `--json` | Chat agents: refuse a pending approval |
 | `pu answer <agent_id> <answer>…` | `--request <id>`, `--json` | Chat agents: answer a pending question, one answer per question |
 | `pu logs <agent_id>` | `--tail <n>` (default 500), `--json` | Deprecated raw terminal diagnostic bytes |
-| `pu send <agent_id> [text]` | `--request-id <id>`, `--no-enter`, `--keys <key>`, `--json` | Submit chat text with a receipt or send text and keys to a terminal. Claude agents get screen-confirmed delivery (full text submitted as one turn, or non-zero exit); no nudge needed |
+| `pu send <agent_id> [text]` | `--request-id <id>`, `--no-enter`, `--keys <key>`, `--json` | Report the current delivery state for chat text or send text and keys to a terminal. Claude terminal agents get screen-confirmed submission or a nonzero exit |
 | `pu health` | `--json` | Check daemon health |
 | `pu daemon proxy` | `--mux`; honours global `--socket` | Relay stdin/stdout to the daemon socket as one connection, for SSH exec channels; `--mux` carries many connections as channels of one session. Never starts the daemon (see below) |
 | `pu pulse` | `--json` | Workspace overview (agents, runtimes, git stats) |
@@ -134,10 +134,16 @@ Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supp
 
 Validation: `crates/pu-cli/tests/global_inventory.rs` exercises real CLI processes and IPC from an unrelated cwd across two projects, root/worktree agents, scoped rejection, send/logs, bench/kill, standalone shells and registry restart. Engine inventory tests cover aliases, corrupt stores, invalid registrations, duplicate IDs, partial inventories and exited handles before reaping.
 
-The CLI verifies protocol v9 before daemon commands. An older or newer daemon produces an explicit incompatibility error with restart guidance; it is never automatically stopped because that would terminate active agents. A busy daemon reports BUSY until compatibility can be verified.
+The CLI verifies the daemon's protocol version before daemon commands (currently 17). An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified.
 
 
 Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, session_id? }` returns `ReadResult` with runtime, exact session ID, source kind, normalized records, cursor and completeness indicators. See [Agent Conversation Reads](../product/agent-read.md). Resume uses exact recorded native identity; legacy unbound workers require `pu read AGENT --session ID`. No newest-session selection.
+
+## Chat delivery receipts
+
+- REQ-CLI-008: Given a receipt from `pu send`, should show the request, message and reserved turn IDs and distinguish queued, awaiting agent acknowledgement, accepted, completed, failed, interrupted, withdrawn and unknown delivery. A send returns immediately with the observed receipt. JSON retains `status: "ok"` and exit 0 when a receipt is returned. Read its `state` for the delivery outcome and `acknowledged` for agent acknowledgement. The states for awaiting acknowledgement and unknown delivery are `starting` and `uncertain`.
+- REQ-CLI-009: Given a lost tracked reply, should report unknown delivery with the request ID and exit nonzero. JSON returns `status: "unknown"` and `state: "uncertain"`. Use `pu wait AGENT --request-id ID` to reconcile, or `pu wait AGENT --turn ID` with the reserved turn ID. Exact wait observes that receipt's progress and uses its documented exit codes.
+- REQ-CLI-010: Given a protocol-17 daemon that rejects the receipt route as unknown, should allow plain chat text via the legacy route and explicitly report untracked delivery. JSON returns `status: "ok"`, `state: "untracked"` and the legacy turn ID. An explicit `--request-id` or exact wait requires receipt support and returns `TRACKED_DELIVERY_UNSUPPORTED` on that daemon. Terminal sends retain their existing output and behavior.
 
 ## Machines (`--machine`)
 
