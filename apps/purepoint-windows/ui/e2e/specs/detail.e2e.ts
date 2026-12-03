@@ -112,7 +112,7 @@ describe('Project and worktree detail', () => {
     // The label is shortened on screen and keeps the full branch for assistive technology.
     const branch = (await row.getAttribute('aria-label')) ?? '';
     expect(branch).toBe(`pu/${WORKTREE}`);
-    await expect(row).toHaveAttribute('title', branch);
+    await expect(row).toHaveAttribute('title', `${projectName} › ${branch}`);
     await expect(row.$('.sidebar-row-name')).toHaveText(WORKTREE);
     await expectLabels([WORKTREE, branch, ...WORKTREE_LABELS]);
     await $('[aria-label="Toggle changes view"]').click();
