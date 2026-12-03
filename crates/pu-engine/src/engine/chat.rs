@@ -32,6 +32,8 @@ const SIGNAL_LEASE_MS: i64 = 30_000;
 fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
+        ChatError::RequestConflict => "REQUEST_CONFLICT",
+        ChatError::SaveDelivery(_) => "DELIVERY_STORE_ERROR",
         ChatError::NotRunning
         | ChatError::NotDelivered
         | ChatError::InvalidState(_)
@@ -533,13 +535,23 @@ impl Engine {
             });
         }
         let store = Self::chat_store(Path::new(&project_root), agent_id);
-        let stored = tokio::task::spawn_blocking(move || {
-            let bytes = std::fs::read(store).ok()?;
-            serde_json::from_slice::<StoredConversation>(&bytes).ok()
-        })
-        .await
-        .ok()
-        .flatten();
+        let stored =
+            tokio::task::spawn_blocking(move || -> std::io::Result<Option<StoredConversation>> {
+                match std::fs::read(store) {
+                    Ok(bytes) => serde_json::from_slice(&bytes)
+                        .map(Some)
+                        .map_err(std::io::Error::other),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|result| result)
+            .map_err(|error| Response::Error {
+                code: "CONVERSATION_STORE_ERROR".into(),
+                message: format!("could not read the stored conversation: {error}"),
+            })?;
         // Another request may have loaded it while this one read the disk.
         if let Some(session) = self.live_chat(agent_id) {
             return Ok(session);
@@ -795,6 +807,86 @@ impl Engine {
     ) -> Result<SendIds, ChatError> {
         self.wake_chat(session).await;
         session.submit_message(message).await
+    }
+
+    pub(super) async fn handle_conversation_submit(
+        &self,
+        agent_id: &str,
+        request_id: &str,
+        mut message: UserMessage,
+        sender_agent_id: Option<String>,
+        ui: bool,
+    ) -> Response {
+        use pu_core::conversation::{Sender, SenderSource};
+        if self.sessions.lock().await.contains_key(agent_id) {
+            return not_chat(agent_id);
+        }
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        let fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        message.sender = Some(match sender_agent_id {
+            Some(id) => {
+                let root = session.project_root.clone();
+                tokio::task::spawn_blocking(move || {
+                    super::channel::identity(Path::new(&root), Some(&id))
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map_or_else(
+                    || Sender::from_source(SenderSource::UnresolvedAgent),
+                    |author| Sender {
+                        source: SenderSource::ManagedAgent,
+                        id: Some(author.id),
+                        name: Some(author.name),
+                        worktree_id: author.worktree_id,
+                    },
+                )
+            }
+            None => Sender::from_source(if ui {
+                SenderSource::Ui
+            } else {
+                SenderSource::Cli
+            }),
+        });
+        self.wake_chat(&session).await;
+        match session
+            .submit_tracked(request_id, fingerprint, message)
+            .await
+        {
+            Ok(delivery) => Response::ConversationReceipt {
+                agent_id: agent_id.to_owned(),
+                delivery: Box::new(delivery),
+                requests: Vec::new(),
+            },
+            Err(error) => chat_error(error),
+        }
+    }
+
+    pub(super) async fn handle_conversation_delivery(
+        &self,
+        agent_id: &str,
+        request_id: Option<&str>,
+        turn_id: Option<&str>,
+    ) -> Response {
+        let session = match self.chat(agent_id).await {
+            Ok(session) => session,
+            Err(error) => return error,
+        };
+        match session.delivery(request_id, turn_id).await {
+            Ok(Some((delivery, requests))) => Response::ConversationReceipt {
+                agent_id: agent_id.to_owned(),
+                delivery: Box::new(delivery),
+                requests,
+            },
+            Ok(None) => Response::Error {
+                code: "DELIVERY_NOT_FOUND".into(),
+                message: "no submission matches this receipt".into(),
+            },
+            Err(error) => chat_error(error),
+        }
     }
 
     pub(super) async fn handle_conversation_attachment_read(
@@ -2905,6 +2997,7 @@ done
         first.live_chat(&agent_id).unwrap().stop().await;
         let mut snapshot = conversation(&first, &agent_id).await;
         snapshot.queued.push(QueuedMessage {
+            sender: None,
             id: "queued".into(),
             text: "pending prompt".into(),
             state: QueueState::Held,

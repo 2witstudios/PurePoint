@@ -77,7 +77,7 @@ pu logs <agent_id> --tail 2000            # deprecated raw PTY diagnostics only
 
 Use `pu read` for conversation monitoring. Claude, Codex, OpenCode and configured Pi use native records; terminal workers return explicitly labeled terminal text. Preserve `source_kind` and error metadata when interpreting JSON. If a cursor is stale, start a fresh read without `--since`. A pending source may not have written a complete record yet; retry later. Missing identity, unavailable sources and unsupported schemas are errors, not an invitation to select the newest transcript or treat raw PTY bytes as conversation history. Use `--session` only with a verified exact native ID; it persists the binding for that agent.
 
-Check `pu read --help` on older installations. This command requires CLI and daemon protocol 8 together; do not restart active agents to force an upgrade. Use `pu logs` only when raw terminal diagnostics are specifically needed.
+Use `pu read <agent_id> --follow` for live chat activity. After `pu send <agent_id> "message" --json --request-id <id>`, use `pu wait <agent_id> --request-id <id> --json` to monitor that exact submission, even when other work is queued. For a lost reply, repeat the identical send with the same ID. An uncertain receipt calls for checking the conversation before a fresh send. Reserve `pu logs` for raw PTY diagnostics.
 
 ### Send input to agents
 ```bash

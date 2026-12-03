@@ -32,6 +32,7 @@ impl Conversation {
             requests: Vec::new(),
             session: Default::default(),
             queued: Vec::new(),
+            deliveries: Default::default(),
             omitted_items: 0,
         })
     }
@@ -43,6 +44,38 @@ impl Conversation {
             && turn.status == TurnStatus::Running
         {
             turn.status = TurnStatus::Interrupted;
+        }
+        for delivery in snapshot.deliveries.values_mut() {
+            if matches!(
+                delivery.state,
+                super::DeliveryState::Starting | super::DeliveryState::Accepted
+            ) {
+                if !snapshot
+                    .items
+                    .iter()
+                    .any(|item| item.id == delivery.message_id)
+                    && let Some(queued) = snapshot
+                        .queued
+                        .iter()
+                        .find(|queued| queued.id == delivery.message_id)
+                {
+                    let mut item = Item::new(
+                        &delivery.message_id,
+                        Some(delivery.effective_turn_id().to_owned()),
+                        ItemStatus::Completed,
+                        ItemBody::UserMessage {
+                            text: queued.text.clone(),
+                            attachments: None,
+                            mentions: None,
+                        },
+                    );
+                    item.sender.clone_from(&queued.sender);
+                    snapshot.items.push(item);
+                }
+                delivery.state = super::DeliveryState::Uncertain;
+                delivery.error =
+                    Some("The daemon restarted before the outcome was recorded.".into());
+            }
         }
         for item in &mut snapshot.items {
             if item.status == ItemStatus::Running {
@@ -127,7 +160,9 @@ impl Conversation {
                 failure,
                 retry_at_ms,
                 usage,
+                stop_reason,
             } => Event::TurnEnded {
+                stop_reason,
                 turn_id,
                 status,
                 ended_at_ms: ended_at_ms.or(Some(now_ms)),
@@ -142,6 +177,9 @@ impl Conversation {
 
     fn stamped(&self, mut item: Item, now_ms: i64) -> Item {
         let held = self.index.get(&item.id).map(|&i| &self.snapshot.items[i]);
+        if item.sender.is_none() {
+            item.sender = held.and_then(|item| item.sender.clone());
+        }
         if item.started_at_ms.is_none() {
             item.started_at_ms = Some(held.and_then(|h| h.started_at_ms).unwrap_or(now_ms));
         }
@@ -156,6 +194,17 @@ impl Conversation {
     pub fn apply(&mut self, event: &Event, now_ms: i64) -> bool {
         let changed = match event {
             Event::Unknown => false,
+            Event::Delivery { delivery } => {
+                let key = delivery.request_id.clone();
+                if self.snapshot.deliveries.get(&key) == Some(delivery.as_ref()) {
+                    false
+                } else {
+                    self.snapshot
+                        .deliveries
+                        .insert(key, delivery.as_ref().clone());
+                    true
+                }
+            }
             Event::Thread { thread } => {
                 let changed = self.snapshot.thread != *thread;
                 self.snapshot.thread = thread.clone();
@@ -183,6 +232,7 @@ impl Conversation {
                         started_at_ms: started_at_ms.unwrap_or(now_ms),
                         ended_at_ms: None,
                         usage: None,
+                        stop_reason: None,
                     });
                     true
                 }
@@ -206,6 +256,7 @@ impl Conversation {
                 failure,
                 retry_at_ms,
                 usage,
+                stop_reason,
             } => {
                 let ended = self.end_turn(
                     turn_id,
@@ -217,6 +268,7 @@ impl Conversation {
                     turn.failure = *failure;
                     turn.retry_at_ms = *retry_at_ms;
                     turn.usage.clone_from(usage);
+                    turn.stop_reason.clone_from(stop_reason);
                 }
                 ended
             }
@@ -385,6 +437,7 @@ mod tests {
                 status,
                 body: ItemBody::AssistantMessage { text: text.into() },
                 parent_item_id: None,
+                sender: None,
                 started_at_ms: None,
                 ended_at_ms: None,
             },
@@ -520,6 +573,7 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -554,6 +608,7 @@ mod tests {
         // when
         let changed = c.apply(
             &Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -685,6 +740,7 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 turn_id: "t1".into(),
                 status: TurnStatus::Failed,
@@ -818,6 +874,7 @@ mod tests {
         let mut c = conversation();
         let queued = |id: &str, text: &str| Event::Queued {
             message: QueuedMessage {
+                sender: None,
                 id: id.into(),
                 text: text.into(),
                 state: Default::default(),
@@ -837,6 +894,7 @@ mod tests {
         assert_eq!(
             c.snapshot().queued,
             [QueuedMessage {
+                sender: None,
                 id: "q1".into(),
                 text: "one, edited".into(),
                 state: crate::conversation::QueueState::Held,
@@ -957,6 +1015,7 @@ mod tests {
         // when
         c.apply(
             &Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 turn_id: "t1".into(),
                 status: TurnStatus::Completed,

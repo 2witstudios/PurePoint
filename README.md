@@ -96,7 +96,8 @@ just build-app
 | `pu attach <agent>` | Attach to an agent's terminal |
 | `pu read <agent>` | Read native agent conversation records |
 | `pu logs <agent>` | Deprecated raw terminal diagnostics |
-| `pu send <agent> <text>` | Send text or keys to an agent's terminal |
+| `pu send <agent> <text> --json` | Submit chat text with a receipt or send terminal text |
+| `pu wait <agent> --turn <id>` | Follow the exact chat submission until it settles or needs input |
 | `pu health` | Check daemon health |
 | `pu pulse` | Workspace pulse — agents, runtimes, git stats |
 | `pu diff` | Show git diffs across agent worktrees |

@@ -713,11 +713,47 @@ impl Engine {
                 mentions,
             } => {
                 let message = pu_core::conversation::UserMessage {
+                    sender: None,
                     text,
                     attachments,
                     mentions,
                 };
                 self.handle_conversation_message(&agent_id, message).await
+            }
+            Request::ConversationSubmit {
+                agent_id,
+                request_id,
+                text,
+                attachments,
+                mentions,
+                sender_agent_id,
+                ui,
+            } => {
+                self.handle_conversation_submit(
+                    &agent_id,
+                    &request_id,
+                    pu_core::conversation::UserMessage {
+                        text,
+                        attachments,
+                        mentions,
+                        sender: None,
+                    },
+                    sender_agent_id,
+                    ui,
+                )
+                .await
+            }
+            Request::ConversationDelivery {
+                agent_id,
+                request_id,
+                turn_id,
+            } => {
+                self.handle_conversation_delivery(
+                    &agent_id,
+                    request_id.as_deref(),
+                    turn_id.as_deref(),
+                )
+                .await
             }
             Request::ConversationAttachmentRead {
                 agent_id,

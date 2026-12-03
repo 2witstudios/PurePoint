@@ -414,6 +414,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
   conversation_subscribed: passthrough(),
   conversation_update: passthrough(),
   conversation_sent: passthrough(),
+  conversation_receipt: passthrough(),
   conversation_updates: passthrough(),
   conversation_attachment_data: (o) => ({
     type: 'conversation_attachment_data',

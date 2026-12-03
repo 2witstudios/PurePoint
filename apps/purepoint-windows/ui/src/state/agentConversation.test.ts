@@ -40,6 +40,20 @@ function daemon(
           events: [],
         });
       }
+      if (request.type === 'conversation_submit') {
+        return Promise.resolve({
+          type: 'conversation_receipt',
+          agent_id: request.agent_id,
+          delivery: {
+            request_id: request.request_id,
+            message_id: 'm2',
+            turn_id: 't2',
+            state: 'starting',
+            acknowledged: false,
+          },
+          requests: [],
+        });
+      }
       return Promise.resolve({ type: 'ok' });
     }),
   };
@@ -97,7 +111,15 @@ describe('useAgentConversation controls', () => {
       await hook.result.current.send('hello');
     });
 
-    expect(actions()).toEqual([{ type: 'conversation_send', agent_id: 'ag-1', text: 'hello' }]);
+    expect(actions()).toEqual([
+      {
+        type: 'conversation_submit',
+        agent_id: 'ag-1',
+        text: 'hello',
+        ui: true,
+        request_id: expect.any(String) as unknown,
+      },
+    ]);
   });
 
   it('given attachments and mentions, should send them with the message', async () => {
@@ -114,13 +136,36 @@ describe('useAgentConversation controls', () => {
 
     expect(actions()).toEqual([
       {
-        type: 'conversation_send',
+        type: 'conversation_submit',
+        ui: true,
+        request_id: expect.any(String) as unknown,
         agent_id: 'ag-1',
         text: 'see this',
         attachments: [{ path: '/home/u/.pu/attachments/up-1/shot.png', mime: 'image/png' }],
         mentions: [{ path: 'src/lib.rs' }],
       },
     ]);
+  });
+
+  it('given a lost receipt should use the original request ID when retrying the same draft', async () => {
+    let first = true;
+    const { client, actions } = daemon((request) => {
+      if (request.type === 'conversation_submit' && first) {
+        first = false;
+        return Promise.reject(new Error('Connection lost'));
+      }
+      return undefined;
+    });
+    const hook = await mounted(client);
+
+    await act(async () => {
+      expect(await hook.result.current.send('same draft')).toBe(false);
+      expect(await hook.result.current.send('same draft')).toBe(true);
+    });
+
+    const submissions = actions().filter((request) => request.type === 'conversation_submit');
+    expect(submissions).toHaveLength(2);
+    expect(submissions[0]?.request_id).toBe(submissions[1]?.request_id);
   });
 
   it('given a control the agent does not support, should resolve false and show why', async () => {

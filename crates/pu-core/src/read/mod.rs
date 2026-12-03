@@ -44,6 +44,9 @@ pub struct ReadRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub is_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sender: Option<crate::conversation::Sender>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -186,6 +189,7 @@ pub fn clean_text(text: &str) -> String {
 
 fn record(id: String, kind: RecordKind, text: &str) -> ReadRecord {
     ReadRecord {
+        sender: None,
         id,
         kind,
         text: clean_text(text),

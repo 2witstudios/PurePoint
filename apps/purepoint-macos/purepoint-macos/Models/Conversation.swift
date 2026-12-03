@@ -135,6 +135,56 @@ nonisolated enum ConversationItemBody: Equatable, Sendable {
 
 /// One entry in a conversation. The daemon sends items whole; the same `id`
 /// replaces the earlier copy.
+nonisolated struct ConversationSender: Decodable, Equatable, Sendable {
+    let source: String
+    let id: String?
+    let name: String?
+    let worktreeId: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case source, id, name
+        case worktreeId = "worktree_id"
+    }
+
+    var label: String? {
+        switch source {
+        case "managed_agent": return name ?? id
+        case "unresolved_agent": return "Unresolved agent"
+        case "cli": return "CLI"
+        case "trigger": return "Trigger"
+        default: return nil
+        }
+    }
+}
+
+nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
+    let requestId: String
+    let messageId: String
+    let state: String
+    let error: String?
+    let stopReason: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case state, error
+        case requestId = "request_id"
+        case messageId = "message_id"
+        case stopReason = "stop_reason"
+    }
+
+    var label: String? {
+        if stopReason == "max_tokens" { return "Token limit reached" }
+        if stopReason == "max_turn_requests" { return "Request limit reached" }
+        switch state {
+        case "starting": return "Awaiting agent acceptance"
+        case "uncertain": return "Delivery or outcome uncertain"
+        case "failed": return "Turn failed"
+        case "interrupted": return "Turn stopped"
+        case "withdrawn": return "Withdrawn"
+        default: return nil
+        }
+    }
+}
+
 nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendable {
     let id: String
     let turnId: String?
@@ -148,10 +198,11 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     var body: ConversationItemBody
     var attachments: [ConversationAttachment]
     var mentions: [ConversationMention]
+    var sender: ConversationSender?
 
     private enum CodingKeys: String, CodingKey {
         case id, status, type, text, command, output, changes, name, category, title, input, entries, level
-        case query, results, summary, agent, attachments, mentions
+        case query, results, summary, agent, attachments, mentions, sender
         case turnId = "turn_id"
         case exitCode = "exit_code"
         case parentItemId = "parent_item_id"
@@ -162,7 +213,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
     init(
         id: String, turnId: String?, status: ConversationItemStatus, parentItemId: String? = nil,
         startedAtMs: Int64? = nil, endedAtMs: Int64? = nil, body: ConversationItemBody,
-        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = []
+        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [], sender: ConversationSender? = nil
     ) {
         self.id = id
         self.turnId = turnId
@@ -173,6 +224,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         self.body = body
         self.attachments = attachments
         self.mentions = mentions
+        self.sender = sender
     }
 
     init(from decoder: Decoder) throws {
@@ -185,6 +237,7 @@ nonisolated struct ConversationItem: Decodable, Equatable, Identifiable, Sendabl
         endedAtMs = try? c.decodeIfPresent(Int64.self, forKey: .endedAtMs)
         attachments = (try? c.decode([ConversationAttachment].self, forKey: .attachments)) ?? []
         mentions = (try? c.decode([ConversationMention].self, forKey: .mentions)) ?? []
+        sender = try? c.decodeIfPresent(ConversationSender.self, forKey: .sender)
         func string(_ key: CodingKeys) -> String {
             (try? c.decodeIfPresent(String.self, forKey: key)) ?? ""
         }
@@ -304,6 +357,7 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
     /// `running`, `completed`, `failed` or `interrupted`.
     var status: String
     var error: String?
+    var stopReason: String?
     /// False from the moment a message is submitted until the agent shows it
     /// has taken it. Until then the turn is starting, not working.
     var acknowledged = true
@@ -320,6 +374,7 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, status, error, acknowledged, failure, usage
+        case stopReason = "stop_reason"
         case retryAtMs = "retry_at_ms"
         case startedAtMs = "started_at_ms"
         case endedAtMs = "ended_at_ms"
@@ -327,11 +382,12 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
 
     init(
         id: String, status: String, error: String? = nil, acknowledged: Bool = true, failure: String? = nil,
-        retryAtMs: Int64? = nil, startedAtMs: Int64 = 0, endedAtMs: Int64? = nil, usage: ConversationUsage? = nil
+        retryAtMs: Int64? = nil, startedAtMs: Int64 = 0, endedAtMs: Int64? = nil, usage: ConversationUsage? = nil, stopReason: String? = nil
     ) {
         self.id = id
         self.status = status
         self.error = error
+        self.stopReason = stopReason
         self.acknowledged = acknowledged
         self.failure = failure
         self.retryAtMs = retryAtMs
@@ -345,6 +401,7 @@ nonisolated struct ConversationTurn: Decodable, Equatable, Sendable {
         id = try c.decode(String.self, forKey: .id)
         status = try c.decode(String.self, forKey: .status)
         error = try c.decodeIfPresent(String.self, forKey: .error)
+        stopReason = try c.decodeIfPresent(String.self, forKey: .stopReason)
         acknowledged = (try? c.decodeIfPresent(Bool.self, forKey: .acknowledged)) ?? true
         failure = try? c.decodeIfPresent(String.self, forKey: .failure)
         retryAtMs = try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs)
@@ -641,13 +698,16 @@ nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable
     /// it itself (removing it then asks the agent to cancel it).
     let state: String
 
-    private enum CodingKeys: String, CodingKey { case id, text, state }
+    let sender: ConversationSender?
+
+    private enum CodingKeys: String, CodingKey { case id, text, state, sender }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "held"
+        sender = try? c.decodeIfPresent(ConversationSender.self, forKey: .sender)
     }
 }
 
@@ -664,11 +724,12 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
     var session: ConversationSessionInfo
     /// Messages waiting for the running turn to end, oldest first.
     var queued: [ConversationQueuedMessage]
+    var deliveries: [String: ConversationDelivery]
     /// Older items not in `items`: the daemon was asked for only the newest.
     var omittedItems: Int
 
     private enum CodingKeys: String, CodingKey {
-        case revision, thread, capabilities, turn, items, requests, session, queued
+        case revision, thread, capabilities, turn, items, requests, session, queued, deliveries
         case agentId = "agent_id"
         case omittedItems = "omitted_items"
     }
@@ -684,6 +745,7 @@ nonisolated struct ConversationSnapshot: Decodable, Equatable, Sendable {
         requests = try c.decode([ConversationRequest].self, forKey: .requests)
         session = (try? c.decodeIfPresent(ConversationSessionInfo.self, forKey: .session)) ?? ConversationSessionInfo()
         queued = (try? c.decodeIfPresent([ConversationQueuedMessage].self, forKey: .queued)) ?? []
+        deliveries = (try? c.decodeIfPresent([String: ConversationDelivery].self, forKey: .deliveries)) ?? [:]
         omittedItems = (try? c.decodeIfPresent(Int.self, forKey: .omittedItems)) ?? 0
     }
 
@@ -698,7 +760,7 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
     case turnAcknowledged(turnId: String)
     case turnEnded(
         turnId: String, status: String, error: String?, failure: String?, retryAtMs: Int64?,
-        usage: ConversationUsage? = nil, endedAtMs: Int64? = nil)
+        usage: ConversationUsage? = nil, endedAtMs: Int64? = nil, stopReason: String? = nil)
     case capabilities(ConversationCapabilities)
     case item(ConversationItem)
     case textDelta(itemId: String, text: String)
@@ -706,10 +768,12 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
     case sessionInfo(ConversationSessionInfoUpdate)
     case queued(ConversationQueuedMessage)
     case unqueued(id: String)
+    case delivery(ConversationDelivery)
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, thread, item, request, status, error, text, failure, capabilities, usage, session, message, id
+        case type, thread, item, request, status, error, text, failure, capabilities, usage, session, message, id, delivery
+        case stopReason = "stop_reason"
         case turnId = "turn_id"
         case itemId = "item_id"
         case retryAtMs = "retry_at_ms"
@@ -733,7 +797,8 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
                 failure: try? c.decodeIfPresent(String.self, forKey: .failure),
                 retryAtMs: try? c.decodeIfPresent(Int64.self, forKey: .retryAtMs),
                 usage: try? c.decodeIfPresent(ConversationUsage.self, forKey: .usage),
-                endedAtMs: try c.decodeIfPresent(Int64.self, forKey: .endedAtMs))
+                endedAtMs: try c.decodeIfPresent(Int64.self, forKey: .endedAtMs),
+                stopReason: try c.decodeIfPresent(String.self, forKey: .stopReason))
         case "turn_acknowledged":
             self = .turnAcknowledged(turnId: try c.decode(String.self, forKey: .turnId))
         case "capabilities":
@@ -746,6 +811,7 @@ nonisolated enum ConversationEvent: Decodable, Sendable {
         case "session_info":
             self = .sessionInfo(try c.decode(ConversationSessionInfoUpdate.self, forKey: .session))
         case "queued": self = .queued(try c.decode(ConversationQueuedMessage.self, forKey: .message))
+        case "delivery": self = .delivery(try c.decode(ConversationDelivery.self, forKey: .delivery))
         case "unqueued": self = .unqueued(id: try c.decode(String.self, forKey: .id))
         default: self = .unknown
         }
@@ -771,7 +837,7 @@ extension ConversationSnapshot {
             turn?.acknowledged = true
         case .capabilities(let capabilities):
             self.capabilities = capabilities
-        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs, let usage, let endedAtMs):
+        case .turnEnded(let turnId, let status, let error, let failure, let retryAtMs, let usage, let endedAtMs, let stopReason):
             guard turn?.id == turnId, turn?.status == "running" else { return }
             turn?.status = status
             turn?.error = error
@@ -779,6 +845,7 @@ extension ConversationSnapshot {
             turn?.retryAtMs = retryAtMs
             turn?.endedAtMs = endedAtMs
             turn?.usage = usage
+            turn?.stopReason = stopReason
             let closed: ConversationItemStatus = status == "completed" ? .completed : .cancelled
             for index in items.indices where items[index].status == .running {
                 items[index].status = closed
@@ -806,6 +873,8 @@ extension ConversationSnapshot {
             } else {
                 queued.append(message)
             }
+        case .delivery(let delivery):
+            deliveries[delivery.requestId] = delivery
         case .unqueued(let id):
             queued.removeAll { $0.id == id }
         case .textDelta(let itemId, let text):

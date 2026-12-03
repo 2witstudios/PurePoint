@@ -22,7 +22,7 @@ pub use driver::{
     CodexSandbox, Driver, DriverError, Effect, OpenOptions, PermissionMode, PreparedAttachment,
     SendIds,
 };
-pub use input::{Attachment, Mention, UserMessage};
+pub use input::{Attachment, Mention, Sender, SenderSource, UserMessage};
 pub use reduce::Conversation;
 
 pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
@@ -267,6 +267,9 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ended_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sender: Option<Sender>,
     #[serde(flatten)]
     pub body: ItemBody,
 }
@@ -283,6 +286,7 @@ impl Item {
             id: id.into(),
             turn_id,
             status,
+            sender: None,
             parent_item_id: None,
             started_at_ms: None,
             ended_at_ms: None,
@@ -436,6 +440,9 @@ pub struct Turn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stop_reason: Option<String>,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub started_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -793,6 +800,58 @@ pub struct QueuedMessage {
     pub text: String,
     #[serde(default)]
     pub state: QueueState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sender: Option<Sender>,
+}
+
+/// A retained receipt for one submitted message, even after newer turns run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct Delivery {
+    pub request_id: String,
+    pub message_id: String,
+    /// The turn reserved when the message was queued. This ID is never reassigned.
+    pub turn_id: String,
+    /// Set if native steering admits the message to an already running turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub accepted_turn_id: Option<String>,
+    pub state: DeliveryState,
+    #[serde(default)]
+    pub acknowledged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub stop_reason: Option<String>,
+}
+
+impl Delivery {
+    pub fn effective_turn_id(&self) -> &str {
+        self.accepted_turn_id.as_deref().unwrap_or(&self.turn_id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    Queued,
+    Starting,
+    Accepted,
+    Completed,
+    Failed,
+    Interrupted,
+    Uncertain,
+    Withdrawn,
+}
+
+impl DeliveryState {
+    pub fn pending(self) -> bool {
+        matches!(self, Self::Queued | Self::Starting | Self::Accepted)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -817,6 +876,12 @@ pub struct Snapshot {
     /// Messages waiting for the running turn to end, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<QueuedMessage>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "ts",
+        ts(as = "Option<std::collections::BTreeMap<String, Delivery>>", optional)
+    )]
+    pub deliveries: std::collections::BTreeMap<String, Delivery>,
     /// Older items left out because the client asked for the newest only.
     #[serde(default, skip_serializing_if = "crate::conversation::is_zero")]
     #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
@@ -864,6 +929,9 @@ pub enum Event {
         turn_id: String,
     },
     TurnEnded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        stop_reason: Option<String>,
         turn_id: String,
         status: TurnStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -912,6 +980,9 @@ pub enum Event {
     Unqueued {
         id: String,
     },
+    Delivery {
+        delivery: Box<Delivery>,
+    },
     /// An event type added after this client was built (CONV-006): read so
     /// the rest of the stream still decodes, and ignored. Never sent.
     #[serde(other)]
@@ -929,6 +1000,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
         tool_name: None,
         tool_call_id: None,
         is_error: None,
+        sender: None,
     };
     let mut out = Vec::new();
     for item in &snapshot.items {
@@ -951,7 +1023,11 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
             }
         };
         match &item.body {
-            ItemBody::UserMessage { text, .. } => out.push(rec(&item.id, RecordKind::User, text)),
+            ItemBody::UserMessage { text, .. } => {
+                let mut record = rec(&item.id, RecordKind::User, text);
+                record.sender.clone_from(&item.sender);
+                out.push(record);
+            }
             ItemBody::AssistantMessage { text } => {
                 out.push(rec(&item.id, RecordKind::Assistant, text))
             }

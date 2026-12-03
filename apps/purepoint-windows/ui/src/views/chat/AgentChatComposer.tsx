@@ -3,6 +3,7 @@
 // (IME-safe), the `/` menu (Commands, Skills, Saved prompts) and the `@` file menu, attachments as
 // chips, the mode and model chips, queued messages with "Send now" and remove, and Stop. The rules
 // are model/agentChatComposer; every control is drawn only when the agent supports it.
+import { senderLabel } from '../../model/conversation.ts';
 import {
   type ClipboardEvent,
   type DragEvent,
@@ -92,10 +93,15 @@ function QueueChip({
   onSendNow?: ((id: string) => void) | undefined;
   onUnqueue?: ((id: string) => void) | undefined;
 }) {
+  const sender = senderLabel(message.sender);
   return (
     <div className="agent-chat-queue-chip" data-testid="agent-chat-queued">
       <ChatIcon name="clock" size={13} />
-      <span className="agent-chat-ellipsis">{queuedChipText(message.text)}</span>
+      <span className="agent-chat-ellipsis">
+        {sender === undefined ? '' : `${sender} · `}
+        {message.state === 'handed_over' ? 'Awaiting agent · ' : ''}
+        {queuedChipText(message.text)}
+      </span>
       {onSendNow !== undefined && (
         <button
           type="button"

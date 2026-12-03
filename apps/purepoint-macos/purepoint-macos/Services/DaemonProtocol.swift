@@ -360,6 +360,9 @@ nonisolated enum DaemonRequest: Encodable {
     case conversationSend(
         agentId: String, text: String,
         attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [])
+    case conversationSubmit(
+        agentId: String, requestId: String, text: String,
+        attachments: [ConversationAttachment], mentions: [ConversationMention])
     case conversationInterrupt(agentId: String)
     /// Needs `capabilities.setModel`; the snapshot shows the model once the agent confirms it.
     case conversationSetModel(agentId: String, model: String)
@@ -551,6 +554,14 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode("conversation_send", forKey: .key("type"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(text, forKey: .key("text"))
+            if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
+            if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
+        case .conversationSubmit(let agentId, let requestId, let text, let attachments, let mentions):
+            try container.encode("conversation_submit", forKey: .key("type"))
+            try container.encode(agentId, forKey: .key("agent_id"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(text, forKey: .key("text"))
+            try container.encode(true, forKey: .key("ui"))
             if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
             if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
         case .conversationInterrupt(let agentId):
@@ -884,6 +895,7 @@ nonisolated enum DaemonResponse: Decodable {
     case conversationSubscribed(ConversationSnapshot)
     case conversationUpdate(agentId: String, revision: Int, event: ConversationEvent)
     case conversationSent(agentId: String, turnId: String)
+    case conversationReceipt(agentId: String, delivery: ConversationDelivery)
     case agentHealthReport([AgentHealth])
     case ok
     case shuttingDown
@@ -1057,6 +1069,9 @@ nonisolated enum DaemonResponse: Decodable {
             self = .conversationUpdate(agentId: p.agentId, revision: p.revision, event: p.event)
         case "agent_health_report":
             self = .agentHealthReport(try AgentHealthReportPayload(from: decoder).agents)
+        case "conversation_receipt":
+            let p = try ConversationReceiptPayload(from: decoder)
+            self = .conversationReceipt(agentId: p.agentId, delivery: p.delivery)
         case "conversation_sent":
             let p = try ConversationSentPayload(from: decoder)
             self = .conversationSent(agentId: p.agentId, turnId: p.turnId)
@@ -1126,6 +1141,16 @@ nonisolated struct ConversationUpdatePayload: Decodable {
     private enum CodingKeys: String, CodingKey {
         case revision, event
         case agentId = "agent_id"
+    }
+}
+
+nonisolated private struct ConversationReceiptPayload: Decodable {
+    let agentId: String
+    let delivery: ConversationDelivery
+
+    private enum CodingKeys: String, CodingKey {
+        case agentId = "agent_id"
+        case delivery
     }
 }
 

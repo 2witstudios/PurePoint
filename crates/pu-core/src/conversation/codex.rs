@@ -176,7 +176,11 @@ enum Work {
         message: UserMessage,
         paths: Vec<String>,
     },
-    Review(Option<String>),
+    Review {
+        instructions: Option<String>,
+        message: UserMessage,
+    },
+    Compact(UserMessage),
 }
 
 struct Waiting {
@@ -476,33 +480,17 @@ impl CodexDriver {
                 self.current_model.as_deref().unwrap_or("this model")
             )));
         }
-        let text = msg.text.trim();
-        let (command, rest) = match text.strip_prefix('/') {
-            Some(after) => match after.split_once(char::is_whitespace) {
-                Some((name, rest)) => (Some(name), rest.trim()),
-                None => (Some(after), ""),
-            },
-            None => (None, ""),
-        };
+        let (command, rest) = slash_command(&msg.text);
         let work = match command {
             Some("compact")
                 if msg.attachments.is_empty() && msg.mentions.is_empty() && rest.is_empty() =>
             {
-                return Ok(self.compact());
+                Work::Compact(msg.clone())
             }
             Some("review") if msg.attachments.is_empty() && msg.mentions.is_empty() => {
-                Work::Review((!rest.is_empty()).then(|| rest.to_owned()))
-            }
-            Some(name) if self.skills.iter().any(|(n, _)| n == name) => {
-                let mut msg = msg.clone();
-                msg.text = if rest.is_empty() {
-                    format!("${name}")
-                } else {
-                    format!("${name} {rest}")
-                };
-                Work::Message {
-                    message: msg,
-                    paths,
+                Work::Review {
+                    instructions: (!rest.is_empty()).then(|| rest.to_owned()),
+                    message: msg.clone(),
                 }
             }
             _ => Work::Message {
@@ -601,8 +589,15 @@ impl CodexDriver {
     /// `localImage`, each mention as a `mention`, a listed skill as `skill`.
     fn input(&self, msg: &UserMessage, paths: &[String]) -> Vec<Value> {
         let mut input = Vec::new();
-        if !msg.text.is_empty() {
-            input.push(json!({"type": "text", "text": msg.text, "text_elements": []}));
+        let (command, rest) = slash_command(&msg.text);
+        let slash_skill = command.filter(|name| self.skills.iter().any(|(skill, _)| skill == name));
+        let text = match slash_skill {
+            Some(name) if rest.is_empty() => format!("${name}"),
+            Some(name) => format!("${name} {rest}"),
+            None => msg.text.clone(),
+        };
+        if !text.is_empty() {
+            input.push(json!({"type": "text", "text": text, "text_elements": []}));
         }
         for path in paths {
             input.push(json!({"type": "localImage", "path": path}));
@@ -617,13 +612,17 @@ impl CodexDriver {
                 .unwrap_or(&mention.path);
             input.push(json!({"type": "mention", "name": name, "path": path}));
         }
-        if let Some(name) = msg
-            .text
+        if let Some(name) = text
             .strip_prefix('$')
             .map(|s| s.split(char::is_whitespace).next().unwrap_or(""))
             && let Some((name, path)) = self.skills.iter().find(|(n, _)| n == name)
         {
             input.push(json!({"type": "skill", "name": name, "path": path}));
+        }
+        if (command.is_none() || slash_skill.is_some())
+            && let Some(context) = msg.sender_context()
+        {
+            input.push(json!({"type": "text", "text": context, "text_elements": []}));
         }
         input
     }
@@ -750,13 +749,21 @@ impl CodexDriver {
                 }
                 out.push(self.call(Call::StartTurn(settings), "turn/start", params));
             }
-            Some(Work::Review(instructions)) => {
+            Some(Work::Review { instructions, .. }) => {
                 let target = match instructions {
                     Some(instructions) => json!({"type": "custom", "instructions": instructions}),
                     None => json!({"type": "uncommittedChanges"}),
                 };
                 let params = json!({"threadId": thread_id, "target": target});
                 out.push(self.call(Call::StartTurn(Settings::default()), "review/start", params));
+            }
+            Some(Work::Compact(_)) => {
+                self.compacting = true;
+                out.push(self.call(
+                    Call::Compact,
+                    "thread/compact/start",
+                    json!({"threadId": thread_id}),
+                ));
             }
             None => {}
         }
@@ -771,18 +778,9 @@ impl CodexDriver {
             return;
         };
         let item = waiting.item();
-        let text = match &item.body {
-            ItemBody::UserMessage { text, .. } => text.clone(),
-            _ => unreachable!("a user message"),
-        };
-        // Shown here, so the submission itself is not shown again.
-        match &waiting.work {
-            Work::Message { message, .. } => {
-                self.turns.submit_message(waiting.ids.clone(), message)
-            }
-            Work::Review(_) => self.turns.submit(waiting.ids.clone(), &text),
-        }
-        .expect("validated when submitted");
+        self.turns
+            .submit_message(waiting.ids.clone(), waiting.message())
+            .expect("validated when submitted");
         if waiting.tracked {
             self.starting_queued = Some(waiting.ids.message_id.clone());
         }
@@ -835,6 +833,7 @@ impl CodexDriver {
                 .then(|| self.failure.take().unwrap_or(FailureKind::Other));
             self.failure = None;
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure,
                 retry_at_ms: (failure == Some(FailureKind::UsageLimit))
@@ -953,10 +952,15 @@ impl CodexDriver {
             }
             Call::Compact => {
                 if let Some(error) = error {
-                    self.compacting = false;
-                    let id = scoped(&self.options.id_scope, &format!("compact-{}", frame["id"]));
-                    out.push(self.notice(id, NoticeLevel::Error, &error, None));
-                    self.pump(out);
+                    if self.turns.current().is_some() {
+                        self.end_turn(TurnStatus::Failed, Some(error), out);
+                    } else {
+                        self.compacting = false;
+                        let id =
+                            scoped(&self.options.id_scope, &format!("compact-{}", frame["id"]));
+                        out.push(self.notice(id, NoticeLevel::Error, &error, None));
+                        self.pump(out);
+                    }
                 }
             }
             Call::Read(read) => {
@@ -1816,25 +1820,20 @@ impl Waiting {
         })
     }
 
-    fn item(&self) -> Item {
+    fn message(&self) -> &UserMessage {
         match &self.work {
-            Work::Message { message: msg, .. } => {
-                user_item(&self.ids.message_id, Some(self.ids.turn_id.clone()), msg)
-            }
-            Work::Review(instructions) => Item::new(
-                self.ids.message_id.clone(),
-                Some(self.ids.turn_id.clone()),
-                ItemStatus::Completed,
-                ItemBody::UserMessage {
-                    text: match instructions {
-                        Some(text) => format!("/review {text}"),
-                        None => "/review".to_owned(),
-                    },
-                    attachments: None,
-                    mentions: None,
-                },
-            ),
+            Work::Message { message, .. }
+            | Work::Review { message, .. }
+            | Work::Compact(message) => message,
         }
+    }
+
+    fn item(&self) -> Item {
+        user_item(
+            &self.ids.message_id,
+            Some(self.ids.turn_id.clone()),
+            self.message(),
+        )
     }
 }
 
@@ -1849,7 +1848,7 @@ fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
     } else {
         msg.text.clone()
     };
-    Item::new(
+    let mut item = Item::new(
         id,
         turn_id,
         ItemStatus::Completed,
@@ -1858,11 +1857,14 @@ fn user_item(id: &str, turn_id: Option<String>, msg: &UserMessage) -> Item {
             attachments: (!msg.attachments.is_empty()).then(|| msg.attachments.clone()),
             mentions: (!msg.mentions.is_empty()).then(|| msg.mentions.clone()),
         },
-    )
+    );
+    item.sender.clone_from(&msg.sender);
+    item
 }
 
 fn failed(turn_id: String, error: &str) -> Effect {
     Effect::event(Event::TurnEnded {
+        stop_reason: None,
         ended_at_ms: None,
         failure: None,
         retry_at_ms: None,
@@ -2131,6 +2133,16 @@ impl Driver for CodexDriver {
 
     fn broken(&self) -> bool {
         self.open_error.is_some()
+    }
+}
+
+fn slash_command(text: &str) -> (Option<&str>, &str) {
+    match text.trim().strip_prefix('/') {
+        Some(after) => match after.split_once(char::is_whitespace) {
+            Some((name, rest)) => (Some(name), rest.trim()),
+            None => (Some(after), ""),
+        },
+        None => (None, ""),
     }
 }
 

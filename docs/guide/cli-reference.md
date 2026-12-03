@@ -148,7 +148,7 @@ pu read <agent_id> [--limit <records>] [--since <cursor>] [--session <exact-id>]
 
 Default limit: 50 records; range: 1–200. JSON includes source metadata and `next_cursor`; use it with `--since` for incremental reads. On stale cursors, restart without `--since`. Missing identity or unsupported data fails explicitly. `--session` persists an explicitly verified native session binding; never select the newest transcript by timestamp.
 
-Requires CLI and daemon protocol 9 together. Upgrade without restarting active agents. Retained native sources can be read after an agent stops; reaped terminal captures are unavailable.
+Retained native sources can be read after an agent stops. Reaped terminal captures are unavailable.
 
 For a [chat agent](chat-agents.md), `pu read` returns its conversation, and `pu read <agent_id> --follow` keeps printing each item as it finishes.
 
@@ -167,14 +167,17 @@ Default tail: 500 bytes. Increase for more context: `--tail 5000`.
 Send a conversation message or terminal input. Chat messages queue while a turn runs. For chats, `--keys C-c` interrupts a turn, and `--no-enter` has no effect.
 
 ```sh
-pu send <agent_id> [text] [--no-enter] [--keys <sequence>] [--json]
+pu send <agent_id> [text] [--request-id <id>] [--no-enter] [--keys <sequence>] [--json]
 ```
 
 | Flag | Description |
 |---|---|
 | `text` | Text to send (appends Enter by default) |
-| `--no-enter` | Don't append Enter after text |
+| `--request-id <id>` | Provide a chat idempotency key. Reuse it with the identical payload to reconcile a lost receipt. |
+| `--no-enter` | Don't append Enter after text in terminals |
 | `--keys <seq>` | Send control key sequence (e.g., `C-c`, `C-d`) |
+
+Chat sends with `--json` print a durable receipt. Use `pu wait <agent_id> --request-id <id> --json` or `pu wait <agent_id> --turn <turn_id> --json` to follow that submission through the queue and check its outcome.
 
 For Claude agents running in a terminal, delivery is confirmed against the agent’s screen: `pu send` (and the prompt given to `pu spawn`) returns success only once the complete text was submitted as one turn. If the input box never appears, the text does not fully arrive, or it is not submitted, the command fails with a non-zero exit and a `DELIVERY_FAILED` / `PROMPT_DELIVERY_FAILED` error. If Enter cleared the input box but the submitted turn was not seen on screen, `pu send` fails with `DELIVERY_UNCONFIRMED` instead: the prompt was probably submitted, so check the agent before sending it again. If the input box could not be read at all after Enter (the agent was redrawing), or it ended up empty while someone else was typing into the agent, it fails with `DELIVERY_UNKNOWN`: the prompt may have been submitted or may still be in the input box, so check the agent before doing anything else. No follow-up "nudge" (an empty `pu send`) is needed; sending one can submit a duplicate.
 

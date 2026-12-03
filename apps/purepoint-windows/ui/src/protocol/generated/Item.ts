@@ -5,6 +5,7 @@ import type { ItemStatus } from './ItemStatus';
 import type { Mention } from './Mention';
 import type { NoticeLevel } from './NoticeLevel';
 import type { PlanEntry } from './PlanEntry';
+import type { Sender } from './Sender';
 import type { ToolCategory } from './ToolCategory';
 import type { WebResult } from './WebResult';
 
@@ -28,6 +29,7 @@ export type Item = {
    * When the item stopped running. The reducer stamps it if the driver did not.
    */
   ended_at_ms?: number;
+  sender?: Sender;
 } & (
   | {
       type: 'user_message';

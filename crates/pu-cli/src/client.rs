@@ -41,6 +41,10 @@ pub async fn send_request(socket: &Path, request: &Request) -> Result<Response, 
         let id = match request {
             Request::Logs { agent_id, .. }
             | Request::Input { agent_id, .. }
+            | Request::ConversationSubmit { agent_id, .. }
+            | Request::ConversationDelivery { agent_id, .. }
+            | Request::ConversationSend { agent_id, .. }
+            | Request::ConversationInterrupt { agent_id, .. }
             | Request::Attach { agent_id, .. }
             | Request::Resize { agent_id, .. } => Some(agent_id),
             _ => None,

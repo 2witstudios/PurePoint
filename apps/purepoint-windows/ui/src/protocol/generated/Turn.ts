@@ -17,6 +17,7 @@ export type Turn = {
    */
   retry_at_ms?: number;
   error?: string;
+  stop_reason?: string;
   started_at_ms: number;
   ended_at_ms?: number;
   /**

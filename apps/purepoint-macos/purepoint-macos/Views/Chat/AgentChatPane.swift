@@ -99,6 +99,9 @@ struct AgentChatPane: View {
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: root, turn: conversation.snapshot?.turn,
+                deliveriesByMessage: Dictionary(
+                    (conversation.snapshot?.deliveries.values.map { ($0.messageId, $0) } ?? []),
+                    uniquingKeysWith: { first, _ in first }),
                 fetchAttachment: conversation.fetchAttachment,
                 onOpenFile: onOpenFile.map { open -> (String) -> Void in
                     { path in open(path.hasPrefix("/") ? path : root.map { $0 + "/" + path } ?? path) }

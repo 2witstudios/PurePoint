@@ -232,7 +232,12 @@ impl ClaudeDriver {
             };
             content.push(image_block(&attachment.path, &attachment.mime, bytes)?);
         }
-        let item = Item::new(
+        if !message.text.trim_start().starts_with('/')
+            && let Some(context) = message.sender_context()
+        {
+            content.push(json!({"type": "text", "text": context}));
+        }
+        let mut item = Item::new(
             ids.message_id.clone(),
             Some(ids.turn_id.clone()),
             ItemStatus::Completed,
@@ -242,6 +247,7 @@ impl ClaudeDriver {
                 mentions: (!message.mentions.is_empty()).then(|| message.mentions.clone()),
             },
         );
+        item.sender.clone_from(&message.sender);
         let mut out = vec![Effect::event(Event::Item { item })];
         let queued = self.busy();
         if queued {
@@ -250,6 +256,7 @@ impl ClaudeDriver {
                     id: ids.message_id.clone(),
                     text: text.clone(),
                     state: QueueState::Held,
+                    sender: message.sender.clone(),
                 },
             }));
         }
@@ -296,6 +303,7 @@ impl ClaudeDriver {
                     id: queued_id.to_owned(),
                     text: message.text.clone(),
                     state: QueueState::HandedOver,
+                    sender: None,
                 },
             }));
             self.handed.push(message);
@@ -1218,6 +1226,15 @@ impl ClaudeDriver {
         let request_id = str_at(frame, "request_id").to_owned();
         let body = &frame["request"];
         let name = str_at(body, "tool_name");
+        // A tool request can be Claude's first response to the active turn.
+        let mut stop_held = false;
+        if !request_id.is_empty()
+            && !name.is_empty()
+            && let Some((event, stop)) = self.turns.acknowledge()
+        {
+            out.push(event);
+            stop_held = stop;
+        }
         let input = body["input"].clone();
         let suggestions = body["permission_suggestions"].clone();
         let remembers = suggestions.as_array().is_some_and(|s| !s.is_empty());
@@ -1329,6 +1346,9 @@ impl ClaudeDriver {
                 suggestions,
             },
         );
+        if stop_held {
+            out.extend(self.interrupt());
+        }
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<Effect>) {
@@ -1421,6 +1441,7 @@ impl ClaudeDriver {
             ..self.usage()
         });
         out.push(Effect::event(Event::TurnEnded {
+            stop_reason: None,
             ended_at_ms: None,
             failure,
             retry_at_ms,
@@ -1712,6 +1733,7 @@ impl Driver for ClaudeDriver {
         let mut out = Vec::new();
         if let Some(turn_id) = self.turns.finish() {
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
@@ -1747,6 +1769,7 @@ impl Driver for ClaudeDriver {
                 turn_id: turn_id.clone(),
             }));
             out.push(Effect::event(Event::TurnEnded {
+                stop_reason: None,
                 ended_at_ms: None,
                 failure: Default::default(),
                 retry_at_ms: Default::default(),
