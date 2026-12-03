@@ -872,7 +872,10 @@ export class ProjectState {
         worktree_id: worktreeId,
       },
       (response) => {
-        if (response.type === 'delete_worktree_result' && !response.directory_removed) {
+        if (
+          response.type === 'delete_worktree_result' &&
+          (response.error != null || !response.directory_removed)
+        ) {
           this.owner?.showError(response.error ?? 'Could not remove the worktree directory.');
         }
       },

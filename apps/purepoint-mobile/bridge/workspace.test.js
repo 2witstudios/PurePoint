@@ -15,7 +15,7 @@ import { serve } from "./network.js";
 import { daemonEndpoint } from "./pipe-name.js";
 import { privateTemp } from "./private-temp.test-helper.js";
 
-async function fixture(t, { branchDeleted = true } = {}) {
+async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
   const home = await privateTemp("mw-");
   const events = new EventEmitter();
   const sockets = new Set(),
@@ -157,6 +157,7 @@ async function fixture(t, { branchDeleted = true } = {}) {
                   worktree_id: r.worktree_id,
                   directory_removed: true,
                   branch_deleted: branchDeleted,
+                  error: worktreeRemovalError,
                   remote_deleted: false,
                 },
           );
@@ -1149,6 +1150,45 @@ test("worktree removal reports a retained local branch without retrying director
     result.message,
     "The worktree directory was removed, but its local branch remains.",
   );
+  assert.deepEqual(
+    await c.request({
+      op: "workspace.operation",
+      operationId: request.operationId,
+    }),
+    result,
+  );
+  assert.deepEqual(await c.request(request), result);
+  assert.deepEqual(
+    f.requests
+      .filter((r) => r.type.startsWith("delete_worktree"))
+      .map((r) => r.type),
+    ["delete_worktree_local"],
+  );
+});
+
+test("removed directory with a manifest error returns a retryable failure without replay", async (t) => {
+  const message =
+    "The directory was removed. Resolve the manifest error and retry the same removal option.";
+  const f = await fixture(t, {
+    branchDeleted: false,
+    worktreeRemovalError: message,
+  });
+  const c = f.connect();
+  t.after(c.dispose);
+  const request = {
+    op: "workspace.removeWorktreeLocal",
+    operationId: "manifest-write-failed",
+    machine: "local",
+    projectId: "/registered",
+    worktreeId: "wt-one",
+    confirm: true,
+  };
+  const result = await c.request(request);
+  assert.deepEqual(result, {
+    operationId: request.operationId,
+    state: "failed",
+    message,
+  });
   assert.deepEqual(
     await c.request({
       op: "workspace.operation",

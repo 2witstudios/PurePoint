@@ -176,7 +176,7 @@ pub(crate) fn print_delete_worktree_result(
     directory_removed: bool,
     error: Option<&str>,
 ) {
-    if directory_removed {
+    if directory_removed && error.is_none() {
         println!("Deleted worktree {}", worktree_id.bold());
     } else {
         println!("Failed to fully clean worktree {}", worktree_id.bold());
@@ -210,6 +210,8 @@ pub(crate) fn print_delete_worktree_result(
     );
     if let Some(err) = error {
         println!("  {} {err}", "warning:".yellow().bold());
-        println!("  worktree marked as failed — retry using the same clean command");
+        if !directory_removed {
+            println!("  retry using the same removal option");
+        }
     }
 }

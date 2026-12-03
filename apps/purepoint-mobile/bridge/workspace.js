@@ -540,7 +540,7 @@ export function workspaceConnection({
       if (reply.type !== expected) throw new Error("Unexpected daemon receipt");
       if (
         r.op === "workspace.removeWorktreeLocal" &&
-        reply.directory_removed !== true
+        (reply.directory_removed !== true || reply.error != null)
       ) {
         entry.result = {
           operationId: r.operationId,

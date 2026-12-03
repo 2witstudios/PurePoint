@@ -606,7 +606,7 @@ The client sends `browser` requests on the same connection. They act as the pers
 }
 ```
 
-Local-only success always reports `remote_deleted: false`. Failure to remove the directory reports `directory_removed: false` and an `error` message. The daemon keeps the failed worktree in the manifest for retry.
+Local-only success always reports `remote_deleted: false`. Failure to remove the directory reports `directory_removed: false` and an `error` message. The daemon keeps the failed worktree in the manifest for retry. If the directory was removed and the manifest update fails, the result has `directory_removed: true`, both branch flags false, and an `error` that asks the user to resolve the manifest error and retry the same removal option. Branch cleanup runs after the manifest update.
 
 ## Template CRUD
 

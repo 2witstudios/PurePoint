@@ -561,6 +561,29 @@ describe('ProjectState', () => {
     expect(requests[2]).toEqual({ type: 'kill', project_root: root, target: { worktree: 'wt-2' } });
   });
 
+  it('shows a manifest error after the worktree directory was removed', async () => {
+    const error =
+      'The directory was removed. Resolve the manifest error and retry the same removal option.';
+    const {
+      project,
+      requests,
+      owner: o,
+    } = setup(() => ({
+      type: 'delete_worktree_result',
+      worktree_id: 'wt-1',
+      killed_agents: [],
+      branch_deleted: false,
+      remote_deleted: false,
+      directory_removed: true,
+      error,
+    }));
+
+    project.deleteWorktree('wt-1', true);
+    await until(() => o.toasts.length > 0);
+    expect(o.toasts).toEqual([error]);
+    expect(requests.map((request) => request.type)).toEqual(['delete_worktree_local']);
+  });
+
   it('reserves a tab, writes the layout, and binds the spawned agent to it', async () => {
     const { project, registry, layout, requests } = setup((request) => {
       if (request.type === 'spawn') {

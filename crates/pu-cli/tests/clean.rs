@@ -6,8 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
-#[tokio::test]
-async fn given_old_daemon_local_only_clean_should_refuse_without_falling_back() {
+async fn local_clean(local_reply: Value) -> std::process::Output {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonical().unwrap();
     let socket = root.join("daemon.sock");
@@ -34,10 +33,8 @@ async fn given_old_daemon_local_only_clean_should_refuse_without_falling_back() 
                     "killed_agents": [], "branch_deleted": true,
                     "remote_deleted": true, "directory_removed": true
                 }),
-                _ => json!({
-                    "type": "error", "code": "PARSE_ERROR",
-                    "message": "unknown variant `delete_worktree_local`"
-                }),
+                "delete_worktree_local" => local_reply.clone(),
+                other => panic!("unexpected CLI request {other}"),
             };
             observed.send(request).unwrap();
             writer
@@ -61,14 +58,42 @@ async fn given_old_daemon_local_only_clean_should_refuse_without_falling_back() 
     .unwrap()
     .unwrap();
     server.abort();
+    let requests = std::iter::from_fn(|| requests.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0]["type"], "health");
+    assert_eq!(
+        requests[1],
+        json!({"type":"delete_worktree_local","project_root":root,"worktree_id":"wt-one"})
+    );
+    output
+}
+
+#[tokio::test]
+async fn given_old_daemon_local_only_clean_should_refuse_without_falling_back() {
+    let output = local_clean(json!({
+        "type": "error", "code": "PARSE_ERROR",
+        "message": "unknown variant `delete_worktree_local`"
+    }))
+    .await;
     assert!(!output.status.success());
     let reply: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
     assert_eq!(reply["code"], "NOT_SUPPORTED");
-    assert_eq!(requests.try_recv().unwrap()["type"], "health");
+}
+
+#[tokio::test]
+async fn given_a_removed_directory_and_manifest_error_should_report_partial_json_and_fail() {
+    let error =
+        "The directory was removed. Resolve the manifest error and retry the same removal option.";
+    let expected = json!({
+        "type": "delete_worktree_result", "worktree_id": "wt-one",
+        "killed_agents": [], "branch_deleted": false, "remote_deleted": false,
+        "directory_removed": true, "error": error
+    });
+    let output = local_clean(expected.clone()).await;
+    assert!(!output.status.success());
     assert_eq!(
-        requests.try_recv().unwrap(),
-        json!({"type":"delete_worktree_local","project_root":root,"worktree_id":"wt-one"})
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        expected
     );
-    assert!(requests.try_recv().is_err());
 }

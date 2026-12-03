@@ -21,6 +21,7 @@ pub async fn run(
     daemon_ctrl::ensure_daemon(socket).await?;
     let project_root = crate::commands::project_root_string()?;
 
+    let mut partial_removal = false;
     if all {
         // Get status to find all worktree IDs
         let status_resp = client::send_request(
@@ -54,6 +55,7 @@ pub async fn run(
         let mut results = Vec::new();
         for wt_id in &wt_ids {
             let resp = remove(socket, &project_root, wt_id, local_only, json).await?;
+            partial_removal |= is_partial_removal(&resp);
             if json {
                 results.push(resp);
             } else {
@@ -65,10 +67,27 @@ pub async fn run(
         }
     } else if let Some(wt_id) = worktree {
         let resp = remove(socket, &project_root, &wt_id, local_only, json).await?;
+        partial_removal = is_partial_removal(&resp);
         output::print_response(&resp, json)?;
     }
 
+    if partial_removal {
+        return Err(CliError::Other(
+            "Worktree cleanup was incomplete. See the reported manifest error.".into(),
+        ));
+    }
     Ok(())
+}
+
+fn is_partial_removal(response: &Response) -> bool {
+    matches!(
+        response,
+        Response::DeleteWorktreeResult {
+            directory_removed: true,
+            error: Some(_),
+            ..
+        }
+    )
 }
 
 async fn remove(

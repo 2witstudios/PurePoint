@@ -21,9 +21,9 @@ Location: {project_root}/.pu/worktrees/{worktree-id}/  (e.g. .pu/worktrees/wt-ab
 **Delete operation sequence:**
 1. Kill all agents running in the worktree
 2. Remove git worktree directory
-3. Delete local branch
-4. Attempt remote branch deletion only for `delete_worktree`
-5. Remove worktree entry from manifest
+3. Remove the worktree entry from the manifest. If this fails, report partial removal and defer branch cleanup until a retry.
+4. Delete the local branch
+5. Attempt remote branch deletion only for `delete_worktree`
 
 **Stale cleanup:** Stale worktree cleanup on spawn implemented in engine — removes orphaned worktree directories.
 

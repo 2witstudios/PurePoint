@@ -244,17 +244,9 @@ impl Engine {
             };
         }
 
-        // 3. Delete local branch (soft-fail)
-        let branch = wt.branch.clone();
-        let branch_deleted = git::delete_local_branch(root_path, &branch).await.is_ok();
-
-        // 4. Only the explicit remote-removal operation may push.
-        let remote_deleted =
-            delete_remote && git::delete_remote_branch(root_path, &branch).await.is_ok();
-
-        // 5. Remove worktree from manifest
+        // Keep branch cleanup pending until the project's inventory is updated.
+        // A failed manifest write can then be retried without repeating a push.
         let wt_id = worktree_id.to_string();
-        let killed_agents = agent_ids.clone();
         let pr = project_root.to_string();
         let manifest_result = tokio::task::spawn_blocking(move || {
             manifest::update_manifest(Path::new(&pr), move |mut m| {
@@ -262,16 +254,34 @@ impl Engine {
                 m
             })
         })
-        .await;
-        if matches!(manifest_result, Ok(Ok(_))) {
-            self.remove_chats(project_root, &agent_ids).await;
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error).into()));
+        if let Err(error) = manifest_result {
+            self.notify_status_change(project_root).await;
+            return Response::DeleteWorktreeResult {
+                worktree_id: worktree_id.to_string(),
+                killed_agents: agent_ids,
+                branch_deleted: false,
+                remote_deleted: false,
+                directory_removed: true,
+                error: Some(format!(
+                    "Worktree directory was removed, but PurePoint could not update the project manifest: {error}. Resolve the manifest error and retry the same removal option."
+                )),
+            };
         }
+        self.remove_chats(project_root, &agent_ids).await;
+
+        let branch = wt.branch;
+        let branch_deleted = git::delete_local_branch(root_path, &branch).await.is_ok();
+        // Only the explicit remote-removal operation may push.
+        let remote_deleted =
+            delete_remote && git::delete_remote_branch(root_path, &branch).await.is_ok();
 
         self.notify_status_change(project_root).await;
 
         Response::DeleteWorktreeResult {
             worktree_id: worktree_id.to_string(),
-            killed_agents,
+            killed_agents: agent_ids,
             branch_deleted,
             remote_deleted,
             directory_removed: true,
@@ -423,6 +433,55 @@ mod tests {
             project_root: root.into(),
             worktree_id: worktree_id.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn given_a_manifest_write_failure_should_report_partial_removal_and_allow_retry() {
+        let (engine, root, worktree_id, _temp) = worktree_fixture().await;
+        let root_path = Path::new(&root);
+        let lock_path = paths::manifest_path(root_path).with_extension("json.lock");
+        pu_core::fs_retry::remove_file(&lock_path).unwrap();
+        std::fs::create_dir(&lock_path).unwrap();
+
+        let remove = remove_local(&root, &worktree_id);
+        let result = engine.handle_request(remove.clone()).await;
+        assert!(
+            matches!(&result, Response::DeleteWorktreeResult {
+                directory_removed: true, branch_deleted: false, remote_deleted: false,
+                error: Some(error), ..
+            } if error.contains("manifest") && error.contains("retry the same removal option")),
+            "{result:?}"
+        );
+        assert!(!paths::worktree_path(root_path, &worktree_id).exists());
+        assert!(
+            manifest::read_manifest(root_path)
+                .unwrap()
+                .worktrees
+                .contains_key(&worktree_id)
+        );
+        git(root_path, &["show-ref", "--verify", "refs/heads/pu/locked"]);
+
+        pu_core::fs_retry::remove_dir_all(&lock_path).unwrap();
+        let retry = engine.handle_request(remove).await;
+        assert!(
+            matches!(
+                retry,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    branch_deleted: true,
+                    remote_deleted: false,
+                    error: None,
+                    ..
+                }
+            ),
+            "{retry:?}"
+        );
+        assert!(
+            !manifest::read_manifest(root_path)
+                .unwrap()
+                .worktrees
+                .contains_key(&worktree_id)
+        );
     }
 
     #[tokio::test]
