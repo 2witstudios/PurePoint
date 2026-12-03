@@ -131,8 +131,14 @@ describe('Point Guard', () => {
       { timeoutMsg: 'The previous Pi session did not appear in the rail' },
     );
     await firstSession.click();
-    await expect($('[data-testid="agent-chat-user"]')).toHaveText(
-      expect.stringContaining('Hello fixture'),
+    await browser.waitUntil(
+      async () => {
+        for (const message of await $$('[data-testid="agent-chat-user"]')) {
+          if ((await message.getText()).includes('Hello fixture')) return true;
+        }
+        return false;
+      },
+      { timeoutMsg: 'The resumed Pi session did not display its original prompt' },
     );
     await expect(firstSession).toHaveAttribute('aria-current', 'true');
   });
