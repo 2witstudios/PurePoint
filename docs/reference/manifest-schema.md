@@ -6,9 +6,11 @@ All fields use camelCase JSON serialization. The daemon requires version 2. Run
 `pu migrate-worktrees` to preview and `pu migrate-worktrees --apply` to convert
 from version 1. Stop the project's writers before applying. Migration moves
 `.pu/manifest.json` to `.pu/manifest.v1.json.bak` before publishing the new file.
-An inactive link at the legacy pathname resolves to no file, so v1 create and
-spawn requests refuse before acting on Git and v1 init cannot recreate the old
-manifest. A retry can finish from the backup after an interrupted conversion.
+Both fresh initialization and migration reserve the legacy pathname with an
+inactive link. It resolves to no file, so v1 create and spawn requests refuse
+before acting on Git and v1 init cannot recreate the old manifest. Projects
+need a filesystem that supports symbolic links on Unix or junctions on Windows.
+A retry can finish from the backup after an interrupted conversion.
 
 ## Root object
 

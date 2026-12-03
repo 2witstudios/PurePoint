@@ -7,6 +7,25 @@ use crate::types::{AgentEntry, Manifest, TriggerCheckpoint, TriggerState};
 mod worktree_migration;
 pub use worktree_migration::{WorktreeMigrationReport, migrate_worktrees};
 
+/// Open a v2 manifest or initialize it without leaving the legacy path
+/// available to older daemons.
+pub fn initialize_manifest(project_root: &Path, initial: &Manifest) -> Result<bool, PuError> {
+    std::fs::create_dir_all(paths::pu_dir(project_root))?;
+    let _lock = lock_manifest(project_root)?;
+    match read_manifest(project_root) {
+        Ok(_) => {
+            worktree_migration::install_legacy_guard(&paths::legacy_manifest_path(project_root))?;
+            Ok(false)
+        }
+        Err(PuError::NotInitialized) => {
+            worktree_migration::install_legacy_guard(&paths::legacy_manifest_path(project_root))?;
+            write_manifest(project_root, initial)?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     let content = read_manifest_text(project_root)?;
     let mut manifest: Manifest = serde_json::from_str(&content)?;
@@ -134,6 +153,26 @@ fn lock_manifest(project_root: &Path) -> Result<std::fs::File, PuError> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn given_fresh_v2_init_should_reserve_the_legacy_path_before_publishing() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let initial = Manifest::new(root.to_string_lossy().into_owned());
+        assert!(initialize_manifest(root, &initial).unwrap());
+        assert!(!initialize_manifest(root, &initial).unwrap());
+        let legacy = paths::legacy_manifest_path(root);
+        assert!(std::fs::read_link(&legacy).is_ok());
+        assert!(!legacy.exists());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&legacy)
+                .is_err()
+        );
+        assert!(read_manifest(root).unwrap().worktrees.is_empty());
+    }
 
     #[test]
     fn given_unsupported_and_pending_triggers_should_keep_the_manifest_readable_on_downgrade() {

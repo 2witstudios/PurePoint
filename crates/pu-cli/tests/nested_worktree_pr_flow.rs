@@ -130,11 +130,12 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
         .remove("parentWorktreeId");
     legacy["worktrees"] = old_worktrees;
     std::fs::remove_file(&path).unwrap();
-    std::fs::write(
-        pu_core::paths::legacy_manifest_path(&root),
-        serde_json::to_vec(&legacy).unwrap(),
-    )
-    .unwrap();
+    let legacy_path = pu_core::paths::legacy_manifest_path(&root);
+    #[cfg(unix)]
+    std::fs::remove_file(&legacy_path).unwrap();
+    #[cfg(windows)]
+    std::fs::remove_dir(&legacy_path).unwrap();
+    std::fs::write(legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
     assert!(matches!(
         send(&socket, &Request::Status { project_root: project_root.clone(), agent_id: None }).await,
         Response::Error { code, .. } if code == "MANIFEST_MIGRATION_REQUIRED"

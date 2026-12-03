@@ -26,7 +26,6 @@ mod worktree_ops;
 use session_repair::repair_session_file;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -34,7 +33,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 use pu_core::config;
-use pu_core::paths;
 use pu_core::protocol::{AgentConfigInfo, GridCommand, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
@@ -1282,72 +1280,16 @@ impl Engine {
         let sessions = self.sessions.clone();
         tokio::task::spawn_blocking(move || {
             let root = Path::new(&project_root);
-            let pu_dir = paths::pu_dir(root);
-
-            match pu_core::manifest::read_manifest(root) {
-                Ok(_) => {
+            let initial = Manifest::new(project_root.clone());
+            match pu_core::manifest::initialize_manifest(root, &initial) {
+                Ok(false) => {
                     Self::reconcile_agents_on_init(&project_root, |id| {
                         sessions.blocking_lock().contains_key(id)
                     });
                     return Response::InitResult { created: false };
                 }
-                Err(pu_core::error::PuError::NotInitialized) => {}
+                Ok(true) => {}
                 Err(error) => return Self::error_response(&error),
-            }
-
-            if let Err(e) = std::fs::create_dir_all(&pu_dir) {
-                return Response::Error {
-                    code: "IO_ERROR".into(),
-                    message: format!("failed to create .pu directory: {e}"),
-                };
-            }
-
-            // Atomic check-and-create via O_EXCL — prevents TOCTOU race
-            let manifest_path = paths::manifest_path(root);
-            let file = match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&manifest_path)
-            {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if let Err(error) = pu_core::manifest::read_manifest(root) {
-                        return Self::error_response(&error);
-                    }
-                    Self::reconcile_agents_on_init(&project_root, |id| {
-                        sessions.blocking_lock().contains_key(id)
-                    });
-                    return Response::InitResult { created: false };
-                }
-                Err(e) => {
-                    return Response::Error {
-                        code: "IO_ERROR".into(),
-                        message: format!("failed to create manifest: {e}"),
-                    };
-                }
-            };
-
-            let m = Manifest::new(project_root.clone());
-            let content = match serde_json::to_string_pretty(&m) {
-                Ok(c) => c + "\n",
-                Err(e) => {
-                    let _ = pu_core::fs_retry::remove_file(&manifest_path);
-                    return Response::Error {
-                        code: "IO_ERROR".into(),
-                        message: format!("failed to serialize manifest: {e}"),
-                    };
-                }
-            };
-            let mut file = file;
-            if let Err(e) = file
-                .write_all(content.as_bytes())
-                .and_then(|_| file.sync_all())
-            {
-                let _ = pu_core::fs_retry::remove_file(&manifest_path);
-                return Response::Error {
-                    code: "IO_ERROR".into(),
-                    message: format!("failed to write manifest: {e}"),
-                };
             }
 
             if let Err(e) = config::write_default_config(root) {

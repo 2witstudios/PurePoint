@@ -68,7 +68,7 @@ pub fn migrate_worktrees(
                 "worktree parent overrides require a version 1 manifest".into(),
             ));
         }
-        if apply && backup_path.try_exists()? {
+        if apply {
             install_legacy_guard(&legacy_path)?;
         }
         return Ok(report);
@@ -183,7 +183,7 @@ pub fn migrate_worktrees(
     Ok(report)
 }
 
-fn install_legacy_guard(legacy: &Path) -> Result<(), PuError> {
+pub(super) fn install_legacy_guard(legacy: &Path) -> Result<(), PuError> {
     // An existing pathname that resolves to no file stops both old mutation
     // paths: create/spawn use Path::exists and init uses open(create_new).
     match std::fs::read_link(legacy) {
@@ -206,7 +206,7 @@ fn install_legacy_guard(legacy: &Path) -> Result<(), PuError> {
     create_inactive_link(legacy, &target).map_err(|error| {
         PuError::Io(std::io::Error::new(
             error.kind(),
-            format!("could not install the v1 manifest guard: {error}. The v1 backup is available for retry or rollback"),
+            format!("could not install the v1 manifest guard: {error}"),
         ))
     })
 }

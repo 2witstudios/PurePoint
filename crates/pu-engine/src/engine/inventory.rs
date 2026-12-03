@@ -1692,11 +1692,12 @@ mod tests {
         let recoverable = init(&engine, &tmp.path().join("backup-only")).await;
         drop(engine);
         let root = Path::new(&v1);
-        std::fs::rename(
-            pu_core::paths::manifest_path(root),
-            pu_core::paths::legacy_manifest_path(root),
-        )
-        .unwrap();
+        let legacy_path = pu_core::paths::legacy_manifest_path(root);
+        #[cfg(unix)]
+        std::fs::remove_file(&legacy_path).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&legacy_path).unwrap();
+        std::fs::rename(pu_core::paths::manifest_path(root), legacy_path).unwrap();
         let root = Path::new(&recoverable);
         std::fs::rename(
             pu_core::paths::manifest_path(root),
