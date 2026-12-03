@@ -139,7 +139,8 @@ struct SidebarOutlineViewControllerTests {
             opens.append(selection)
         }
 
-        try #require(cell.onAdd)()
+        let add = try #require(cell.onAdd)
+        add()
 
         #expect(opens == [.workspace(workspace.id)])
     }
