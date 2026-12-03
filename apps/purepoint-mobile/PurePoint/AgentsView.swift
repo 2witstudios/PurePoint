@@ -337,7 +337,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         }
     }
 
-    /// Refreshes the authoritative workspace; only a complete refresh lets the person clear the request.
+    /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
     static let otherHostMessage = "This request was made through another paired computer. Select it in Connections to review it."
 
@@ -831,7 +831,8 @@ struct HomeView: View {
             Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage)
             if model.localWorktreeRemovalSupported {
                 Button("Remove locally only…", systemImage: "trash", role: .destructive) { removingWorktree = target }
-                    .disabled(!available || !model.canManage || machine.metadataStatus != "complete")
+                    .disabled(!available || !model.canManage
+                        || (!model.scopedWorkspaceInventorySupported && machine.metadataStatus != "complete"))
             }
         }
         if !collapsed.contains(worktreeKey) {

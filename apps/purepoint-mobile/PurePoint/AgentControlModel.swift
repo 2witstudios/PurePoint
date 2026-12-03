@@ -11,6 +11,7 @@ import UserNotifications
     /// Whether the bridge can save a machine's project order.
     @Published private(set) var projectOrderSupported = false
     @Published private(set) var localWorktreeRemovalSupported = false
+    @Published private(set) var scopedWorkspaceInventorySupported = false
     @Published private(set) var permission: AgentTerminalPermission = .off
     @Published private(set) var machines: [AgentMachine] = []
     @Published private(set) var connected = false
@@ -230,7 +231,7 @@ import UserNotifications
         let sameHost = self.host == host
         resumeScope = sameHost ? resume : nil
         self.request = request; self.connected = connected
-        self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; permissionRevision += 1; terminalPermissionRevision += 1
+        self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; scopedWorkspaceInventorySupported = false; permissionRevision += 1; terminalPermissionRevision += 1
         loading = false; error = nil; discovering = connected
         guard connected else { return }
         let token = generation
@@ -256,6 +257,7 @@ import UserNotifications
             workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
             projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
             localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
+            scopedWorkspaceInventorySupported = (try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false
             applyPermission(AgentTerminalPermission(rawValue: envelope.terminals ?? "") ?? .off)
             return
         }
@@ -271,6 +273,7 @@ import UserNotifications
         workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
         projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
         localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
+        scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
     }
     var canManage: Bool { connected && permission == .control && workspaceManagement && workspaceSupported }
     var bridgeIdentity: String { host }
@@ -320,9 +323,34 @@ import UserNotifications
     }
     func refreshWorkspaceForReview(machine: String, project: String) async -> Bool {
         let token = generation, revision = permissionRevision
-        guard canManage, await refresh(), token == generation, revision == permissionRevision, canManage,
-              let current = machines.first(where: { $0.id == machine }), current.online, current.complete,
-              current.metadataStatus == "complete", current.registeredProjects?.contains(where: { $0.id == project && $0.available }) == true else { return false }
+        guard canManage, let request, await refresh(), token == generation, revision == permissionRevision, canManage,
+              let index = machines.firstIndex(where: { $0.id == machine }),
+              machines[index].online,
+              let projects = machines[index].registeredProjects,
+              projects.contains(where: { $0.id == project && $0.available }) else { return false }
+        let status = machines[index].metadataStatus
+        if machines[index].complete, status == "complete" { return true }
+        guard scopedWorkspaceInventorySupported, status == "partial" || status == "complete",
+              !inventoryInFlight else { return false }
+
+        inventoryInFlight = true
+        defer { if token == generation { inventoryInFlight = false } }
+        guard let scoped = try? await request("workspace.inventory", ["machine": machine, "projectId": project]).decode(WorkspaceInventory.self),
+              token == generation, revision == permissionRevision, canManage,
+              scoped.machine == machine, scoped.project.id == project, scoped.project.available,
+              scoped.agents.allSatisfy({ $0.projectRoot == project }),
+              scoped.worktrees.allSatisfy({ $0.projectId == project }) else { return false }
+
+        // Preserve the fleet's partial status and merge only the reviewed project.
+        // Resolve its position again in case a reorder finished during the scoped read.
+        var current = machines[index]
+        guard let currentProjectIndex = current.registeredProjects?.firstIndex(where: { $0.id == project }) else { return false }
+        current.registeredProjects?[currentProjectIndex] = scoped.project
+        let scopedAgentIds = Set(scoped.agents.map(\.id))
+        current.agents.removeAll { $0.projectRoot == project || scopedAgentIds.contains($0.id) }
+        current.agents.append(contentsOf: scoped.agents)
+        current.worktrees = (current.worktrees ?? []).filter { $0.projectId != project } + scoped.worktrees
+        machines[index] = current
         return true
     }
     func operationStatus(_ id: String) async throws -> WorkspaceOperation {

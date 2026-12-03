@@ -24,6 +24,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
   let held = null,
     hold = false,
     partial = false,
+    inventoryOverride = (request, reply) => reply,
     legacy = false,
     drop = false,
     holdMetadata = false,
@@ -62,32 +63,35 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
           if (partial && r.kind === "worktrees")
             send({ type: "error", message: "old daemon" });
           else
-            send({
-              type: "inventory",
-              complete: true,
-              projects: [
-                {
-                  project_root: "/registered",
-                  name: "Empty supported project",
-                  available: true,
-                  counts: { agents: agents.length },
-                },
-              ],
-              worktrees: [
-                {
-                  project_root: "/registered",
-                  id: "wt-one",
-                  name: "One",
-                  path: "/registered/.pu/worktrees/wt-one",
-                  branch: "pu/one",
-                  status: "active",
-                  agent_ids: agents
-                    .filter((a) => a.worktree_id)
-                    .map((a) => a.id),
-                },
-              ],
-              agents,
-            });
+            send(
+              inventoryOverride(r, {
+                type: "inventory",
+                project_root: r.project_root ?? null,
+                complete: true,
+                projects: [
+                  {
+                    project_root: "/registered",
+                    name: "Empty supported project",
+                    available: true,
+                    counts: { agents: agents.length },
+                  },
+                ],
+                worktrees: [
+                  {
+                    project_root: "/registered",
+                    id: "wt-one",
+                    name: "One",
+                    path: "/registered/.pu/worktrees/wt-one",
+                    branch: "pu/one",
+                    status: "active",
+                    agent_ids: agents
+                      .filter((a) => a.worktree_id)
+                      .map((a) => a.id),
+                  },
+                ],
+                agents,
+              }),
+            );
         } else if (r.type === "get_config")
           send({
             type: "config_report",
@@ -212,6 +216,9 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     protocolVersion(v) {
       protocolVersion = v;
     },
+    inventory(override) {
+      inventoryOverride = override;
+    },
     partial(v) {
       partial = v;
     },
@@ -296,6 +303,262 @@ test("registered empty projects, partial metadata, offline machines and malforme
   );
   assert.equal(inventory.machines.length, 4);
   assert.equal((await f.daemons.resolve("no-name")).name, "no-name");
+});
+
+const unavailableProject = {
+  project_root: "/missing",
+  name: "Missing project",
+  available: false,
+  error: "Project folder unavailable",
+  counts: { agents: 0 },
+};
+
+const partialFleet = (request, reply) =>
+  request.project_root
+    ? reply
+    : {
+        ...reply,
+        complete: false,
+        projects: [...reply.projects, unavailableProject],
+      };
+
+test("a registered healthy project supports launches, management and review on a partial machine", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  f.inventory(partialFleet);
+  const request = {
+    machine: "local",
+    projectId: "/registered",
+  };
+  const metadata = await projectMetadata(await f.daemons.resolve("local"));
+  assert.equal(metadata.metadataStatus, "partial");
+  assert.match(metadata.metadataError, /Missing project/);
+  assert.doesNotMatch(metadata.metadataError, /refresh/i);
+
+  const spawn = form({
+    op: "workspace.spawn",
+    target: "worktree",
+    worktreeId: "wt-one",
+    agentType: "custom",
+    prompt: "",
+  });
+  const result = await c.request(spawn);
+  assert.equal(result.state, "succeeded", result.message);
+  const agentId = result.detail.agentId;
+  assert.deepEqual((await c.request(spawn)).detail, result.detail);
+  for (const [op, fields] of [
+    ["createWorktree", { name: "New worktree" }],
+    ["rename", { agentId, name: "Renamed" }],
+    ["stop", { agentId, confirm: true }],
+    ["removeWorktreeLocal", { worktreeId: "wt-one", confirm: true }],
+  ]) {
+    const receipt = await c.request({
+      ...request,
+      ...fields,
+      op: `workspace.${op}`,
+      operationId: `partial-${op}`,
+    });
+    assert.equal(receipt.state, "succeeded", receipt.message);
+  }
+  f.grant("view", false);
+  const review = await c.request({ ...request, op: "workspace.inventory" });
+  assert.equal(review.machine, "local");
+  assert.equal(review.project.id, "/registered");
+  assert.deepEqual(
+    review.agents.map((a) => a.id),
+    [agentId],
+  );
+  assert.deepEqual(
+    review.worktrees.map((w) => w.id),
+    ["wt-one"],
+  );
+  f.grant("off", false);
+  const requestCount = f.requests.length;
+  await assert.rejects(
+    c.request({ ...request, op: "workspace.inventory" }),
+    /workspace_permission/,
+  );
+  assert.equal(f.requests.length, requestCount);
+  assert.equal(f.requests.filter((r) => r.type === "spawn").length, 1);
+  for (const kind of ["agents", "worktrees"])
+    assert.ok(
+      f.requests.some(
+        (r) =>
+          r.type === "inventory" &&
+          r.kind === kind &&
+          r.project_root === "/registered",
+      ),
+    );
+});
+
+test("partial fleet never substitutes for exact registered and complete scoped metadata", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  const cases = [
+    { projectId: "/missing", message: /workspace_target/ },
+    { projectId: "/unregistered", message: /workspace_target/ },
+    { worktreeId: "wt-missing", message: /workspace_target/ },
+    { scoped: { complete: false }, message: /workspace_unsupported/ },
+    {
+      scoped: { project_root: "/elsewhere" },
+      message: /workspace_unsupported/,
+    },
+    { scoped: { worktrees: [null] }, message: /workspace_unsupported/ },
+    { scoped: { type: "unsupported" }, message: /workspace_unsupported/ },
+    { global: { projects: [null] }, message: /workspace_unsupported/ },
+  ];
+  for (const [i, { scoped, global, message, ...target }] of cases.entries()) {
+    f.inventory((r, reply) =>
+      r.project_root
+        ? { ...reply, ...scoped }
+        : { ...partialFleet(r, reply), ...global },
+    );
+    const spawn = form({
+      op: "workspace.spawn",
+      operationId: `partial-denied-${i}`,
+      target: "worktree",
+      worktreeId: "wt-one",
+      agentType: "custom",
+      prompt: "",
+      ...target,
+    });
+    const result = await c.request(spawn);
+    assert.equal(result.state, "failed");
+    assert.match(result.message, message);
+    if (!target.worktreeId) {
+      await assert.rejects(
+        c.request({
+          op: "workspace.inventory",
+          machine: spawn.machine,
+          projectId: spawn.projectId,
+        }),
+        message,
+      );
+    }
+  }
+  assert.equal(
+    f.requests.some(
+      (r) =>
+        r.project_root === "/unregistered" || r.project_root === "/missing",
+    ),
+    false,
+  );
+  assert.equal(
+    f.requests.some((r) => r.type === "spawn"),
+    false,
+  );
+
+  // A scoped inventory can still read a directory after it leaves the registry.
+  let registered = true;
+  f.inventory((r, reply) => {
+    if (r.project_root) {
+      registered = false;
+      return reply;
+    }
+    return registered
+      ? partialFleet(r, reply)
+      : {
+          ...reply,
+          complete: false,
+          projects: [unavailableProject],
+          worktrees: [],
+        };
+  });
+  const result = await c.request(
+    form({
+      op: "workspace.spawn",
+      operationId: "partial-stale",
+      agentType: "custom",
+      prompt: "",
+    }),
+  );
+  assert.equal(result.state, "failed");
+  assert.match(result.message, /workspace_target/);
+  registered = true;
+  await assert.rejects(
+    c.request({
+      op: "workspace.inventory",
+      machine: "local",
+      projectId: "/registered",
+    }),
+    /workspace_target/,
+  );
+  assert.equal(
+    f.requests.some((r) => r.type === "spawn"),
+    false,
+  );
+});
+
+test(
+  "a malformed daemon frame fails scoped recovery without hanging",
+  { timeout: 1500 },
+  async (t) => {
+    const f = await fixture(t),
+      c = f.connect();
+    t.after(c.dispose);
+    f.inventory((request, reply) =>
+      request.project_root && request.kind === "worktrees"
+        ? null
+        : partialFleet(request, reply),
+    );
+    await assert.rejects(
+      c.request({
+        op: "workspace.inventory",
+        machine: "local",
+        projectId: "/registered",
+      }),
+      /workspace_unsupported/,
+    );
+  },
+);
+
+test("agent management and recovery reject partial or mismatched scoped agent reads", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  f.agents.push({
+    id: "ag-one",
+    name: "Found",
+    agent_type: "custom",
+    state: "running",
+    project_root: "/registered",
+  });
+  const scope = { machine: "local", projectId: "/registered" };
+  for (const [index, override] of [
+    { complete: false },
+    { agents: [{ ...f.agents[0], project_root: "/other" }] },
+    { agents: [{ id: "ag-one", project_root: "/registered" }] },
+  ].entries()) {
+    f.inventory((request, reply) =>
+      request.project_root && request.kind === "agents"
+        ? { ...reply, ...override }
+        : partialFleet(request, reply),
+    );
+    for (const [op, fields] of [
+      ["rename", { name: "Renamed" }],
+      ["stop", { confirm: true }],
+    ]) {
+      const receipt = await c.request({
+        ...scope,
+        ...fields,
+        op: `workspace.${op}`,
+        operationId: `scoped-agent-${op}-${index}`,
+        agentId: "ag-one",
+      });
+      assert.equal(receipt.state, "failed");
+      assert.match(receipt.message, /workspace_unsupported/);
+    }
+    await assert.rejects(
+      c.request({ ...scope, op: "workspace.inventory" }),
+      /workspace_unsupported/,
+    );
+  }
+  assert.equal(
+    f.requests.some((r) => ["rename", "kill"].includes(r.type)),
+    false,
+  );
 });
 
 test("canonical catalog strips config secrets and command presets; old daemon capability explicit", async (t) => {
@@ -970,6 +1233,8 @@ test("terminal, worktree, rename and stop retain their 65-second bridge caps and
   f.agents.push({
     id: "ag-known",
     name: "Known",
+    agent_type: "custom",
+    state: "running",
     project_root: "/registered",
     worktree_id: null,
   });
@@ -1045,6 +1310,21 @@ test("project removal needs confirmation and a daemon that can forget projects f
     (await remove("remove-0004", { confirm: true })).state,
     "succeeded",
   );
+  f.inventory(partialFleet);
+  f.protocolVersion(14);
+  const ordered = await c.request({
+    op: "workspace.reorderProjects",
+    operationId: "order-unavailable",
+    machine: "local",
+    projectIds: ["/missing", "/registered"],
+  });
+  assert.equal(ordered.state, "succeeded");
+  assert.deepEqual(ordered.detail.projectIds, ["/missing", "/registered"]);
+  assert.equal(
+    (await remove("remove-0005", { projectId: "/missing", confirm: true }))
+      .state,
+    "succeeded",
+  );
   f.partial(false);
   const sent = f.requests.filter((r) => r.type === "remove_project");
   const expected = {
@@ -1052,7 +1332,11 @@ test("project removal needs confirmation and a daemon that can forget projects f
     project_root: "/registered",
     suspend_agents: true,
   };
-  assert.deepEqual(sent, [expected, expected]);
+  assert.deepEqual(sent, [
+    expected,
+    expected,
+    { ...expected, project_root: "/missing" },
+  ]);
 });
 
 test("local-only worktree removal requires confirmation, the exact target, and full grants", async (t) => {

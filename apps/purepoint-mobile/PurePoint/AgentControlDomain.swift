@@ -16,7 +16,7 @@ struct AgentMachine: Codable, Identifiable, Sendable {
     let screenMayBeInexact: Bool
     let error: String?
     let complete: Bool
-    let agents: [ControlledAgent]
+    var agents: [ControlledAgent]
 
     var registeredProjects: [WorkspaceProject]?
     var worktrees: [WorkspaceWorktree]?
@@ -380,6 +380,12 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let branch: String
     let status: String
     let agentIds: [String]
+}
+struct WorkspaceInventory: Decodable, Sendable {
+    let machine: String
+    let project: WorkspaceProject
+    let agents: [ControlledAgent]
+    let worktrees: [WorkspaceWorktree]
 }
 struct WorkspaceCatalog: Decodable, Sendable {
     struct Agent: Decodable, Identifiable, Sendable { let id: String; let name: String; let available: Bool }

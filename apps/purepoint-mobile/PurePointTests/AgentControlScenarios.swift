@@ -12,10 +12,13 @@ import Foundation
         var managementStatuses: [CheckedContinuation<JSONValue, Error>] = []
         var inventory = ""
         var holdInventory = false
+        var scopedInventory = ""
+        var holdScopedInventory = false
+        var scopedInventories: [CheckedContinuation<JSONValue, Error>] = []
         var failAttach = false
         var worktreeRemovalReceipt: JSONValue = .object([:])
         var inventories: [CheckedContinuation<JSONValue, Error>] = []
-        static func permissionJSON() throws -> JSONValue { try AgentControlScenarios.json(#"{"terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true}}"#) }
+        static func permissionJSON() throws -> JSONValue { try AgentControlScenarios.json(#"{"terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true,"scopedInventory":true}}"#) }
         func request(_ op: String, _ fields: [String: Any]) async throws -> JSONValue {
             operations.append((op, fields))
             switch op {
@@ -24,6 +27,9 @@ import Foundation
             case "workspace.removeWorktreeLocal": return worktreeRemovalReceipt
             case "workspace.rename": return try AgentControlScenarios.json(#"{"operationId":"operation-one","state":"succeeded"}"#)
             case "workspace.operation": return try await withCheckedThrowingContinuation { managementStatuses.append($0) }
+            case "workspace.inventory":
+                if holdScopedInventory { return try await withCheckedThrowingContinuation { scopedInventories.append($0) } }
+                return try AgentControlScenarios.json(scopedInventory)
             case "agents":
                 if holdInventory { return try await withCheckedThrowingContinuation { inventories.append($0) } }
                 return try JSONDecoder().decode(JSONValue.self, from: Data(inventory.utf8))
@@ -521,6 +527,32 @@ extension AgentControlScenarios {
         bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"metadataStatus":"complete","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true}],"worktrees":[]}]}"#
         let success = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
         try check(success, "Current complete target inventory permits deliberate separate operation")
+        try check(!bridge.operations.contains { $0.0 == "workspace.inventory" }, "Complete fleet refresh must remain sufficient")
+        bridge.inventory = #"{"machines":[{"id":"local","name":"Mac","online":true,"screenMayBeInexact":false,"complete":false,"metadataStatus":"partial","agents":[],"projects":[{"id":"/repo","name":"Repo","available":true},{"id":"/missing","name":"Missing","available":false}],"worktrees":[]}]}"#
+        bridge.scopedInventory = #"{"machine":"local","project":{"id":"/repo","name":"Repo","available":true},"agents":[{"id":"ag-found","name":"Found","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"wt-found","screenAware":true}],"worktrees":[{"projectId":"/repo","id":"wt-found","name":"Found","path":"/repo/.pu/worktrees/wt-found","branch":"pu/found","status":"active","agentIds":["ag-found"]}]}"#
+        let partial = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
+        try check(partial, "Complete scoped inventory must permit review on a partial machine")
+        try check(model.machines[0].agents.map(\.id) == ["ag-found"] && model.machines[0].worktrees?.map(\.id) == ["wt-found"], "Review must show the fresh scoped agents and worktrees")
+        try check(model.machines[0].registeredProjects?.count == 2 && !model.machines[0].complete, "Scoped review must retain other projects and partial fleet status")
+        let unavailable = await model.refreshWorkspaceForReview(machine: "local", project: "/missing")
+        try check(!unavailable, "An unavailable project cannot count as reviewed")
+        bridge.holdScopedInventory = true
+        let scoped = Task { await model.refreshWorkspaceForReview(machine: "local", project: "/repo") }
+        try await wait { bridge.scopedInventories.count == 1 }
+        try model.receive(event(#"{"type":"permissions","terminals":"control","workspaceManagement":false,"workspace":{"version":1,"management":true,"scopedInventory":true}}"#))
+        bridge.scopedInventories.removeFirst().resume(returning: try json(bridge.scopedInventory))
+        let revoked = await scoped.value
+        try check(!revoked && model.machines[0].agents.isEmpty, "Grant changes must fence a late scoped review result")
+        try model.receive(event(#"{"type":"permissions","terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true,"scopedInventory":true}}"#))
+        bridge.holdScopedInventory = false
+        bridge.scopedInventory = ""
+        let failedScope = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
+        try check(!failedScope, "A failed scoped read cannot count as reviewed")
+        try check(!bridge.operations.contains { $0.0 == "workspace.spawn" }, "Review does not replay the launch")
+        try model.receive(event(#"{"type":"permissions","terminals":"control","workspaceManagement":true,"workspace":{"version":1,"management":true}}"#))
+        let scopedReadCount = bridge.operations.filter { $0.0 == "workspace.inventory" }.count
+        let oldBridge = await model.refreshWorkspaceForReview(machine: "local", project: "/repo")
+        try check(!oldBridge && bridge.operations.filter { $0.0 == "workspace.inventory" }.count == scopedReadCount, "An older bridge must retain the complete fleet requirement")
         bridge.holdInventory = true
         let held = Task { await model.refresh() }
         try await wait { bridge.inventories.count == 1 }
