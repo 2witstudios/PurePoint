@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { activitySummaryParts } from './agentChatTranscript.ts';
 import { piChatItems } from './piChatPresentation.ts';
 import { makeTranscriptRows } from './piChatDomain.ts';
 
@@ -36,4 +37,23 @@ test('projects native history and live tools into ordinary chat without changing
     },
     { id: 'notice:0', type: 'notice', text: 'Resumed session' },
   ]);
+});
+
+test('summarizes edits without file targets as tool calls', () => {
+  const items = piChatItems(
+    makeTranscriptRows(
+      [],
+      [
+        { id: 'first', name: 'edit', state: 'finished', text: 'Changed the first file' },
+        { id: 'second', name: 'edit', state: 'finished', text: 'Changed the second file' },
+      ],
+    ),
+    [],
+  );
+
+  expect(items).toMatchObject([
+    { name: 'edit', category: 'edit' },
+    { name: 'edit', category: 'edit' },
+  ]);
+  expect(activitySummaryParts(items)).toEqual([{ text: 'Used 2 tools' }]);
 });

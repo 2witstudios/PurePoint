@@ -718,6 +718,15 @@ final class AgentChatFollowStateTests: XCTestCase {
 
 
 final class PiChatPresentationTests: XCTestCase {
+    func testGivenPiEditsWithoutFileTargetsShouldSummarizeToolCalls() {
+        let items = [
+            PiChatPresentation.tool(id: "first", name: "edit", state: "finished", text: "Changed the first file"),
+            PiChatPresentation.tool(id: "second", name: "edit", state: "finished", text: "Changed the second file"),
+        ]
+
+        XCTAssertEqual(AgentChatActivity.summary(items), "Used 2 tools")
+    }
+
     func testGivenPiRowsShouldKeepTheNativeTextToolIdentityAndError() {
         let items = PiChatPresentation.message(id: "user", role: "user", text: "Read the fixture", error: nil)
             + [PiChatPresentation.tool(id: "read-with-hyphens", name: "read", state: "running", text: "partial")]

@@ -176,7 +176,7 @@ function NativePointGuardChat({
   const busy = state.snapshot?.busy === true;
   const sessionId = state.snapshot?.sessionId ?? null;
   const revision = state.snapshot?.revision ?? null;
-  const recoverableCount = state.submissions.filter((x) => x.recoverable).length;
+  const recoverableCount = chat.recoverable.length;
   const sending = state.submissions.some((x) => x.status === 'Sending');
 
   // Lifecycle: the conversation list follows the connection, going idle and session changes.
@@ -795,7 +795,7 @@ function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const queue = state.snapshot?.queue ?? [];
-  const recoverable = state.submissions.filter((x) => x.recoverable);
+  const recoverable = chat.recoverable;
 
   useEffect(() => {
     if (isFocused) field.current?.focus();

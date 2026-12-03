@@ -43,7 +43,10 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
     }
     @Published var conversations: [PiConversation] = []
-    @Published var browsing: PiHistory?
+    @Published var browsing: PiHistory? {
+        didSet { if browsing == nil { latestBrowse = nil } }
+    }
+    private var latestBrowse: UUID?
     @Published var editorOffer: String?
     @Published var changingSession = false
     @Published var endpoint = ""
@@ -726,8 +729,17 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         } catch { self.error = error.localizedDescription }
     }
     func browse(_ conversation: PiConversation) async {
+        await browse(conversation) { sessionId in
+            let value = try await call("history", fields: ["sessionId": sessionId])
+            return try await Task.detached(priority: .userInitiated) { try value.decode(PiHistory.self) }.value
+        }
+    }
+
+    func browse(_ conversation: PiConversation, loadHistory: (String) async throws -> PiHistory) async {
         guard canReadPointGuardChat else { return }
         let current = generation
+        let request = UUID()
+        latestBrowse = request
         if demo {
             browsing = PiHistory(
                 sessionId: conversation.id, title: conversation.title,
@@ -735,10 +747,13 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             return
         }
         do {
-            let value = try await call("history", fields: ["sessionId": conversation.id]);
-            let history = try await Task.detached(priority: .userInitiated) { try value.decode(PiHistory.self) }.value
-            if current == generation, canReadPointGuardChat { browsing = history }
-        } catch { self.error = error.localizedDescription }
+            let history = try await loadHistory(conversation.id)
+            guard latestBrowse == request, current == generation, canReadPointGuardChat else { return }
+            browsing = history
+        } catch {
+            guard latestBrowse == request, current == generation, canReadPointGuardChat else { return }
+            self.error = error.localizedDescription
+        }
     }
     func changeSession(to id: String? = nil, stopFirst: Bool = false) async {
         guard canSendPointGuardChat, !changingSession, let state = snapshot else { return }; changingSession = true;

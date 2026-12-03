@@ -178,8 +178,12 @@ nonisolated enum AgentChatActivity {
                 }
             default:
                 if let kind = kind(of: item) {
-                    if kind == .edit { recordEdit(.activity(kind), path: target(item)) }
-                    else { record(.activity(kind)) }
+                    if kind == .edit, case .tool(_, _, let title, _, _) = item.body {
+                        if firstLine(title).isEmpty { record(.activity(.tool)) }
+                        else { recordEdit(.activity(kind), path: target(item)) }
+                    } else {
+                        record(.activity(kind))
+                    }
                 }
             }
         }
@@ -854,7 +858,7 @@ nonisolated enum PiChatPresentation {
         let status = ConversationItemStatus(rawValue: state) ?? .completed
         return ConversationItem(
             id: "tool:" + id, turnId: nil, status: status,
-            body: .tool(name: name, category: category, title: name, input: "", output: text))
+            body: .tool(name: name, category: category, title: category == "edit" ? "" : name, input: "", output: text))
     }
 
     static func notice(id: String, text: String) -> ConversationItem {

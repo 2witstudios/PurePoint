@@ -48,8 +48,8 @@ struct PiPointGuardChatView: View {
                     .sheet(item: dialogBinding) { dialog in dialogSheet(dialog) }
             }
         }
-        .task(id: model.connected && model.canReadPointGuardChat) {
-            guard model.connected, model.canReadPointGuardChat else { backendSelection = nil; return }
+        .task(id: model.connected && model.canReadPointGuardChat && !model.demo) {
+            guard model.connected, model.canReadPointGuardChat, !model.demo else { backendSelection = nil; return }
             while !Task.isCancelled {
                 if let wire = try? await model.pointGuardRequest("point_guard_state"),
                    !Task.isCancelled {
@@ -80,17 +80,17 @@ struct PiPointGuardChatView: View {
             sidebar
         } content: {
             VStack(spacing: 0) {
-                if chatLocked {
+                let unavailable = chatUnavailable
+                if let unavailable {
                     ContentUnavailableView(
-                        "Point Guard chat is locked", systemImage: "lock.fill",
-                        description: Text("Ask the owner of the paired Mac to change this device’s access."))
+                        unavailable.title, systemImage: unavailable.icon, description: Text(unavailable.instruction))
                 } else if showsCourt {
                     court
                 } else {
                     transcript
                 }
                 // The iPad court docks its composer under the court and shows the banner over it, as a conversation does.
-                if !chatLocked {
+                if unavailable == nil {
                     if !(showsCourt && PointGuardCourtGeometry.docksComposer) { errorBanner }
                     if model.browsing == nil {
                         if model.canSendPointGuardChat && !showsCourt {
@@ -115,12 +115,18 @@ struct PiPointGuardChatView: View {
         .environment(\.chatCodeHighlighter, .treeSitter)
     }
 
-    private var chatLocked: Bool {
+    var chatUnavailable: (title: String, icon: String, instruction: String)? {
         #if os(iOS)
-        model.pointGuardChatGrant != nil && !model.canReadPointGuardChat
-        #else
-        false
+        if model.repairRequired {
+            return ("Re-pair with your Mac", "qrcode",
+                    "Mac trust changed or this iPad was revoked. Scan a new QR code from your Mac.")
+        }
+        if model.pointGuardChatGrant != nil && !model.canReadPointGuardChat {
+            return ("Point Guard chat is locked", "lock.fill",
+                    "Ask the owner of the paired Mac to change this device’s access.")
+        }
         #endif
+        return nil
     }
 
     private func attachmentPickers(_ content: some View) -> some View {

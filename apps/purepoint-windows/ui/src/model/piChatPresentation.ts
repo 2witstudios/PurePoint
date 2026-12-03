@@ -17,13 +17,14 @@ export function piChatItems(rows: readonly PiTranscriptRow[], notices: readonly 
   for (const row of rows) {
     if (row.kind === 'activity') {
       for (const tool of row.tools) {
+        const category = toolCategories[tool.name] ?? 'other';
         items.push({
           id: 'tool:' + tool.id,
           type: 'tool',
           status: tool.state === 'running' || tool.state === 'failed' ? tool.state : 'completed',
           name: tool.name,
-          title: tool.name,
-          category: toolCategories[tool.name] ?? 'other',
+          title: category === 'edit' ? '' : tool.name,
+          category,
           input: '',
           output: tool.text,
         });

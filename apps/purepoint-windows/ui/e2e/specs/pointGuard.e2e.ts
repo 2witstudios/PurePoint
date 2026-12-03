@@ -111,10 +111,12 @@ describe('Point Guard', () => {
     expect(await lastAssistantText()).not.toContain('slow part 60.');
   });
 
-  it('starts a fresh Pi session and resumes the previous conversation from the rail', async () => {
+  it('restores a queued draft only after resuming its original Pi session from the rail', async () => {
     const newChat = $('[data-testid="pg-new-chat"]');
     await newChat.click();
     await expect($('[data-testid="pg-court"]')).toBeDisplayed();
+    const receipt = $('[data-testid="pg-receipt"]');
+    await expect(receipt).not.toBeExisting();
 
     const rail = $('[data-testid="pg-conversations"]');
     if (!(await rail.isDisplayed())) {
@@ -141,6 +143,10 @@ describe('Point Guard', () => {
       { timeoutMsg: 'The resumed Pi session did not display its original prompt' },
     );
     await expect(firstSession).toHaveAttribute('aria-current', 'true');
+    await expect(receipt).toHaveText(expect.stringContaining('Queued follow-up'));
+    await receipt.$('button=Restore').click();
+    await expect(composer()).toHaveValue('Queued follow-up');
+    await expect(receipt).not.toBeExisting();
   });
 
   it('uses the ordinary renderer when the owner selects an ACP backend', async () => {

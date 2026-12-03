@@ -116,8 +116,10 @@ export function activitySummaryParts(items: readonly Item[]): ActivityLabel[] {
       }
     } else {
       const kind = activityKind(item);
-      if (kind === 'edit') recordEdit(kind, activityTarget(item));
-      else if (kind !== null) record(kind);
+      if (kind === 'edit' && item.type === 'tool') {
+        if (firstLine(item.title) === '') record('tool');
+        else recordEdit(kind, activityTarget(item));
+      } else if (kind !== null) record(kind);
     }
   }
 

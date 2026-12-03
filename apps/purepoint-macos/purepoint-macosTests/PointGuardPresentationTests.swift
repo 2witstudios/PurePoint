@@ -25,6 +25,7 @@ final class PointGuardPresentationTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
+        model.exploreDemo()
         #if os(iOS)
         model.updatePointGuardChatGrant("send")
         #endif
@@ -40,6 +41,12 @@ final class PointGuardPresentationTests: XCTestCase {
                 PiChatMessage(id: "assistant", role: "assistant", text: reply),
             ], tools: running ? [PiToolActivity(id: "write", name: "write", state: "running", text: "Saving fixture")] : [],
             queue: running ? queue : [], dialogs: [], notices: [])
+        if running {
+            XCTAssertTrue(model.connected)
+            XCTAssertTrue(model.busy)
+            XCTAssertTrue(model.canSendPointGuardChat)
+            XCTAssertNotNil(model.snapshot?.runId)
+        }
         let reference: [ConversationItem] = [
             ConversationItem(id: "user", turnId: "one", status: .completed, body: .userMessage(text: prompt)),
             ConversationItem(id: "tool", turnId: "one", status: .completed,
@@ -75,7 +82,7 @@ final class PointGuardPresentationTests: XCTestCase {
         }
         let state = running ? "Running and queued" : "Settled"
         try await capture(comparison, name: "\(state) — bundled Pi Point Guard (left) and ordinary chat (right)",
-                          expectedMarkdownDocuments: 2)
+                          expectedMarkdownDocuments: 2, height: 620)
     }
 
     @MainActor private func pointGuard(_ model: PiChatModel) -> some View {
@@ -84,9 +91,9 @@ final class PointGuardPresentationTests: XCTestCase {
     }
 
     @MainActor private func capture(
-        _ view: some View, name: String, expectedMarkdownDocuments: Int = 0
+        _ view: some View, name: String, expectedMarkdownDocuments: Int = 0, height: CGFloat = 560
     ) async throws {
-        let frame = view.frame(width: 1_040, height: 560).preferredColorScheme(.dark)
+        let frame = view.frame(width: 1_040, height: height).preferredColorScheme(.dark)
         #if DEBUG
         var documents: [ChatMarkdownRenderedDocument] = []
         let content = frame.onPreferenceChange(ChatMarkdownRenderedDocumentKey.self) { documents = $0 }
@@ -95,7 +102,7 @@ final class PointGuardPresentationTests: XCTestCase {
         #endif
         #if os(macOS)
         let host = NSHostingView(rootView: content)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1_040, height: 560),
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1_040, height: height),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
         window.orderFront(nil)
@@ -103,7 +110,7 @@ final class PointGuardPresentationTests: XCTestCase {
         let layout = { host.layoutSubtreeIfNeeded() }
         #else
         let host = UIHostingController(rootView: content)
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_040, height: 560))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1_040, height: height))
         window.rootViewController = host
         window.isHidden = false
         defer { window.isHidden = true }
@@ -157,6 +164,53 @@ final class PointGuardPresentationTests: XCTestCase {
     #endif
 
     #if os(iOS)
+    @MainActor func testGivenTrustFailureShouldShowRepairInstructionsInsteadOfTheOffGrant() throws {
+        let suite = "point-guard-repair-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
+        let view = PiPointGuardChatView(model: model, showSidebar: .constant(false))
+
+        model.updatePointGuardChatGrant("off")
+        XCTAssertEqual(view.chatUnavailable?.title, "Point Guard chat is locked")
+
+        model.socketFailed(closeCode: PiBridgeTrust.revokedCloseCode, reason: "Closed")
+        XCTAssertEqual(view.chatUnavailable?.title, "Re-pair with your Mac")
+        XCTAssertTrue(view.chatUnavailable?.instruction.contains("Scan a new QR code") == true)
+    }
+
+    @MainActor func testGivenOverlappingHistoryRequestsShouldKeepTheLatestSelection() async throws {
+        let suite = "point-guard-history-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
+        model.updatePointGuardChatGrant("read")
+        let first = PiConversation(id: "A", title: "First")
+        let latest = PiConversation(id: "B", title: "Latest")
+        let latestHistory = PiHistory(sessionId: latest.id, title: latest.title, messages: [])
+
+        await model.browse(first) { _ in
+            await model.browse(latest) { _ in latestHistory }
+            return PiHistory(sessionId: first.id, title: first.title, messages: [])
+        }
+        XCTAssertEqual(model.browsing?.sessionId, latest.id)
+
+        await model.browse(first) { _ in
+            await model.browse(latest) { _ in latestHistory }
+            throw PiChatError("Stale request failed")
+        }
+        XCTAssertEqual(model.browsing?.sessionId, latest.id)
+        XCTAssertNil(model.error)
+    }
+
     @MainActor func testGivenIPadGrantDowngradeShouldKeepOnlyAuthorizedPointGuardState() async throws {
         let suite = "point-guard-grant-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
