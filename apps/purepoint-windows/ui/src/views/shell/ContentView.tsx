@@ -241,7 +241,7 @@ export function ContentView() {
         const worktreeId = state.pendingSelectWorktreeId;
         if (worktreeId === null) return;
         app.setPendingSelectWorktreeId(null);
-        setSelection(sidebarSelection.worktree(worktreeId));
+        setSelection(sidebarSelection.worktree(worktreeId, state.activeProjectRoot ?? undefined));
       }),
     [app],
   );

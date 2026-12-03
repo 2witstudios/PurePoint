@@ -26,6 +26,9 @@ pub enum PuError {
     #[error("manifest locked — another process is writing")]
     ManifestLocked,
 
+    #[error("manifest version 1 requires migration — run `pu migrate-worktrees` to preview")]
+    ManifestMigrationRequired,
+
     #[error("spawn failed: {0}")]
     SpawnFailed(String),
 
@@ -56,6 +59,7 @@ impl PuError {
             Self::DaemonConnectionFailed(_) => "DAEMON_CONNECTION_FAILED",
             Self::ProtocolMismatch { .. } => "PROTOCOL_MISMATCH",
             Self::ManifestLocked => "MANIFEST_LOCKED",
+            Self::ManifestMigrationRequired => "MANIFEST_MIGRATION_REQUIRED",
             Self::SpawnFailed(_) => "SPAWN_FAILED",
             Self::KillTargetRequired => "KILL_TARGET_REQUIRED",
             Self::InvalidArgument(_) => "INVALID_ARGUMENT",

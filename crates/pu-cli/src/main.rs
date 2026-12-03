@@ -66,6 +66,12 @@ enum Commands {
         /// Add to existing worktree
         #[arg(short, long)]
         worktree: Option<String>,
+        /// Create a child of this worktree ID on the selected project and machine
+        #[arg(long, value_name = "ID", conflicts_with_all = ["root", "worktree", "top_level"])]
+        parent_worktree: Option<String>,
+        /// Create a top-level worktree even when running in a managed worktree
+        #[arg(long, conflicts_with_all = ["root", "worktree"])]
+        top_level: bool,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
         template: Option<String>,
@@ -99,6 +105,27 @@ enum Commands {
         /// Run the agent in a terminal even if its configured mode is chat
         #[arg(long)]
         terminal: bool,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview or apply the one-time worktree manifest migration on this host
+    MigrateWorktrees {
+        /// Back up and replace the manifest. Stop the daemon before applying
+        #[arg(long)]
+        apply: bool,
+        /// Override a child's parent by ID. Use CHILD=root for a top-level worktree
+        #[arg(long, value_name = "CHILD=PARENT")]
+        parent: Vec<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the recorded Git base for a managed worktree, for example before opening its PR
+    WorktreeBase {
+        /// Read this worktree ID. Without it, use the current managed checkout
+        #[arg(short, long, value_name = "ID")]
+        worktree: Option<String>,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -937,6 +964,25 @@ async fn async_main() {
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
+    if let Commands::MigrateWorktrees {
+        apply,
+        parent,
+        json,
+    } = cli.command
+    {
+        let result = if cli.machine.is_some() || cli.socket.is_some() {
+            Err(error::CliError::Other(
+                "run migrate-worktrees locally on the project host".into(),
+            ))
+        } else {
+            commands::worktrees::migrate(apply, parent, json)
+        };
+        if let Err(error) = result {
+            eprintln!("error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // `pu doctor --machine` checks the ssh path itself, so it needs no daemon
     // endpoint: it must run (and explain) even when the forward cannot open.
     // Without `--machine` it asks the local daemon about each agent instead.
@@ -998,6 +1044,10 @@ async fn async_main() {
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
+        Commands::MigrateWorktrees { .. } => unreachable!("handled locally above"),
+        Commands::WorktreeBase { worktree, json } => {
+            commands::worktrees::base(&socket, worktree, json).await
+        }
         Commands::Spawn {
             prompt,
             agent,
@@ -1005,6 +1055,8 @@ async fn async_main() {
             base,
             root,
             worktree,
+            parent_worktree,
+            top_level,
             template,
             file,
             command,
@@ -1026,8 +1078,26 @@ async fn async_main() {
                 None
             };
             commands::spawn::run(
-                &socket, prompt, agent, name, base, root, worktree, template, file, command, vars,
-                no_auto, agent_args, plan, no_trigger, trigger, mode, json,
+                &socket,
+                prompt,
+                agent,
+                name,
+                base,
+                root,
+                worktree,
+                parent_worktree,
+                top_level,
+                template,
+                file,
+                command,
+                vars,
+                no_auto,
+                agent_args,
+                plan,
+                no_trigger,
+                trigger,
+                mode,
+                json,
             )
             .await
         }

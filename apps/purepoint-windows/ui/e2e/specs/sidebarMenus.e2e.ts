@@ -12,7 +12,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { browser, $, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
-import { agentRow, agentRowSelector, projectRow, worktreeRow } from '../fixtures/sidebar.ts';
+import {
+  agentRow,
+  agentRowSelector,
+  launchTerminalFromWorktree,
+  projectRow,
+  worktreeRow,
+} from '../fixtures/sidebar.ts';
 
 interface SpyWindow {
   __PU_DIALOG_SPY__?: (string | null)[];
@@ -78,10 +84,10 @@ describe('Sidebar menus', () => {
     if (!existsSync(manifest)) return null;
     const doc = JSON.parse(readFileSync(manifest, 'utf8')) as {
       agents?: Record<string, ManifestAgent>;
-      worktrees?: Record<string, { agents?: Record<string, ManifestAgent> }>;
+      worktreesById?: Record<string, { agents?: Record<string, ManifestAgent> }>;
     };
     if (doc.agents?.[agentId] !== undefined) return doc.agents[agentId];
-    for (const worktree of Object.values(doc.worktrees ?? {})) {
+    for (const worktree of Object.values(doc.worktreesById ?? {})) {
       const agent = worktree.agents?.[agentId];
       if (agent !== undefined) return agent;
     }
@@ -111,12 +117,9 @@ describe('Sidebar menus', () => {
     await expect(agentRow(first)).toBeExisting();
   });
 
-  it('spawns a terminal from the worktree add menu', async () => {
+  it('spawns a terminal from the worktree add palette', async () => {
     const before = await agentRowIds();
-    await worktreeRow('menus').moveTo();
-    await worktreeRow('menus').$('button[aria-label="Add"]').click();
-    expect(await menuTitles()).toEqual(['New Agent', 'New Terminal']);
-    await choose('New Terminal');
+    await launchTerminalFromWorktree('menus');
     await browser.waitUntil(async () => (await agentRowIds()).some((id) => !before.includes(id)), {
       timeout: 30_000,
       timeoutMsg: 'New Terminal never added an agent row',

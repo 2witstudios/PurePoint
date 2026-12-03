@@ -219,10 +219,10 @@ struct ContentView: View {
             guard workspaceId != nil else { return }
             selectPendingWorkspaceIfReady()
         }
-        .onChange(of: appState.pendingSelectWorktreeId) { _, worktreeId in
-            guard let worktreeId else { return }
-            appState.pendingSelectWorktreeId = nil
-            selection = .worktree(worktreeId)
+        .onChange(of: appState.pendingSelectWorktree) { _, worktreeSelection in
+            guard let worktreeSelection else { return }
+            appState.pendingSelectWorktree = nil
+            selection = worktreeSelection
         }
         .onChange(of: selection) { _, newValue in
             appState.updateActiveProject(for: newValue)

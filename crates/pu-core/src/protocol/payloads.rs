@@ -292,6 +292,9 @@ pub struct WorktreePulseEntry {
     pub worktree_id: String,
     pub worktree_name: String,
     pub branch: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub parent_worktree_id: Option<String>,
     pub elapsed_seconds: i64,
     pub agents: Vec<AgentPulseEntry>,
     pub files_changed: usize,

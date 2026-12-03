@@ -379,8 +379,36 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let name: String
     let path: String
     let branch: String
+    var parentWorktreeId: String?
+    var baseBranch: String?
     let status: String
     let agentIds: [String]
+}
+
+struct WorkspaceWorktreeRow: Identifiable {
+    let worktree: WorkspaceWorktree
+    let ancestors: [String]
+    var id: String { worktree.id }
+
+    static func hierarchy(_ worktrees: [WorkspaceWorktree]) -> [Self] {
+        let ids = Set(worktrees.map(\.id))
+        let byParent = Dictionary(grouping: worktrees) { worktree in
+            worktree.parentWorktreeId.flatMap { ids.contains($0) ? $0 : nil }
+        }
+        var rows: [Self] = []
+        var shown: Set<String> = []
+        func append(_ worktree: WorkspaceWorktree, ancestors: [String]) {
+            guard shown.insert(worktree.id).inserted else { return }
+            rows.append(Self(worktree: worktree, ancestors: ancestors))
+            for child in byParent[worktree.id] ?? [] {
+                append(child, ancestors: ancestors + [worktree.id])
+            }
+        }
+        for worktree in byParent[nil] ?? [] { append(worktree, ancestors: []) }
+        // Keep entries visible even if a partial or malformed snapshot has a cycle.
+        for worktree in worktrees { append(worktree, ancestors: []) }
+        return rows
+    }
 }
 struct WorkspaceInventory: Decodable, Sendable {
     let machine: String

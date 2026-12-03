@@ -147,6 +147,7 @@ fn register_worktree(root: &Path, id: &str, path: &Path) {
             path: p(path),
             branch: format!("pu/{id}"),
             base_branch: None,
+            parent_worktree_id: None,
             status: pu_core::types::WorktreeStatus::Active,
             agents: Default::default(),
             created_at: chrono::Utc::now(),

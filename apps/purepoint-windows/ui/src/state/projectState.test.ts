@@ -532,9 +532,19 @@ describe('ProjectState', () => {
     );
     expect(swarms).toEqual([`${root}:full`]);
     project.handlePaletteResult({ kind: 'createWorktree', name: null }, null);
+    project.handlePaletteResult(
+      { kind: 'createWorktree', name: 'child' },
+      { kind: 'worktree', id: 'wt-parent', projectId: root },
+    );
     project.handlePaletteResult({ kind: 'openFilePane', path: null }, null);
-    await until(() => requests.length === 1);
+    await until(() => requests.length === 2);
     expect(requests[0]).toEqual({ type: 'create_worktree', project_root: root, name: null });
+    expect(requests[1]).toEqual({
+      type: 'nested_worktree',
+      project_root: root,
+      parent_worktree_id: 'wt-parent',
+      request: { type: 'create_worktree', project_root: root, name: 'child' },
+    });
   });
 
   it('sends worktree removals through the watcher release', async () => {

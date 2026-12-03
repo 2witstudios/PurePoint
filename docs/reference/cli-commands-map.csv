@@ -3,6 +3,8 @@ pu init,Init,1,Creates .pu/ directory and pu.db
 pu projects add,Init,1,Adds a folder as a project (same as pu init)
 pu projects remove,RemoveProject,1,Removes a project for every device; files are kept
 pu spawn,Spawn,1,Most complex command — worktree + agents
+pu migrate-worktrees,(local),1,Preview or apply the version 1 worktree manifest migration
+pu worktree-base,Inventory,1,Report the receiving branch for a managed worktree
 pu status,Status,1,Returns full workspace state from daemon
 pu kill,Kill,1,Stop agents; optionally remove worktrees
 pu attach,Attach,1,Enters interactive attach mode via daemon IPC

@@ -32,6 +32,8 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                 return model
             }
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)
+        case .error("MANIFEST_MIGRATION_REQUIRED", let message):
+            throw DaemonWorkspaceError.manifestMigrationRequired(message)
         case .error(_, let message):
             throw DaemonWorkspaceError.rejected(message)
         default:
@@ -56,18 +58,21 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                 branch: entry.branch,
                 status: entry.status,
                 agents: agents,
-                baseBranch: entry.baseBranch
+                baseBranch: entry.baseBranch,
+                parentWorktreeId: entry.parentWorktreeId
             )
         }
     }
 }
 
 enum DaemonWorkspaceError: Error, LocalizedError {
+    case manifestMigrationRequired(String)
     case rejected(String)
     case unexpectedResponse(String)
 
     var errorDescription: String? {
         switch self {
+        case .manifestMigrationRequired(let message): message
         case .rejected(let msg): msg
         case .unexpectedResponse(let detail): "Unexpected response from daemon: \(detail)"
         }

@@ -135,6 +135,24 @@ private func expectHealth(_ response: DaemonResponse) {
 
 struct DaemonTransportTests {
 
+    @Test func givenNestedWorktreeCreationShouldEncodeBothScopesAndNeverRetryItAfterSending() throws {
+        let root = "/tmp/integration-project"
+        let request = DaemonRequest.nestedWorktree(
+            projectRoot: root, parentWorktreeId: "wt-parent",
+            request: .createWorktree(projectRoot: root, name: "slice"))
+        let data = try JSONEncoder().encode(request)
+        let outer = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let inner = try #require(outer["request"] as? [String: Any])
+
+        #expect(outer["type"] as? String == "nested_worktree")
+        #expect(outer["project_root"] as? String == root)
+        #expect(outer["parent_worktree_id"] as? String == "wt-parent")
+        #expect(inner["type"] as? String == "create_worktree")
+        #expect(inner["project_root"] as? String == root)
+        #expect(inner["name"] as? String == "slice")
+        #expect(!request.isIdempotent)
+    }
+
     @MainActor @Test(.timeLimit(.minutes(1)))
     func spawningFromWorkspaceSelectionAddsATabToTheFocusedPane() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-tabs-\(UUID())")

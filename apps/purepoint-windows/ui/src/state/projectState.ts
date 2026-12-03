@@ -53,6 +53,7 @@ import {
 } from '../services/subscriptions';
 import { sendReleasingWatchers, unwatch, watchManifest, type WatchId } from '../services/watchers';
 import {
+  DaemonWorkspaceError,
   DaemonWorkspaceService,
   workspaceSnapshot,
   type WorkspaceService,
@@ -374,6 +375,7 @@ export class ProjectState {
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (!current()) return;
+        this.reportMigrationRequired(error);
         this.logBackground(error, `loading ${root} after opening it`);
         return;
       }
@@ -403,6 +405,7 @@ export class ProjectState {
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (this.openTask !== task) return;
+        this.reportMigrationRequired(error);
         // The machine row reports reachability; the status stream retries on its own.
         this.env.log(`[Remote ${this.projectId}] status failed: ${errorMessage(error)}`);
       }
@@ -653,18 +656,22 @@ export class ProjectState {
         return workspace === null ? null : containerWorktreeId(workspace.container);
       },
     });
+    const request = {
+      type: 'spawn',
+      project_root: this.projectRoot,
+      prompt: options.prompt,
+      agent: options.agent,
+      name: options.name ?? null,
+      root: target.root,
+      worktree: target.worktree,
+      command: options.command ?? null,
+      mode: spawnMode(),
+    } as const;
     this.sendDaemonRequest(
-      {
-        type: 'spawn',
-        project_root: this.projectRoot,
-        prompt: options.prompt,
-        agent: options.agent,
-        name: options.name ?? null,
-        root: target.root,
-        worktree: target.worktree,
-        command: options.command ?? null,
-        mode: spawnMode(),
-      },
+      this.withWorktreeParent(
+        request,
+        options.isWorktree ? this.worktreeParentForSelection(options.selection) : null,
+      ),
       (response) => {
         if (response.type !== 'spawn_result') return;
         if (this.owner?.projectState(this.projectId) != null) {
@@ -762,17 +769,38 @@ export class ProjectState {
     );
   }
 
-  createWorktree(name: string | null): void {
-    this.sendDaemonRequest(
-      { type: 'create_worktree', project_root: this.projectRoot, name },
-      (response) => {
-        if (response.type !== 'create_worktree_result') return;
-        if (this.owner?.projectState(this.projectId) != null) {
-          this.owner.setActiveProjectRoot(this.projectId);
-        }
-        this.owner?.setPendingSelectWorktreeId(response.worktree_id);
-      },
-    );
+  worktreeParentForSelection(selection: SidebarSelection | null): string | null {
+    if (selection?.kind === 'worktree') return selection.id;
+    if (selection?.kind !== 'workspace') return null;
+    const workspace = this.registry
+      ?.workspaces(this.projectId)
+      .find(({ id }) => id === selection.id);
+    return workspace === undefined ? null : containerWorktreeId(workspace.container);
+  }
+
+  private withWorktreeParent(
+    request: Extract<Request, { type: 'create_worktree' | 'spawn' }>,
+    parentWorktreeId: string | null,
+  ): Request {
+    return parentWorktreeId === null
+      ? request
+      : {
+          type: 'nested_worktree',
+          project_root: this.projectRoot,
+          parent_worktree_id: parentWorktreeId,
+          request,
+        };
+  }
+
+  createWorktree(name: string | null, parentWorktreeId: string | null = null): void {
+    const request = { type: 'create_worktree', project_root: this.projectRoot, name } as const;
+    this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
+      if (response.type !== 'create_worktree_result') return;
+      if (this.owner?.projectState(this.projectId) != null) {
+        this.owner.setActiveProjectRoot(this.projectId);
+      }
+      this.owner?.setPendingSelectWorktreeId(response.worktree_id);
+    });
   }
 
   /**
@@ -783,6 +811,7 @@ export class ProjectState {
     result: CommandPaletteResult,
     selection: SidebarSelection | null,
     runLocalSwarm?: (projectRoot: string, name: string) => Promise<void>,
+    parentWorktreeId = this.worktreeParentForSelection(selection),
   ): void {
     switch (result.kind) {
       case 'spawnBuiltIn':
@@ -817,7 +846,7 @@ export class ProjectState {
         }
         return;
       case 'createWorktree':
-        this.createWorktree(result.name);
+        this.createWorktree(result.name, parentWorktreeId);
         return;
       case 'openFilePane':
       case 'openBrowserPane':
@@ -966,6 +995,12 @@ export class ProjectState {
     if (!isCancellation(error)) this.env.log(`[Daemon] ${context}: ${errorMessage(error)}`);
   }
 
+  private reportMigrationRequired(error: unknown): void {
+    if (error instanceof DaemonWorkspaceError && error.code === 'MANIFEST_MIGRATION_REQUIRED') {
+      this.owner?.showError(error.message);
+    }
+  }
+
   private async sendRetryingOnce(request: Request): Promise<Response> {
     try {
       return await this.send(request);
@@ -1012,7 +1047,9 @@ export class ProjectState {
           this.owner?.showError(
             request.type === 'delete_worktree_local' && response.code === 'PARSE_ERROR'
               ? 'Update the daemon to remove worktrees locally only.'
-              : response.message,
+              : request.type === 'nested_worktree' && response.code === 'PARSE_ERROR'
+                ? 'Update the daemon to create child worktrees.'
+                : response.message,
           );
           onFailure?.();
         } else {

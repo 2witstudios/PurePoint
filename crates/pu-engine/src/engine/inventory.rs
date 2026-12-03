@@ -730,6 +730,8 @@ impl Engine {
                         name: wt.name.clone(),
                         path: wt.path.clone(),
                         branch: wt.branch.clone(),
+                        base_branch: wt.base_branch.clone(),
+                        parent_worktree_id: wt.parent_worktree_id.clone(),
                         status: wt.status,
                         agent_ids,
                     });
@@ -1444,6 +1446,7 @@ mod tests {
                 path: format!("{second}/.pu/worktrees/wt-1"),
                 branch: "pu/feature".into(),
                 base_branch: None,
+                parent_worktree_id: None,
                 status: WorktreeStatus::Active,
                 agents,
                 created_at: chrono::Utc::now(),

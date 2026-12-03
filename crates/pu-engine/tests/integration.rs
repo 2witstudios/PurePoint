@@ -133,8 +133,9 @@ async fn given_manifest_should_be_readable_by_macos_app() {
     assert!(v.get("projectRoot").is_some());
     assert!(v.get("createdAt").is_some());
     assert!(v.get("updatedAt").is_some());
-    assert!(v.get("worktrees").is_some());
-    assert!(v.get("version").is_some());
+    assert!(v.get("worktreesById").is_some());
+    assert_eq!(v["version"], 2);
+    assert!(v.get("worktrees").is_none());
 
     // No snake_case keys
     assert!(v.get("project_root").is_none());

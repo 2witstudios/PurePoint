@@ -53,17 +53,7 @@ export type SidebarMenuAction =
   | { readonly kind: 'hideProject'; readonly projectId: string }
   | { readonly kind: 'removeProject'; readonly projectId: string }
   | { readonly kind: 'moveProjectUp'; readonly projectId: string }
-  | { readonly kind: 'moveProjectDown'; readonly projectId: string }
-  | {
-      readonly kind: 'newAgentInWorktree';
-      readonly projectId: string;
-      readonly worktreeId: string;
-    }
-  | {
-      readonly kind: 'newTerminalInWorktree';
-      readonly projectId: string;
-      readonly worktreeId: string;
-    };
+  | { readonly kind: 'moveProjectDown'; readonly projectId: string };
 
 /** One line of a sidebar menu. */
 export type SidebarMenuEntry =
@@ -116,14 +106,6 @@ export function contextMenu(
     case 'sectionHeader':
       return [];
   }
-}
-
-/** The menu behind a worktree row's add button. */
-export function worktreeAddMenu(projectId: string, worktreeId: string): SidebarMenuEntry[] {
-  return [
-    item('New Agent', { kind: 'newAgentInWorktree', projectId, worktreeId }),
-    item('New Terminal', { kind: 'newTerminalInWorktree', projectId, worktreeId }),
-  ];
 }
 
 export interface SidebarAccessibilityAction {

@@ -14,22 +14,23 @@ extension SidebarOutlineView {
         }
 
         let hub = appState.agentsHubState
-        vc.onShowCommandPalette = { project, sel, includeWorktree in
-            let builtIns = includeWorktree ? AgentVariant.variantsWithWorktree : AgentVariant.allVariants
+        vc.onShowCommandPalette = { project, sel, includeSwarms in
+            let destination = project.worktreePaletteDestination(selection: sel)
             let window = NSApp.keyWindow
             CommandPalettePanel.requestOpen {
                 await hub.loadAll(projectRoots: appState.libraryProjectRoots)
                 let items = CommandPaletteItem.buildItems(
-                    builtInVariants: builtIns,
+                    builtInVariants: AgentVariant.variantsWithWorktree,
                     agents: hub.agents,
-                    swarms: includeWorktree ? hub.swarms : [],
-                    preferredOrder: settingsState.commandPaletteOrder
+                    swarms: includeSwarms ? hub.swarms : [],
+                    preferredOrder: settingsState.commandPaletteOrder,
+                    worktreeSubtitle: destination.subtitle
                 )
 
                 CommandPalettePanel.show(
                     relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
                 ) { result in
-                    project.handlePaletteResult(result, selection: sel, hub: hub)
+                    project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
                 }
             }
         }

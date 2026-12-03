@@ -4,16 +4,23 @@ use crate::error::PuError;
 use crate::paths;
 use crate::types::{AgentEntry, Manifest, TriggerCheckpoint, TriggerState};
 
+mod worktree_migration;
+pub use worktree_migration::{WorktreeMigrationReport, migrate_worktrees};
+
 pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
-    let path = paths::manifest_path(project_root);
-    let content = std::fs::read_to_string(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            PuError::NotInitialized
+    let content = read_manifest_text(project_root)?;
+    let mut manifest: Manifest = serde_json::from_str(&content).map_err(|error| {
+        #[derive(serde::Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        if serde_json::from_str::<Version>(&content).is_ok_and(|header| header.version == 1) {
+            PuError::ManifestMigrationRequired
         } else {
-            PuError::Io(e)
+            PuError::Json(error)
         }
     })?;
-    let mut manifest: Manifest = serde_json::from_str(&content)?;
+    manifest.validate_worktrees()?;
     for agent in agents_mut(&mut manifest) {
         agent.signal = None;
         if matches!(
@@ -29,10 +36,19 @@ pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     Ok(manifest)
 }
 
-pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuError> {
-    use std::io::Write;
-
+fn read_manifest_text(project_root: &Path) -> Result<String, PuError> {
     let path = paths::manifest_path(project_root);
+    std::fs::read_to_string(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            PuError::NotInitialized
+        } else {
+            PuError::Io(e)
+        }
+    })
+}
+
+pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuError> {
+    manifest.validate_worktrees()?;
     // AgentEntry is also live wire data. The on-disk projection preserves the
     // original state vocabulary and leaves unresolved work inert on downgrade.
     let mut persisted = manifest.clone();
@@ -49,6 +65,12 @@ pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), Pu
         }
     }
     let content = serde_json::to_string_pretty(&persisted)? + "\n";
+    write_atomic(&paths::manifest_path(project_root), content.as_bytes())?;
+    Ok(())
+}
+
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
 
     // Atomic write: write to a temp file unique to this writer, fsync, then
     // rename. A shared temp path would let two writers interleave into it.
@@ -58,19 +80,18 @@ pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), Pu
     let write = || -> std::io::Result<()> {
         let file = std::fs::File::create(&tmp_path)?;
         let mut writer = std::io::BufWriter::new(file);
-        writer.write_all(content.as_bytes())?;
+        writer.write_all(content)?;
         let file = writer
             .into_inner()
             .map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()?;
-        crate::fs_retry::rename(&tmp_path, &path)
+        crate::fs_retry::rename(&tmp_path, path)
     };
     // The temp name is unique per write, so a failed write must clean up after
     // itself or every failure leaves another file in .pu/.
     write().inspect_err(|_| {
         let _ = crate::fs_retry::remove_file(&tmp_path);
-    })?;
-    Ok(())
+    })
 }
 
 fn agents_mut(manifest: &mut Manifest) -> impl Iterator<Item = &mut AgentEntry> {
@@ -86,6 +107,15 @@ pub fn update_manifest(
     project_root: &Path,
     updater: impl FnOnce(Manifest) -> Manifest,
 ) -> Result<Manifest, PuError> {
+    let _lock = lock_manifest(project_root)?;
+    let manifest = read_manifest(project_root)?;
+    let mut updated = updater(manifest);
+    updated.updated_at = chrono::Utc::now();
+    write_manifest(project_root, &updated)?;
+    Ok(updated)
+}
+
+fn lock_manifest(project_root: &Path) -> Result<std::fs::File, PuError> {
     let path = paths::manifest_path(project_root);
 
     // Lock the manifest during update. The lock file is never deleted: unlinking
@@ -101,11 +131,7 @@ pub fn update_manifest(
     // Fully qualified: std's inherent `File::lock` would otherwise shadow the trait.
     FileExt::lock(&lock_file).map_err(|_| PuError::ManifestLocked)?;
 
-    let manifest = read_manifest(project_root)?;
-    let mut updated = updater(manifest);
-    updated.updated_at = chrono::Utc::now();
-    write_manifest(project_root, &updated)?;
-    Ok(updated)
+    Ok(lock_file)
 }
 
 #[cfg(test)]
@@ -166,7 +192,7 @@ mod tests {
             LegacyTriggerState::Failed
         );
         assert_eq!(
-            legacy_state(&stored["worktrees"]["wt-test"]["agents"]["ag-worktree"]),
+            legacy_state(&stored["worktreesById"]["wt-test"]["agents"]["ag-worktree"]),
             LegacyTriggerState::Gating
         );
         let restored = read_manifest(root).unwrap();
@@ -257,15 +283,15 @@ mod tests {
 
         // when
         let updated = update_manifest(root, |mut m| {
-            m.version = 99;
+            m.project_root = "/updated".into();
             m
         })
         .unwrap();
 
         // then
-        assert_eq!(updated.version, 99);
+        assert_eq!(updated.project_root, "/updated");
         let reloaded = read_manifest(root).unwrap();
-        assert_eq!(reloaded.version, 99);
+        assert_eq!(reloaded.project_root, "/updated");
     }
 
     #[test]
@@ -275,7 +301,7 @@ mod tests {
             "version": 2,
             "projectRoot": "/test",
             "sessionName": "ppg-test",
-            "worktrees": {},
+            "worktreesById": {},
             "agents": {},
             "createdAt": "2026-03-01T00:00:00Z",
             "updatedAt": "2026-03-01T00:00:00Z"
@@ -394,7 +420,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("signal");
-        legacy["worktrees"]["wt-1"]["agents"]["ag-worker"]
+        legacy["worktreesById"]["wt-1"]["agents"]["ag-worker"]
             .as_object_mut()
             .unwrap()
             .remove("signal");

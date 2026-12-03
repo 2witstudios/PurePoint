@@ -79,7 +79,7 @@ final class AppState {
     var showSettings = false
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     var pendingSelectAgentId: String?
-    var pendingSelectWorktreeId: String?
+    var pendingSelectWorktree: SidebarSelection?
     /// Workspace to select once the sidebar has it — used to restore the last session.
     var pendingSelectWorkspaceId: String?
     var pendingSignalDestination: AgentSignalDestination?
@@ -632,8 +632,8 @@ final class AppState {
                 let root = registry?.projectRoot(forWorkspace: id) {
                 activeProjectRoot = root
             }
-        case .worktree(let id):
-            if let root = projectState(forWorktreeId: id)?.projectId {
+        case .worktree(let id, let projectId):
+            if let root = projectId ?? projectState(forWorktreeId: id)?.projectId {
                 activeProjectRoot = root
             }
         case .project(let root), .channel(let root):
@@ -723,8 +723,9 @@ final class AppState {
         managedProjects.first { $0.agent(byId: agentId) != nil }
     }
 
-    func projectState(forWorktreeId worktreeId: String) -> ProjectState? {
-        managedProjects.first { $0.worktrees.contains { $0.id == worktreeId } }
+    func projectState(forWorktreeId worktreeId: String, inProject projectId: String? = nil) -> ProjectState? {
+        if let projectId { return projectState(forId: projectId) }
+        return managedProjects.first { $0.worktrees.contains { $0.id == worktreeId } }
     }
 
     /// The project with this key (`ProjectKey.id`; a local project's id is its root).

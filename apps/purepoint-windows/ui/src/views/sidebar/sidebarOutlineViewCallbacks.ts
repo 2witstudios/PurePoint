@@ -6,9 +6,7 @@
 // Differences from Swift:
 // - Callbacks address projects and machines by id; the live `ProjectState` is looked up here.
 // - The terminal view cache (`viewCache.remove`) is WIN-7.3; nothing is cached yet to drop.
-// - The add buttons open the command palette (views/palette/openPalette.ts); the worktree add
-//   menu's New Terminal (`onAddTerminal`) spawns a terminal, or asks the palette for its name when
-//   Point Guard does not name agents (WIN-7.8).
+// - The add buttons open the command palette for the clicked row.
 // - Hide on This PC (`onHideProject`) is `AppState.closeProject`, which hides a remote project on
 //   this PC only. The terminal view cache drops hidden terminals on its own (WIN-7.3).
 // - A remote project's removal error is shown on its machine row.
@@ -17,12 +15,7 @@
 
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import type { AppState } from '../../state/appState.ts';
-import {
-  type CommandPaletteRequest,
-  openCommandPalette,
-  palettePreferences,
-  showAddTerminalPalette,
-} from '../palette/openPalette.ts';
+import { type CommandPaletteRequest, openCommandPalette } from '../palette/openPalette.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import type {
   SidebarOutlineCallbacks,
@@ -38,8 +31,6 @@ export interface WireCallbacksOptions {
   readonly select: (selection: SidebarSelection | null, options?: SidebarSelectOptions) => void;
   /** Defaults to the app's command palette. */
   readonly showCommandPalette?: (request: CommandPaletteRequest) => void;
-  /** Swift `settingsState.usePointGuardNames`; defaults to the palette preference. */
-  readonly pointGuardNamesAgents?: () => boolean;
 }
 
 /** Swift `SidebarOutlineView.wireCallbacks`. */
@@ -47,8 +38,6 @@ export function wireCallbacks(
   app: AppState,
   options: WireCallbacksOptions,
 ): SidebarOutlineCallbacks {
-  const pointGuardNamesAgents =
-    options.pointGuardNamesAgents ?? (() => palettePreferences().usePointGuardNames);
   const machine = (machineId: string) =>
     app.machines.find((candidate) => candidate.machine.id === machineId);
   const showCommandPalette =
@@ -116,18 +105,6 @@ export function wireCallbacks(
 
     onOpenRemoteProject: (machineId) => {
       useMachineSheets.getState().openFolderPicker(machineId);
-    },
-
-    // The worktree add menu's New Terminal: Point Guard names it, or the palette asks for a name.
-    onAddTerminal: (projectId, worktreeId) => {
-      const project = app.projectState(projectId);
-      if (project === null) return;
-      const selection: SidebarSelection = { kind: 'worktree', id: worktreeId };
-      if (pointGuardNamesAgents()) {
-        project.createAgent({ agent: 'terminal', prompt: '', selection });
-      } else {
-        showAddTerminalPalette(app, project, selection);
-      }
     },
 
     onKillWorktreeAgents: (projectId, worktreeId) => {

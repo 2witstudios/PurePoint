@@ -29,6 +29,7 @@ pub mod status;
 pub mod swarm;
 pub mod trigger;
 pub mod watch;
+pub mod worktrees;
 
 use std::collections::HashMap;
 

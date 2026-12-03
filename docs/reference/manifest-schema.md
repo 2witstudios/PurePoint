@@ -2,15 +2,19 @@
 
 The manifest at `.pu/manifest.json` is the single source of truth for workspace state. It is managed by the daemon; do not edit it directly.
 
-All fields use camelCase JSON serialization. Optional fields are omitted when null or false.
+All fields use camelCase JSON serialization. The daemon requires version 2. Run
+`pu migrate-worktrees` to preview and `pu migrate-worktrees --apply` to convert
+from version 1. Stop the project's writers before applying. The command saves
+`.pu/manifest.v1.json.bak` before replacing the manifest. The renamed required
+worktree map keeps older writers from loading the new file.
 
 ## Root object
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "projectRoot": "/path/to/project",
-  "worktrees": {},
+  "worktreesById": {},
   "agents": {},
   "createdAt": "2026-03-08T00:00:00Z",
   "updatedAt": "2026-03-08T12:00:00Z"
@@ -19,9 +23,9 @@ All fields use camelCase JSON serialization. Optional fields are omitted when nu
 
 | Field | Type | Description |
 |---|---|---|
-| `version` | number | Schema version (currently `1`) |
+| `version` | number | Schema version (currently `2`) |
 | `projectRoot` | string | Absolute path to the project |
-| `worktrees` | map&lt;string, WorktreeEntry&gt; | Worktrees keyed by worktree ID |
+| `worktreesById` | map&lt;string, WorktreeEntry&gt; | Worktrees keyed by worktree ID |
 | `agents` | map&lt;string, AgentEntry&gt; | Root-level agents keyed by agent ID |
 | `createdAt` | datetime | When the workspace was initialized |
 | `updatedAt` | datetime | Last modification timestamp |
@@ -35,6 +39,7 @@ All fields use camelCase JSON serialization. Optional fields are omitted when nu
 | `path` | string | yes | Absolute path to worktree directory |
 | `branch` | string | yes | Git branch name, typically `pu/{name}` |
 | `baseBranch` | string | no | Base branch (e.g., `"main"`) |
+| `parentWorktreeId` | string or null | yes | Same-project parent worktree ID, or null for a top-level worktree |
 | `status` | WorktreeStatus | yes | Lifecycle state |
 | `agents` | map&lt;string, AgentEntry&gt; | yes | Agents in this worktree |
 | `createdAt` | datetime | yes | ISO 8601 |
@@ -112,15 +117,16 @@ All fields use camelCase JSON serialization. Optional fields are omitted when nu
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "projectRoot": "/Users/jono/myproject",
-  "worktrees": {
+  "worktreesById": {
     "wt-abc12345": {
       "id": "wt-abc12345",
       "name": "fix-auth",
       "path": "/Users/jono/myproject/.pu/worktrees/wt-abc12345",
       "branch": "pu/fix-auth",
       "baseBranch": "main",
+      "parentWorktreeId": null,
       "status": "active",
       "agents": {
         "ag-xyz98765": {

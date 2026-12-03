@@ -126,6 +126,74 @@ pub async fn create_worktree(
     Ok(())
 }
 
+/// Verify a linked checkout against the repository and return the commit of
+/// the exact expected branch, even when a tag shares its short name.
+pub(crate) async fn worktree_branch_tip(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+) -> std::io::Result<String> {
+    let (top, dir, common) = hook_location(path).await?;
+    let (_, _, root_common) = hook_location(root).await?;
+    let path = pu_core::canon::canonicalize(path)?;
+    if !pu_core::canon::same_path(top, &path)
+        || !pu_core::canon::same_path(&common, root_common)
+        || pu_core::canon::same_path(dir, common)
+    {
+        return Err(std::io::Error::other(
+            "worktree is not a linked checkout of the project",
+        ));
+    }
+
+    let expected = format!("refs/heads/{branch}");
+    if read_worktree_ref(&["symbolic-ref", "HEAD"], &path).await? != expected {
+        return Err(std::io::Error::other(format!(
+            "worktree no longer checks out {branch}"
+        )));
+    }
+    read_worktree_ref(
+        &["rev-parse", "--verify", &format!("{expected}^{{commit}}")],
+        &path,
+    )
+    .await
+}
+
+async fn read_worktree_ref(args: &[&str], path: &Path) -> std::io::Result<String> {
+    let output =
+        tokio::time::timeout(GIT_TIMEOUT, hook_git_command(path).args(args).output()).await??;
+    if !output.status.success() {
+        return Err(std::io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Creating a child must not delete an existing local branch. The caller has
+/// already checked the parent and pinned the starting commit.
+pub(crate) async fn create_child_worktree(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+    commit: &str,
+) -> std::io::Result<()> {
+    let path_arg = path.to_string_lossy();
+    let result = run_git(&["worktree", "add", "-b", branch, &path_arg, commit], root).await;
+    // A post-checkout hook can fail after Git creates the checkout. The
+    // destination is unique to this attempt, so only undo a verified checkout.
+    if result.is_err()
+        && worktree_branch_tip(root, path, branch)
+            .await
+            .as_deref()
+            .ok()
+            == Some(commit)
+        && remove_worktree(root, path).await.is_ok()
+    {
+        let _ = delete_local_branch(root, branch).await;
+    }
+    result.map(|_| ())
+}
+
 /// Install into Git's effective default hooks directory. Linked worktrees
 /// share it, so the daemon checks managed ownership before running a gate.
 pub async fn install_hooks(worktree: &Path, project_root: &Path) -> std::io::Result<()> {

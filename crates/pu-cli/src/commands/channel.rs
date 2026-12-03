@@ -47,7 +47,7 @@ pub enum ChannelAction {
 
 // Explicit and environment paths identify the project directly. Git discovery
 // follows common metadata, so linked worktrees and root subdirectories agree.
-fn resolve_root(
+pub(super) fn resolve_root(
     explicit: Option<&str>,
     env_root: Option<&str>,
     cwd: &Path,

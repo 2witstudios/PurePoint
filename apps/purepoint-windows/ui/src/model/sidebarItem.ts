@@ -57,14 +57,15 @@ export const NAV_ITEM_ICONS: Record<SidebarNavItem, string> = {
 export type SidebarSelection =
   | { readonly kind: 'nav'; readonly item: SidebarNavItem }
   | { readonly kind: 'workspace'; readonly id: string }
-  | { readonly kind: 'worktree'; readonly id: string }
+  | { readonly kind: 'worktree'; readonly id: string; readonly projectId?: string }
   | { readonly kind: 'channel'; readonly id: string }
   | { readonly kind: 'project'; readonly id: string };
 
 export const selection = {
   nav: (item: SidebarNavItem): SidebarSelection => ({ kind: 'nav', item }),
   workspace: (id: string): SidebarSelection => ({ kind: 'workspace', id }),
-  worktree: (id: string): SidebarSelection => ({ kind: 'worktree', id }),
+  worktree: (id: string, projectId?: string): SidebarSelection =>
+    projectId === undefined ? { kind: 'worktree', id } : { kind: 'worktree', id, projectId },
   channel: (id: string): SidebarSelection => ({ kind: 'channel', id }),
   project: (id: string): SidebarSelection => ({ kind: 'project', id }),
 };
@@ -73,6 +74,12 @@ export function selectionsEqual(a: SidebarSelection | null, b: SidebarSelection 
   if (a === null || b === null) return a === b;
   if (a.kind === 'nav' || b.kind === 'nav') {
     return a.kind === 'nav' && b.kind === 'nav' && a.item === b.item;
+  }
+  if (a.kind === 'worktree' && b.kind === 'worktree') {
+    return (
+      a.id === b.id &&
+      (a.projectId === undefined || b.projectId === undefined || a.projectId === b.projectId)
+    );
   }
   return a.kind === b.kind && a.id === b.id;
 }
@@ -263,6 +270,7 @@ export type SidebarNode =
       readonly kind: 'workspace';
       readonly workspace: Workspace;
       readonly workspaceState: WorkspaceRenderState;
+      readonly projectId: string;
     })
   /** The "MACHINES" section title below the local projects. */
   | (NodeBase & { readonly kind: 'sectionHeader'; readonly title: string })
@@ -326,6 +334,7 @@ function workspaceNode(
   return {
     kind: 'workspace',
     workspace,
+    projectId: project.projectId,
     workspaceState: workspaceRenderState(workspace, project, now),
     id: workspace.id,
     rowKey: rowKey('workspace', workspace.id, parentKey),
@@ -334,8 +343,7 @@ function workspaceNode(
 }
 
 /**
- * A project row with its subtree: the project root's workspaces first, then one row per worktree
- * holding that worktree's workspaces.
+ * A project row with root workspaces, then worktree groups with their workspaces and children.
  */
 export function projectNode(
   project: ProjectSnapshot,
@@ -347,19 +355,41 @@ export function projectNode(
   const children: SidebarNode[] = workspaces
     .filter((workspace) => workspace.container.kind === 'projectRoot' && !isPointGuard(workspace))
     .map((workspace) => workspaceNode(workspace, projectKey, project, now));
+  const knownIds = new Set(project.worktrees.map((worktree) => worktree.id));
+  const childrenByParent = new Map<string | null, WorktreeModel[]>();
   for (const worktree of project.worktrees) {
-    const worktreeKey = rowKey('worktree', worktree.id, projectKey);
-    const container = worktreeContainer(worktree.id);
-    children.push({
-      kind: 'worktree',
-      worktree,
-      projectId: project.projectId,
-      id: worktree.id,
-      rowKey: worktreeKey,
-      children: workspaces
-        .filter((workspace) => containersEqual(workspace.container, container))
-        .map((workspace) => workspaceNode(workspace, worktreeKey, project, now)),
-    });
+    const parentId = worktree.parentWorktreeId;
+    const key = parentId !== null && knownIds.has(parentId) ? parentId : null;
+    const siblings = childrenByParent.get(key) ?? [];
+    siblings.push(worktree);
+    childrenByParent.set(key, siblings);
   }
+  const shown = new Set<string>();
+  const worktreeNodes = (worktrees: readonly WorktreeModel[]): SidebarNode[] =>
+    worktrees.flatMap((worktree) => {
+      if (shown.has(worktree.id)) return [];
+      shown.add(worktree.id);
+      // Keep identity stable for a worktree on this project, independent of its tree position.
+      const worktreeKey = rowKey('worktree', worktree.id, projectKey);
+      const container = worktreeContainer(worktree.id);
+      return [
+        {
+          kind: 'worktree',
+          worktree,
+          projectId: project.projectId,
+          id: worktree.id,
+          rowKey: worktreeKey,
+          children: [
+            ...workspaces
+              .filter((workspace) => containersEqual(workspace.container, container))
+              .map((workspace) => workspaceNode(workspace, worktreeKey, project, now)),
+            ...worktreeNodes(childrenByParent.get(worktree.id) ?? []),
+          ],
+        },
+      ];
+    });
+  children.push(...worktreeNodes(childrenByParent.get(null) ?? []));
+  // A partial or malformed snapshot must still leave every checkout reachable.
+  children.push(...worktreeNodes(project.worktrees));
   return { kind: 'project', project, id: project.projectId, rowKey: projectKey, children };
 }

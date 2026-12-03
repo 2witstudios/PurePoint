@@ -7,6 +7,8 @@ export type WorktreeInventoryEntry = {
   name: string;
   path: string;
   branch: string;
+  parent_worktree_id?: string | null;
+  base_branch?: string | null;
   status: WorktreeStatus;
   agent_ids: Array<string>;
 };

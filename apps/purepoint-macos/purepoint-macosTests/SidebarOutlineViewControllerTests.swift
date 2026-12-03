@@ -100,10 +100,11 @@ struct SidebarOutlineViewControllerTests {
 
     @Test func givenWorktreeAddShouldOpenThePaletteForTheClickedRow() throws {
         let (controller, _) = try makeSidebarController()
-        let firstProject = makeSidebarProject(root: "/tmp/sidebar-first", worktreeCount: 1)
-        let secondProject = makeSidebarProject(root: "/tmp/sidebar-second", worktreeCount: 1)
+        let firstProject = makeSidebarProject(root: "/tmp/sidebar-first", worktreeCount: 2)
+        let secondProject = makeSidebarProject(root: "/tmp/sidebar-second", worktreeCount: 2)
+        secondProject.worktrees[1].parentWorktreeId = "wt-0"
         controller.rebuildNodes(projects: [firstProject, secondProject])
-        let node = try #require(controller.projectNodes[1].children.first)
+        let node = try #require(controller.projectNodes[1].children.first?.children.first)
         let cell = try #require(
             controller.outlineView(controller.outlineView, viewFor: nil, item: node) as? SidebarMacCell)
         var opens: [(ProjectState, SidebarSelection?, Bool)] = []
@@ -113,10 +114,34 @@ struct SidebarOutlineViewControllerTests {
         add()
 
         #expect(opens.count == 1)
-        let (project, selection, includeNewWorktree) = try #require(opens.first)
+        let (project, selection, includeSwarms) = try #require(opens.first)
         #expect(project === secondProject)
-        #expect(selection == .worktree("wt-0"))
-        #expect(!includeNewWorktree)
+        #expect(selection == .worktree("wt-1", projectId: secondProject.projectId))
+        #expect(!includeSwarms)
+
+        controller.selectNode(for: selection)
+        #expect((controller.outlineView.item(atRow: controller.outlineView.selectedRow) as? SidebarNode) === node)
+    }
+
+    @Test func givenAgentRowAddShouldOpenThePaletteForItsWorkspace() throws {
+        let (controller, _) = try makeSidebarController()
+        let project = makeSidebarProject(root: "/tmp/sidebar-agent-plus", worktreeCount: 1)
+        let workspace = makeSidebarWorkspace(agentId: "agent-wt-0", in: .worktree("wt-0"))
+        controller.workspacesByProject = [project.projectId: [workspace]]
+        controller.rebuildNodes(projects: [project])
+        let node = try #require(controller.projectNodes[0].children.first?.children.first)
+        let cell = try #require(
+            controller.outlineView(controller.outlineView, viewFor: nil, item: node) as? SidebarMacCell)
+        var opens: [SidebarSelection?] = []
+        controller.onShowCommandPalette = { scope, selection, includeSwarms in
+            #expect(scope === project)
+            #expect(!includeSwarms)
+            opens.append(selection)
+        }
+
+        try #require(cell.onAdd)()
+
+        #expect(opens == [.workspace(workspace.id)])
     }
 
     @Test func givenUnreadChannelChangesShouldRefreshProjectBadgeWithoutChildRows() async throws {

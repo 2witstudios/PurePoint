@@ -153,9 +153,17 @@ enum CommandPaletteItem: Identifiable {
         swarms: [SwarmDefinition],
         includeFiles: Bool = false,
         files: [PaletteFileEntry] = [],
-        preferredOrder: [String] = []
+        preferredOrder: [String] = [],
+        worktreeSubtitle: String? = nil
     ) -> [CommandPaletteItem] {
-        let builtIns = builtInVariants.map { CommandPaletteItem.builtIn($0) }
+        let builtIns = builtInVariants.map { variant in
+            guard variant.kind == .worktree, let worktreeSubtitle else {
+                return CommandPaletteItem.builtIn(variant)
+            }
+            return .builtIn(AgentVariant(
+                id: variant.id, displayName: variant.displayName, icon: variant.icon, subtitle: worktreeSubtitle,
+                promptPlaceholder: variant.promptPlaceholder, kind: variant.kind))
+        }
         let agentItems =
             agents
             .filter(\.availableInCommandDialog)

@@ -31,15 +31,21 @@ export interface WorkspaceService {
 /** Swift `DaemonWorkspaceError`. */
 export class DaemonWorkspaceError extends Error {
   readonly kind: 'daemonError' | 'unexpectedResponse';
+  readonly code: string | null;
 
-  private constructor(kind: 'daemonError' | 'unexpectedResponse', message: string) {
+  private constructor(
+    kind: 'daemonError' | 'unexpectedResponse',
+    message: string,
+    code: string | null = null,
+  ) {
     super(message);
     this.name = 'DaemonWorkspaceError';
     this.kind = kind;
+    this.code = code;
   }
 
-  static daemonError(message: string): DaemonWorkspaceError {
-    return new DaemonWorkspaceError('daemonError', message);
+  static daemonError(message: string, code: string): DaemonWorkspaceError {
+    return new DaemonWorkspaceError('daemonError', message, code);
   }
 
   static unexpectedResponse(detail: string): DaemonWorkspaceError {
@@ -104,6 +110,7 @@ export function parseWorktrees(entries: readonly WorktreeEntry[]): WorktreeModel
       status: entry.status,
       agents,
       baseBranch: entry.baseBranch,
+      parentWorktreeId: entry.parentWorktreeId ?? null,
     });
   });
 }
@@ -135,7 +142,7 @@ export class DaemonWorkspaceService implements WorkspaceService {
       case 'status_report':
         return workspaceSnapshot(response.worktrees, response.agents);
       case 'error':
-        throw DaemonWorkspaceError.daemonError(response.message);
+        throw DaemonWorkspaceError.daemonError(response.message, response.code);
       default:
         throw DaemonWorkspaceError.unexpectedResponse(describe(response));
     }

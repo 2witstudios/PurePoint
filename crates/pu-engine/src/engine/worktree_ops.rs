@@ -11,6 +11,27 @@ use crate::git;
 
 use super::Engine;
 
+pub(super) struct WorktreeBase {
+    pub branch: String,
+    pub pinned_commit: Option<String>,
+    pub parent_worktree_id: Option<String>,
+    pub _parent_activity: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+}
+
+pub(super) async fn checkout_worktree(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+    base_branch: &str,
+    pinned_commit: Option<&str>,
+) -> std::io::Result<()> {
+    if let Some(commit) = pinned_commit {
+        git::create_child_worktree(root, path, branch, commit).await
+    } else {
+        git::create_worktree(root, path, branch, base_branch).await
+    }
+}
+
 impl Engine {
     pub(super) fn worktree_activity(
         &self,
@@ -29,12 +50,103 @@ impl Engine {
         })
     }
 
+    pub(super) async fn resolve_worktree_base(
+        &self,
+        project_root: &str,
+        base: Option<String>,
+        parent_worktree_id: Option<String>,
+    ) -> Result<WorktreeBase, Response> {
+        let root_path = Path::new(project_root);
+        let Some(parent_id) = parent_worktree_id else {
+            // Reject a manifest awaiting migration before the caller can
+            // create a Git checkout and try to register it in that manifest.
+            self.read_manifest_async(project_root)
+                .await
+                .map_err(|error| Self::error_response(&error))?;
+            let branch = match base {
+                Some(b) => b,
+                None => git::resolve_base_ref(root_path, "HEAD")
+                    .await
+                    .unwrap_or_else(|_| "HEAD".into()),
+            };
+            return Ok(WorktreeBase {
+                branch,
+                pinned_commit: None,
+                parent_worktree_id: None,
+                _parent_activity: None,
+            });
+        };
+
+        // Deletion takes the exclusive side of this same gate. Publish the
+        // child before releasing the guard so removal sees the new edge.
+        let guard = self
+            .worktree_activity(project_root, &parent_id)
+            .try_read_owned()
+            .map_err(|_| {
+                Self::inventory_error(
+                    "WORKTREE_BUSY",
+                    format!("parent worktree {parent_id} is being removed"),
+                )
+            })?;
+        let manifest = self
+            .read_manifest_async(project_root)
+            .await
+            .map_err(|error| Self::error_response(&error))?;
+        let parent = manifest.worktrees.get(&parent_id).ok_or_else(|| {
+            Self::inventory_error(
+                "WORKTREE_NOT_FOUND",
+                format!("parent worktree {parent_id} was not found in this project"),
+            )
+        })?;
+        if base.as_ref().is_some_and(|base| {
+            base != &parent.branch
+                && base.strip_prefix("refs/heads/") != Some(parent.branch.as_str())
+        }) {
+            return Err(Self::inventory_error(
+                "INVALID_ARGUMENT",
+                format!(
+                    "a nested worktree must use the parent branch {}",
+                    parent.branch
+                ),
+            ));
+        }
+
+        let path = paths::worktree_path(root_path, &parent_id);
+        if !pu_core::canon::same_path(&path, &parent.path)
+            || !super::fs_ops::is_trusted_worktree(project_root, &path).await
+        {
+            return Err(Self::inventory_error(
+                "WORKTREE_NOT_FOUND",
+                format!("parent worktree {parent_id} has no trusted checkout in this project"),
+            ));
+        }
+        let commit = git::worktree_branch_tip(root_path, &path, &parent.branch)
+            .await
+            .map_err(|error| {
+                Self::inventory_error(
+                    "WORKTREE_INVALID_PARENT",
+                    format!("parent worktree {parent_id} cannot start a child: {error}"),
+                )
+            })?;
+        Ok(WorktreeBase {
+            branch: parent.branch.clone(),
+            pinned_commit: Some(commit),
+            parent_worktree_id: Some(parent_id),
+            _parent_activity: Some(guard),
+        })
+    }
+
     pub(super) async fn handle_create_worktree(
         &self,
         project_root: &str,
         name: Option<String>,
         base: Option<String>,
+        parent_worktree_id: Option<String>,
     ) -> Response {
+        let _activity = self.lock_project(project_root).await;
+        if let Some(error) = self.project_removed(project_root) {
+            return error;
+        }
         let root_path = Path::new(project_root);
 
         // Ensure initialized
@@ -71,18 +183,32 @@ impl Engine {
             };
         }
 
-        let base_branch = match base {
-            Some(b) => b,
-            None => git::resolve_base_ref(root_path, "HEAD")
-                .await
-                .unwrap_or_else(|_| "HEAD".into()),
+        let WorktreeBase {
+            branch: base_branch,
+            pinned_commit,
+            parent_worktree_id,
+            _parent_activity,
+        } = match self
+            .resolve_worktree_base(project_root, base, parent_worktree_id)
+            .await
+        {
+            Ok(base) => base,
+            Err(error) => return error,
         };
         let wt_id = pu_core::id::worktree_id();
         let wt_path = paths::worktree_path(root_path, &wt_id);
         let branch = format!("pu/{worktree_name}");
         let rollback_branch = branch.clone();
 
-        if let Err(e) = git::create_worktree(root_path, &wt_path, &branch, &base_branch).await {
+        if let Err(e) = checkout_worktree(
+            root_path,
+            &wt_path,
+            &branch,
+            &base_branch,
+            pinned_commit.as_deref(),
+        )
+        .await
+        {
             return Response::Error {
                 code: "CREATE_WORKTREE_FAILED".into(),
                 message: format!("failed to create worktree: {e}"),
@@ -121,6 +247,7 @@ impl Engine {
                         path: cwd,
                         branch,
                         base_branch: Some(base_branch.clone()),
+                        parent_worktree_id,
                         status: WorktreeStatus::Active,
                         agents: IndexMap::new(),
                         created_at: chrono::Utc::now(),
@@ -173,6 +300,19 @@ impl Engine {
                 };
             }
         };
+        if let Some(child) = m
+            .worktrees
+            .values()
+            .find(|entry| entry.parent_worktree_id.as_deref() == Some(worktree_id))
+        {
+            return Self::inventory_error(
+                "WORKTREE_HAS_CHILDREN",
+                format!(
+                    "worktree {worktree_id} still has child worktree {} ({})",
+                    child.id, child.branch
+                ),
+            );
+        }
 
         // 1. Kill all agents in the worktree, and wait for them to be gone: on
         // Windows an exiting agent's open handles block deleting its files.
@@ -403,6 +543,7 @@ mod tests {
                     path: cwd,
                     branch: "pu/locked".into(),
                     base_branch: None,
+                    parent_worktree_id: None,
                     status: WorktreeStatus::Active,
                     agents: IndexMap::new(),
                     created_at: chrono::Utc::now(),
@@ -433,6 +574,164 @@ mod tests {
             project_root: root.into(),
             worktree_id: worktree_id.into(),
         }
+    }
+
+    fn create_child(root: &str, parent: &str, name: &str, base: Option<&str>) -> Request {
+        Request::NestedWorktree {
+            project_root: root.into(),
+            parent_worktree_id: parent.into(),
+            request: Box::new(Request::CreateWorktree {
+                project_root: root.into(),
+                name: Some(name.into()),
+                base: base.map(str::to_owned),
+            }),
+        }
+    }
+
+    #[tokio::test]
+    async fn given_a_parent_with_its_own_commit_should_create_children_at_that_tip_and_require_leaf_first_cleanup()
+     {
+        let (engine, root, parent, _temp) = worktree_fixture().await;
+        let project = Path::new(&root);
+        let parent_dir = paths::worktree_path(project, &parent);
+        std::fs::write(parent_dir.join("parent.txt"), "committed in parent\n").unwrap();
+        git(&parent_dir, &["add", "parent.txt"]);
+        git(&parent_dir, &["commit", "-qm", "parent only"]);
+        // This local modification may only enter a child via a commit.
+        std::fs::write(parent_dir.join("parent.txt"), "uncommitted\n").unwrap();
+
+        let response = engine
+            .handle_request(create_child(
+                &root,
+                &parent,
+                "slice",
+                Some("refs/heads/pu/locked"),
+            ))
+            .await;
+        let Response::CreateWorktreeResult { worktree_id: child } = response else {
+            panic!("{response:?}");
+        };
+        let snapshot = manifest::read_manifest(project).unwrap();
+        let entry = &snapshot.worktrees[&child];
+        assert_eq!(entry.parent_worktree_id.as_deref(), Some(parent.as_str()));
+        assert_eq!(entry.base_branch.as_deref(), Some("pu/locked"));
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&entry.path).join("parent.txt")).unwrap(),
+            "committed in parent\n"
+        );
+        assert!(matches!(
+            engine.handle_request(remove_local(&root, &parent)).await,
+            Response::Error { code, .. } if code == "WORKTREE_HAS_CHILDREN"
+        ));
+        assert!(parent_dir.is_dir());
+        for id in [child, parent] {
+            assert!(matches!(
+                engine.handle_request(remove_local(&root, &id)).await,
+                Response::DeleteWorktreeResult {
+                    directory_removed: true,
+                    remote_deleted: false,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn given_incompatible_parent_requests_should_preserve_existing_branches_and_checkouts() {
+        let (engine, root, parent, _temp) = worktree_fixture().await;
+        let project = Path::new(&root);
+        git(project, &["branch", "pu/already"]);
+        for (name, base, expected) in [
+            ("mismatch", Some("HEAD"), "INVALID_ARGUMENT"),
+            ("already", None, "CREATE_WORKTREE_FAILED"),
+        ] {
+            assert!(matches!(
+                engine.handle_request(create_child(&root, &parent, name, base)).await,
+                Response::Error { code, .. } if code == expected
+            ));
+        }
+        git(project, &["show-ref", "--verify", "refs/heads/pu/already"]);
+
+        let parent_dir = paths::worktree_path(project, &parent);
+        git(&parent_dir, &["checkout", "--detach"]);
+        let detached = engine
+            .handle_request(create_child(&root, &parent, "detached", None))
+            .await;
+        assert!(
+            matches!(
+                &detached, Response::Error { code, .. } if code == "WORKTREE_INVALID_PARENT"
+            ),
+            "{detached:?}"
+        );
+        assert_eq!(manifest::read_manifest(project).unwrap().worktrees.len(), 1);
+        assert_eq!(
+            std::fs::read_dir(pu_core::paths::pu_dir(project).join("worktrees"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn given_a_child_spawn_is_registering_should_refuse_concurrent_parent_removal() {
+        let (engine, root, parent, _temp) = worktree_fixture().await;
+        let activity = engine.worktree_activity(&root, &parent);
+        let sessions = engine.sessions.lock().await;
+        let mut spawn = terminal_spawn(&root, &parent);
+        if let Request::Spawn { worktree, name, .. } = &mut spawn {
+            *worktree = None;
+            *name = Some("racing-child".into());
+        }
+        let launch = tokio::spawn({
+            let engine = engine.clone();
+            let root = root.clone();
+            let parent = parent.clone();
+            async move {
+                engine
+                    .handle_request(Request::NestedWorktree {
+                        project_root: root,
+                        parent_worktree_id: parent,
+                        request: Box::new(spawn),
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while activity.try_write().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("child spawn claimed the parent");
+
+        let removal = engine.handle_request(remove_local(&root, &parent));
+        tokio::pin!(removal);
+        let while_spawning = tokio::time::timeout(Duration::from_millis(50), &mut removal).await;
+        drop(sessions);
+        assert!(while_spawning.is_err());
+        let (spawned, removed) = tokio::join!(launch, removal);
+        let Response::SpawnResult {
+            worktree_id: Some(child),
+            agent_id,
+            ..
+        } = spawned.unwrap()
+        else {
+            panic!("expected a terminal spawn in a child worktree");
+        };
+        assert!(matches!(
+            removed, Response::Error { code, .. } if code == "WORKTREE_HAS_CHILDREN"
+        ));
+        let manifest = manifest::read_manifest(Path::new(&root)).unwrap();
+        let entry = &manifest.worktrees[&child];
+        assert_eq!(entry.parent_worktree_id.as_deref(), Some(parent.as_str()));
+        assert!(entry.agents.contains_key(&agent_id));
+        assert!(matches!(
+            engine.handle_request(remove_local(&root, &child)).await,
+            Response::DeleteWorktreeResult {
+                directory_removed: true,
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

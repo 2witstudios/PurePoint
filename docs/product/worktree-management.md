@@ -52,9 +52,15 @@ A long-lived integration worktree lets several changes get individual reviews an
 - REQ-WT-001: Given a user choosing Remove Locally Only in the macOS, shared iPad, Windows or paired iPhone workspace sidebar, should confirm that running agents will stop and that unsaved changes and local-only commits may be lost. On confirmation, remove the worktree directory and local branch and keep the remote branch. Cancel should send no mutation. The paired phone requires the existing Full access grant and offers local-only worktree removal.
 - REQ-WT-002: Given an unsupported daemon or a removal that fails, disconnects or is retried, should report refusal or failure and keep any retry local-only. Where remote removal already exists, keep it explicitly labeled. The CLI supports `pu clean --worktree <id> --local-only` and `pu clean --all --local-only`. Without the flag, the CLI uses its existing remote-inclusive removal.
 
+! [WT-003] Persist the managed parent and use its verified Git branch for the child checkout and PR target — a long-lived integration worktree can receive independently reviewed siblings and display them under the branch they integrate into. [Approved slice plan](https://pagespace.ai/dashboard/nmyzsuuo4kc1u4y2e9vsndft/umo9s4m4arhi53j58xn8t0l9).
+
+- REQ-WT-003: Given contextual Cmd+N or a sidebar add control on a worktree or agent, should offer Worktree with its exact destination and display the created child below the owning worktree.
+- REQ-WT-004: Given a version 1 project, should preview and apply a one-time manifest conversion using explicit Git-base evidence or user-supplied parent IDs, preserving existing checkouts and agents.
+- REQ-WT-005: Given a managed child, should expose the receiving Git branch for diffs and pull requests and protect registered descendants during parent removal.
+
 ## Open Questions
 
 ? [WT-001] How should worktree cleanup be triggered — on agent completion, on explicit user command, or on a TTL basis?
 (Partial answer: stale cleanup on spawn is implemented. Explicit delete via sidebar context menu exists.)
 
-? [WT-003] Should PurePoint bind child creation and the default integration target to a managed parent worktree, and how should it handle existing branch-only bases, branch renames, and explicit reparenting?
+? [WT-004] Should a future version let users explicitly reparent an existing managed checkout or propagate an external branch rename to its descendants and open PRs?

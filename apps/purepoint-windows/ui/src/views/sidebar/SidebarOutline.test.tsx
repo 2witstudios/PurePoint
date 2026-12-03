@@ -129,15 +129,6 @@ function renderOutline(props: SidebarOutlineViewControllerProps) {
   };
 }
 
-/** A menu's items as drawn, `---` for a separator, `(off)` after a disabled item. */
-function menuTitles(menu: HTMLElement): string[] {
-  return Array.from(menu.querySelectorAll('[role="menuitem"], [role="separator"]'), (node) =>
-    node.getAttribute('role') === 'separator'
-      ? '---'
-      : `${node.textContent}${(node as HTMLButtonElement).disabled ? ' (off)' : ''}`,
-  );
-}
-
 function memoryStore(storage = new MemoryStorage()) {
   return { storage, store: createSidebarExpansionStore(storage) };
 }
@@ -548,7 +539,9 @@ describe('SidebarOutlineViewController', () => {
       sidebarSelection.project(project.projectId),
     );
     fireEvent.mouseDown(requireRow(worktreeKey(project, 'wt-0')), { button: 0 });
-    expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.worktree('wt-0'));
+    expect(onSelectionChanged).toHaveBeenLastCalledWith(
+      sidebarSelection.worktree('wt-0', project.projectId),
+    );
     const workspaceKey = rowKey('workspace', worktreeWorkspace.id, worktreeKey(project, 'wt-0'));
     fireEvent.mouseDown(requireRow(workspaceKey), { button: 0 });
     expect(onSelectionChanged).toHaveBeenLastCalledWith(
@@ -617,7 +610,7 @@ describe('SidebarOutlineViewController', () => {
     expect(selection).toEqual(sidebarSelection.project(project.projectId));
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
-    expect(selection).toEqual(sidebarSelection.worktree('wt-0'));
+    expect(selection).toEqual(sidebarSelection.worktree('wt-0', project.projectId));
 
     // Left closes the open worktree, then moves to its parent.
     fireEvent.keyDown(tree(), { key: 'ArrowLeft' });
@@ -648,7 +641,9 @@ describe('SidebarOutlineViewController', () => {
       onSelectionChanged,
     });
     toggle(worktreeKey(project, 'wt-0'));
-    expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.worktree('wt-0'));
+    expect(onSelectionChanged).toHaveBeenLastCalledWith(
+      sidebarSelection.worktree('wt-0', project.projectId),
+    );
   });
 
   it('steps over rows that cannot be selected (SidebarKeyNavigation)', () => {
@@ -840,38 +835,52 @@ describe('SidebarOutlineViewController', () => {
     expect(onKillWorkspace).toHaveBeenCalledWith(project.projectId, split.id);
   });
 
-  it("opens the command palette from a project's add button, and the add menu from a worktree's", () => {
+  it('routes both scoped plus controls through the clicked project and keeps descendants nested', () => {
     const { store } = memoryStore();
-    const { project } = fixture();
+    const first = makeSidebarProject('/tmp/another-project', 2);
+    const project = makeSidebarProject('/tmp/nested-project', 3);
+    const nested = {
+      ...project,
+      worktrees: project.worktrees.map((worktree, index) => ({
+        ...worktree,
+        parentWorktreeId: index === 0 ? null : `wt-${String(index - 1)}`,
+      })),
+    };
+    const nestedWorkspaces = worktreeWorkspaces(nested);
+    const workspace = nestedWorkspaces[nested.projectId]?.find(
+      (item) => item.container.kind === 'worktree' && item.container.worktreeId === 'wt-2',
+    );
+    if (workspace === undefined) throw new Error('missing nested workspace');
     const onShowCommandPalette = vi.fn();
-    const onAddTerminal = vi.fn();
     renderOutline({
-      projects: [project],
+      projects: [first, nested],
+      workspacesByProject: nestedWorkspaces,
       expansionStore: store,
       onShowCommandPalette,
-      onAddTerminal,
     });
 
     fireEvent.click(within(requireRow(projectKey(project))).getByRole('button', { name: 'Add' }));
     expect(onShowCommandPalette).toHaveBeenLastCalledWith(project.projectId, null, true);
 
-    const addWorktree = () => {
-      fireEvent.click(
-        within(requireRow(worktreeKey(project, 'wt-0'))).getByRole('button', { name: 'Add' }),
-      );
-      return screen.getByRole('menu', { name: 'Add' });
-    };
-    expect(menuTitles(addWorktree())).toEqual(['New Agent', 'New Terminal']);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Agent' }));
-    expect(screen.queryByRole('menu')).toBeNull();
+    const child = requireRow(worktreeKey(project, 'wt-2'));
+    expect(child).toHaveAttribute('aria-level', '4');
+    fireEvent.click(within(child).getByRole('button', { name: 'Add' }));
     expect(onShowCommandPalette).toHaveBeenLastCalledWith(
       project.projectId,
-      sidebarSelection.worktree('wt-0'),
-      false,
+      sidebarSelection.worktree('wt-2', project.projectId),
+      true,
     );
-    addWorktree();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Terminal' }));
-    expect(onAddTerminal).toHaveBeenCalledWith(project.projectId, 'wt-0');
+    const agent = requireRow(rowKey('workspace', workspace.id, worktreeKey(project, 'wt-2')));
+    expect(agent).toHaveAttribute('aria-level', '5');
+    fireEvent.click(within(agent).getByRole('button', { name: 'Add' }));
+    expect(onShowCommandPalette).toHaveBeenLastCalledWith(
+      project.projectId,
+      sidebarSelection.workspace(workspace.id),
+      true,
+    );
+    toggle(worktreeKey(project, 'wt-0'));
+    expect(rowFor(worktreeKey(project, 'wt-2'))).toBeNull();
+    expect(rowFor(worktreeKey(first, 'wt-1'))).not.toBeNull();
   });
 
   it('draws only the rows in view, and follows the scroll', () => {

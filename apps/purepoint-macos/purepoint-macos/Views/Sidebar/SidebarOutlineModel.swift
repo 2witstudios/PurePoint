@@ -29,6 +29,7 @@ struct SidebarRenderState: Equatable {
         let channelUnread: Int
         let isUnavailable: Bool
         let layoutError: String?
+        let migrationMessage: String?
         let projectRoot: String
         let rootWorkspaces: [WorkspaceRenderState]
         let worktrees: [WorktreeRenderState]
@@ -41,6 +42,7 @@ struct SidebarRenderState: Equatable {
     struct WorktreeRenderState: Equatable {
         let id: String
         let branch: String
+        let parentWorktreeId: String?
         let agentCount: Int
         let workspaces: [WorkspaceRenderState]
     }
@@ -121,6 +123,7 @@ extension SidebarRenderState {
             WorktreeRenderState(
                 id: worktree.id,
                 branch: worktree.branch,
+                parentWorktreeId: worktree.parentWorktreeId,
                 agentCount: worktree.agents.count,
                 workspaces:
                     workspaces
@@ -134,6 +137,7 @@ extension SidebarRenderState {
             channelUnread: project.channel.unreadCount,
             isUnavailable: project.isUnavailable,
             layoutError: project.isRemote ? project.registry?.layoutErrorsByProject[project.projectId] : nil,
+            migrationMessage: project.worktreeMigrationMessage,
             projectRoot: project.projectId,
             rootWorkspaces: rootWorkspaces,
             worktrees: worktrees,
@@ -295,7 +299,7 @@ enum SidebarTree {
     static func selection(for node: SidebarNode) -> SidebarSelection? {
         switch node.kind {
         case .project(let p): return .project(p.projectId)
-        case .worktree(let w): return .worktree(w.id)
+        case .worktree(let w): return .worktree(w.id, projectId: node.projectId)
         case .workspace(let w): return .workspace(w.id)
         case .sectionHeader, .machine: return nil
         }
@@ -304,9 +308,17 @@ enum SidebarTree {
     /// The row id a selection addresses; `nil` means no row should be selected.
     static func targetId(for selection: SidebarSelection?) -> String? {
         switch selection {
-        case .workspace(let id), .worktree(let id), .channel(let id), .project(let id): return id
+        case .workspace(let id), .worktree(let id, _), .channel(let id), .project(let id): return id
         case .nav, nil: return nil
         }
+    }
+
+    static func matches(_ node: SidebarNode, selection: SidebarSelection) -> Bool {
+        guard targetId(for: selection) == node.id else { return false }
+        if case .worktree(_, let projectId?) = selection {
+            return node.projectId == projectId
+        }
+        return true
     }
 }
 
@@ -456,6 +468,10 @@ extension SidebarNode {
                 row.notes.append(.init(text: "Unavailable", tone: .quiet))
                 row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
                 row.accessibilityLabel += ", unavailable"
+            } else if let message = project.worktreeMigrationMessage {
+                row.warning = "Worktree migration required"
+                row.tooltip = message
+                row.accessibilityLabel += ", \(message)"
             } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
                 row.warning = "Layout error"
                 row.tooltip = error + " Retrying; choose Retry Layout to try now."

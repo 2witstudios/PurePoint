@@ -137,7 +137,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             activeWorkspaceId: activeWorkspaceId, now: now)
         guard nextRenderState != lastRenderState else { return }
 
-        let oldSelectedId = selectedNodeId()
+        let oldSelectedKey = selectedNode()?.rowKey
         let scrollOrigin = scrollView.contentView.bounds.origin
 
         projectNodes = SidebarTree.build(
@@ -150,8 +150,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         restoreExpansionState()
         isRestoringExpansion = false
 
-        if let oldSelectedId {
-            selectNode(withId: oldSelectedId)
+        if let oldSelectedKey {
+            selectNode { $0.rowKey == oldSelectedKey }
         }
 
         scrollView.contentView.scroll(to: scrollOrigin)
@@ -188,21 +188,21 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         return expansion.closed
     }
 
-    private func selectedNodeId() -> String? {
+    private func selectedNode() -> SidebarNode? {
         let row = outlineView.selectedRow
-        guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarNode else { return nil }
-        return node.id
+        guard row >= 0 else { return nil }
+        return outlineView.item(atRow: row) as? SidebarNode
     }
 
     // MARK: - Programmatic Selection
 
     func selectNode(for selection: SidebarSelection?) {
-        guard let targetId = SidebarTree.targetId(for: selection) else {
+        guard let selection, SidebarTree.targetId(for: selection) != nil else {
             deselectAll()
             return
         }
 
-        selectNode(withId: targetId)
+        selectNode { SidebarTree.matches($0, selection: selection) }
     }
 
     private func deselectAll() {
@@ -211,20 +211,20 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         suppressSelectionCallback = false
     }
 
-    private func selectNode(withId targetId: String) {
-        if selectedNodeId() == targetId {
+    private func selectNode(where matches: (SidebarNode) -> Bool) {
+        if let node = selectedNode(), matches(node) {
             return
         }
 
         // A row inside a closed row has no row of its own yet, so its ancestors are opened
         // first — otherwise selecting a workspace inside a collapsed project would silently
         // find nothing.
-        for ancestor in ancestors(where: { $0.id == targetId }) {
+        for ancestor in ancestors(where: matches) {
             outlineView.expandItem(ancestor)
         }
 
         for row in 0..<outlineView.numberOfRows {
-            if let node = outlineView.item(atRow: row) as? SidebarNode, node.id == targetId {
+            if let node = outlineView.item(atRow: row) as? SidebarNode, matches(node) {
                 suppressSelectionCallback = true
                 outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                 suppressSelectionCallback = false
@@ -389,18 +389,14 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         var machineColor: NSColor?
         var actions: [NSAccessibilityCustomAction] = []
-        switch node.kind {
-        case .project(let project):
-            cell.onAdd = { [weak self, weak project] in
-                guard let self, let project else { return }
-                onShowCommandPalette?(project, nil, true)
-            }
-        case .worktree:
+        cell.onAdd = nil
+        if node.canAdd {
             cell.onAdd = { [weak self, weak node] in
                 guard let node else { return }
-                self?.showWorktreeCommandPalette(for: node)
+                self?.showCommandPalette(for: node)
             }
-        case .machine(let machine):
+        }
+        if case .machine(let machine) = node.kind {
             machineColor = machine.state.sidebarStatusColor
             actions = SidebarMenus.machineAccessibilityActions(machine).map { entry in
                 NSAccessibilityCustomAction(name: entry.name) { [weak self, weak node] in
@@ -409,7 +405,6 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
                     return true
                 }
             }
-        case .workspace, .sectionHeader: break
         }
         cell.configure(
             node.presentation(isExpanded: expanded), canDisclose: node.hasDisclosure, expanded: expanded,

@@ -3,6 +3,8 @@ use crate::daemon_ctrl;
 use crate::error::CliError;
 use crate::output;
 use pu_core::protocol::{Request, Response};
+use pu_core::types::WorktreeEntry;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 pub async fn run(
@@ -34,11 +36,9 @@ pub async fn run(
         .await?;
         let status_resp = output::check_response(status_resp, json)?;
 
-        let wt_ids: Vec<String> = match &status_resp {
-            Response::StatusReport { worktrees, .. } => {
-                worktrees.iter().map(|wt| wt.id.clone()).collect()
-            }
-            _ => vec![],
+        let wt_ids = match &status_resp {
+            Response::StatusReport { worktrees, .. } => leaf_first(worktrees)?,
+            _ => return Err(CliError::Other("daemon returned no worktree status".into())),
         };
 
         if wt_ids.is_empty() {
@@ -53,7 +53,7 @@ pub async fn run(
         // `--json` prints one array (as for no worktrees), not one document
         // per worktree, so the output parses as JSON.
         let mut results = Vec::new();
-        for wt_id in &wt_ids {
+        for wt_id in wt_ids {
             let resp = remove(socket, &project_root, wt_id, local_only, json).await?;
             partial_removal |= is_partial_removal(&resp);
             if json {
@@ -77,6 +77,51 @@ pub async fn run(
         ));
     }
     Ok(())
+}
+
+fn leaf_first(worktrees: &[WorktreeEntry]) -> Result<Vec<&str>, CliError> {
+    let mut remaining: HashMap<_, _> = worktrees
+        .iter()
+        .map(|worktree| {
+            (
+                worktree.id.as_str(),
+                (worktree.parent_worktree_id.as_deref(), 0),
+            )
+        })
+        .collect();
+    let invalid_hierarchy =
+        || CliError::Other("daemon returned an invalid worktree hierarchy".into());
+    if remaining.len() != worktrees.len() {
+        return Err(invalid_hierarchy());
+    }
+    for parent_id in worktrees
+        .iter()
+        .filter_map(|worktree| worktree.parent_worktree_id.as_deref())
+    {
+        let (_, children) = remaining.get_mut(parent_id).ok_or_else(invalid_hierarchy)?;
+        *children += 1;
+    }
+
+    let mut leaves: VecDeque<_> = worktrees
+        .iter()
+        .map(|worktree| worktree.id.as_str())
+        .filter(|id| remaining[id].1 == 0)
+        .collect();
+    let mut order = Vec::with_capacity(worktrees.len());
+    while let Some(leaf) = leaves.pop_front() {
+        order.push(leaf);
+        if let Some(parent_id) = remaining[leaf].0 {
+            let (_, count) = remaining.get_mut(parent_id).ok_or_else(invalid_hierarchy)?;
+            *count -= 1;
+            if *count == 0 {
+                leaves.push_back(parent_id);
+            }
+        }
+    }
+    if order.len() != worktrees.len() {
+        return Err(invalid_hierarchy());
+    }
+    Ok(order)
 }
 
 fn is_partial_removal(response: &Response) -> bool {
@@ -126,6 +171,37 @@ fn json_array(results: &[Response]) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pu_core::types::WorktreeStatus;
+
+    fn worktree(id: &str, parent: Option<&str>) -> WorktreeEntry {
+        WorktreeEntry {
+            id: id.into(),
+            name: id.into(),
+            path: id.into(),
+            branch: id.into(),
+            base_branch: None,
+            parent_worktree_id: parent.map(str::to_owned),
+            status: WorktreeStatus::Active,
+            agents: Default::default(),
+            created_at: chrono::Utc::now(),
+            merged_at: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn given_nested_worktrees_should_order_each_descendant_before_its_ancestors() {
+        let trees = [
+            worktree("root", None),
+            worktree("first", Some("root")),
+            worktree("second", Some("root")),
+            worktree("grandchild", Some("first")),
+        ];
+        assert_eq!(
+            leaf_first(&trees).unwrap(),
+            ["second", "grandchild", "first", "root"]
+        );
+    }
 
     #[test]
     fn given_several_cleaned_worktrees_json_should_be_one_array() {

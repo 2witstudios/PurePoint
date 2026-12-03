@@ -66,6 +66,13 @@ do useful local preparation if absent and report the blocked external operation.
 Follow the repository's PR, review and merge rules and the owner's protected-action
 boundaries. Tool availability never grants merge or production authority.
 
+For PR delivery from a managed checkout, use `pu worktree-base --json` to
+identify its recorded receiving branch. If the result has a parent worktree
+ID, publish against that branch and verify the live PR base and head before
+handoff or integration. Report a mismatch with the authorized target or an
+unavailable base before taking a PR action. See the project's worktree workflow
+guide for working with the receiving checkout.
+
 ## Relative resources and attribution
 
 After an adapter points to `source/.../SKILL.md`, resolve that workflow's relative
