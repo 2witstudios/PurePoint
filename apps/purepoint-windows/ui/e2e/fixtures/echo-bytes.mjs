@@ -4,8 +4,8 @@
 //
 //   node echo-bytes.mjs echo <log>
 //     Raw stdin; turns on bracketed paste and prints a URL to Ctrl+click. Every chunk it reads
-//     updates the `RX <hex>` line and is appended to <log> as one hex line, so the spec can
-//     compare it with what xterm.js encoded.
+//     updates the `RX <hex>` preview and is appended in full to <log> as one hex line,
+//     so the spec can compare it with what xterm.js encoded.
 //     Ctrl+] (0x1d) toggles SGR mouse reporting (`CSI ? 1000 h` + `CSI ? 1006 h`).
 //   node echo-bytes.mjs flood <bytesPerSecond> <totalBytes>
 //     Waits for a key, then prints <totalBytes> of colored text at about <bytesPerSecond>
@@ -21,27 +21,29 @@ function rawStdin() {
   process.stdin.resume();
 }
 
-function writeRow(row, text) {
-  process.stdout.write(`${ESC}[${row};1H${ESC}[2K${text}`);
+function row(number, text) {
+  return `${ESC}[${number};1H${ESC}[2K${text}`;
 }
 
 function echo(log) {
   if (log) writeFileSync(log, '');
   let mouse = false;
   rawStdin();
-  process.stdout.write(`${ESC}[?2004h`);
-  writeRow(1, 'ECHO READY');
-  writeRow(2, 'LINK https://example.com/pu-e2e?x=1');
+  const targets = row(1, 'ECHO READY') + row(2, 'LINK https://example.com/pu-e2e?x=1');
+  process.stdout.write(`${ESC}[?2004h${targets}`);
   process.stdin.on('data', (chunk) => {
     const hex = Buffer.from(chunk).toString('hex');
     if (log) appendFileSync(log, `${hex}\n`);
-    // Keep the click targets stable even when the PTY cursor moves between inputs.
-    writeRow(3, `RX ${hex}`);
+    let mode = '';
     if (chunk.length === 1 && chunk[0] === 0x1d) {
       mouse = !mouse;
-      process.stdout.write(mouse ? `${ESC}[?1000h${ESC}[?1006h` : `${ESC}[?1006l${ESC}[?1000l`);
-      writeRow(4, `MOUSE ${mouse ? 'ON' : 'OFF'}`);
+      mode = mouse ? `${ESC}[?1000h${ESC}[?1006h` : `${ESC}[?1006l${ESC}[?1000l`;
     }
+    // A wrapped paste preview can move or overwrite the click targets in ConPTY.
+    const preview = hex.length > 24 ? `${hex.slice(0, 24)}…` : hex;
+    process.stdout.write(
+      mode + row(3, `RX ${preview}`) + row(4, `MOUSE ${mouse ? 'ON' : 'OFF'}`) + targets,
+    );
   });
 }
 
