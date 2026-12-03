@@ -1,6 +1,6 @@
 use super::*;
 use pu_core::conversation::driver::NativeSession;
-use pu_core::conversation::{Question, QuestionOption, RequestKind};
+use pu_core::conversation::{Item, Question, QuestionOption, RequestKind};
 
 pub(super) enum SessionCommand {
     Switch(SessionTarget),
@@ -751,28 +751,31 @@ impl ChatSession {
             _ => {}
         }
         let archived = switch.archived.take();
-        let history = match &switch.target {
-            SessionTarget::Fresh => Vec::new(),
+        let (history, limited) = match &switch.target {
+            SessionTarget::Fresh => (Vec::new(), false),
             SessionTarget::Resume(_) if self.launch.kind == DriverKind::Claude => {
                 let cwd = self.launch.cwd.clone();
                 let id = id.to_owned();
                 let env = self.launch.env.clone();
                 match tokio::task::spawn_blocking(move || claude_history(&id, &cwd, &env)).await {
-                    Ok(Ok(history)) => history,
-                    _ if archived.is_some() => Vec::new(),
+                    Ok(Ok(history)) => (history, false),
+                    _ if archived.is_some() => (Vec::new(), false),
                     Ok(Err(error)) => return Err(error),
                     Err(error) => return Err(ChatError::InvalidState(error.to_string())),
                 }
             }
-            SessionTarget::Resume(_) => switch
-                .staged
-                .iter()
-                .filter_map(|effect| match effect {
-                    Effect::NativeHistory(items) => Some(items.iter().cloned()),
-                    _ => None,
-                })
-                .flatten()
-                .collect(),
+            SessionTarget::Resume(_) => match switch.staged.iter().find_map(|effect| match effect {
+                Effect::NativeHistory { items, limited } => Some((items.clone(), *limited)),
+                _ => None,
+            }) {
+                Some(history) => history,
+                None if self.launch.kind == DriverKind::Codex => {
+                    return Err(ChatError::InvalidState(
+                        "Codex did not return history for this session.".into(),
+                    ));
+                }
+                None => (Vec::new(), false),
+            },
         };
         let mut snapshot = archived.unwrap_or_else(|| {
             Conversation::new(&self.agent_id, thread.clone(), capabilities)
@@ -780,8 +783,36 @@ impl ChatSession {
                 .clone()
         });
         snapshot.session.goal = None;
-        let append = native_history_tail(&snapshot.items, &history);
+        let append = match native_history_tail(
+            &snapshot.items,
+            &history,
+            self.launch.kind == DriverKind::Codex,
+            limited,
+        ) {
+            Some(append) => append,
+            None if self.launch.kind == DriverKind::Codex && (limited || !history.is_empty()) => {
+                return Err(ChatError::InvalidState(
+                    "The saved transcript cannot be matched to the native Codex history. Open the session in Codex to view its latest history.".into(),
+                ));
+            }
+            None => &[],
+        };
         snapshot.items.extend_from_slice(append);
+        if limited {
+            let notice_id = format!("native-history-limit:{id}");
+            snapshot.items.retain(|item| item.id != notice_id);
+            // Initial conversation pages contain the newest items. Keep the
+            // notice alongside the imported window so it is visible there.
+            snapshot.items.push(Item::new(
+                notice_id,
+                None,
+                ItemStatus::Completed,
+                ItemBody::Notice {
+                    level: NoticeLevel::Info,
+                    text: "Earlier Codex history is available in the native session.".into(),
+                },
+            ));
+        }
         snapshot.revision = before.revision;
         snapshot.deliveries.clone_from(&before.deliveries);
         let mut selected = Conversation::mirror(snapshot);
@@ -848,21 +879,38 @@ fn same_worktree(left: &str, right: &str) -> bool {
 }
 
 fn native_history_tail<'a>(
-    previous: &[pu_core::conversation::Item],
-    native: &'a [pu_core::conversation::Item],
-) -> &'a [pu_core::conversation::Item] {
+    previous: &[Item],
+    native: &'a [Item],
+    codex: bool,
+    limited: bool,
+) -> Option<&'a [Item]> {
     if previous.is_empty() {
-        return native;
+        return Some(native);
     }
-    // UI-generated IDs differ from some provider IDs. Only append after an
-    // ordered message match so an ambiguous replay cannot duplicate the chat.
-    fn content(item: &pu_core::conversation::Item) -> Option<(bool, &str)> {
+    fn content(item: &Item) -> Option<(bool, &str)> {
         match &item.body {
             ItemBody::UserMessage { text, .. } => Some((true, text)),
             ItemBody::AssistantMessage { text } => Some((false, text)),
             _ => None,
         }
     }
+    if codex {
+        let checkpoint = previous.iter().rev().find(|item| content(item).is_some())?;
+        let mut matching = native.iter().enumerate().filter(|(_, item)| {
+            unscoped_item_id(&item.id) == unscoped_item_id(&checkpoint.id)
+                && content(item) == content(checkpoint)
+        });
+        if let Some((index, _)) = matching.next() {
+            return matching.next().is_none().then_some(&native[index + 1..]);
+        }
+        if limited {
+            // Matching text elsewhere in a bounded window does not prove that
+            // the archived checkpoint is in that window.
+            return None;
+        }
+    }
+    // UI-generated IDs differ from some provider IDs. For complete history,
+    // an ordered message match can establish the checkpoint when unique.
     let last: Vec<_> = previous.iter().filter_map(content).rev().take(2).collect();
     let mut checkpoints = native
         .iter()
@@ -875,11 +923,15 @@ fn native_history_tail<'a>(
             && last.get(1).is_none_or(|second| Some(*second) == prior)
             && cut.replace(index + 1).is_some()
         {
-            return &[];
+            return None;
         }
         prior = Some(message);
     }
-    &native[cut.unwrap_or(native.len())..]
+    cut.map(|cut| &native[cut..])
+}
+
+fn unscoped_item_id(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(_, native)| native)
 }
 
 fn claude_history(
@@ -887,7 +939,7 @@ fn claude_history(
     cwd: &str,
     env: &[(String, String)],
 ) -> Result<Vec<pu_core::conversation::Item>, ChatError> {
-    use pu_core::conversation::{Item, ToolCategory};
+    use pu_core::conversation::ToolCategory;
     use pu_core::read::{RecordKind, Runtime};
 
     let transcript = crate::read_source::resolve_exact(Runtime::Claude, id, cwd, env)

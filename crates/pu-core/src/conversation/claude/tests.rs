@@ -112,7 +112,7 @@ impl Live {
                 | Effect::ControlComplete { .. }
                 | Effect::NativeSessions { .. }
                 | Effect::NativeGoalRead { .. }
-                | Effect::NativeHistory(_) => {}
+                | Effect::NativeHistory { .. } => {}
                 Effect::Write(frame) => {
                     self.writes.push(frame.clone());
                     if let Some(at) = self.deferred.iter().position(|d| *d == frame) {

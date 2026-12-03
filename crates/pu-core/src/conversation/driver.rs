@@ -194,7 +194,10 @@ pub enum Effect {
         request_id: String,
         result: Result<Vec<NativeSession>, String>,
     },
-    NativeHistory(Vec<Item>),
+    NativeHistory {
+        items: Vec<Item>,
+        limited: bool,
+    },
     NativeGoalRead {
         source: GoalSource,
         turn_id: String,

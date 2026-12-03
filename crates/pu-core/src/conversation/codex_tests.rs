@@ -85,7 +85,7 @@ impl Replay {
                 | Effect::ControlComplete { .. }
                 | Effect::NativeSessions { .. }
                 | Effect::NativeGoalRead { .. }
-                | Effect::NativeHistory(_) => {}
+                | Effect::NativeHistory { .. } => {}
                 Effect::Write(mut frame) => {
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
                         *version = json!("0.0.0");
@@ -570,17 +570,47 @@ fn given_a_resumed_thread_with_long_history_should_show_the_newest_turns_in_orde
         }}));
         match effects.as_slice() {
             [Effect::Write(next)] => page = next.clone(),
-            [Effect::NativeHistory(items)] => history = Some(items.clone()),
+            [Effect::NativeHistory { items, limited }] => {
+                assert!(*limited);
+                history = Some(items.clone());
+            }
             _ => panic!("expected the next page or the final history"),
         }
     }
     assert!(replay.driver.session_opened());
     let history = history.expect("history after the tenth page");
-    assert_eq!(history.len(), 1001);
-    assert!(matches!(&history[0].body, ItemBody::Notice { text, .. }
-        if text == "Earlier Codex history is available in the native session."));
-    for (item, n) in history[1..].iter().zip(101..=1100) {
+    assert_eq!(history.len(), 1000);
+    for (item, n) in history.iter().zip(101..=1100) {
         assert!(item.id.ends_with(&format!("answer-{n}")));
+    }
+}
+
+#[test]
+fn given_native_user_items_should_exclude_only_a_separate_sender_context_part() {
+    let sender_context = format!(r#"{SENDER_CONTEXT_PREFIX}{{"source":"ui"}}"#);
+    let similar = format!("{SENDER_CONTEXT_PREFIX}literal content");
+    let turns = [json!({"id": "turn", "items": [
+        {"id": "managed", "type": "userMessage", "content": [
+            {"type": "text", "text": "visible text"},
+            {"type": "text", "text": sender_context}
+        ]},
+        {"id": "single", "type": "userMessage", "content": [
+            {"type": "text", "text": sender_context}
+        ]},
+        {"id": "literal", "type": "userMessage", "content": [
+            {"type": "text", "text": "visible text"},
+            {"type": "text", "text": similar}
+        ]}
+    ]})];
+    let items = history_items("scope", &turns);
+    let expected = [
+        "visible text".to_owned(),
+        sender_context,
+        format!("visible text\n{similar}"),
+    ];
+    assert_eq!(items.len(), expected.len());
+    for (item, expected) in items.iter().zip(expected) {
+        assert!(matches!(&item.body, ItemBody::UserMessage { text, .. } if text == &expected));
     }
 }
 

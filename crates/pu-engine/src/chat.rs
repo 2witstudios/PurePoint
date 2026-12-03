@@ -3063,7 +3063,7 @@ impl ChatSession {
         let mut effects = VecDeque::from(effects);
         while let Some(effect) = effects.pop_front() {
             match effect {
-                Effect::NativeHistory(_) => {}
+                Effect::NativeHistory { .. } => {}
                 Effect::NativeGoalRead { .. } => {}
                 Effect::NativeSessions { request_id, result } => {
                     if let Some(pending) = inner.native_list.as_mut()

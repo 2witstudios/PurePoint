@@ -6,7 +6,7 @@ A separate candidate-daemon run used the same providers on an isolated IPC socke
 
 Codex 0.173.0 keeps an untouched thread in memory after thread/start. PurePoint uses thread/name/set with the title “New session” to commit an explicitly opened empty thread without creating a message. The candidate daemon reopened the empty thread after a restart and delivered its first message on the same native ID. Claude Code can launch an assigned UUID immediately and adds it to its native transcript index once it records session history.
 
-For long Codex sessions, managed resume imports up to the newest 1,000 turns within the transcript item limit, orders the imported items chronologically, and shows a notice when earlier history remains in the native thread. Slash skills submitted during reconnect wait for native skills discovery. Controls such as /goal wait for native dispatch when an active turn is receiving steered messages.
+For long Codex sessions, managed resume imports up to the newest 1,000 turns within the transcript item limit, orders the imported items chronologically, and shows a notice in the first transcript page when earlier history remains in the native thread. If a saved transcript cannot be matched uniquely to the native history, PurePoint refuses the switch and preserves the selected session. The [Codex history probe](../../scripts/check-codex-resume-history.py) verifies both cases over candidate-daemon IPC. Slash skills submitted during reconnect wait for native skills discovery. Controls such as /goal wait for native dispatch when an active turn is receiving steered messages.
 
 | Provider | Session identity and history | Goal controls |
 | --- | --- | --- |

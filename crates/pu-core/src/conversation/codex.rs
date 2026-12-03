@@ -39,12 +39,13 @@ use super::driver::{
     GoalCommand, NativeSession, Turns, content_text, native_goal, pretty, scoped, slash_command,
     str_at,
 };
+use super::input::SENDER_CONTEXT_PREFIX;
 use super::{
     Account, Capabilities, CodexSandbox, CommandKind, Decision, Driver, DriverError, DriverKind,
     Effect, Event, FailureKind, FileChange, FileChangeKind, GoalState, Hunk, Item, ItemBody,
     ItemStatus, McpServer, McpServerStatus, ModeOption, ModelOption, NoticeLevel, OpenOptions,
     OptionKind, PermissionMode, PlanEntry, PlanStatus, Question, QuestionOption, RateLimit,
-    RateLimitStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds,
+    RateLimitStatus, RequestKind, RequestOption, RequestStatus, RuntimeRequest, SendIds, Sender,
     SessionCommand, SessionInfoUpdate, Thread, TokenCounts, ToolCategory, TurnStatus, Usage,
     UserMessage, WebResult,
 };
@@ -1112,9 +1113,10 @@ impl CodexDriver {
                     out.push(self.history_page(Some(cursor)));
                 } else {
                     let history = std::mem::take(&mut self.history);
-                    out.push(
-                        self.history_items_result(history.into(), truncated || next.is_some()),
-                    );
+                    out.push(Effect::NativeHistory {
+                        items: history.into(),
+                        limited: truncated || next.is_some(),
+                    });
                 }
             }
             Call::Goal { message_id, clear } => {
@@ -1372,9 +1374,10 @@ impl CodexDriver {
                 let mut items = history_items(&self.options.id_scope, &turns[skipped_turns..]);
                 let skipped_items = items.len().saturating_sub(MAX_NATIVE_HISTORY_ITEMS);
                 items.drain(..skipped_items);
-                out.push(
-                    self.history_items_result(items, skipped_turns != 0 || skipped_items != 0),
-                );
+                out.push(Effect::NativeHistory {
+                    items,
+                    limited: skipped_turns != 0 || skipped_items != 0,
+                });
             }
         }
         if self.options.persist_fresh && self.options.resume.is_none() {
@@ -1429,24 +1432,6 @@ impl CodexDriver {
             params["cursor"] = cursor.into();
         }
         self.call(Call::History, "thread/turns/list", params)
-    }
-
-    fn history_items_result(&self, mut items: Vec<Item>, truncated: bool) -> Effect {
-        if truncated {
-            items.insert(
-                0,
-                Item::new(
-                    scoped(&self.options.id_scope, "history-limit"),
-                    None,
-                    ItemStatus::Completed,
-                    ItemBody::Notice {
-                        level: NoticeLevel::Info,
-                        text: "Earlier Codex history is available in the native session.".into(),
-                    },
-                ),
-            );
-        }
-        Effect::NativeHistory(items)
     }
 
     fn goal_request(
@@ -2925,10 +2910,28 @@ fn history_items<'a>(scope: &str, turns: impl IntoIterator<Item = &'a Value>) ->
         let turn_id = scoped(scope, str_at(turn, "id"));
         for native in turn["items"].as_array().into_iter().flatten() {
             if native["type"] == "userMessage" {
-                let text = native["content"]
+                let parts = native["content"]
                     .as_array()
-                    .into_iter()
-                    .flatten()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                // Codex stores the separate PurePoint context input alongside
+                // the visible text. Keep literal text, including a sole part
+                // that happens to begin with the marker.
+                let visible = match parts.split_last() {
+                    Some((last, visible))
+                        if !visible.is_empty()
+                            && str_at(last, "text")
+                                .strip_prefix(SENDER_CONTEXT_PREFIX)
+                                .is_some_and(|json| {
+                                    serde_json::from_str::<Sender>(json).is_ok()
+                                }) =>
+                    {
+                        visible
+                    }
+                    _ => parts,
+                };
+                let text = visible
+                    .iter()
                     .filter_map(|part| part["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");

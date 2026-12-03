@@ -1470,12 +1470,13 @@ impl AcpDriver {
                         }
                     }
                     self.tools.clear();
-                    out.push(Effect::NativeHistory(
-                        super::Conversation::from_snapshot(replay.snapshot().clone())
+                    out.push(Effect::NativeHistory {
+                        items: super::Conversation::from_snapshot(replay.snapshot().clone())
                             .snapshot()
                             .items
                             .clone(),
-                    ));
+                        limited: false,
+                    });
                 }
                 if !self.goal_actions.is_empty() {
                     if let Some(value) = result["_meta"].get("goal") {
