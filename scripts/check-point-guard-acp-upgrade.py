@@ -18,6 +18,7 @@ import uuid
 
 READ_TOKEN = "1" * 64
 WRITE_TOKEN = "2" * 64
+IPC_TIMEOUT = 3
 OPTIONS = [
     {"kind": "allow_once", "name": "Allow once", "optionId": "fixture/allow"},
     {"kind": "reject_once", "name": "Deny", "optionId": "fixture/deny"},
@@ -94,9 +95,9 @@ def adapter(storage):
         send(id=request_id, result=result)
 
 
-def ipc(endpoint, operation, **fields):
+def ipc(endpoint, operation, *, timeout=IPC_TIMEOUT, **fields):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(3)
+        connection.settimeout(timeout)
         connection.connect(str(endpoint))
         connection.sendall((json.dumps({"type": operation, **fields}) + "\n").encode())
         with connection.makefile("rb") as reader:
@@ -104,15 +105,17 @@ def ipc(endpoint, operation, **fields):
 
 
 def wait_for(read, ready):
+    """Poll a read-only operation within the fixture readiness budget."""
     deadline = time.monotonic() + 15
     last = None
-    while time.monotonic() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            last = read()
+            last = read(timeout=min(IPC_TIMEOUT, remaining))
+        except (FileNotFoundError, ConnectionRefusedError, socket.timeout):
+            pass
+        else:
             if ready(last):
                 return last
-        except (FileNotFoundError, ConnectionRefusedError):
-            pass
         time.sleep(0.03)
     raise AssertionError(f"Point Guard fixture did not settle: {last}")
 
@@ -127,17 +130,22 @@ def daemon(engine, endpoint, cwd, home):
             stdin=subprocess.DEVNULL, stdout=log, stderr=log,
         )
         try:
-            wait_for(lambda: ipc(endpoint, "health"), lambda result: result["type"] == "health_report")
+            wait_for(lambda timeout: ipc(endpoint, "health", timeout=timeout),
+                     lambda result: result["type"] == "health_report")
             yield
         except Exception:
             print(log_path.read_text(encoding="utf-8"), file=sys.stderr)
             raise
         finally:
-            if process.poll() is None:
+            try:
+                if process.poll() is None:
+                    # Shutdown can close the socket before its reply is readable.
+                    with contextlib.suppress(OSError, json.JSONDecodeError, UnicodeDecodeError):
+                        ipc(endpoint, "shutdown")
+            finally:
                 try:
-                    ipc(endpoint, "shutdown")
                     process.wait(timeout=8)
-                except (OSError, subprocess.TimeoutExpired):
+                except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
 
@@ -171,12 +179,12 @@ def verify(baseline, candidate, root):
     }), encoding="utf-8")
     owner_selection = authority.read_bytes()
 
-    def call(operation, token=WRITE_TOKEN, **fields):
-        return ipc(endpoint, "point_guard_conversation", authorization=token, session=selected,
+    def call(operation, token=WRITE_TOKEN, *, timeout=IPC_TIMEOUT, **fields):
+        return ipc(endpoint, "point_guard_conversation", timeout=timeout, authorization=token, session=selected,
                    request={"type": operation, "agent_id": selected, **fields})
 
-    def snapshot():
-        return call("conversation_get", READ_TOKEN)["snapshot"]
+    def snapshot(*, timeout=IPC_TIMEOUT):
+        return call("conversation_get", READ_TOKEN, timeout=timeout)["snapshot"]
 
     def outcome(prompt, choice, *, native=None, stale_request=None):
         bound = {"expected_session_id": native} if native else {}
@@ -256,6 +264,8 @@ def verify(baseline, candidate, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if not __debug__:
+        parser.error("The ACP upgrade check requires assertions. Remove -O and unset PYTHONOPTIMIZE.")
     parser.add_argument("--baseline", type=Path, help="pu-engine built before ACP extraction")
     parser.add_argument("--candidate", type=Path, help="pu-engine built with the extracted ACP package")
     parser.add_argument("--adapter", type=Path, help=argparse.SUPPRESS)
@@ -265,8 +275,12 @@ def main():
         return
     if not args.baseline or not args.candidate:
         parser.error("--baseline and --candidate are required")
+    baseline = args.baseline.resolve(strict=True)
+    candidate = args.candidate.resolve(strict=True)
+    if baseline.samefile(candidate):
+        parser.error("--baseline and --candidate must point to different executables")
     with tempfile.TemporaryDirectory(prefix="pu-acp-upgrade-", dir="/tmp") as temporary:
-        verify(args.baseline.resolve(strict=True), args.candidate.resolve(strict=True), Path(temporary).resolve())
+        verify(baseline, candidate, Path(temporary).resolve())
 
 
 if __name__ == "__main__":
