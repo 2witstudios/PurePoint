@@ -100,6 +100,14 @@ const envelope = new Set([
 const agentPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 
+/** Queue deltas from older daemons cannot refill a projected queue or update its total. */
+export function conversationPollNeedsSnapshot(reply) {
+  return reply.type === "conversation_updates" && (
+    reply.events?.some(({ type }) => type === "queued" || type === "unqueued") ||
+    bytes(reply) > conversationReplyBytes
+  );
+}
+
 /** Cut every long string in an item, so one huge tool output still shows. */
 function shortened(value) {
   if (typeof value === "string")
@@ -350,13 +358,9 @@ export async function relayConversation(r, { daemons, signal, check }) {
   } catch (error) {
     if (!error.frameTooLarge) throw error;
   }
-  // Queue deltas from an older daemon cannot refill the bounded preview or
-  // update its count. A fresh snapshot also handles oversized update frames.
-  if (!reply || (reply.type === "conversation_updates" && (
-    reply.events?.some(({ type }) => type === "queued" || type === "unqueued") ||
-    bytes(r.include_health === true ? { ...reply, signed_in: false, can_sign_in: false } : reply)
-      > conversationReplyBytes
-  ))) {
+  if (!reply || conversationPollNeedsSnapshot(
+    r.include_health === true ? { ...reply, signed_in: false, can_sign_in: false } : reply,
+  )) {
     /** @type {number} */
     let limit = Number.isSafeInteger(payload.limit) && payload.limit > 0
       ? payload.limit
