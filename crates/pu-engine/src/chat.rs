@@ -136,7 +136,7 @@ pub enum ChatError {
     SaveDelivery(String),
 }
 
-/// Work the daemon holds until the agent is free (CONV-007).
+/// Work the daemon holds before dispatch, including the next turn's input.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct QueuedEntry {
     ids: SendIds,
@@ -254,8 +254,8 @@ struct Inner {
     /// The most recent changes, so a client that polls can be sent only
     /// what it has not seen.
     recent: VecDeque<Update>,
-    /// Messages sent while a turn runs, handed to the agent one turn at a
-    /// time and mirrored in the snapshot's `queued` list.
+    /// FIFO dispatch input. Only work waiting behind earlier work is mirrored
+    /// in the snapshot's `queued` list.
     queue: VecDeque<QueuedEntry>,
     dispatch_queue: bool,
     /// The newest messages sent, by turn ID, for retry.
@@ -387,6 +387,24 @@ impl StoredConversation {
             .queued
             .iter()
             .any(|message| message.state == QueueState::Held)
+            || self
+                .unlisted_input()
+                .any(|(_, receipt)| receipt.state == DeliveryState::Queued)
+    }
+
+    /// The first input can be saved before dispatch without a public queue row.
+    /// Its receipt distinguishes work still safe to send from an uncertain write.
+    fn unlisted_input(&self) -> impl Iterator<Item = (&QueuedEntry, &Delivery)> {
+        self.pending_input.iter().filter_map(|entry| {
+            let receipt = self.snapshot.deliveries.get(entry.request_id.as_ref()?)?;
+            (receipt.message_id == entry.ids.message_id
+                && !self
+                    .snapshot
+                    .queued
+                    .iter()
+                    .any(|row| row.id == receipt.message_id))
+            .then_some((entry, receipt))
+        })
     }
 
     fn capture(inner: &Inner) -> Self {
@@ -656,15 +674,46 @@ impl ChatSession {
         let mut fingerprints = BTreeMap::new();
         let mut explicit_selection = false;
         let mut conversation = match stored {
-            Some(StoredConversation {
-                snapshot,
-                pending_input,
-                fingerprints: stored_fingerprints,
-                explicit_selection: selected,
-            }) => {
+            Some(stored) => {
+                let mut restored = stored.snapshot.clone();
+                for (entry, receipt) in stored.unlisted_input() {
+                    if receipt.state == DeliveryState::Queued && !point_guard {
+                        // A quiet first dispatch was admitted ahead of the public queue.
+                        queue.push_back(entry.clone());
+                    } else if receipt.state == DeliveryState::Starting
+                        && !restored
+                            .items
+                            .iter()
+                            .any(|item| item.id == receipt.message_id)
+                        && let Work::Message(message) = &entry.work
+                    {
+                        // Keep an uncertain dispatch identifiable in the transcript,
+                        // just as for a dispatch that had a public queue row.
+                        let mut item = pu_core::conversation::Item::new(
+                            &receipt.message_id,
+                            Some(receipt.turn_id.clone()),
+                            ItemStatus::Completed,
+                            ItemBody::UserMessage {
+                                text: message.text.clone(),
+                                attachments: (!message.attachments.is_empty())
+                                    .then(|| message.attachments.clone()),
+                                mentions: (!message.mentions.is_empty())
+                                    .then(|| message.mentions.clone()),
+                            },
+                        );
+                        item.sender.clone_from(&message.sender);
+                        restored.items.push(item);
+                    }
+                }
+                let StoredConversation {
+                    snapshot,
+                    pending_input,
+                    fingerprints: stored_fingerprints,
+                    explicit_selection: selected,
+                } = stored;
                 fingerprints = stored_fingerprints;
                 explicit_selection = selected;
-                let mut conversation = Conversation::from_snapshot(snapshot.clone());
+                let mut conversation = Conversation::from_snapshot(restored);
                 let mut restored_capabilities = conversation.snapshot().capabilities;
                 restored_capabilities.native_follow_up = capabilities.native_follow_up;
                 if launch.kind == DriverKind::Claude {
@@ -1220,10 +1269,14 @@ impl ChatSession {
         let mut entry = QueuedEntry::new(Work::Message(message));
         entry.prepared = Some(prepared);
         entry.request_id = Some(request_id.to_owned());
-        entry.shown = true;
+        // Decide admission under the same lock as the pump. The durable
+        // pre-dispatch receipt is held even for the first input, which can
+        // go straight to the driver while its handshake is still in flight.
+        let backlogged = !inner.queue.is_empty() || Self::busy(&inner);
+        entry.shown = backlogged;
         let steer_outcome = match mode {
             SubmitMode::Fifo | SubmitMode::Trigger { .. } => None,
-            SubmitMode::Steer { .. } => Some(SteerOutcome::Pending),
+            SubmitMode::Steer { .. } => backlogged.then_some(SteerOutcome::Pending),
             SubmitMode::FollowUp { expected_turn } => {
                 let snapshot = inner.conversation.snapshot();
                 let active_turn = snapshot
@@ -1244,8 +1297,7 @@ impl ChatSession {
                     entry.follow_up_turn = Some(turn.to_owned());
                     Some(SteerOutcome::Pending)
                 } else {
-                    (target.is_some() || Self::busy(&inner))
-                        .then_some(SteerOutcome::QueuedForNextTurn)
+                    backlogged.then_some(SteerOutcome::QueuedForNextTurn)
                 }
             }
         };
@@ -1261,29 +1313,31 @@ impl ChatSession {
             error: None,
             stop_reason: None,
         };
-        let queued = entry.shown_as(QueueState::Held);
+        let queued = entry.shown.then(|| {
+            Effect::event(Event::Queued {
+                message: entry.shown_as(QueueState::Held),
+            })
+        });
         inner
             .fingerprints
             .insert(request_id.to_owned(), fingerprint);
         inner.queue.push_back(entry);
         self.run(
             &mut inner,
-            vec![
-                Effect::event(Event::Queued { message: queued }),
-                Self::delivery_event(delivery),
-            ],
+            queued
+                .into_iter()
+                .chain([Self::delivery_event(delivery)])
+                .collect(),
         );
         if let Err(error) = self.persist_delivery(&mut inner).await {
             self.fail_submission(&mut inner, request_id, &error.to_string());
             return Err(error);
         }
         let dispatched = match mode {
-            SubmitMode::Fifo | SubmitMode::FollowUp { .. } | SubmitMode::Trigger { .. } => {
-                self.pump(&mut inner).await
-            }
-            SubmitMode::Steer { expected_turn } => {
+            SubmitMode::Steer { expected_turn } if backlogged => {
                 self.try_steer(&mut inner, request_id, expected_turn).await
             }
+            _ => self.pump(&mut inner).await,
         };
         if let Err(error) = dispatched {
             self.fail_submission(&mut inner, request_id, &error.to_string());
@@ -1363,17 +1417,18 @@ impl ChatSession {
         let entry = inner.queue.remove(at).expect("found above");
         let effect =
             Self::change_delivery(inner, &entry, DeliveryState::Failed, Some(error.into()));
+        let unqueued = entry.shown.then(|| {
+            Effect::event(Event::Unqueued {
+                id: entry.ids.message_id.clone(),
+            })
+        });
         self.run(
             inner,
-            vec![
-                Effect::event(Event::Unqueued {
-                    id: entry.ids.message_id.clone(),
-                }),
-                Self::unsent_notice(&entry, error),
-            ]
-            .into_iter()
-            .chain(effect)
-            .collect(),
+            unqueued
+                .into_iter()
+                .chain([Self::unsent_notice(&entry, error)])
+                .chain(effect)
+                .collect(),
         );
     }
 
@@ -1399,9 +1454,18 @@ impl ChatSession {
 
     /// A crash after this commit and before an acknowledgement leaves an
     /// uncertain receipt. A restored process must never take that input again.
-    async fn mark_dispatch(&self, inner: &mut Inner, entry: &QueuedEntry) -> Result<(), ChatError> {
-        if let Some(effect) = Self::change_delivery(inner, entry, DeliveryState::Starting, None) {
-            self.run(inner, vec![effect]);
+    async fn mark_dispatch(
+        &self,
+        inner: &mut Inner,
+        request_id: Option<&str>,
+    ) -> Result<(), ChatError> {
+        if let Some(mut delivery) = request_id
+            .and_then(|id| inner.conversation.snapshot().deliveries.get(id))
+            .cloned()
+        {
+            delivery.state = DeliveryState::Starting;
+            delivery.error = None;
+            self.run(inner, vec![Self::delivery_event(delivery)]);
             self.persist_delivery(inner).await?;
         }
         Ok(())
@@ -1492,7 +1556,7 @@ impl ChatSession {
         let Some(entry) = inner
             .queue
             .iter_mut()
-            .find(|entry| entry.ids.message_id == queued_id)
+            .find(|entry| entry.shown && entry.ids.message_id == queued_id)
         else {
             return Err(ChatError::NotQueued(queued_id.to_owned()));
         };
@@ -1599,7 +1663,8 @@ impl ChatSession {
             &message,
             prepared,
         )?;
-        self.mark_dispatch(inner, entry).await?;
+        self.mark_dispatch(inner, entry.request_id.as_deref())
+            .await?;
         let process = inner.process.as_mut().expect("checked before dispatch");
         let effects = if automatic {
             process
@@ -1864,27 +1929,23 @@ impl ChatSession {
     /// Remove a queued message so it is never sent (CONV-028).
     pub async fn unqueue(&self, queued_id: &str) -> Result<(), ChatError> {
         let mut inner = self.inner.lock().await;
-        if let Some(at) = inner
-            .queue
-            .iter()
-            .position(|q| q.ids.message_id == queued_id && !Self::handed_over(&inner, queued_id))
-        {
+        if let Some(at) = inner.queue.iter().position(|q| {
+            q.shown && q.ids.message_id == queued_id && !Self::handed_over(&inner, queued_id)
+        }) {
             let entry = inner.queue.remove(at).expect("found above");
-            if entry.shown {
-                let effects = std::iter::once(Effect::event(Event::Unqueued {
-                    id: entry.ids.message_id.clone(),
-                }))
-                .chain(Self::change_delivery(
-                    &inner,
-                    &entry,
-                    DeliveryState::Withdrawn,
-                    None,
-                ))
-                .collect();
-                self.run(&mut inner, effects);
-                if entry.request_id.is_some() {
-                    self.persist_delivery(&mut inner).await?;
-                }
+            let effects = std::iter::once(Effect::event(Event::Unqueued {
+                id: entry.ids.message_id.clone(),
+            }))
+            .chain(Self::change_delivery(
+                &inner,
+                &entry,
+                DeliveryState::Withdrawn,
+                None,
+            ))
+            .collect();
+            self.run(&mut inner, effects);
+            if entry.request_id.is_some() {
+                self.persist_delivery(&mut inner).await?;
             }
             return Ok(());
         }
@@ -2175,15 +2236,18 @@ impl ChatSession {
         let Work::Message(message) = &entry.work else {
             unreachable!("checked above")
         };
-        let sent = self.mark_dispatch(inner, &entry).await.and_then(|()| {
-            inner
-                .process
-                .as_mut()
-                .expect("checked above")
-                .driver
-                .mutate_active_goal(entry.ids.clone(), message)
-                .map_err(ChatError::from)
-        });
+        let sent = self
+            .mark_dispatch(inner, entry.request_id.as_deref())
+            .await
+            .and_then(|()| {
+                inner
+                    .process
+                    .as_mut()
+                    .expect("checked above")
+                    .driver
+                    .mutate_active_goal(entry.ids.clone(), message)
+                    .map_err(ChatError::from)
+            });
         let mut effects = Vec::new();
         if entry.shown {
             effects.push(Effect::event(Event::Unqueued {
@@ -2214,11 +2278,11 @@ impl ChatSession {
     /// fails is shown as not sent, except `mine`, whose error is returned.
     async fn hand_over(&self, inner: &mut Inner, mine: Option<&str>) -> Result<(), ChatError> {
         while inner.process.as_ref().is_some_and(|p| !p.driver.broken()) && !Self::busy(inner) {
-            let Some(mut entry) = inner.queue.pop_front() else {
+            let Some(entry) = inner.queue.front() else {
                 break;
             };
-            if let Some(mut delivery) = entry
-                .request_id
+            let request_id = entry.request_id.clone();
+            if let Some(mut delivery) = request_id
                 .as_ref()
                 .and_then(|id| inner.conversation.snapshot().deliveries.get(id))
                 .filter(|delivery| delivery.steer_outcome == Some(SteerOutcome::Pending))
@@ -2227,7 +2291,9 @@ impl ChatSession {
                 delivery.steer_outcome = Some(SteerOutcome::QueuedForNextTurn);
                 self.run(inner, vec![Self::delivery_event(delivery)]);
             }
-            let dispatch = self.mark_dispatch(inner, &entry).await;
+            // Keep the payload in the checkpoint taken at the dispatch boundary.
+            let dispatch = self.mark_dispatch(inner, request_id.as_deref()).await;
+            let mut entry = inner.queue.pop_front().expect("checked above");
             let process = inner.process.as_mut().expect("checked above");
             let sent = dispatch.and_then(|()| match &mut entry.work {
                 Work::Message(message) => entry
@@ -5087,6 +5153,161 @@ done
     }
 
     #[tokio::test]
+    async fn given_cold_and_warm_idle_sends_should_only_publish_queue_events_for_backlog() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = FAKE_ACP_TURNS.replace(
+            r#"*'"initialize"'*)"#,
+            r#"*'"initialize"'*)
+      while [ -f hold ]; do sleep 0.02; done"#,
+        );
+        let hold = directory.path().join("hold");
+        std::fs::write(&hold, "").unwrap();
+        let chat = session(directory.path(), &script);
+        let (initial, mut updates) = chat.subscribe().await;
+
+        let first = submit(&chat, "first", "cold dispatch").await.unwrap();
+        assert_eq!(first.state, DeliveryState::Starting);
+        let starting = chat.snapshot().await;
+        assert!(starting.thread.native_session_id.is_none());
+        assert!(starting.queued.is_empty());
+        assert!(chat.updates_since(initial.revision, true).await.is_some());
+        let checkpoint = std::fs::read(directory.path().join("conversation.json")).unwrap();
+        let stored = StoredConversation::decode(&checkpoint).unwrap();
+        assert!(!stored.has_held_message());
+        let restored = ChatSession::from_store(
+            "ag-test",
+            "/project",
+            chat.launch.clone(),
+            Some(stored),
+            None,
+            Arc::new(|| {}),
+            None,
+        );
+        assert_eq!(
+            restored.snapshot().await.deliveries["first"].state,
+            DeliveryState::Uncertain
+        );
+        assert_eq!(user_texts(&restored.snapshot().await), ["cold dispatch"]);
+
+        let second = submit(&chat, "second", "waiting behind cold dispatch")
+            .await
+            .unwrap();
+        assert_eq!(second.state, DeliveryState::Queued);
+        assert_eq!(chat.snapshot().await.queued[0].id, second.message_id);
+        assert!(chat.updates_since(initial.revision, true).await.is_none());
+        std::fs::remove_file(hold).unwrap();
+        until(&mut updates, turns_ended(2)).await;
+
+        let warm = submit(&chat, "warm", "warm dispatch").await.unwrap();
+        until(&mut updates, turns_ended(1)).await;
+        // The client observed a still-running turn that ended before Send arrived.
+        let fallback = submit_follow_up(&chat, "fallback", "stale follow-up", &warm.turn_id).await;
+        assert_eq!(fallback.steer_outcome, None);
+        until(&mut updates, turns_ended(1)).await;
+        let snapshot = chat.snapshot().await;
+        assert_eq!(snapshot.deliveries["warm"].state, DeliveryState::Completed);
+        assert_eq!(
+            snapshot.deliveries["fallback"].state,
+            DeliveryState::Completed
+        );
+        assert!(snapshot.queued.is_empty());
+        assert_eq!(
+            chat.updates_since(initial.revision, false)
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(|update| match &update.event {
+                    Event::Queued { message } => Some(message.id.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [second.message_id]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_restart_before_dispatch_should_recover_first_input_ahead_of_visible_backlog() {
+        let directory = tempfile::tempdir().unwrap();
+        let launch = fake_launch(directory.path(), FAKE_ACP_TURNS);
+        let first = ChatSession::new(
+            "ag-test",
+            "/project",
+            launch.clone(),
+            None,
+            None,
+            Arc::new(|| {}),
+        );
+        let mut stored: StoredConversation = first.snapshot().await.into();
+        let mut input = QueuedEntry::new(Work::Message(UserMessage {
+            text: "start this turn".into(),
+            ..Default::default()
+        }));
+        input.request_id = Some("first".into());
+        let receipt = Delivery {
+            request_id: "first".into(),
+            message_id: input.ids.message_id.clone(),
+            turn_id: input.ids.turn_id.clone(),
+            state: DeliveryState::Queued,
+            acknowledged: false,
+            accepted_turn_id: None,
+            native_inbox_accepted: false,
+            steer_outcome: None,
+            error: None,
+            stop_reason: None,
+        };
+        stored.pending_input.push_back(input);
+        stored
+            .snapshot
+            .deliveries
+            .insert(receipt.request_id.clone(), receipt.clone());
+        let mut stored = StoredConversation::decode(&serde_json::to_vec(&stored).unwrap()).unwrap();
+        // Startup must discover this input even if there was no backlog and the
+        // previous daemon hadn't launched a process yet.
+        assert!(stored.has_held_message());
+        let waiting = QueuedEntry::new(Work::Message(UserMessage {
+            text: "then this".into(),
+            ..Default::default()
+        }));
+        let waiting_id = waiting.ids.message_id.clone();
+        stored
+            .snapshot
+            .queued
+            .push(waiting.shown_as(QueueState::Held));
+        stored.pending_input.push_back(waiting);
+        let chat = ChatSession::from_store(
+            "ag-test",
+            "/project",
+            launch,
+            Some(stored),
+            Some(directory.path().join("conversation.json")),
+            Arc::new(|| {}),
+            None,
+        );
+        let (snapshot, mut updates) = chat.subscribe().await;
+        assert_eq!(
+            snapshot
+                .queued
+                .iter()
+                .map(|row| &row.id)
+                .collect::<Vec<_>>(),
+            [&waiting_id]
+        );
+        assert!(matches!(
+            chat.unqueue(&receipt.message_id).await,
+            Err(ChatError::NotQueued(_))
+        ));
+        chat.restore_process(Restore::Queued).await;
+        until(&mut updates, turns_ended(2)).await;
+        let snapshot = chat.snapshot().await;
+        assert_eq!(user_texts(&snapshot), ["start this turn", "then this"]);
+        assert_eq!(snapshot.deliveries["first"].state, DeliveryState::Completed);
+        assert_eq!(snapshot.deliveries["first"].turn_id, receipt.turn_id);
+        assert!(snapshot.queued.is_empty());
+        chat.stop().await;
+    }
+
+    #[tokio::test]
     async fn given_repeated_client_ids_should_return_one_durable_submission_and_reject_conflicts() {
         let directory = tempfile::tempdir().unwrap();
         let chat = session(directory.path(), FAKE_ACP_TURNS);
@@ -6708,6 +6929,21 @@ done
         // then
         assert!(matches!(result, Err(ChatError::Spawn(_))));
         assert!(chat.snapshot().await.items.is_empty());
+
+        let revision = chat.snapshot().await.revision;
+        let receipt = submit(&chat, "tracked", "hello again").await.unwrap();
+        assert_eq!(receipt.state, DeliveryState::Failed);
+        assert!(
+            receipt
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("could not start")
+        );
+        let snapshot = chat.snapshot().await;
+        assert!(snapshot.turn.is_none());
+        assert!(snapshot.queued.is_empty());
+        assert!(chat.updates_since(revision, true).await.is_some());
     }
 
     #[tokio::test]
