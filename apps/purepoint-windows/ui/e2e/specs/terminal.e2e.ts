@@ -329,6 +329,7 @@ describe('Terminal pane', () => {
   });
 
   it('opens a Ctrl+clicked URL through the opener service', async () => {
+    await waitForText(agentId, 'LINK https://example.com/pu-e2e?x=1');
     const link = await locate(agentId, 'https://example.com');
     await clickAt({ x: link.x + 20, y: link.y }); // a plain click opens nothing
     await clickAt({ x: link.x + 20, y: link.y }, 'Control');
@@ -356,21 +357,22 @@ describe('Terminal pane', () => {
   });
 
   it('sends SGR mouse reports while the program has mouse mode on', async () => {
-    const from = received().length;
     await browser.keys(['Control', ']']);
     await waitForText(agentId, 'MOUSE ON');
+    const from = received().length;
     await clickAt(await locate(agentId, 'LINK'));
-    // One SGR report per read: the press, then the release.
-    const sgr = () =>
-      received(from)
-        .filter((line) => line.startsWith('1b5b3c'))
-        .map((line) => Buffer.from(line, 'hex').toString('latin1').slice(1))
-        .join(' ');
+    // ConPTY can split or combine the press and release across any read boundary.
+    const sgr = () => Buffer.from(received(from).join(''), 'hex').toString('latin1');
     await browser.waitUntil(() => sgr().endsWith('m'), {
       timeout: 10_000,
       timeoutMsg: `no SGR mouse release; the program read ${received(from).join(' ')}`,
     });
-    expect(sgr()).toMatch(/^\[<0;\d+;\d+M \[<0;\d+;\d+m$/);
+    const reports = sgr().split('\x1b');
+    expect(reports).toHaveLength(3);
+    const [prefix, press, release] = reports;
+    expect(prefix).toBe('');
+    expect(press).toMatch(/^\[<0;\d+;\d+M$/);
+    expect(release).toBe(press?.replace(/M$/, 'm'));
     await browser.keys(['Control', ']']);
     await waitForText(agentId, 'MOUSE OFF');
   });
@@ -383,7 +385,7 @@ describe('Terminal pane', () => {
     const link = await locate(agentId, 'LINK');
     await rightClickAt(link);
     const pressed = hex('\x1b[<2;');
-    await browser.waitUntil(() => received(from).some((line) => line.startsWith(pressed)), {
+    await browser.waitUntil(() => received(from).join('').startsWith(pressed), {
       timeout: 10_000,
       timeoutMsg: `no SGR right-button report; the program read ${received(from).join(' ')}`,
     });
