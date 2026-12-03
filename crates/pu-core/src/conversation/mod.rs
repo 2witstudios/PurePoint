@@ -27,6 +27,8 @@ pub use input::{Attachment, Mention, Sender, SenderSource, UserMessage};
 pub use reduce::Conversation;
 
 pub const CONVERSATION_SCHEMA_VERSION: u32 = 1;
+/// Maximum number of transcript items retained by the daemon.
+pub const MAX_TRANSCRIPT_ITEMS: usize = 5_000;
 
 /// Which protocol the daemon speaks to the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -949,13 +951,16 @@ pub(crate) fn is_zero(n: &u64) -> bool {
 }
 
 impl Snapshot {
+    /// Remove the oldest items beyond this limit and return the number removed.
+    pub fn retain_latest_items(&mut self, limit: usize) -> usize {
+        let removed = self.items.len().saturating_sub(limit);
+        self.items.drain(..removed);
+        removed
+    }
+
     /// The same conversation with only its newest `limit` items.
     pub fn tail(mut self, limit: usize) -> Self {
-        if self.items.len() > limit {
-            let cut = self.items.len() - limit;
-            self.items.drain(..cut);
-            self.omitted_items += cut as u64;
-        }
+        self.omitted_items += self.retain_latest_items(limit) as u64;
         self
     }
 

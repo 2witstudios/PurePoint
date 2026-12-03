@@ -64,7 +64,7 @@ const SESSION_READS: [&str; 5] = [
 const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
 const MAX_NATIVE_HISTORY_TURNS: usize = 1000;
 // Leave one transcript slot for the notice when older history is omitted.
-const MAX_NATIVE_HISTORY_ITEMS: usize = super::reduce::MAX_ITEMS - 1;
+const MAX_NATIVE_HISTORY_ITEMS: usize = super::MAX_TRANSCRIPT_ITEMS - 1;
 
 enum Call {
     Initialize,

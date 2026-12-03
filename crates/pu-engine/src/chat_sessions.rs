@@ -1,6 +1,6 @@
 use super::*;
 use pu_core::conversation::driver::NativeSession;
-use pu_core::conversation::{Item, Question, QuestionOption, RequestKind};
+use pu_core::conversation::{Item, MAX_TRANSCRIPT_ITEMS, Question, QuestionOption, RequestKind};
 
 pub(super) enum SessionCommand {
     Switch(SessionTarget),
@@ -798,21 +798,28 @@ impl ChatSession {
             None => &[],
         };
         snapshot.items.extend_from_slice(append);
-        if limited {
+        if self.launch.kind == DriverKind::Codex {
             let notice_id = format!("native-history-limit:{id}");
+            let before_removing_notice = snapshot.items.len();
             snapshot.items.retain(|item| item.id != notice_id);
-            // Initial conversation pages contain the newest items. Keep the
-            // notice alongside the imported window so it is visible there.
-            snapshot.items.push(Item::new(
-                notice_id,
-                None,
-                ItemStatus::Completed,
-                ItemBody::Notice {
-                    level: NoticeLevel::Info,
-                    text: "Earlier Codex history is available in the native session.".into(),
-                },
-            ));
+            if limited
+                || before_removing_notice != snapshot.items.len()
+                || snapshot.items.len() > MAX_TRANSCRIPT_ITEMS
+            {
+                // The initial page contains the newest items. The notice
+                // takes one slot in that same bounded transcript.
+                snapshot.items.push(Item::new(
+                    notice_id,
+                    None,
+                    ItemStatus::Completed,
+                    ItemBody::Notice {
+                        level: NoticeLevel::Info,
+                        text: "Earlier Codex history is available in the native session.".into(),
+                    },
+                ));
+            }
         }
+        snapshot.retain_latest_items(MAX_TRANSCRIPT_ITEMS);
         snapshot.revision = before.revision;
         snapshot.deliveries.clone_from(&before.deliveries);
         let mut selected = Conversation::mirror(snapshot);
