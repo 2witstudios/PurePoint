@@ -1502,7 +1502,7 @@ describe('AgentChatView: composer', () => {
     const list = screen.getByRole('list', { name: 'Queued messages' });
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(64);
-    expect(rows[0].textContent?.length).toBeLessThan(260);
+    expect(list).not.toHaveTextContent('a'.repeat(200));
     expect(screen.getByTestId('agent-chat-composer')).toBe(composer);
     expect(screen.getByRole('main')).toBe(transcript);
     const row = rows[63];
