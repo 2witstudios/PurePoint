@@ -1,3 +1,4 @@
+import { pointGuardAcp } from "./point-guard-acp.js";
 import os from "node:os";
 import path from "node:path";
 import { access, lstat, rm } from "node:fs/promises";
@@ -82,7 +83,7 @@ export async function runManaged(env = process.env, platform = platformDefaults(
   const instanceId = env.POINT_GUARD_INSTANCE_ID ?? randomUUID();
   if (!uuid.test(instanceId))
     throw new Error("Invalid Point Guard launch identity.");
-  let state, rpc, controller, trust, provider, admin, local, remote;
+  let state, rpc, controller, trust, provider, admin, local, remote, acp;
   let stage = "lock";
   let stopped = false;
   let shutdownPromise;
@@ -147,6 +148,7 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         local?.shutdown(),
         remote?.shutdown(),
         admin?.shutdown(),
+        acp?.close().catch(() => {}),
       ]);
       if (rpc) await closeOwnedRpc(rpc);
       await controller?.drain();
@@ -301,11 +303,25 @@ export async function runManaged(env = process.env, platform = platformDefaults(
       });
     });
     checkCanceled();
+    const socket = path.join(
+      env.POINT_GUARD_PU_HOME ?? path.join(os.homedir(), ".pu"), "daemon.sock",
+    );
+    const authority = `${socket}.projects.point-guard.json`;
+    acp = pointGuardAcp({
+      state, cwd, socket,
+      publishAuthority: async (selection) => {
+        state.assertHeld();
+        if (selection) await writePrivateJSON(authority, selection, state.assertHeld);
+        else await rm(authority, { force: true });
+      },
+    });
+    await acp.prepare();
     stage = "listener";
     local = await serve(controller, {
       host: "127.0.0.1",
       port: 0,
       localAdmin: { token: chatToken, clientId: state.value.desktopClientId },
+      pointGuard: acp,
     });
     const nativeChatURL = endpoint("ws", "127.0.0.1", local);
     const port = Number(env.PI_MOBILE_PORT ?? 8787);
@@ -319,6 +335,7 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         tls: trust.tls,
         hostInfo,
         allowPeer,
+        pointGuard: acp,
       });
     if (env.PI_MOBILE_HOST) {
       const result = await optionalRemoteListener(() =>
@@ -423,6 +440,10 @@ export async function runManaged(env = process.env, platform = platformDefaults(
         switch (r.operation) {
           case "status":
             return status();
+          case "backend.get":
+            return acp.configuration();
+          case "backend.configure":
+            return exclusive(() => acp.configure(r));
           case "providers":
             return provider.list();
           case "auth.start":

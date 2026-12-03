@@ -70,7 +70,7 @@ nonisolated enum ChatRegexHighlighter {
         var result = AttributedString(code)
         for token in tokens {
             guard let range = Range(token.range, in: result) else { continue }
-            result[range].foregroundColor = color(token.kind)
+            result[range][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = color(token.kind)
         }
         return result
     }

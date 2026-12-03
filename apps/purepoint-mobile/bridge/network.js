@@ -3,6 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import { timingSafeEqual } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { pointGuardOperations } from "./point-guard-acp.js";
 import { allowedHost } from "./endpoints.js";
 export { allowedHost } from "./endpoints.js";
 const chatLevels = ["off", "read", "send"];
@@ -16,6 +17,7 @@ const chatOperations = new Map([
   ["new", "send"],
   ["resume", "send"],
   ["answer", "send"],
+  ...pointGuardOperations,
 ]);
 /**
  * Point Guard chat follows the existing device grants. Point Guard has a shell and
@@ -60,6 +62,7 @@ export async function serve(
     terminalQueueLimit = undefined,
     hostInfo = undefined,
     allowPeer = undefined,
+    pointGuard = undefined,
   },
 ) {
   if (!allowedHost(host))
@@ -243,6 +246,7 @@ export async function serve(
   }
   // One listener per authoritative event, independent of the number of views.
   const broadcast = (record) => {
+    if (pointGuard?.enabled()) return;
     const serialized = JSON.stringify(record);
     for (const ws of wss.clients)
       if (
@@ -308,7 +312,8 @@ export async function serve(
         }
         if (r.clientId !== identities.get(ws).clientId)
           throw new Error("Client identity does not match this connection");
-        if (terminalOperation(r.op)) {
+        const isTerminal = terminalOperation(r.op);
+        if (isTerminal) {
           if (r.version !== 1 || !id || id.length > 128)
             throw new Error("Terminal request version and ID required");
           if (terminalRequestIds.has(id) || activeTerminalRequestIds.has(id))
@@ -320,19 +325,42 @@ export async function serve(
           terminalRequestIds.add(id);
           activeTerminalRequestIds.add(id);
           terminalRequest = true;
-        } else chatGate(chatLevel(current), r.op);
+        }
+        if (!isTerminal) chatGate(chatLevel(current), r.op);
+        if (pointGuardOperations.has(r.op) && (r.version !== 1 || !id || id.length > 128))
+          throw new Error("Point Guard request version and ID required.");
         // Re-read live grants: queued chat actions run only if still permitted.
         const permitted = () =>
           chatAllowed(
             chatLevel(principal(identities.get(ws)?.credential)),
             chatOperations.get(r.op),
           );
-        const data = await (terminalOperation(r.op)
-          ? terminal.request(r)
-          : controller.request(r, { allowed: permitted }));
+        const isPointGuard = pointGuardOperations.has(r.op);
+        const configuredAcp = pointGuard?.enabled() ?? false;
+        if (isPointGuard && !pointGuard && r.op !== "point_guard_state")
+          throw new Error("This host does not support ACP Point Guard. Update PurePoint on the paired computer.");
+        if (!isTerminal && !isPointGuard && configuredAcp && r.op !== "sync")
+          throw new Error("This host uses ACP Point Guard. Open the new Point Guard chat or update this app.");
+        let data;
+        if (isTerminal) {
+          data = await terminal.request(r);
+        } else if (isPointGuard) {
+          data = (await pointGuard?.askChat(r, {
+            allowed: () => ws.readyState === WebSocket.OPEN && permitted(),
+            clientId: current.clientId,
+          })) ?? { kind: "native" };
+        } else if (configuredAcp) {
+          data = pointGuard.compatibilitySnapshot();
+        } else {
+          data = await controller.request(r, {
+            allowed: () => permitted() && !pointGuard?.enabled(),
+          });
+        }
         // A downgrade during the request withholds results it no longer grants.
-        if (!terminalOperation(r.op) && !permitted())
+        if (!isTerminal && !permitted())
           throw new Error("Point Guard chat permission changed");
+        if (!isTerminal && !isPointGuard && configuredAcp !== (pointGuard?.enabled() ?? false))
+          throw new Error("Point Guard changed backends. Read the selected conversation again.");
         send(ws, { type: "receipt", id, ok: true, data });
         if (r.op === "sync") send(ws, data);
       } catch (e) {

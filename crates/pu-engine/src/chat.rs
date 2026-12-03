@@ -192,7 +192,7 @@ struct Process {
     scope: String,
     plan: OpenPlan,
     start: Start,
-    /// The agent produced conversation content, so its session is real.
+    /// The adapter confirmed its session, or an ordinary agent produced content.
     opened: bool,
     /// No person has asked this process to send a turn or change its settings.
     background: bool,
@@ -482,6 +482,7 @@ pub struct ChatSession {
     pub project_root: String,
     summary: StdMutex<Summary>,
     launch: Launch,
+    point_guard_login: Option<Arc<crate::engine::LoginEnvironment>>,
     store: Option<Store>,
     control: StdMutex<Option<Control>>,
     inner: Mutex<Inner>,
@@ -520,6 +521,51 @@ impl ChatSession {
         on_change: Notify,
         revision_window: Option<RevisionWindow>,
     ) -> Arc<Self> {
+        Self::restore(
+            agent_id,
+            project_root,
+            launch,
+            stored,
+            store,
+            on_change,
+            revision_window,
+            None,
+        )
+    }
+
+    pub(crate) fn point_guard(
+        id: &str,
+        launch: Launch,
+        stored: Option<StoredConversation>,
+        store: PathBuf,
+        revision_window: Option<RevisionWindow>,
+        login_env: Arc<crate::engine::LoginEnvironment>,
+    ) -> Arc<Self> {
+        let cwd = launch.cwd.clone();
+        Self::restore(
+            id,
+            &cwd,
+            launch,
+            stored,
+            Some(store),
+            Arc::new(|| {}),
+            revision_window,
+            Some(login_env),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn restore(
+        agent_id: &str,
+        project_root: &str,
+        launch: Launch,
+        stored: Option<StoredConversation>,
+        store: Option<PathBuf>,
+        on_change: Notify,
+        revision_window: Option<RevisionWindow>,
+        point_guard_login: Option<Arc<crate::engine::LoginEnvironment>>,
+    ) -> Arc<Self> {
+        let point_guard = point_guard_login.is_some();
         let capabilities = driver::open(launch.kind, OpenOptions::default()).capabilities();
         let mut saved_revision = 0;
         let mut restore_changed = false;
@@ -549,7 +595,9 @@ impl ChatSession {
                     .map(|delivery| delivery.message_id.clone())
                     .collect();
                 conversation.retain_queued(|q| {
-                    q.state == QueueState::Held && !previously_dispatched.contains(&q.id)
+                    !point_guard
+                        && q.state == QueueState::Held
+                        && !previously_dispatched.contains(&q.id)
                 });
                 for held in &conversation.snapshot().queued {
                     let mut entry = pending_input
@@ -662,6 +710,7 @@ impl ChatSession {
             project_root: project_root.to_owned(),
             summary: StdMutex::new(Summary::of(conversation.snapshot())),
             launch,
+            point_guard_login,
             store,
             control: StdMutex::new(None),
             inner: Mutex::new(Inner {
@@ -822,6 +871,11 @@ impl ChatSession {
 
     pub async fn pid(&self) -> Option<u32> {
         self.inner.lock().await.process.as_ref().map(|p| p.pid)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) async fn age_past_idle_deadline(&self) {
+        self.inner.lock().await.last_activity = Instant::now() - IDLE_STOP;
     }
 
     /// Submit a message, starting the agent's process if it is not running.
@@ -1445,6 +1499,11 @@ impl ChatSession {
         inner: &mut Inner,
         entry: QueuedEntry,
     ) -> Result<(), ChatError> {
+        if self.point_guard_login.is_some() && Self::busy(inner) {
+            return Err(ChatError::InvalidState(
+                "Point Guard is already working. Try again when the current turn ends.".into(),
+            ));
+        }
         let id = entry.ids.message_id.clone();
         inner.queue.push_back(entry);
         let pumped = match self.pump_to(inner, Some(&id)).await {
@@ -1837,7 +1896,7 @@ impl ChatSession {
         start: Start,
     ) -> Option<(u64, watch::Receiver<bool>)> {
         let mut inner = self.inner.lock().await;
-        if !std::mem::take(&mut inner.allow_background_start) {
+        if self.point_guard_login.is_some() || !std::mem::take(&mut inner.allow_background_start) {
             return None;
         }
         if let Err(error) = self.ensure_process(&mut inner, start).await {
@@ -1934,14 +1993,12 @@ impl ChatSession {
             }
             return Ok(());
         }
-        let current_launch = self
+        let recovery_store = self
             .store
             .as_ref()
-            .and_then(|_| Recovery::for_launch(&self.launch));
-        let recorded = self
-            .store
-            .as_ref()
-            .and_then(|store| Recovery::read(&store.recovery_path));
+            .filter(|_| self.point_guard_login.is_none());
+        let current_launch = recovery_store.and_then(|_| Recovery::for_launch(&self.launch));
+        let recorded = recovery_store.and_then(|store| Recovery::read(&store.recovery_path));
         let restoring = matches!(start, Start::Restore(_));
         if let Start::Restore(intent) = start {
             let intent = if inner.queue.is_empty() {
@@ -1987,7 +2044,12 @@ impl ChatSession {
                 DriverKind::Claude | DriverKind::Codex => recovering
                     .as_ref()
                     .map_or(known_history, |record| record.acknowledged),
-                DriverKind::Acp => snapshot.capabilities.resume || agent_spoke || restoring,
+                DriverKind::Acp => {
+                    self.point_guard_login.is_some()
+                        || snapshot.capabilities.resume
+                        || agent_spoke
+                        || restoring
+                }
             };
         let plan = inner.next_open.unwrap_or(if native_ready {
             OpenPlan::Resume
@@ -2044,6 +2106,7 @@ impl ChatSession {
                 workspace_instructions: workspace_note,
                 session_id,
                 resume,
+                require_exact_resume: self.point_guard_login.is_some(),
                 permission: self.launch.permission,
                 codex_sandbox: self.launch.codex_sandbox,
                 model,
@@ -2056,17 +2119,25 @@ impl ChatSession {
         args.extend(claude_flags);
         args.extend(driver.launch_args());
 
+        let point_guard_env = if let Some(login) = &self.point_guard_login {
+            let mut env = crate::engine::Engine::agent_env_from(login).await;
+            crate::signals::strip_inherited(&mut env);
+            Some(env)
+        } else {
+            None
+        };
+        let env = point_guard_env.as_deref().unwrap_or(&self.launch.env);
         let mut command = agent_command(
             &self.launch.command,
             &args,
-            &self.launch.env,
+            env,
             Path::new(&self.launch.cwd),
         )
         .map_err(|e| ChatError::Spawn(format!("{}: {e}", self.launch.command)))?;
         command
             .current_dir(&self.launch.cwd)
             .env_clear()
-            .envs(self.launch.env.iter().cloned())
+            .envs(env.iter().cloned())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2491,25 +2562,55 @@ impl ChatSession {
                 event.as_ref(), Event::Item { item } if matches!(item.body, ItemBody::Notice { .. })
             )));
         }
-        process.opened |= effects.iter().any(|effect| match effect {
-            Effect::Event(event) => match event.as_ref() {
-                Event::TextDelta { .. } => true,
-                // Notices report driver problems before the agent has opened the session.
-                Event::Item { item } => !matches!(
-                    item.body,
-                    ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
-                ),
-                _ => false,
-            },
-            Effect::Write(_) => false,
-        });
+        let first_native_id = self.point_guard_login.is_some()
+            && inner.conversation.snapshot().thread.native_session_id.is_none()
+            && effects.iter().any(|effect| matches!(effect, Effect::Event(event)
+                if matches!(event.as_ref(), Event::Thread { thread } if thread.native_session_id.is_some())));
+        let process = inner.process.as_mut().expect("process checked above");
+        process.opened |= if self.point_guard_login.is_some() {
+            process.driver.session_opened()
+        } else {
+            effects.iter().any(|effect| {
+                let Effect::Event(event) = effect else {
+                    return false;
+                };
+                match event.as_ref() {
+                    Event::TextDelta { .. } => true,
+                    // Notices report driver problems before the agent has opened the session.
+                    Event::Item { item } => !matches!(
+                        item.body,
+                        ItemBody::Notice { .. } | ItemBody::UserMessage { .. }
+                    ),
+                    _ => false,
+                }
+            })
+        };
         let broken = process.driver.broken();
         if !broken && !process.driver.starting() {
             process
                 .initialized
                 .send_if_modified(|ready| !std::mem::replace(ready, true));
         }
-        let ended = self.run(&mut inner, effects);
+        let ended = if first_native_id {
+            // Persist the exact backend identity before it can receive the first prompt.
+            let (writes, events): (Vec<_>, Vec<_>) = effects
+                .into_iter()
+                .partition(|effect| matches!(effect, Effect::Write(_)));
+            let ended = self.run(&mut inner, events);
+            let revision = inner.conversation.snapshot().revision;
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), self.saved(revision)).await,
+                Ok(Ok(()))
+            ) {
+                self.point_guard_start_failed(&mut inner, generation,
+                    "Point Guard could not save the new session identity. Check the local daemon's state directory before sending again.");
+                *failed_open = true;
+                return false;
+            }
+            self.run(&mut inner, writes) || ended
+        } else {
+            self.run(&mut inner, effects)
+        };
         if broken {
             // The agent refused to open the session.
             *failed_open = true;
@@ -2521,12 +2622,39 @@ impl ChatSession {
         true
     }
 
+    fn point_guard_start_failed(&self, inner: &mut Inner, generation: u64, message: &str) {
+        self.run(
+            inner,
+            vec![Effect::event(Event::Item {
+                item: pu_core::conversation::Item {
+                    id: format!("point-guard-start:{generation}"),
+                    turn_id: inner
+                        .conversation
+                        .snapshot()
+                        .turn
+                        .as_ref()
+                        .map(|turn| turn.id.clone()),
+                    status: ItemStatus::Completed,
+                    body: ItemBody::Notice {
+                        level: NoticeLevel::Error,
+                        text: message.into(),
+                    },
+                    parent_item_id: None,
+                    sender: None,
+                    started_at_ms: None,
+                    ended_at_ms: None,
+                },
+            })],
+        );
+    }
+
     fn discard_empty_session(
         &self,
         inner: &mut Inner,
         generation: u64,
     ) -> Option<serde_json::Value> {
-        if inner.generation != generation
+        if self.point_guard_login.is_some()
+            || inner.generation != generation
             || inner.conversation.snapshot().turn.is_some()
             || Self::busy(inner)
             || inner
@@ -2560,11 +2688,26 @@ impl ChatSession {
         let mut failed_open = false;
         let mut exit: Option<Option<i32>> = None;
         let mut line = Vec::new();
+        let point_guard_deadline = tokio::time::sleep(Duration::from_secs(35));
+        tokio::pin!(point_guard_deadline);
+        let mut waiting_for_acp = self.point_guard_login.is_some();
         let startup_deadline = tokio::time::sleep(STARTUP_TIMEOUT);
         tokio::pin!(startup_deadline);
         let mut check_startup = true;
         loop {
             tokio::select! {
+                _ = &mut point_guard_deadline, if waiting_for_acp => {
+                    waiting_for_acp = false;
+                    let mut inner = self.inner.lock().await;
+                    if inner.generation == generation
+                        && inner.process.as_ref().is_some_and(|process| !process.opened)
+                    {
+                        self.point_guard_start_failed(&mut inner, generation,
+                            "The Point Guard adapter did not finish opening an ACP session. Check its executable, arguments and sign-in on this computer.");
+                        failed_open = true;
+                        break;
+                    }
+                }
                 read = read_line(&mut stdout, &mut line) => {
                     if !read {
                         break;
@@ -2709,6 +2852,12 @@ impl ChatSession {
                 // fail a resume too.
                 let id_taken = tail.iter().any(|l| l.contains("already in use"));
                 inner.next_open = match process.plan {
+                    OpenPlan::Resume if self.point_guard_login.is_some() => {
+                        retry_notice = Some(
+                            "The selected Point Guard conversation could not be reopened. Its history is still available. Check the adapter or start a new conversation.",
+                        );
+                        Some(OpenPlan::Resume)
+                    }
                     OpenPlan::Resume => {
                         retry_notice = Some(
                             "The earlier session could not be reopened. Your next message starts a new one.",

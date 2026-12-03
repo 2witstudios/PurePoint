@@ -73,6 +73,7 @@ export interface AgentChatHost {
   /** Open a file in the app's editor. */
   readonly openFile?: (path: string) => void;
   readonly reminders?: ChatReminders;
+  readonly allowRetry?: boolean;
   /** Prepare an attached image (tests replace the canvas pipeline). */
   readonly prepareImage?: (file: File) => Promise<PiComposerAttachment>;
 }
@@ -82,6 +83,7 @@ export interface AgentChatViewProps {
   agentName: string;
   agentType: string;
   client: DaemonRequester | null;
+  directSend?: boolean;
   autoFocus?: boolean | undefined;
   onFocus?: (() => void) | undefined;
   host?: AgentChatHost | undefined;
@@ -239,11 +241,12 @@ export function AgentChatView({
   agentName,
   agentType,
   client,
+  directSend = false,
   autoFocus = false,
   onFocus,
   host = {},
 }: AgentChatViewProps) {
-  const conversation = useAgentConversation(agentId, client);
+  const conversation = useAgentConversation(agentId, client, directSend);
   const { snapshot } = conversation;
   const items = useMemo(() => snapshot?.items ?? [], [snapshot?.items]);
   const requests = snapshot?.requests ?? [];
@@ -344,7 +347,7 @@ export function AgentChatView({
       reminders.scheduleUsageReset(agentId, agent, atMs);
     },
     notified: (atMs) => reminders.has(agentId, atMs),
-    retry,
+    retry: host.allowRetry === false ? undefined : retry,
     signIn:
       signIn === undefined || loginCommand === null
         ? undefined

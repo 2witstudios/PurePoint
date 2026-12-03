@@ -8,6 +8,7 @@ import tempfile
 app = Path(__file__).resolve().parents[1]
 source = app / "purepoint-macos"
 markdown = app.parent / "shared/ChatMarkdown"
+agent_chat = app.parent / "shared/AgentChat"
 with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder:
     executable = Path(folder) / "checks"
     # Compile the production root-safety method against the fixture AppState.
@@ -21,6 +22,8 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
         raise RuntimeError("Cannot locate production AppState root-safety method")
     root_safety = Path(folder) / "AppStateRootSafety.swift"
     root_safety.write_text("import Foundation\nextension AppState {\n" + method + separator + "}\n")
+    syntax = Path(folder) / "SyntaxHighlighting.swift"
+    syntax.write_text("extension ChatCodeHighlighter { static let treeSitter = regex }\n")
     subprocess.run([
         "xcrun", "swiftc", "-parse-as-library", "-strict-concurrency=complete", "-warnings-as-errors", "-swift-version", "5",
         str(source / "Models/PiChatDomain.swift"),
@@ -33,6 +36,10 @@ with tempfile.TemporaryDirectory(prefix="point-guard-sidebar-checks-") as folder
         str(markdown / "ChatMarkdown.swift"),
         str(markdown / "ChatMarkdownView.swift"),
         str(markdown / "ChatBubble.swift"),
+        str(source / "Models/Conversation.swift"),
+        *[str(file) for file in sorted(agent_chat.glob("*.swift")) if not file.name.endswith("Tests.swift")],
+        str(syntax),
+        str(source / "Views/Chat/AcpPointGuardChatView.swift"),
         str(source / "Views/Chat/PiPointGuardChatView.swift"),
         str(source / "Views/Chat/PointGuardCourtView.swift"),
         str(source / "Models/PointGuardPlays.swift"),

@@ -29,7 +29,7 @@ use crate::chat::{ChatError, ChatSession, Launch, Recovery, Restore, StoredConve
 /// Status reports carry a lease; this is how long one stays current.
 const SIGNAL_LEASE_MS: i64 = 30_000;
 
-fn chat_error(e: ChatError) -> Response {
+pub(super) fn chat_error(e: ChatError) -> Response {
     let code = match &e {
         ChatError::Spawn(_) => "SPAWN_FAILED",
         ChatError::RequestConflict => "REQUEST_CONFLICT",
@@ -54,20 +54,60 @@ fn chat_error(e: ChatError) -> Response {
     }
 }
 
-fn ok_or_error(result: Result<(), ChatError>) -> Response {
+pub(super) fn ok_or_error(result: Result<(), ChatError>) -> Response {
     match result {
         Ok(()) => Response::Ok,
         Err(e) => chat_error(e),
     }
 }
 
-fn sent_or_error(agent_id: &str, result: Result<String, ChatError>) -> Response {
+pub(super) fn sent_or_error(agent_id: &str, result: Result<String, ChatError>) -> Response {
     match result {
         Ok(turn_id) => Response::ConversationSent {
             agent_id: agent_id.to_owned(),
             turn_id,
         },
         Err(e) => chat_error(e),
+    }
+}
+
+pub(super) async fn conversation_page(
+    session: &ChatSession,
+    limit: Option<usize>,
+    before_item_id: Option<&str>,
+) -> Response {
+    let mut snapshot = session.snapshot().await;
+    if let Some(id) = before_item_id {
+        let Some(index) = snapshot.items.iter().position(|item| item.id == id) else {
+            return Response::Error {
+                code: "NOT_FOUND".into(),
+                message: format!("conversation item {id} is no longer available"),
+            };
+        };
+        snapshot.items.truncate(index);
+    }
+    Response::Conversation {
+        snapshot: Box::new(match limit {
+            Some(limit) => snapshot.tail(limit),
+            None => snapshot,
+        }),
+    }
+}
+
+pub(super) async fn conversation_updates(
+    session: &ChatSession,
+    after_revision: u64,
+    limit: Option<usize>,
+) -> Response {
+    match session.updates_since(after_revision).await {
+        Some(updates) => Response::ConversationUpdates {
+            agent_id: session.agent_id.clone(),
+            revision: updates
+                .last()
+                .map_or(after_revision, |update| update.revision),
+            events: updates.into_iter().map(|update| update.event).collect(),
+        },
+        None => conversation_page(session, limit, None).await,
     }
 }
 
@@ -646,13 +686,14 @@ impl Engine {
         self.chat_shutdown.store(true, Ordering::Release);
         let deadline = tokio::time::Instant::now() + budget;
         let stop_by = deadline - budget.min(crate::chat::FLUSH_RESERVE);
-        let sessions: Vec<Arc<ChatSession>> = self
+        let mut sessions: Vec<Arc<ChatSession>> = self
             .chats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .cloned()
             .collect();
+        sessions.extend(self.point_guard_chats.lock().await.values().cloned());
         let mut stops = tokio::task::JoinSet::new();
         for session in sessions {
             stops.spawn(async move {
@@ -742,25 +783,8 @@ impl Engine {
         before_item_id: Option<&str>,
     ) -> Response {
         match self.chat(agent_id).await {
-            Ok(session) => {
-                let mut snapshot = session.snapshot().await;
-                if let Some(id) = before_item_id {
-                    let Some(index) = snapshot.items.iter().position(|item| item.id == id) else {
-                        return Response::Error {
-                            code: "NOT_FOUND".into(),
-                            message: format!("conversation item {id} is no longer available"),
-                        };
-                    };
-                    snapshot.items.truncate(index);
-                }
-                Response::Conversation {
-                    snapshot: Box::new(match limit {
-                        Some(limit) => snapshot.tail(limit),
-                        None => snapshot,
-                    }),
-                }
-            }
-            Err(e) => e,
+            Ok(session) => conversation_page(&session, limit, before_item_id).await,
+            Err(error) => error,
         }
     }
 
@@ -771,17 +795,9 @@ impl Engine {
         after_revision: u64,
         limit: Option<usize>,
     ) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
-            Err(e) => return e,
-        };
-        match session.updates_since(after_revision).await {
-            Some(updates) => Response::ConversationUpdates {
-                agent_id: agent_id.to_owned(),
-                revision: updates.last().map_or(after_revision, |u| u.revision),
-                events: updates.into_iter().map(|u| u.event).collect(),
-            },
-            None => self.handle_conversation_get(agent_id, limit, None).await,
+        match self.chat(agent_id).await {
+            Ok(session) => conversation_updates(&session, after_revision, limit).await,
+            Err(error) => error,
         }
     }
 

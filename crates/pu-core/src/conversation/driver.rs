@@ -74,6 +74,8 @@ pub struct OpenOptions {
     pub cwd: String,
     /// The agent's own session ID to reopen.
     pub resume: Option<String>,
+    /// Keep the exact session on a failed reopen until the owner explicitly selects another.
+    pub require_exact_resume: bool,
     /// On automatic recovery, initialize but do not create a native session.
     pub restore_only: bool,
     /// A session ID chosen up front, for agents that accept one.
@@ -174,6 +176,10 @@ pub trait Driver: Send {
     /// The agent refused to open the session, so this driver and its process
     /// can do nothing more. The host starts over with a new one.
     fn broken(&self) -> bool {
+        false
+    }
+    /// The current process confirmed a native session independently of a turn.
+    fn session_opened(&self) -> bool {
         false
     }
 

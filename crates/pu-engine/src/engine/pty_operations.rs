@@ -483,7 +483,13 @@ impl Engine {
 
     /// Exclude relative PATH entries and implicit current-directory lookup for agents.
     pub(super) async fn agent_env(&self) -> Vec<(String, String)> {
-        let mut env = self.terminal_env().await;
+        Self::agent_env_from(&self.login_env).await
+    }
+
+    pub(crate) async fn agent_env_from(
+        login_env: &super::LoginEnvironment,
+    ) -> Vec<(String, String)> {
+        let mut env = Self::terminal_env_from(login_env).await;
         if let Some((_, path)) = env.iter_mut().find(|(key, _)| key == "PATH") {
             *path =
                 std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
@@ -521,9 +527,12 @@ impl Engine {
 
     /// Build the usual login environment and tool search path for a user shell.
     pub(super) async fn terminal_env(&self) -> Vec<(String, String)> {
+        Self::terminal_env_from(&self.login_env).await
+    }
+
+    async fn terminal_env_from(_login_env: &super::LoginEnvironment) -> Vec<(String, String)> {
         #[cfg(unix)]
-        let env = self
-            .login_env
+        let env = _login_env
             .get_or_init(Self::resolve_login_env)
             .await
             .clone();
@@ -531,7 +540,7 @@ impl Engine {
         let env = {
             // An installer can change the registry PATH while the daemon is running.
             #[cfg(test)]
-            if let Some(env) = self.login_env.get() {
+            if let Some(env) = _login_env.get() {
                 return Self::augment_terminal_env(env.clone());
             }
             Self::resolve_login_env().await

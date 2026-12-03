@@ -770,9 +770,9 @@ private struct AgentChatInlineTool<Content: View>: View {
             var chunk = AttributedString(part.text)
             switch part {
             case .plain: break
-            case .monospace: chunk.font = AgentChatTheme.monoFont
-            case .added: chunk.foregroundColor = AgentChatTheme.addText
-            case .removed, .failure: chunk.foregroundColor = AgentChatTheme.removeText
+            case .monospace: chunk[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = AgentChatTheme.monoFont
+            case .added: chunk[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = AgentChatTheme.addText
+            case .removed, .failure: chunk[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = AgentChatTheme.removeText
             }
             label += chunk
         }

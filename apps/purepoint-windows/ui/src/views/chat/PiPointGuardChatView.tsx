@@ -58,6 +58,7 @@ import { useAppState } from '../shell/appContext.ts';
 import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
 import { PiTranscriptScrollCoordinator } from './piTranscriptScrollCoordinator.ts';
+import { AcpPointGuardChat, usePointGuardSelection } from './AcpPointGuardChat.tsx';
 import { PointGuardConversationLayout } from './PointGuardConversationLayout.tsx';
 import { PointGuardCourtView } from './PointGuardCourtView.tsx';
 import { useConversationListReload } from './useConversationListReload.ts';
@@ -113,7 +114,41 @@ export function CompactPointGuardChat() {
   );
 }
 
-export function PiPointGuardChatView({
+export function PiPointGuardChatView(props: PiPointGuardChatViewProps) {
+  const {
+    session,
+    compact = false,
+    isFocused = true,
+    tabBar,
+    sidebarShown,
+    onToggleSidebar,
+  } = props;
+  const connected = useStore(session.chat.store, (state) => state.connected);
+  const sharedShown = useStore(session.showConversations, (state) => state.shown);
+  const endpoint = useStore(session.chat.store, (state) => state.endpoint);
+  const selected = usePointGuardSelection(session.chat, connected, endpoint);
+  const expanded = sidebarShown ?? sharedShown;
+  return selected === null ? (
+    <NativePointGuardChat {...props} />
+  ) : (
+    <AcpPointGuardChat
+      chat={session.chat}
+      selection={selected}
+      compact={compact}
+      expanded={expanded}
+      onToggle={
+        onToggleSidebar ??
+        (() => {
+          session.setShowConversations(!expanded);
+        })
+      }
+      isFocused={isFocused}
+      tabBar={tabBar}
+    />
+  );
+}
+
+function NativePointGuardChat({
   session,
   isFocused = true,
   compact = false,

@@ -114,6 +114,7 @@ export type Request =
        */
       prefer_chat?: boolean;
     }
+  | { type: 'point_guard_conversation'; authorization: string; session: string; request: Request }
   | {
       type: 'conversation_get';
       agent_id: string;

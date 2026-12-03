@@ -9,6 +9,7 @@ mod definitions;
 mod fs_ops;
 mod helpers;
 mod inventory;
+mod point_guard;
 mod pty_operations;
 pub(crate) mod workspace_context;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
@@ -41,6 +42,8 @@ use tokio::sync::OnceCell;
 use crate::pty_manager::{AgentHandle, NativePtyHost};
 #[cfg(unix)]
 use crate::pty_manager::{descendants_from_tree, snapshot_process_tree};
+
+pub(crate) type LoginEnvironment = OnceCell<Vec<(String, String)>>;
 
 /// Parameters for spawning an agent, extracted to avoid too many positional args.
 pub(super) struct SpawnParams {
@@ -96,7 +99,7 @@ pub struct Engine {
     delivery_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     /// Per-agent input written outside prompt delivery.
     other_input: Arc<std::sync::Mutex<HashMap<String, Arc<crate::delivery::OtherInput>>>>,
-    login_env: Arc<OnceCell<Vec<(String, String)>>>,
+    login_env: Arc<LoginEnvironment>,
     reaped_projects: Arc<std::sync::Mutex<HashSet<String>>>,
     /// Per-project broadcast channels for grid commands.
     grid_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<GridCommand>>>>,
@@ -119,6 +122,7 @@ pub struct Engine {
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
+    point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
     chat_trigger_engine: std::sync::OnceLock<std::sync::Weak<Self>>,
@@ -253,6 +257,7 @@ impl Engine {
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
             chat_epochs: None,
+            point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
             chat_trigger_engine: std::sync::OnceLock::new(),
@@ -685,6 +690,14 @@ impl Engine {
                 agent_id,
             } => self.handle_resume(&project_root, &agent_id).await,
             Request::Logs { agent_id, tail } => self.handle_logs(&agent_id, tail).await,
+            Request::PointGuardConversation {
+                authorization,
+                session,
+                request,
+            } => {
+                self.handle_point_guard(&authorization, session, *request)
+                    .await
+            }
             Request::ConversationGet {
                 agent_id,
                 limit,

@@ -162,3 +162,12 @@ nonisolated enum AgentChatAttachmentPreview {
         return nil
     }
 }
+
+/// The paired host declares the selected Point Guard conversation.
+nonisolated struct PointGuardConversationSelection: Decodable, Equatable, Sendable {
+    let kind: String
+    let session: String?
+    let sessions: [String]?
+    let label: String?
+    let cwd: String?
+}

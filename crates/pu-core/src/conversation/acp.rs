@@ -11,6 +11,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use super::PreparedAttachment;
+use super::acp_form::Form;
 use super::driver::{Turns, content_text, pretty, replace_diff, scoped, str_at};
 
 /// An option this driver adds when the agent offers no way to say no. The
@@ -91,6 +92,8 @@ struct OpenMessage {
 struct Pending {
     rpc_id: Value,
     request: RuntimeRequest,
+    form: Option<Form>,
+    cancel_option: Option<String>,
 }
 
 pub struct AcpDriver {
@@ -134,6 +137,7 @@ pub struct AcpDriver {
     message: Option<OpenMessage>,
     message_seq: u64,
     pending: HashMap<String, Pending>,
+    request_sequence: u64,
 }
 
 impl AcpDriver {
@@ -176,6 +180,7 @@ impl AcpDriver {
             message: None,
             message_seq: 0,
             pending: HashMap::new(),
+            request_sequence: 0,
         }
     }
 
@@ -963,6 +968,13 @@ impl AcpDriver {
                 out.push(self.call(Call::OpenSession { loading: true }, "session/load", params));
                 return;
             }
+            if self.options.require_exact_resume {
+                self.open_failed(
+                    "This ACP adapter cannot reopen this Point Guard conversation. Start a new conversation to continue.".into(),
+                    out,
+                );
+                return;
+            }
             if self.options.restore_only {
                 return;
             }
@@ -994,6 +1006,15 @@ impl AcpDriver {
             Call::Initialize => {
                 if let Some(error) = error {
                     self.open_failed(format!("The agent could not start: {error}"), out);
+                    return;
+                }
+                if self.options.require_exact_resume
+                    && result["protocolVersion"].as_u64() != Some(1)
+                {
+                    self.open_failed(
+                        "Point Guard needs an adapter that speaks ACP v1 over stdio.".into(),
+                        out,
+                    );
                     return;
                 }
                 let agent = &result["agentCapabilities"];
@@ -1036,6 +1057,13 @@ impl AcpDriver {
                     };
                     self.open_failed(
                         format!("The agent could not open a session: {error}{hint}"),
+                        out,
+                    );
+                    return;
+                }
+                if self.options.require_exact_resume && !result.is_object() {
+                    self.open_failed(
+                        "The Point Guard adapter returned an invalid ACP session response.".into(),
                         out,
                     );
                     return;
@@ -1116,6 +1144,12 @@ impl AcpDriver {
                         FailureKind::Other
                     }
                 });
+                if self.options.require_exact_resume
+                    && failure == Some(FailureKind::Auth)
+                    && !interrupted
+                {
+                    out.push(self.warn("Sign in to the Point Guard adapter or its provider on this computer. Check history before submitting again.".into()));
+                }
                 let stop_reason = result["stopReason"].as_str().map(str::to_owned);
                 if stop_reason.is_some()
                     && let Some((acknowledged, _)) = self.turns.acknowledge()
@@ -1216,9 +1250,52 @@ impl AcpDriver {
         }
     }
 
+    /// An adapter can recycle a JSON-RPC ID after replying. Each visible request
+    /// keeps a unique ID so a delayed answer cannot authorize a different tool.
+    fn point_guard_request_id(&mut self, rpc_id: &Value) -> Option<String> {
+        if !(rpc_id.is_string() || rpc_id.is_number())
+            || self
+                .pending
+                .values()
+                .any(|pending| pending.rpc_id == *rpc_id)
+        {
+            return None;
+        }
+        self.request_sequence += 1;
+        Some(scoped(
+            &self.options.id_scope,
+            &format!("request-{}", self.request_sequence),
+        ))
+    }
+
     fn permission(&mut self, frame: &Value, out: &mut Vec<Effect>) {
         let rpc_id = frame["id"].clone();
         let params = &frame["params"];
+        if self.options.require_exact_resume
+            && (self.replaying
+                || self.session_id.as_deref() != params["sessionId"].as_str()
+                || self.session_id.is_none()
+                || self.turn().is_none())
+        {
+            out.push(Effect::Write(json!({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"outcome": {"outcome": "cancelled"}},
+            })));
+            return;
+        }
+        let id = if self.options.require_exact_resume {
+            let Some(id) = self.point_guard_request_id(&rpc_id) else {
+                return;
+            };
+            id
+        } else {
+            let id = rpc_id
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| rpc_id.to_string());
+            scoped(&self.options.id_scope, &format!("rpc-{id}"))
+        };
         let mut stop_held = false;
         // Some agents ask for permission before emitting any session update.
         // The request itself proves the active prompt reached this session.
@@ -1243,10 +1320,7 @@ impl AcpDriver {
         let path = str_at(&call["locations"][0], "path");
         let title = str_at(call, "title");
         let request = RuntimeRequest {
-            id: match &rpc_id {
-                Value::String(s) => scoped(&self.options.id_scope, &format!("rpc-{s}")),
-                other => scoped(&self.options.id_scope, &format!("rpc-{other}")),
-            },
+            id,
             turn_id: self.turn(),
             item_id: (!tool_id.is_empty()).then(|| scoped(&self.options.id_scope, tool_id)),
             kind,
@@ -1283,21 +1357,94 @@ impl AcpDriver {
             status: RequestStatus::Pending,
         };
         let mut request = request;
-        if !request.options.iter().any(|o| o.kind == OptionKind::Deny) {
-            request.options.push(RequestOption {
-                id: DECLINE.into(),
-                label: "Decline".into(),
-                kind: OptionKind::Cancel,
+        let cancel_option =
+            (!request.options.iter().any(|o| o.kind == OptionKind::Deny)).then(|| {
+                let mut id = DECLINE.to_owned();
+                while request.options.iter().any(|option| option.id == id) {
+                    id.push(':');
+                }
+                request.options.push(RequestOption {
+                    id: id.clone(),
+                    label: "Decline".into(),
+                    kind: OptionKind::Cancel,
+                });
+                id
             });
-        }
         out.push(Effect::event(Event::Request {
             request: request.clone(),
         }));
-        self.pending
-            .insert(request.id.clone(), Pending { rpc_id, request });
+        self.pending.insert(
+            request.id.clone(),
+            Pending {
+                rpc_id,
+                request,
+                form: None,
+                cancel_option,
+            },
+        );
         if stop_held {
             out.extend(self.interrupt());
         }
+    }
+
+    fn acknowledge_request(&mut self, out: &mut Vec<Effect>) {
+        if let Some((event, stop_held)) = self.turns.acknowledge() {
+            out.push(event);
+            if stop_held {
+                out.extend(self.interrupt());
+            }
+        }
+    }
+
+    fn elicit(&mut self, frame: &Value, out: &mut Vec<Effect>) {
+        let params = &frame["params"];
+        let rpc_id = frame["id"].clone();
+        if self.replaying
+            || self.session_id.is_none()
+            || self.session_id.as_deref() != params["sessionId"].as_str()
+            || self.turn().is_none()
+        {
+            out.push(Effect::Write(
+                json!({"jsonrpc": "2.0", "id": rpc_id, "result": {"action": "cancel"}}),
+            ));
+            return;
+        }
+        let Some(form) = Form::parse(params) else {
+            out.push(Effect::Write(json!({
+                "jsonrpc": "2.0", "id": rpc_id,
+                "error": {"code": -32602, "message": "PurePoint supports session-scoped text, choice and boolean ACP forms."},
+            })));
+            return;
+        };
+        let Some(id) = self.point_guard_request_id(&rpc_id) else {
+            return;
+        };
+        let request = RuntimeRequest {
+            id,
+            turn_id: self.turn(),
+            item_id: params["toolCallId"]
+                .as_str()
+                .map(|id| scoped(&self.options.id_scope, id)),
+            kind: RequestKind::Question,
+            title: str_at(params, "message").to_owned(),
+            detail: String::new(),
+            options: Vec::new(),
+            questions: form.questions(),
+            status: RequestStatus::Pending,
+        };
+        out.push(Effect::event(Event::Request {
+            request: request.clone(),
+        }));
+        self.pending.insert(
+            request.id.clone(),
+            Pending {
+                rpc_id,
+                request,
+                form: Some(form),
+                cancel_option: None,
+            },
+        );
+        self.acknowledge_request(out);
     }
 }
 
@@ -1311,7 +1458,7 @@ impl Driver for AcpDriver {
             streaming: true,
             interrupt: true,
             approvals: true,
-            questions: false,
+            questions: self.options.require_exact_resume,
             resume: self.can_load,
             set_model: self.model_control.is_some(),
             set_mode: self.mode_control.is_some(),
@@ -1328,7 +1475,7 @@ impl Driver for AcpDriver {
     }
 
     fn start(&mut self) -> Vec<Effect> {
-        let params = json!({
+        let mut params = json!({
             "protocolVersion": 1,
             "clientCapabilities": {
                 "fs": {"readTextFile": false, "writeTextFile": false},
@@ -1340,6 +1487,9 @@ impl Driver for AcpDriver {
                 "version": env!("CARGO_PKG_VERSION"),
             },
         });
+        if self.options.require_exact_resume {
+            params["clientCapabilities"]["elicitation"] = json!({"form": {}});
+        }
         vec![
             Effect::event(Event::Thread {
                 thread: self.thread.clone(),
@@ -1384,6 +1534,9 @@ impl Driver for AcpDriver {
         let mut out = Vec::new();
         match (frame.get("method").and_then(Value::as_str), frame.get("id")) {
             (Some("session/request_permission"), Some(_)) => self.permission(frame, &mut out),
+            (Some("elicitation/create"), Some(_)) if self.options.require_exact_resume => {
+                self.elicit(frame, &mut out)
+            }
             (Some(_), Some(id)) => out.push(Effect::Write(json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1462,7 +1615,11 @@ impl Driver for AcpDriver {
             out.push(Effect::Write(json!({
                 "jsonrpc": "2.0",
                 "id": pending.rpc_id,
-                "result": {"outcome": {"outcome": "cancelled"}},
+                "result": if pending.form.is_some() {
+                    json!({"action": "cancel"})
+                } else {
+                    json!({"outcome": {"outcome": "cancelled"}})
+                },
             })));
             pending.request.status = RequestStatus::Cancelled;
             out.push(Effect::event(Event::Request {
@@ -1481,28 +1638,32 @@ impl Driver for AcpDriver {
             .pending
             .get(request_id)
             .ok_or_else(|| DriverError::UnknownRequest(request_id.to_owned()))?;
-        let option = decision
-            .option_id
-            .as_deref()
-            .filter(|id| pending.request.options.iter().any(|o| o.id == *id))
-            .ok_or_else(|| {
-                DriverError::InvalidDecision(format!(
-                    "request {request_id} has no option {:?}",
-                    decision.option_id
-                ))
-            })?
-            .to_owned();
+        let result = if let Some(form) = &pending.form {
+            form.answer(decision)?
+        } else {
+            let option = decision
+                .option_id
+                .as_deref()
+                .filter(|id| pending.request.options.iter().any(|o| o.id == *id))
+                .ok_or_else(|| {
+                    DriverError::InvalidDecision(format!(
+                        "request {request_id} has no option {:?}",
+                        decision.option_id
+                    ))
+                })?;
+            if pending.cancel_option.as_deref() == Some(option) {
+                json!({"outcome": {"outcome": "cancelled"}})
+            } else {
+                json!({"outcome": {"outcome": "selected", "optionId": option}})
+            }
+        };
         let mut pending = self.pending.remove(request_id).expect("checked above");
         pending.request.status = RequestStatus::Resolved;
         Ok(vec![
             Effect::Write(json!({
                 "jsonrpc": "2.0",
                 "id": pending.rpc_id,
-                "result": if option == DECLINE {
-                    json!({"outcome": {"outcome": "cancelled"}})
-                } else {
-                    json!({"outcome": {"outcome": "selected", "optionId": option}})
-                },
+                "result": result,
             })),
             Effect::event(Event::Request {
                 request: pending.request,
@@ -1549,6 +1710,10 @@ impl Driver for AcpDriver {
 
     fn broken(&self) -> bool {
         self.open_error.is_some()
+    }
+
+    fn session_opened(&self) -> bool {
+        self.session_id.is_some() && !self.broken()
     }
 }
 

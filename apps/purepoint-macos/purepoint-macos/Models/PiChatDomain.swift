@@ -311,6 +311,7 @@ nonisolated struct PiWireEnvelope: Decodable, Sendable {
     let type: String; var id: String?; var ok: Bool?; var data: PiJSONValue?; var error: String?; var text: String?
     /// A paired device's terminals grant, on `permissions` records.
     var terminals: String?
+    var chat: String?
 }
 
 // A serial utility queue keeps encoding/file IO away from keyboard and rendering.

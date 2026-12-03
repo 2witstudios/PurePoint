@@ -559,6 +559,17 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         guard current == generation else { throw MobileError("Connection changed while refreshing. Reconnect before continuing.") }
         try apply(state, rows: rows)
     }
+    /// Requests on the pinned connection to the selected computer.
+    func pointGuardRequest(_ op: String, fields: [String: Any] = [:]) async throws -> JSONValue {
+        let current = generation
+        guard chatGrant.canRead else { throw MobileError("Point Guard access is off on this phone.") }
+        let result = try await call(op, fields: fields)
+        guard current == generation, chatGrant.canRead else {
+            throw MobileError("Point Guard changed while this request was pending.")
+        }
+        return result
+    }
+
     private func call(_ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString) async throws -> JSONValue {
         guard let socket else { throw MobileError("Connect to your computer before sending.") }
         var record = fields; record["version"] = 1

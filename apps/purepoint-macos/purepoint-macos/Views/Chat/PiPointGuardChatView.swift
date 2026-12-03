@@ -11,6 +11,7 @@ struct PiPointGuardChatView: View {
     var isFocused = true
     var compact = false
     var tabBar: AnyView = AnyView(EmptyView())
+    @State private var backendSelection: PointGuardConversationSelection?
     @State private var search = ""
     @State private var pendingSession: PiConversation?
     @State private var confirmNew = false
@@ -34,8 +35,32 @@ struct PiPointGuardChatView: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
-        lifecycle(attachmentPickers(conversationLayout))
-            .sheet(item: dialogBinding) { dialog in dialogSheet(dialog) }
+        Group {
+            if model.connected, model.canReadPointGuardAcp, let backendSelection,
+               let session = backendSelection.session {
+                AcpPointGuardChatView(
+                    model: model, selection: backendSelection, session: session, showSidebar: $showSidebar,
+                    compact: compact, isFocused: isFocused, tabBar: tabBar)
+                    .id(session)
+            } else {
+                lifecycle(attachmentPickers(conversationLayout))
+                    .sheet(item: dialogBinding) { dialog in dialogSheet(dialog) }
+            }
+        }
+        .task(id: model.connected && model.canReadPointGuardAcp) {
+            guard model.connected, model.canReadPointGuardAcp else { backendSelection = nil; return }
+            while !Task.isCancelled {
+                if let wire = try? await model.pointGuardRequest("point_guard_state"),
+                   !Task.isCancelled {
+                    let previous = backendSelection?.session
+                    backendSelection = try? wire.decode(PointGuardConversationSelection.self)
+                    if previous != nil && backendSelection?.session == nil {
+                        _ = try? await model.pointGuardRequest("sync")
+                    }
+                }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
     }
 
     private var conversationLayout: some View {

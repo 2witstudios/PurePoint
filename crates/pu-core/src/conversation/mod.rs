@@ -6,6 +6,7 @@
 //! [`Snapshot`]. Processes, pipes and files are the engine's job.
 
 pub mod acp;
+mod acp_form;
 pub mod claude;
 pub mod codex;
 pub mod driver;

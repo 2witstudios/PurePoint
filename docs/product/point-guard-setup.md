@@ -23,7 +23,7 @@ Pinned remote HTTPS/WSS reuses [Node HTTPS](https://nodejs.org/api/https.html) a
 ## Decisions
 
 ! [PGSET-001] Reuse Pi 1.1.0 bridge with supported packaged Node, all npm transitive/resources and versioned Point Guard/pu instructions — preserves Pi behavior and removes end-user development dependencies.
-! [PGSET-002] App owns exclusive runtime lifetime and stops/awaits only its children before update replacement — no daemon rewrite or process adoption.
+! [PGSET-002] The app owns the exclusive bridge and bundled Pi child and waits for them before update replacement. The local daemon owns selected ACP chat processes under CONV-014.
 ! [PGSET-003] Native provider auth uses catalog capabilities and guarded asynchronous SDK interaction — no unsupported OAuth promise or stale credential overwrite.
 ! [PGSET-004] Remote chat requires pinned WSS and per-device opaque credentials; QR v1 enrolls once — Tailscale/shared token cannot authorize devices or caller-selected identities.
 ! [PGSET-005] Local HTTP admin and local desktop chat are separate loopback listeners; separate private admin-token and desktop-chat-token are provisioned — paired credentials never gain setup/provider/device-admin rights. Desktop stable client identity is bound to its local credential, not an arbitrary incoming header.
@@ -59,6 +59,14 @@ Terminal and workspace grants bound a phone's direct controls, but Point Guard i
 - REQ-PGSET-006: Given a phone with read-only chat, should show the conversation and history with sending, new/resume and extension answers disabled and explained; given Off, should lock chat with an explanation while the connection stays up; a live change should apply without reconnecting.
 
 Phone: `permissions` results and events include the derived `chat: off|read|send`.
+
+### Choosing an ACP backend
+
+- The owner can choose **Pi**, **Pi (ACP)**, **Claude Code (ACP)** or **Custom ACP agent** under Settings › Point Guard. Existing configurations select Pi. Apply an absolute adapter executable and optional arguments, one per line. Only the local owner setup endpoint accepts configuration.
+- Pi (ACP) uses a compatible adapter, for example `pi-acp` from `@rivet-dev/pi-acp`, which launches Pi in native RPC mode. Claude Code (ACP) uses `claude-agent-acp` from `@agentclientprotocol/claude-agent-acp`, which uses the Claude Agent SDK. This is a separate route from the native Claude Code stream-json driver used by ordinary chat agents. Install the adapter and configure authentication on the host using its documented, provider-supported setup. For Claude Code, provision API authentication in the adapter's environment outside PurePoint and follow [Anthropic's Claude Code authentication guidance](https://code.claude.com/docs/en/legal-and-compliance). Keep all credentials out of Point Guard's command and arguments. PurePoint does not collect, store, forward or broker Claude subscription credentials. Adapter-specific controls appear once the host negotiates them.
+- A backend change preserves each backend and folder's selected conversation and history. If the current turn is active, stop it or wait for it to finish before applying a different backend. Owners can switch back to bundled Pi and reopen existing Pi conversations with their prior provider and working folder.
+- A supported model or mode change can reopen the selected ACP conversation after idle eviction or a daemon restart. The adapter's session response confirms the reopen. A failed or timed-out reopen preserves the selected conversation and its history.
+- An ACP Point Guard read requires View or Control. Every action requires Control and Workspace management. The bridge rechecks the current paired principal before dispatch and after the daemon reply, including for queued bridge requests. It always uses the local daemon and owner-selected folder. Phone-supplied agent, machine, command and folder fields cannot select a target. The bridge publishes the desktop owner's selected adapter, folder and conversation catalog to a private daemon-state file. It holds distinct read and mutation credentials in memory and rotates them on selection changes. Paired devices receive transcript and feature metadata without IPC credentials. Reads and polls never start a process, including the login-shell probe. A detached or older phone must refresh the selected conversation before its next action.
 
 ### Chat agent conversations from device grants (CHAT-5.1)
 

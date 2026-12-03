@@ -54,6 +54,7 @@ function message(error: unknown): string {
 export function useAgentConversation(
   agentId: string,
   client: DaemonRequester | null,
+  directSend = false,
 ): AgentConversation {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -285,22 +286,27 @@ export function useAgentConversation(
   const pendingSubmissions = useRef(new Map<string, string>());
   const send = useCallback(
     async (text: string, attachments: Attachment[] = [], mentions: Mention[] = []) => {
+      const message = {
+        agent_id: agentId,
+        text,
+        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(mentions.length > 0 ? { mentions } : {}),
+      };
+      if (directSend) return perform({ type: 'conversation_send', ...message });
+
       const payload = JSON.stringify([agentId, text, attachments, mentions]);
       const requestId = pendingSubmissions.current.get(payload) ?? crypto.randomUUID();
       pendingSubmissions.current.set(payload, requestId);
       const sent = await perform({
         type: 'conversation_submit',
-        agent_id: agentId,
+        ...message,
         request_id: requestId,
-        text,
         ui: true,
-        ...(attachments.length > 0 ? { attachments } : {}),
-        ...(mentions.length > 0 ? { mentions } : {}),
       });
       if (sent) pendingSubmissions.current.delete(payload);
       return sent;
     },
-    [agentId, perform],
+    [agentId, directSend, perform],
   );
   const setModel = useCallback(
     (model: string) => perform({ type: 'conversation_set_model', agent_id: agentId, model }),

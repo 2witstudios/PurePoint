@@ -1186,6 +1186,32 @@ fn given_a_web_search_tool_should_show_a_web_search_item() {
 }
 
 #[test]
+fn given_point_guard_load_should_only_open_on_the_matching_success_response() {
+    for result in [Some(json!({})), None] {
+        let mut h = Harness::new(OpenOptions {
+            resume: Some(SESSION.into()),
+            require_exact_resume: true,
+            ..options()
+        });
+        h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": opencode_agent()}));
+        assert_eq!(h.last_write()["method"], "session/load");
+        h.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}));
+        h.feed(json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+        assert!(!h.driver.session_opened());
+
+        let success = result.is_some();
+        let mut response = json!({"jsonrpc": "2.0", "id": 2});
+        if let Some(result) = result {
+            response["result"] = result;
+        }
+        h.feed(response);
+        assert_eq!(h.driver.session_opened(), success);
+        assert_eq!(h.driver.broken(), !success);
+        assert_eq!(h.writes.len(), 2, "a load test must send no prompt");
+    }
+}
+
+#[test]
 fn given_session_facts_while_loading_should_keep_them_and_drop_the_replayed_history() {
     // given
     let mut h = Harness::new(OpenOptions {
@@ -1261,4 +1287,127 @@ fn given_an_image_sent_before_the_handshake_should_send_it_once_the_agent_says_i
                 if attachments.len() == 1 && attachments[0].mime == "image/png")
     }));
     assert!(h.notices().is_empty());
+}
+
+#[test]
+fn given_point_guard_with_a_session_form_should_return_exact_validated_values() {
+    let mut harness = Harness::new(OpenOptions {
+        require_exact_resume: true,
+        ..options()
+    });
+    assert_eq!(
+        harness.writes[0]["params"]["clientCapabilities"]["elicitation"]["form"],
+        json!({})
+    );
+    harness.send(UserMessage {
+        text: "Ask a question".into(),
+        ..Default::default()
+    });
+    harness.feed(json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}));
+    harness.feed(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
+    harness.feed(json!({
+        "jsonrpc": "2.0", "id": "draft-form", "method": "elicitation/create",
+        "params": {"mode": "form", "sessionId": SESSION, "message": "Pick a deployment target",
+            "requestedSchema": {"type": "object", "required": ["target"], "properties": {
+                "target": {"type": "string", "oneOf": [{"const": "qa-exact", "title": "QA"}, {"const": "prod-exact", "title": "Production"}]},
+                "note": {"type": "string", "title": "Optional note"}
+            }}}
+    }));
+    let request = harness.conversation.snapshot().requests[0].clone();
+    assert_eq!(request.kind, crate::conversation::RequestKind::Question);
+    let invalid = Decision {
+        answers: [
+            ("target".into(), vec!["wrong".into()]),
+            ("note".into(), vec!["test note".into()]),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        harness.driver.respond(&request.id, &invalid),
+        Err(crate::conversation::DriverError::InvalidDecision(_))
+    ));
+    let valid = Decision {
+        answers: [
+            ("target".into(), vec!["QA".into()]),
+            ("note".into(), vec!["test note".into()]),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let effects = harness.driver.respond(&request.id, &valid).unwrap();
+    harness.absorb(effects);
+    assert_eq!(
+        harness.writes.last().unwrap(),
+        &json!({
+            "jsonrpc": "2.0", "id": "draft-form",
+            "result": {"action": "accept", "content": {"target": "qa-exact", "note": "test note"}},
+        })
+    );
+    assert!(harness.conversation.snapshot().requests.is_empty());
+}
+
+#[test]
+fn given_point_guard_with_an_external_form_should_never_open_it() {
+    let mut harness = Harness::new(OpenOptions {
+        require_exact_resume: true,
+        ..options()
+    });
+    harness.send(UserMessage {
+        text: "Ask a question".into(),
+        ..Default::default()
+    });
+    harness.feed(json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}));
+    harness.feed(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
+    harness.feed(json!({
+        "jsonrpc": "2.0", "id": "external", "method": "elicitation/create",
+        "params": {"mode": "url", "sessionId": SESSION, "message": "Open a page", "url": "https://example.net"}
+    }));
+    assert!(harness.conversation.snapshot().requests.is_empty());
+    assert_eq!(harness.writes.last().unwrap()["error"]["code"], -32602);
+}
+
+#[test]
+fn given_reused_point_guard_rpc_ids_should_reject_stale_approvals_in_the_same_process() {
+    let mut harness = Harness::new(OpenOptions {
+        require_exact_resume: true,
+        ..options()
+    });
+    let user_message = UserMessage {
+        text: "Show the working folder".into(),
+        ..Default::default()
+    };
+    let permission = json!({
+        "jsonrpc": "2.0", "id": "approval", "method": "session/request_permission",
+        "params": {"sessionId": SESSION, "toolCall": {"toolCallId": "read-folder", "kind": "execute"},
+            "options": [{"optionId":"pu:decline","name":"Allow once","kind":"allow_once"}]},
+    });
+    let decision = Decision {
+        option_id: Some("pu:decline".into()),
+        ..Default::default()
+    };
+
+    harness.send(user_message.clone());
+    harness.feed(json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}));
+    harness.feed(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": SESSION}}));
+    harness.feed(permission.clone());
+    let first = harness.conversation.snapshot().requests[0].id.clone();
+    let effects = harness.driver.respond(&first, &decision).unwrap();
+    harness.absorb(effects);
+    assert_eq!(
+        harness.writes.last().unwrap()["result"]["outcome"],
+        json!({
+            "outcome":"selected","optionId":"pu:decline"
+        })
+    );
+    harness.feed(json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}));
+
+    harness.send(user_message);
+    harness.feed(permission);
+    let live = &harness.conversation.snapshot().requests[0].id;
+    assert_ne!(&first, live);
+    assert!(matches!(
+        harness.driver.respond(&first, &decision),
+        Err(crate::conversation::DriverError::UnknownRequest(_))
+    ));
 }
