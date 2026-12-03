@@ -9,7 +9,7 @@ use super::{
 
 /// Oldest items are dropped past this count so one long session cannot grow
 /// the daemon without bound.
-const MAX_ITEMS: usize = 5_000;
+pub(super) const MAX_ITEMS: usize = 5_000;
 /// Per-item cap on streamed text and output.
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 

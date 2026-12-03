@@ -61,6 +61,9 @@ const SESSION_READS: [&str; 5] = [
 
 /// The share of a usage limit past which it is shown as close.
 const RATE_LIMIT_WARNING_PERCENT: f64 = 90.0;
+const MAX_NATIVE_HISTORY_TURNS: usize = 1000;
+// Leave one transcript slot for the notice when older history is omitted.
+const MAX_NATIVE_HISTORY_ITEMS: usize = super::reduce::MAX_ITEMS - 1;
 
 enum Call {
     Initialize,
@@ -230,6 +233,7 @@ pub struct CodexDriver {
     native_cwd: Option<String>,
     goal_supported: bool,
     history_turns: usize,
+    history: VecDeque<Item>,
     /// Why the thread could not be opened; every message then fails with it.
     open_error: Option<String>,
     native_turn: Option<String>,
@@ -251,6 +255,7 @@ pub struct CodexDriver {
     current_model: Option<String>,
     initialized: bool,
     models_read: bool,
+    skills_read: bool,
     /// The thread's reasoning effort, kept across a model change.
     effort: Option<String>,
     current_mode: Option<Mode>,
@@ -283,6 +288,7 @@ impl CodexDriver {
             current_model: options.model.clone(),
             initialized: false,
             models_read: false,
+            skills_read: false,
             current_mode: Mode::from_permission(options.permission),
             options,
             turns: Turns::default(),
@@ -291,6 +297,7 @@ impl CodexDriver {
             native_cwd: None,
             goal_supported: false,
             history_turns: 0,
+            history: VecDeque::new(),
             open_error: None,
             native_turn: None,
             waiting: VecDeque::new(),
@@ -555,7 +562,9 @@ impl CodexDriver {
                 ));
             }
             Some(name)
-                if !name.contains('/') && !self.skills.iter().any(|(skill, _)| skill == name) =>
+                if self.skills_read
+                    && !name.contains('/')
+                    && !self.skills.iter().any(|(skill, _)| skill == name) =>
             {
                 return Err(DriverError::InvalidDecision(format!(
                     "/{name} is not available in Codex managed chat."
@@ -791,11 +800,26 @@ impl CodexDriver {
                 message: msg,
                 paths,
             }) => {
-                if !msg.attachments.is_empty() && !self.models_read {
+                let slash = slash_command(&msg.text)
+                    .0
+                    .filter(|name| !name.contains('/'));
+                if (!msg.attachments.is_empty() && !self.models_read)
+                    || (slash.is_some() && !self.skills_read)
+                {
                     self.unsent = Some(Work::Message {
                         message: msg,
                         paths,
                     });
+                    return;
+                }
+                if let Some(name) = slash
+                    && !self.skills.iter().any(|(skill, _)| skill == name)
+                {
+                    self.end_turn(
+                        TurnStatus::Failed,
+                        Some(format!("/{name} is not available in Codex managed chat.")),
+                        out,
+                    );
                     return;
                 }
                 if !msg.attachments.is_empty() && !self.takes_images() {
@@ -1071,15 +1095,26 @@ impl CodexDriver {
                     return;
                 };
                 self.history_turns += turns.len();
-                out.push(Effect::NativeHistory(history_items(
-                    &self.options.id_scope,
-                    turns,
-                )));
-                if let Some(cursor) = result["nextCursor"]
-                    .as_str()
-                    .filter(|_| !turns.is_empty() && self.history_turns < 1000)
+                let mut truncated = false;
+                let items = history_items(&self.options.id_scope, turns.iter().rev());
+                for item in items.into_iter().rev() {
+                    if self.history.len() == MAX_NATIVE_HISTORY_ITEMS {
+                        truncated = true;
+                        break;
+                    }
+                    self.history.push_front(item);
+                }
+                let next = result["nextCursor"].as_str().filter(|_| !turns.is_empty());
+                if let Some(cursor) = next
+                    && self.history_turns < MAX_NATIVE_HISTORY_TURNS
+                    && self.history.len() < MAX_NATIVE_HISTORY_ITEMS
                 {
                     out.push(self.history_page(Some(cursor)));
+                } else {
+                    let history = std::mem::take(&mut self.history);
+                    out.push(
+                        self.history_items_result(history.into(), truncated || next.is_some()),
+                    );
                 }
             }
             Call::Goal { message_id, clear } => {
@@ -1187,14 +1222,13 @@ impl CodexDriver {
                 }
             }
             Call::Read(read) => {
-                if matches!(read, Read::Models) {
-                    self.models_read = true;
-                    if error.is_none() {
-                        self.read_result(read, result, out);
-                    }
-                    self.pump(out);
-                } else if error.is_none() {
+                self.models_read |= matches!(read, Read::Models);
+                self.skills_read |= matches!(read, Read::Skills);
+                if error.is_none() {
                     self.read_result(read, result, out);
+                }
+                if matches!(read, Read::Models | Read::Skills) {
+                    self.pump(out);
                 }
             }
             Call::Other => {}
@@ -1334,10 +1368,13 @@ impl CodexDriver {
             if result["thread"]["historyMode"] == "paginated" {
                 out.push(self.history_page(None));
             } else if let Some(turns) = result["thread"]["turns"].as_array() {
-                out.push(Effect::NativeHistory(history_items(
-                    &self.options.id_scope,
-                    turns,
-                )));
+                let skipped_turns = turns.len().saturating_sub(MAX_NATIVE_HISTORY_TURNS);
+                let mut items = history_items(&self.options.id_scope, &turns[skipped_turns..]);
+                let skipped_items = items.len().saturating_sub(MAX_NATIVE_HISTORY_ITEMS);
+                items.drain(..skipped_items);
+                out.push(
+                    self.history_items_result(items, skipped_turns != 0 || skipped_items != 0),
+                );
             }
         }
         if self.options.persist_fresh && self.options.resume.is_none() {
@@ -1384,7 +1421,7 @@ impl CodexDriver {
     fn history_page(&mut self, cursor: Option<&str>) -> Effect {
         let mut params = json!({
             "threadId": self.thread_id,
-            "sortDirection": "asc",
+            "sortDirection": "desc",
             "itemsView": "full",
             "limit": 100,
         });
@@ -1392,6 +1429,24 @@ impl CodexDriver {
             params["cursor"] = cursor.into();
         }
         self.call(Call::History, "thread/turns/list", params)
+    }
+
+    fn history_items_result(&self, mut items: Vec<Item>, truncated: bool) -> Effect {
+        if truncated {
+            items.insert(
+                0,
+                Item::new(
+                    scoped(&self.options.id_scope, "history-limit"),
+                    None,
+                    ItemStatus::Completed,
+                    ItemBody::Notice {
+                        level: NoticeLevel::Info,
+                        text: "Earlier Codex history is available in the native session.".into(),
+                    },
+                ),
+            );
+        }
+        Effect::NativeHistory(items)
     }
 
     fn goal_request(
@@ -2333,12 +2388,11 @@ impl Driver for CodexDriver {
     }
 
     fn can_steer(&self, message: &UserMessage) -> bool {
-        let (command, rest) = slash_command(&message.text);
-        let native_control = message.attachments.is_empty()
-            && message.mentions.is_empty()
-            && (command == Some("review") || (command == Some("compact") && rest.is_empty()));
         self.steer_target().is_some()
-            && !native_control
+            && !message.text.trim_start().starts_with('!')
+            && slash_command(&message.text)
+                .0
+                .is_none_or(|name| name.contains('/'))
             && (message.attachments.is_empty() || self.takes_images())
     }
 
@@ -2865,7 +2919,7 @@ fn parse_hunks(diff: &str) -> Vec<Hunk> {
 }
 
 /// Map one Codex thread item. `None` for items the conversation does not show.
-fn history_items(scope: &str, turns: &[Value]) -> Vec<Item> {
+fn history_items<'a>(scope: &str, turns: impl IntoIterator<Item = &'a Value>) -> Vec<Item> {
     let mut out = Vec::new();
     for turn in turns {
         let turn_id = scoped(scope, str_at(turn, "id"));
