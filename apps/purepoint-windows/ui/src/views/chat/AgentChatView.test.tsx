@@ -1902,6 +1902,74 @@ describe('AgentChatView: composer', () => {
     expect(retry?.request_id).toBe(first?.request_id);
   });
 
+  it('given a file from the workspace viewer dropped on the chat header should insert its path once', async () => {
+    const { client, sent } = daemon(() => idle());
+    renderChat(client, { machineIdentity: 'machine:test' });
+    const box = await screen.findByRole('combobox');
+    await typeInto(box, 'Review');
+    const pane = screen.getByTestId('agent-chat');
+    const header = pane.firstElementChild as HTMLElement;
+    const type = 'application/x-purepoint-file-path';
+    const dataTransfer = {
+      types: [type],
+      getData: () => JSON.stringify({ path: '/work/a b.txt', host: 'machine:test' }),
+    };
+    fireEvent.dragOver(header, { dataTransfer });
+    expect(pane).toHaveAttribute('data-file-drop');
+    fireEvent.drop(header, { dataTransfer });
+    expect(box).toHaveValue("Review '/work/a b.txt' ");
+    expect(pane).not.toHaveAttribute('data-file-drop');
+    expect(
+      sent.some(
+        (request) => request.type === 'attach_file' || request.type === 'conversation_submit',
+      ),
+    ).toBe(false);
+  });
+
+  it('given a file from another machine should keep the draft and show the reason', async () => {
+    const { client } = daemon(() => idle());
+    renderChat(client);
+    const box = await screen.findByRole('combobox');
+    await typeInto(box, 'Review');
+    fireEvent.drop(box, {
+      dataTransfer: {
+        types: ['application/x-purepoint-file-path'],
+        getData: () => JSON.stringify({ path: '/work/report.txt', host: 'machine:remote' }),
+      },
+    });
+    expect(box).toHaveValue('Review');
+    expect(screen.getByText('This file is on a different machine.')).toBeInTheDocument();
+  });
+
+  it('given an external file dropped on the pane should wait for upload and append to the latest draft', async () => {
+    let finishUpload!: (response: Response) => void;
+    const upload = new Promise<Response>((resolve) => {
+      finishUpload = resolve;
+    });
+    const { client, sent } = daemon(
+      () => idle(),
+      (request) => (request.type === 'attach_file' ? upload : undefined),
+    );
+    renderChat(client);
+    const box = await screen.findByRole('combobox');
+    await typeInto(box, 'Before');
+    const file = {
+      name: 'notes.txt',
+      size: 1,
+      type: 'text/plain',
+      arrayBuffer: () => Promise.resolve(new Uint8Array([65]).buffer),
+    };
+    fireEvent.drop(screen.getByTestId('agent-chat'), {
+      dataTransfer: { types: ['Files'], items: [], files: [file] },
+    });
+    await waitFor(() => expect(sent.some((request) => request.type === 'attach_file')).toBe(true));
+    await typeInto(box, 'While uploading');
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    finishUpload({ type: 'attach_file_result', received: 1, path: '/host/notes.txt' });
+    await waitFor(() => expect(box).toHaveValue("While uploading '/host/notes.txt' "));
+    expect(sent.some((request) => request.type === 'conversation_submit')).toBe(false);
+  });
+
   it('given the attachments capability should upload a pasted image and send it with its path', async () => {
     let finishUpload!: (response: Response) => void;
     const upload = new Promise<Response>((resolve) => {

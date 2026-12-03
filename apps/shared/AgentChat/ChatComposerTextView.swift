@@ -33,6 +33,7 @@ struct ChatComposerTextView {
     /// Images pasted or dropped into the text, as readable local files. Nil leaves paste and
     /// drop to the text view (an agent that takes no attachments).
     var onImages: (([URL]) -> Void)? = nil
+    var onFileDrop: (([ChatComposerFileDrop.Item]) -> Void)? = nil
     var isEditable = true
     /// Escape with no menu open (macOS, hardware keyboards): true when the host used it, such
     /// as Stop while the composer is empty.
@@ -79,8 +80,11 @@ final class ChatComposerController {
     }
 
     /// Inserts `string` at the cursor.
-    func insert(_ string: String) {
-        coordinator?.insert(string)
+    @discardableResult
+    func insert(_ string: String) -> Bool {
+        guard let coordinator else { return false }
+        coordinator.insert(string)
+        return true
     }
 
     func focus() {
@@ -107,6 +111,8 @@ extension ChatComposerTextView: NSViewRepresentable {
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         scrollView.documentView = textView
         textView.onImages = onImages
+        textView.onFileDrop = onFileDrop
+        textView.registerForDraggedTypes(textView.registeredDraggedTypes + [.fileURL, .png, .tiff, .init(ChatComposerFilePath.type)])
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.importsGraphics = false
@@ -134,6 +140,7 @@ extension ChatComposerTextView: NSViewRepresentable {
         controller?.coordinator = coordinator
         guard let textView = coordinator.textView else { return }
         (textView as? ImageAcceptingTextView)?.onImages = onImages
+        (textView as? ImageAcceptingTextView)?.onFileDrop = onFileDrop
         textView.isEditable = isEditable
         if textView.string != text, !textView.hasMarkedText() {
             textView.string = text
@@ -274,6 +281,7 @@ extension ChatComposerTextView: NSViewRepresentable {
 /// The macOS text view, handing pasted and dropped images to the composer.
 final class ImageAcceptingTextView: NSTextView {
     var onImages: (([URL]) -> Void)?
+    var onFileDrop: (([ChatComposerFileDrop.Item]) -> Void)?
 
     override func paste(_ sender: Any?) {
         let pasteboard = NSPasteboard.general
@@ -293,32 +301,38 @@ final class ImageAcceptingTextView: NSTextView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if acceptsImageDrop(sender.draggingPasteboard) { return .copy }
+        if isFileDrop(sender.draggingPasteboard) { return onFileDrop == nil ? [] : .copy }
         return super.draggingEntered(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        if acceptsImageDrop(sender.draggingPasteboard) { return .copy }
+        if isFileDrop(sender.draggingPasteboard) { return onFileDrop == nil ? [] : .copy }
         return super.draggingUpdated(sender)
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        if let onImages {
-            let pasteboard = sender.draggingPasteboard
-            if let urls = imageFiles(on: pasteboard) {
-                onImages(urls)
-                return true
-            }
-            if let url = imageFile(on: pasteboard) {
-                onImages([url])
-                return true
-            }
+        let pasteboard = sender.draggingPasteboard
+        guard isFileDrop(pasteboard) else { return super.performDragOperation(sender) }
+        guard let onFileDrop else { return false }
+        if let paths = pasteboard.pasteboardItems?.compactMap({ $0.data(forType: .init(ChatComposerFilePath.type)) }),
+           !paths.isEmpty {
+            onFileDrop(paths.map { .pathData($0) })
+            return true
         }
-        return super.performDragOperation(sender)
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            as? [URL], !urls.isEmpty {
+            onFileDrop(urls.map { .file($0) })
+            return true
+        }
+        if let image = imageFile(on: pasteboard) {
+            onFileDrop([.file(image)])
+            return true
+        }
+        return false
     }
 
-    private func acceptsImageDrop(_ pasteboard: NSPasteboard) -> Bool {
-        onImages != nil && (imageFiles(on: pasteboard) != nil || pasteboard.availableType(from: [.png, .tiff]) != nil)
+    private func isFileDrop(_ pasteboard: NSPasteboard) -> Bool {
+        pasteboard.availableType(from: [.init(ChatComposerFilePath.type), .fileURL, .png, .tiff]) != nil
     }
 
     /// Image files on the pasteboard, when every file is an image.
@@ -520,40 +534,22 @@ extension ChatComposerTextView: UIViewRepresentable {
             storage.endEditing()
         }
 
-        // Dropped images become attachments; other drops insert text as usual.
-        private func hasOnlyImages(_ session: UIDropSession) -> Bool {
-            parent.onImages != nil && session.hasItemsConforming(toTypeIdentifiers: [UTType.image.identifier])
-                && !session.canLoadObjects(ofClass: NSString.self)
-        }
-
         func textDroppableView(
             _ textDroppableView: UIView & UITextDroppable, proposalForDrop drop: UITextDropRequest
         ) -> UITextDropProposal {
-            hasOnlyImages(drop.dropSession) ? UITextDropProposal(operation: .copy) : drop.suggestedProposal
+            guard drop.dropSession.items.contains(where: { ChatComposerFileDrop.accepts($0.itemProvider) })
+            else { return drop.suggestedProposal }
+            guard parent.onFileDrop != nil else { return UITextDropProposal(operation: .forbidden) }
+            let proposal = UITextDropProposal(operation: .copy)
+            proposal.dropPerformer = .delegate
+            proposal.dropProgressMode = .custom
+            return proposal
         }
 
         func textDroppableView(_ textDroppableView: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
-            guard hasOnlyImages(drop.dropSession), let onImages = parent.onImages else { return }
             let providers = drop.dropSession.items.map(\.itemProvider)
-            Task { @MainActor in
-                var urls: [URL] = []
-                for provider in providers {
-                    if let url = await Self.imageFile(from: provider) { urls.append(url) }
-                }
-                if !urls.isEmpty { onImages(urls) }
-            }
-        }
-
-        private static func imageFile(from provider: NSItemProvider) async -> URL? {
-            guard let type = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) else { return nil }
-            return await withCheckedContinuation { continuation in
-                _ = provider.loadDataRepresentation(for: type) { data, _ in
-                    let url = data.flatMap {
-                        ChatComposerImageFile.write($0, fileExtension: type.preferredFilenameExtension ?? "png", name: "Image")
-                    }
-                    continuation.resume(returning: url)
-                }
-            }
+            guard providers.contains(where: ChatComposerFileDrop.accepts) else { return }
+            parent.onFileDrop?(providers.map { .provider($0) })
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -615,3 +611,180 @@ extension ChatComposerTextView: UIViewRepresentable {
 }
 
 #endif
+
+/// The viewer paths carry the source machine because the same absolute path can exist on two hosts.
+nonisolated struct ChatComposerFilePath: Codable, Sendable {
+    static let type = "dev.purepoint.file-path"
+
+    let absolutePath: String
+    let host: String
+
+    func path(on receiver: String?) throws -> String {
+        guard receiver == host else { throw ChatComposerFileDrop.DropError.differentHost }
+        guard absolutePath.hasPrefix("/") || absolutePath.hasPrefix("\\\\")
+            || absolutePath.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
+        else { throw ChatComposerFileDrop.DropError.unreadable }
+        return absolutePath
+    }
+
+    @MainActor func itemProvider() -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: Self.type, visibility: .ownProcess) { completion in
+            do { completion(try JSONEncoder().encode(self), nil) }
+            catch { completion(nil, error) }
+            return nil
+        }
+        return provider
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func chatFileDrag(path: String?, host: String) -> some View {
+        if let path {
+            self.onDrag { ChatComposerFilePath(absolutePath: path, host: host).itemProvider() }
+        } else {
+            self
+        }
+    }
+}
+
+@MainActor
+enum ChatComposerFileDrop {
+    static let types = [ChatComposerFilePath.type, UTType.fileURL.identifier, UTType.image.identifier]
+    #if os(iOS)
+    static let paneTypes = types + [UTType.data.identifier]
+    #else
+    static let paneTypes = types
+    #endif
+
+    enum Item {
+        case provider(NSItemProvider)
+        case pathData(Data)
+        case file(URL)
+    }
+
+    enum Resolved {
+        case path(ChatComposerFilePath)
+        case file(URL)
+    }
+
+    nonisolated enum DropError: LocalizedError {
+        case differentHost
+        case unreadable
+        case invalidFile(String)
+        case tooLarge(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .differentHost: "This file is on a different machine."
+            case .unreadable: "The dropped file could not be read."
+            case .invalidFile(let name): "\(name) is not a regular file."
+            case .tooLarge(let name): "\(name) is larger than 64 MB."
+            }
+        }
+    }
+
+    static func accepts(_ provider: NSItemProvider) -> Bool {
+        if types.contains(where: { provider.hasItemConformingToTypeIdentifier($0) }) { return true }
+        #if os(iOS)
+        return fileRepresentationType(provider) != nil
+        #else
+        return false
+        #endif
+    }
+
+    static func resolve(_ item: Item) async throws -> Resolved {
+        switch item {
+        case .file(let url):
+            return .file(url)
+        case .pathData(let data):
+            return .path(try JSONDecoder().decode(ChatComposerFilePath.self, from: data))
+        case .provider(let provider):
+            if provider.hasItemConformingToTypeIdentifier(ChatComposerFilePath.type) {
+                let data = try await loadData(from: provider, type: ChatComposerFilePath.type)
+                return .path(try JSONDecoder().decode(ChatComposerFilePath.self, from: data))
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                let data = try await loadData(from: provider, type: UTType.fileURL.identifier)
+                guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else {
+                    throw DropError.unreadable
+                }
+                return .file(url)
+            }
+            guard let image = provider.registeredContentTypes.first(where: { $0.conforms(to: .image) }) else {
+                #if os(iOS)
+                if let type = fileRepresentationType(provider) {
+                    return .file(try await copyFile(from: provider, type: type))
+                }
+                #endif
+                throw DropError.unreadable
+            }
+            let data = try await loadData(from: provider, type: image.identifier)
+            guard let url = ChatComposerImageFile.write(
+                data, fileExtension: image.preferredFilenameExtension ?? "png", name: "Dropped Image")
+            else { throw DropError.unreadable }
+            return .file(url)
+        }
+    }
+
+    #if os(iOS)
+    // Files can offer the document's type only. A filename with a matching type
+    // distinguishes that provider from a drag of selected text in another view.
+    private static func fileRepresentationType(_ provider: NSItemProvider) -> UTType? {
+        guard let name = provider.suggestedName,
+              let nominal = UTType(filenameExtension: (name as NSString).pathExtension) else { return nil }
+        return provider.registeredContentTypes.first { $0.conforms(to: nominal) || $0 == .data }
+    }
+
+    private static func copyFile(from provider: NSItemProvider, type: UTType) async throws -> URL {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, error in
+                guard let url else {
+                    continuation.resume(throwing: error ?? DropError.unreadable)
+                    return
+                }
+                continuation.resume(with: Result {
+                    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let target = directory.appendingPathComponent(url.lastPathComponent)
+                    try FileManager.default.copyItem(at: url, to: target)
+                    return target
+                })
+            }
+        }
+    }
+    #endif
+
+    private static func loadData(from provider: NSItemProvider, type: String) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadDataRepresentation(forTypeIdentifier: type) { data, error in
+                if let data { continuation.resume(returning: data) }
+                else { continuation.resume(throwing: error ?? DropError.unreadable) }
+            }
+        }
+    }
+
+    nonisolated static func read(_ url: URL) throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        let name = url.lastPathComponent
+        guard values.isRegularFile == true else { throw DropError.invalidFile(name) }
+        let limit = 64 * 1024 * 1024
+        guard let size = values.fileSize, size <= limit else { throw DropError.tooLarge(name) }
+        let data = try Data(contentsOf: url)
+        guard data.count <= limit else { throw DropError.tooLarge(name) }
+        return data
+    }
+
+    nonisolated static func insertion(_ paths: [String]) -> String {
+        let quoted = paths.map { path in
+            if path.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil || path.hasPrefix("\\\\") {
+                return "'" + path.replacingOccurrences(of: "'", with: "''") + "'"
+            }
+            return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        return " " + quoted.joined(separator: " ") + " "
+    }
+}

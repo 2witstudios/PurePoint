@@ -562,3 +562,37 @@ final class ChatComposerFocusTests: XCTestCase {
         XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: false))
     }
 }
+
+final class AgentChatFileDropTests: XCTestCase {
+    func testViewerPathRequiresTheReceivingHost() throws {
+        let file = ChatComposerFilePath(absolutePath: "/work/résumé notes.txt", host: "machine:test")
+        let received = try JSONDecoder().decode(ChatComposerFilePath.self, from: JSONEncoder().encode(file))
+        XCTAssertEqual(try received.path(on: "machine:test"), "/work/résumé notes.txt")
+        XCTAssertThrowsError(try received.path(on: "local"))
+    }
+
+    @MainActor
+    func testLoadsFileURLProvider() async throws {
+        let url = URL(fileURLWithPath: "/tmp/example file.txt")
+        let provider = NSItemProvider(object: url as NSURL)
+        guard case .file(let resolved) = try await ChatComposerFileDrop.resolve(.provider(provider)) else {
+            return XCTFail("Expected a file URL")
+        }
+        XCTAssertEqual(resolved.path, url.path)
+    }
+
+    @MainActor
+    func testLoadsViewerProvider() async throws {
+        let file = ChatComposerFilePath(absolutePath: "/tmp/example file.txt", host: "local")
+        guard case .path(let resolved) = try await ChatComposerFileDrop.resolve(.provider(file.itemProvider())) else {
+            return XCTFail("Expected a viewer path")
+        }
+        XCTAssertEqual(try resolved.path(on: "local"), file.absolutePath)
+    }
+
+    func testInsertionPreservesSpacesAndQuotes() {
+        XCTAssertEqual(
+            ChatComposerFileDrop.insertion(["/work/a b.txt", "/work/don't.txt"]),
+            " '/work/a b.txt' '/work/don'\\''t.txt' ")
+    }
+}

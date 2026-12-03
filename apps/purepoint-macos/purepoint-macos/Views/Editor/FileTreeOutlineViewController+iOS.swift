@@ -5,8 +5,6 @@ import UIKit
 /// section snapshot, with the Mac's 24pt rows, 12pt indentation, icons, lazy folder loading,
 /// selection, context menu and keyboard behaviour. Only the drawing is UIKit; the tree comes
 /// from the same `FileTreeState`, which lists remote trees through the machine's daemon.
-///
-/// The Mac tree offers no drags (its outline has no pasteboard writer), so neither does this.
 @MainActor
 class FileTreeOutlineViewController: UIViewController {
 
@@ -19,6 +17,7 @@ class FileTreeOutlineViewController: UIViewController {
     var onNodeCollapsed: ((FileTreeNode) -> Void)?
     /// Remote trees cannot be revealed in Finder; their files open as fetched local copies.
     var isLocal = true
+    var hostIdentity = "local"
     var onOpenLocalCopy: ((String) -> Void)?
 
     /// Rows are keyed by absolute path, which is unique within one tree.
@@ -59,7 +58,8 @@ class FileTreeOutlineViewController: UIViewController {
         // The outline takes arrow keys itself, as the Mac outline does; the focus system would
         // otherwise move a focus ring instead of the selection.
         outlineView.allowsFocus = false
-        outlineView.dragInteractionEnabled = false
+        outlineView.dragDelegate = self
+        outlineView.dragInteractionEnabled = true
         outlineView.alwaysBounceVertical = true
         outlineView.onArrowKey = { [weak self] key in self?.handleArrowKey(key) ?? false }
         outlineView.onTypeSelect = { [weak self] characters in self?.handleTypeSelect(characters) ?? false }
@@ -418,4 +418,13 @@ extension FileTreeOutlineViewController: UIGestureRecognizerDelegate {
         true
     }
 }
+extension FileTreeOutlineViewController: UICollectionViewDragDelegate {
+    func collectionView(
+        _ collectionView: UICollectionView, itemsForBeginning session: any UIDragSession, at indexPath: IndexPath
+    ) -> [UIDragItem] {
+        guard let path = dataSource.itemIdentifier(for: indexPath), nodesByPath[path]?.isDirectory == false else { return [] }
+        return [UIDragItem(itemProvider: ChatComposerFilePath(absolutePath: path, host: hostIdentity).itemProvider())]
+    }
+}
+
 #endif
