@@ -23,6 +23,7 @@ struct PiPointGuardChatView: View {
     @State private var transcriptWindow = PiTranscriptWindow()
     @State private var showFiles = false
     @State private var importingAttachment = false
+    @State private var attachmentScope: PiChatModel.WriteScope?
     @State private var playbook = PointGuardPlaybook.shared
     @State private var fetchingPlay = false
     /// The snapshot revision a court send went out at, until its reply lands.
@@ -152,11 +153,14 @@ struct PiPointGuardChatView: View {
             }
             .onChange(of: model.canSendPointGuardChat) { _, canSend in
                 if !canSend {
-                    confirmNew = false; confirmResume = false; showFiles = false
-                    #if os(iOS)
-                    showPhotos = false
-                    #endif
+                    confirmNew = false; confirmResume = false
                 }
+            }
+            .onChange(of: model.writeScope) { _, _ in
+                attachmentScope = nil; importingAttachment = false; showFiles = false
+                #if os(iOS)
+                showPhotos = false; selectedPhoto = nil
+                #endif
             }
             .onChange(of: model.snapshot?.revision) { _, _ in awaitingReply = nil }
             .onChange(of: model.recoverable.count) { _, _ in awaitingReply = nil }
@@ -518,6 +522,7 @@ struct PiPointGuardChatView: View {
                 HStack(spacing: compact ? 8 : 12) {
                     #if os(macOS)
                     Button {
+                        attachmentScope = model.writeScope
                         showFiles = true
                     } label: {
                         AgentChatComposerAttachmentIcon(importing: importingAttachment)
@@ -527,8 +532,8 @@ struct PiPointGuardChatView: View {
                     #else
                     // The same plus control; touch and pointer pick photos or files from its menu.
                     Menu {
-                        Button("Photos", systemImage: "photo") { showPhotos = true }
-                        Button("Files", systemImage: "folder") { showFiles = true }
+                        Button("Photos", systemImage: "photo") { attachmentScope = model.writeScope; showPhotos = true }
+                        Button("Files", systemImage: "folder") { attachmentScope = model.writeScope; showFiles = true }
                     } label: {
                         AgentChatComposerAttachmentIcon(importing: importingAttachment)
                     }
@@ -586,20 +591,44 @@ struct PiPointGuardChatView: View {
     }
 
     private func importAttachment(_ result: Result<URL, Error>) {
-        let draftKey = model.draftKey
+        importWithScope {
+            let url = try result.get()
+            return try await Task.detached(priority: .userInitiated) { try PiAttachmentImport.file(url) }.value
+        }
+    }
+
+    #if os(iOS)
+    private func importPhoto(_ item: PhotosPickerItem) {
+        importWithScope {
+            guard let data = try await item.loadTransferable(type: Data.self) else {
+                throw PiComposerError("This photo could not be opened.")
+            }
+            return try await Task.detached(priority: .userInitiated) {
+                try PiAttachmentImport.image(data, name: "Photo.jpg")
+            }.value
+        }
+    }
+    #endif
+
+    private func importWithScope(_ load: @escaping @MainActor () async throws -> PiComposerAttachment) {
+        guard let scope = attachmentScope, model.writeScope == scope else { return }
+        importingAttachment = true
         Task {
-            importingAttachment = true
-            defer { importingAttachment = false }
-            do {
-                let url = try result.get()
-                let file = try await Task.detached(priority: .userInitiated) { try PiAttachmentImport.file(url) }.value
-                guard model.draftKey == draftKey else {
-                    model.error = "The conversation changed. Attach the file again to your current draft."
-                    return
+            defer {
+                if attachmentScope == scope {
+                    attachmentScope = nil; importingAttachment = false
+                    #if os(iOS)
+                    selectedPhoto = nil
+                    #endif
                 }
-                model.addAttachment(file)
-                composerFocused = true
+            }
+            do {
+                let file = try await load()
+                if attachmentScope == scope && model.completeAttachmentImport(file, within: scope) {
+                    composerFocused = true
+                }
             } catch {
+                guard attachmentScope == scope, model.writeScope == scope else { return }
                 let failure = error as NSError
                 if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
                     model.error = error.localizedDescription
@@ -607,32 +636,6 @@ struct PiPointGuardChatView: View {
             }
         }
     }
-
-    #if os(iOS)
-    private func importPhoto(_ item: PhotosPickerItem) {
-        let draftKey = model.draftKey
-        Task {
-            importingAttachment = true
-            defer { importingAttachment = false; selectedPhoto = nil }
-            do {
-                guard let data = try await item.loadTransferable(type: Data.self) else {
-                    throw PiComposerError("This photo could not be opened.")
-                }
-                let file = try await Task.detached(priority: .userInitiated) {
-                    try PiAttachmentImport.image(data, name: "Photo.jpg")
-                }.value
-                guard model.draftKey == draftKey else {
-                    model.error = "The conversation changed. Attach the photo again to your current draft."
-                    return
-                }
-                model.addAttachment(file)
-                composerFocused = true
-            } catch {
-                model.error = error.localizedDescription
-            }
-        }
-    }
-    #endif
 
     private func submitDraft(mode: String? = nil) {
         followOutput = true

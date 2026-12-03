@@ -7,7 +7,18 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
 
 @MainActor final class ChatModel: ObservableObject {
     let agentControl = AgentControlModel()
-    @Published var snapshot: Snapshot? { didSet { if !projectingSnapshot, let snapshot { transcriptRows = TranscriptRows.make(messages: snapshot.messages, tools: snapshot.tools) } else if snapshot == nil { transcriptRows = [] } } }
+    @Published var snapshot: Snapshot? {
+        didSet {
+            if oldValue?.sessionId != snapshot?.sessionId || oldValue?.epoch != snapshot?.epoch {
+                writeRevision &+= 1
+            }
+            if !projectingSnapshot, let snapshot {
+                transcriptRows = TranscriptRows.make(messages: snapshot.messages, tools: snapshot.tools)
+            } else if snapshot == nil {
+                transcriptRows = []
+            }
+        }
+    }
     private(set) var transcriptRows: [TranscriptRow] = []
     @Published var connected = false
     /// Mirrors the chat access the host derives from this phone's grants; the bridge enforces it.
@@ -90,11 +101,23 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
     var draftKey: String { machineKey + ":" + (snapshot?.sessionId ?? machineSessions[machineKey] ?? "local") }
     var recoverable: [Submission] { submissions.filter { $0.recoverable } }
 
+    struct WriteScope: Equatable {
+        let connection: Int
+        let revision: Int
+    }
+
+    private var writeRevision = 0
+    var writeScope: WriteScope? {
+        guard chatGrant.canSend else { return nil }
+        return WriteScope(connection: generation, revision: writeRevision)
+    }
+
     private(set) var clientId: String
 
     private let trustWriter: PairingTrustWriter
     private let trustLoader: @Sendable (String) throws -> TrustedHost?
     private let defaults: RecoveryPreferences
+    private let recoveryDirectory: URL?
     private let recoverySaver: @Sendable ([String: [Submission]]) throws -> Void
     private let enrollment: (@Sendable (PairingCode) async throws -> TrustedHost)?
 
@@ -102,14 +125,18 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
          trustRemover: @escaping @Sendable (String) throws -> Void = { try PairingSecret.removeTrust(endpoint: $0) },
          enrollment: (@Sendable (PairingCode) async throws -> TrustedHost)? = nil,
          recoveryLoader: (@Sendable () async throws -> ([String: [ComposerAttachment]], [String: [Submission]]))? = nil,
-         recoverySaver: @escaping @Sendable ([String: [Submission]]) throws -> Void = { try LocalRecoveryStore.save($0, name: "machine-submissions-v1") }) {
+         recoverySaver: (@Sendable ([String: [Submission]]) throws -> Void)? = nil,
+         recoveryDirectory: URL? = nil) {
         if let trustSaver {
             self.trustWriter = PairingTrustWriter(save: trustSaver, load: trustLoader, remove: trustRemover)
         } else {
             self.trustWriter = PairingTrustWriter(save: { try PairingSecret.saveTrust($0) }, load: { try PairingSecret.readTrust(endpoint: $0) }, remove: trustRemover, begin: { try PairingSecret.beginTrustChange(endpoint: $0) }, finish: { try PairingSecret.finishTrustChange(endpoint: $0) }, backup: { try PairingSecret.backupTrust(endpoint: $0) })
         }
         self.enrollment = enrollment
-        self.recoverySaver = recoverySaver
+        self.recoveryDirectory = recoveryDirectory
+        self.recoverySaver = recoverySaver ?? {
+            try LocalRecoveryStore.save($0, name: "machine-submissions-v1", directory: recoveryDirectory)
+        }
         self.trustLoader = trustLoader
         let defaults = RecoveryPreferences(value: defaults)
         self.defaults = defaults
@@ -142,8 +169,8 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
                 let saved: ([String: [ComposerAttachment]], [String: [Submission]])
                 if let recoveryLoader { saved = try await recoveryLoader() }
                 else { saved = try await Task.detached(priority: .utility) {
-                    let receipts = try LocalRecoveryStore.read("machine-submissions-v1", as: [String: [Submission]].self) ?? [legacyRecoveryKey: LocalRecoveryStore.read("submissions", as: [Submission].self) ?? []]
-                    return (try LocalRecoveryStore.read("attachment-drafts", as: [String: [ComposerAttachment]].self) ?? [:], receipts)
+                    let receipts = try LocalRecoveryStore.read("machine-submissions-v1", as: [String: [Submission]].self, directory: recoveryDirectory) ?? [legacyRecoveryKey: LocalRecoveryStore.read("submissions", as: [Submission].self, directory: recoveryDirectory) ?? []]
+                    return (try LocalRecoveryStore.read("attachment-drafts", as: [String: [ComposerAttachment]].self, directory: recoveryDirectory) ?? [:], receipts)
                 }.value }
                 guard let self else { return }
                 // Edits made while loading always win over saved recovery.
@@ -221,9 +248,10 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         while attachmentDrafts.keys.filter({ $0.hasPrefix(machineKey + ":") }).count > 10, let key = attachmentDrafts.keys.first(where: { $0.hasPrefix(machineKey + ":") && $0 != draftKey }) { attachmentDrafts.removeValue(forKey: key) }
         guard recoveryLoaded else { return }
         let value = attachmentDrafts
+        let directory = recoveryDirectory
         let token = selectionGeneration
         writer.schedule(key: "attachments") { [weak self] in
-            do { try LocalRecoveryStore.save(value, name: "attachment-drafts") }
+            do { try LocalRecoveryStore.save(value, name: "attachment-drafts", directory: directory) }
             catch { Task { @MainActor [weak self] in if self?.isSelected(token) == true { self?.error = "Could not save attachments on this phone. Keep the app open until sending." } } }
         }
     }
@@ -231,6 +259,14 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         guard attachments.count < 4, attachments.reduce(file.data.count, { $0 + $1.data.count }) <= 512 * 1024 else { error = "Attach up to four files, totaling 512 KiB after preparation."; return }
         attachments.append(file)
     }
+
+    @discardableResult
+    func completeAttachmentImport(_ file: ComposerAttachment, within scope: WriteScope) -> Bool {
+        guard writeScope == scope else { return false }
+        addAttachment(file)
+        return true
+    }
+
     private func persistRegistry() {
         guard !registryUnavailable else { return }
         defaults.value.set(try? JSONEncoder().encode(registry), forKey: "pi.machines.v1")
@@ -500,9 +536,10 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
     func applyChatGrant(_ grant: ChatGrant, resync: Bool) {
         let previous = chatGrant
         chatGrant = grant
+        if previous.canSend && !grant.canSend { writeRevision &+= 1; editorOffer = nil }
         machineChatGrants[machineKey] = grant
         if !grant.canRead {
-            saveDraft(); snapshot = nil; cursor.reset(); editorOffer = nil; browsing = nil; conversations = []
+            saveDraft(); saveAttachmentDraft(); snapshot = nil; cursor.reset(); editorOffer = nil; browsing = nil; conversations = []
             cachedSnapshots[machineKey] = nil; machineEditorOffers[machineKey] = nil
         } else if resync && !previous.canRead && connected {
             let current = generation
@@ -511,15 +548,15 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
             }
         }
     }
-    private func apply(_ state: Snapshot, rows: [TranscriptRow]? = nil) throws {
+    func apply(_ state: Snapshot, rows: [TranscriptRow]? = nil) throws {
         guard chatGrant.canRead else { return }
         guard state.version == 1 else { throw MobileError("Unsupported bridge version. Update the app and bridge together.") }
         guard cursor.accept(epoch: state.epoch, revision: state.revision) else { return }
-        let previous = snapshot?.sessionId
+        let previous = snapshot?.sessionId ?? machineSessions[machineKey]
         let localDraft = draft
         let localAttachments = attachments
         let oldKey = draftKey
-        if previous != state.sessionId { saveDraft() }
+        if previous != state.sessionId { saveDraft(); saveAttachmentDraft() }
         if let rows { projectingSnapshot = true; transcriptRows = rows }
         snapshot = state
         machineSessions[machineKey] = state.sessionId
@@ -590,7 +627,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         }
     }
     func submit(mode: String) {
-        guard canSend, let state = snapshot else { return }
+        guard canSend, let state = snapshot, let scope = writeScope else { return }
         guard submissions.filter({ $0.recoverable || $0.status == "Sending" || $0.status == "Queued" }).count < 50 else {
             error = "Message recovery is full. Restore or dismiss a saved recovery before sending another message."
             return
@@ -619,6 +656,9 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
             }
             do {
                 guard isSelected(token), transport == generation else { throw MobileError("Connection changed before sending. Restore this message on its original computer.") }
+                guard writeScope == scope else {
+                    throw MobileError("Point Guard access or conversation changed before sending. Restore the message to try again.")
+                }
                 if demo { await demoReply(content.message); updateSubmission(id, status: "Accepted", recoverable: false, machine: origin); return }
                 let data = try await call("send", fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images], id: id)
                 let disposition = data["disposition"].text ?? "accepted"

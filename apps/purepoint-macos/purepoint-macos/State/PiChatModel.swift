@@ -12,6 +12,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
 @MainActor final class PiChatModel: ObservableObject {
     @Published var snapshot: PiSnapshot? {
         didSet {
+            if oldValue?.sessionId != snapshot?.sessionId || oldValue?.epoch != snapshot?.epoch {
+                writeRevision &+= 1
+            }
             if !projectingSnapshot, let snapshot {
                 transcriptRows = PiTranscriptRows.make(messages: snapshot.messages, tools: snapshot.tools)
             } else if snapshot == nil {
@@ -96,7 +99,19 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         canSendPointGuardChat && connected && snapshot != nil && browsing == nil && snapshot?.error == nil && !changingSession && !busy
             && !submissions.contains { $0.status == "Sending" }
     }
-    var draftKey: String { endpoint + ":" + (snapshot?.sessionId ?? "local") }
+    private var lockedDraftSessionId: String?
+    var draftKey: String { endpoint + ":" + (snapshot?.sessionId ?? lockedDraftSessionId ?? "local") }
+
+    struct WriteScope: Equatable {
+        let connection: Int
+        let revision: Int
+    }
+
+    private var writeRevision = 0
+    var writeScope: WriteScope? {
+        guard canSendPointGuardChat else { return nil }
+        return WriteScope(connection: generation, revision: writeRevision)
+    }
     var recoverable: [PiSubmission] { submissions.filter { $0.recoverable } }
 
     private(set) var clientId: String
@@ -108,8 +123,17 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     #endif
 
     private let defaults: PiRecoveryPreferences
+    private let recoveryDirectory: URL?
+    private let confirmSubmissionSave: @Sendable ([PiSubmission]) throws -> Void
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard, recoveryDirectory: URL? = nil,
+        confirmSubmissionSave: (@Sendable ([PiSubmission]) throws -> Void)? = nil
+    ) {
+        self.recoveryDirectory = recoveryDirectory
+        self.confirmSubmissionSave = confirmSubmissionSave ?? { receipts in
+            try PiLocalRecoveryStore.save(receipts, name: "submissions", directory: recoveryDirectory)
+        }
         let defaults = PiRecoveryPreferences(value: defaults)
         self.defaults = defaults
         clientId = defaults.value.string(forKey: "pointguard.clientId") ?? UUID().uuidString
@@ -129,8 +153,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         recoveryTask = Task { [weak self] in
             let saved = await Task.detached(priority: .utility) {
                 return (
-                    PiLocalRecoveryStore.load("attachment-drafts", as: [String: [PiComposerAttachment]].self) ?? [:],
-                    PiLocalRecoveryStore.load("submissions", as: [PiSubmission].self) ?? []
+                    PiLocalRecoveryStore.load("attachment-drafts", as: [String: [PiComposerAttachment]].self,
+                                              directory: recoveryDirectory) ?? [:],
+                    PiLocalRecoveryStore.load("submissions", as: [PiSubmission].self, directory: recoveryDirectory) ?? []
                 )
             }.value
             guard let self else { return }
@@ -189,9 +214,10 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     private func saveSubmissions() {
         guard recoveryLoaded else { return }
         let value = submissions
+        let directory = recoveryDirectory
         writer.schedule(key: "submissions") { [weak self] in
             do {
-                try PiLocalRecoveryStore.save(value, name: "submissions");
+                try PiLocalRecoveryStore.save(value, name: "submissions", directory: directory);
             } catch {
                 Task { @MainActor [weak self] in
                     if self?.error?.hasPrefix("Message not sent:") != true {
@@ -208,8 +234,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         guard recoveryLoaded else { return }
         let value = attachmentDrafts
+        let directory = recoveryDirectory
         writer.schedule(key: "attachments") { [weak self] in
-            do { try PiLocalRecoveryStore.save(value, name: "attachment-drafts") } catch {
+            do { try PiLocalRecoveryStore.save(value, name: "attachment-drafts", directory: directory) } catch {
                 Task { @MainActor [weak self] in
                     self?.error =
                         "Could not save attachments on this \(Self.localDevice). Keep the app open until sending."
@@ -223,6 +250,13 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         attachments.append(file)
     }
+    @discardableResult
+    func completeAttachmentImport(_ file: PiComposerAttachment, within scope: WriteScope) -> Bool {
+        guard writeScope == scope else { return false }
+        addAttachment(file)
+        return true
+    }
+
     // The Mac's local bridge pairs by shared secret; the iPad only pairs by QR enrollment (IPAD-011).
     #if os(macOS)
     func bindManagedConnection(endpoint: String, secret: String, clientId: String) {
@@ -243,7 +277,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             self.error = error.localizedDescription; return
         }
         saveDraft(); saveAttachmentDraft(); disconnect(); self.endpoint = url.absoluteString;
-        defaults.value.set(self.endpoint, forKey: "pointguard.endpoint"); snapshot = nil;
+        defaults.value.set(self.endpoint, forKey: "pointguard.endpoint"); lockedDraftSessionId = nil; snapshot = nil;
         draft = drafts[draftKey] ?? ""; attachments = attachmentDrafts[draftKey] ?? []; demo = false;
         wantsConnection = true; connect()
     }
@@ -407,19 +441,20 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         default: throw PiChatError("Unsupported bridge response. Update the app and bridge together.")
         }
     }
-    private func apply(_ state: PiSnapshot, rows: [PiTranscriptRow]? = nil) throws {
+    func apply(_ state: PiSnapshot, rows: [PiTranscriptRow]? = nil) throws {
         guard canReadPointGuardChat else { return }
         guard state.version == 1 else {
             throw PiChatError("Unsupported bridge version. Update the app and bridge together.")
         }
         guard cursor.accept(epoch: state.epoch, revision: state.revision) else { return }
-        let previous = snapshot?.sessionId
+        let previous = snapshot?.sessionId ?? lockedDraftSessionId
         let localDraft = draft
         let localAttachments = attachments
         let oldKey = draftKey
-        if previous != state.sessionId { saveDraft() }
+        if previous != state.sessionId { saveDraft(); saveAttachmentDraft() }
         if let rows { projectingSnapshot = true; transcriptRows = rows }
         snapshot = state
+        lockedDraftSessionId = nil
         projectingSnapshot = false
         let previousCanceled = canceledIdHistory
         for canceled in state.canceled ?? []
@@ -489,9 +524,15 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         let couldRead = canReadPointGuardChat
         let couldSend = canSendPointGuardChat
         pointGuardChatGrant = grant == "read" || grant == "send" ? grant : "off"
-        if !canSendPointGuardChat { editorOffer = nil }
+        if !canSendPointGuardChat {
+            if couldSend { writeRevision &+= 1 }
+            editorOffer = nil
+        }
         if !canReadPointGuardChat {
-            if snapshot != nil { saveDraft(); saveAttachmentDraft() }
+            if let current = snapshot?.sessionId {
+                lockedDraftSessionId = current
+                saveDraft(); saveAttachmentDraft()
+            }
             snapshot = nil; browsing = nil; conversations = []; cursor.reset()
         } else if connected && (!couldRead || (!couldSend && canSendPointGuardChat)) {
             let current = generation
@@ -554,7 +595,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         send(text: text, files: [], mode: "send", fromDraft: false)
     }
     private func send(text: String, files: [PiComposerAttachment], mode: String, fromDraft: Bool) {
-        guard let state = snapshot else { return }
+        guard let state = snapshot, let scope = writeScope else { return }
         guard submissions.filter({ $0.recoverable || $0.status == "Sending" }).count < 50 else {
             error = "Message recovery is full. Restore or dismiss a saved recovery before sending another message."
             return
@@ -577,8 +618,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             // the composer remains editable. Sending receipts cannot be dismissed.
             await recoveryTask?.value
             let receipts = submissions
+            let save = confirmSubmissionSave
             do {
-                try await writer.writeAndConfirm { try PiLocalRecoveryStore.save(receipts, name: "submissions") }
+                try await writer.writeAndConfirm { try save(receipts) }
             } catch {
                 let guidance =
                     "Message not sent: could not save recovery on this \(Self.localDevice). Free storage, then restore the saved message and try again. Keep the app open to retain its text and files."
@@ -586,11 +628,13 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 return
             }
             do {
+                guard writeScope == scope else {
+                    throw PiChatError("Point Guard access or conversation changed before sending. Restore the message to try again.")
+                }
                 if demo {
                     await demoReply(content.message); updateSubmission(id, status: "Accepted", recoverable: false);
                     return
                 }
-                guard canSendPointGuardChat else { throw PiChatError("Point Guard is read only on this iPad.") }
                 let data = try await call(
                     "send",
                     fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images],
@@ -797,6 +841,7 @@ extension PiChatModel {
     private func activate(_ machine: PiPairedMac?) {
         saveDraft(); saveAttachmentDraft(); disconnect()
         endpoint = machine?.endpoint ?? ""; pairedMacs.save(defaults.value)
+        lockedDraftSessionId = nil
         snapshot = nil; conversations = []; browsing = nil; editorOffer = nil; terminalsGrant = nil
         pointGuardChatGrant = nil
         repairRequired = false; error = nil

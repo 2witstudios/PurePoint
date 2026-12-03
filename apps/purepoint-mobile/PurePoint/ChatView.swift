@@ -129,7 +129,7 @@ struct PointGuardScreen: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var importingAttachment = false
     @State private var confirmNew = false
-    @State private var attachmentSelection = 0
+    @State private var attachmentScope: ChatModel.WriteScope?
     @State private var following = true
     @State private var draggingTranscript = false
     @State private var transcriptBottom: CGFloat = 0
@@ -192,35 +192,49 @@ struct PointGuardScreen: View {
             Button("Keep working", role: .cancel) {}
         } message: { Text("Queued messages will be canceled and recoverable. Delegated workers keep running.") }
         .onChange(of: model.chatGrant) { _, _ in composerFocused = false }
-        .onChange(of: model.selectionToken) { _, _ in selectedPhoto = nil; importingAttachment = false; confirmNew = false }
+        .onChange(of: model.selectionToken) { _, _ in confirmNew = false }
+        .onChange(of: model.writeScope) { _, _ in
+            attachmentScope = nil; importingAttachment = false
+            showFiles = false; showPhotos = false; selectedPhoto = nil
+        }
         .photosPicker(isPresented: $showPhotos, selection: $selectedPhoto, matching: .images)
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
-            let token = attachmentSelection
-            guard model.isSelected(token) else { return }
-            Task {
-                importingAttachment = true
-                defer { if model.isSelected(token) { importingAttachment = false; selectedPhoto = nil } }
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else { throw ComposerError("This photo could not be opened.") }
-                    let file = try await Task.detached(priority: .userInitiated) { try AttachmentImport.image(data, name: "Photo.jpg") }.value
-                    guard model.isSelected(token) else { return }; model.addAttachment(file)
-                } catch { if model.isSelected(token) { model.error = error.localizedDescription } }
+            importWithScope {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw ComposerError("This photo could not be opened.")
+                }
+                return try await Task.detached(priority: .userInitiated) {
+                    try AttachmentImport.image(data, name: "Photo.jpg")
+                }.value
             }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image, .plainText, .sourceCode, .json, .pdf], allowsMultipleSelection: false) { result in
-            let token = attachmentSelection
-            guard model.isSelected(token) else { return }
-            Task {
-                importingAttachment = true
-                defer { if model.isSelected(token) { importingAttachment = false } }
-                do {
-                    guard let url = try result.get().first else { return }
-                    let file = try await Task.detached(priority: .userInitiated) { try AttachmentImport.file(url) }.value
-                    guard model.isSelected(token) else { return }; model.addAttachment(file)
-                } catch {
-                    let failure = error as NSError
-                    if model.isSelected(token) && (failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError) { model.error = error.localizedDescription }
+            importWithScope {
+                guard let url = try result.get().first else { return nil }
+                return try await Task.detached(priority: .userInitiated) { try AttachmentImport.file(url) }.value
+            }
+        }
+    }
+
+    private func importWithScope(_ load: @escaping @MainActor () async throws -> ComposerAttachment?) {
+        guard let scope = attachmentScope, model.writeScope == scope else { return }
+        importingAttachment = true
+        Task {
+            defer {
+                if attachmentScope == scope {
+                    attachmentScope = nil; importingAttachment = false; selectedPhoto = nil
+                }
+            }
+            do {
+                if let file = try await load(), attachmentScope == scope {
+                    model.completeAttachmentImport(file, within: scope)
+                }
+            } catch {
+                guard attachmentScope == scope, model.writeScope == scope else { return }
+                let failure = error as NSError
+                if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
+                    model.error = error.localizedDescription
                 }
             }
         }
@@ -389,8 +403,8 @@ struct PointGuardScreen: View {
                     .accessibilityLabel("Message draft")
                 HStack(spacing: 6) {
                     Menu {
-                        Button("Photos", systemImage: "photo") { composerFocused = false; attachmentSelection = model.selectionToken; showPhotos = true }
-                        Button("Files", systemImage: "doc") { composerFocused = false; attachmentSelection = model.selectionToken; showFiles = true }
+                        Button("Photos", systemImage: "photo") { composerFocused = false; attachmentScope = model.writeScope; showPhotos = true }
+                        Button("Files", systemImage: "doc") { composerFocused = false; attachmentScope = model.writeScope; showFiles = true }
                     } label: {
                         AgentChatComposerAttachmentIcon(importing: importingAttachment)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())

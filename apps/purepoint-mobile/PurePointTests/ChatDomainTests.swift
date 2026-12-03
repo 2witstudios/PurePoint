@@ -300,8 +300,9 @@ extension ChatDomainTests {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil },
-                              recoveryLoader: { ([:], [:]) }, recoverySaver: { _ in })
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil }, recoveryDirectory: directory)
         model.connected = true
         let prompt = "Read the fixture"
         let reply = "The **fixture** is ready.\n\n```swift\nlet ready = true\n```"
@@ -352,6 +353,46 @@ extension ChatDomainTests {
         XCTAssertNil(model.snapshot)
         XCTAssertTrue(model.transcriptRows.isEmpty)
         capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard after downgrade to Off")
+    }
+
+    @MainActor func testGivenOffAndASessionSwitchShouldKeepDraftsAndLateImportsScoped() throws {
+        let suite = "point-guard-scoped-draft-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil }, recoveryDirectory: directory)
+        func snapshot(_ session: String, _ revision: Int) -> Snapshot {
+            Snapshot(version: 1, epoch: "fixture", revision: revision, busy: false, sessionId: session,
+                     title: session, messages: [], tools: [], queue: [], dialogs: [], notices: [])
+        }
+        func file(_ id: String) -> ComposerAttachment {
+            ComposerAttachment(id: id, name: id + ".txt", mimeType: "text/plain", data: Data(id.utf8))
+        }
+        try model.apply(snapshot("B", 1))
+        model.draft = "Draft B"
+        model.addAttachment(file("B"))
+        try model.apply(snapshot("A", 2))
+        model.draft = "Draft A"
+        model.addAttachment(file("A"))
+        let scope = try XCTUnwrap(model.writeScope)
+
+        model.applyChatGrant(.read, resync: false)
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scope))
+        model.applyChatGrant(.send, resync: false)
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scope))
+        model.applyChatGrant(.off, resync: false)
+        try model.apply(snapshot("B", 3))
+        XCTAssertNil(model.snapshot)
+        model.applyChatGrant(.send, resync: false)
+        try model.apply(snapshot("B", 3))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        try model.apply(snapshot("A", 4))
+        XCTAssertEqual(model.draft, "Draft A")
+        XCTAssertEqual(model.attachments.map(\.id), ["A"])
     }
 
     @MainActor private func pointGuard(_ model: ChatModel) -> some View {

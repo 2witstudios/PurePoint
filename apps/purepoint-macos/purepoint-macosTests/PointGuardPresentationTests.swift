@@ -22,7 +22,9 @@ final class PointGuardPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let model = PiChatModel(defaults: defaults)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
         #if os(iOS)
         model.updatePointGuardChatGrant("send")
         #endif
@@ -118,7 +120,9 @@ final class PointGuardPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let model = PiChatModel(defaults: defaults)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
         model.updatePointGuardChatGrant("send")
         model.snapshot = PiSnapshot(
             version: 1, epoch: "fixture", revision: 1, busy: true, runId: "run", sessionId: "current",
@@ -148,6 +152,93 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertTrue(model.transcriptRows.isEmpty)
         XCTAssertTrue(model.conversations.isEmpty)
         try capture(pointGuard(model), name: "iPad Point Guard after downgrade to Off")
+    }
+    @MainActor func testGivenOffWhileTheOwnerChangesSessionsShouldRestoreOnlyTheSelectedDraft() throws {
+        let suite = "point-guard-scoped-draft-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
+        model.updatePointGuardChatGrant("send")
+        try model.apply(snapshot(session: "B", revision: 1))
+        model.draft = "Draft B"
+        model.addAttachment(file("B"))
+        try model.apply(snapshot(session: "A", revision: 2))
+        model.draft = "Draft A"
+        model.addAttachment(file("A"))
+        let scope = try XCTUnwrap(model.writeScope)
+
+        model.updatePointGuardChatGrant("read")
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scope))
+        model.updatePointGuardChatGrant("send")
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scope))
+
+        model.updatePointGuardChatGrant("off")
+        try model.apply(snapshot(session: "B", revision: 3))
+        XCTAssertNil(model.snapshot)
+        model.updatePointGuardChatGrant("send")
+        try model.apply(snapshot(session: "B", revision: 3))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+
+        let scopeB = try XCTUnwrap(model.writeScope)
+        try model.apply(snapshot(session: "A", revision: 4))
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scopeB))
+        XCTAssertEqual(model.draft, "Draft A")
+        XCTAssertEqual(model.attachments.map(\.id), ["A"])
+        try model.apply(snapshot(session: "B", revision: 5))
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scopeB))
+    }
+
+    @MainActor func testGivenGrantChangesWhilePersistingShouldRequireExplicitResubmission() async throws {
+        let suite = "point-guard-confirmed-save-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let saving = expectation(description: "Submission is waiting for confirmed persistence")
+        let allowSave = DispatchSemaphore(value: 0)
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory, confirmSubmissionSave: { receipts in
+            saving.fulfill()
+            guard allowSave.wait(timeout: .now() + .seconds(10)) == .success else { throw CancellationError() }
+            try PiLocalRecoveryStore.save(receipts, name: "submissions", directory: directory)
+        })
+        model.updatePointGuardChatGrant("send")
+        try model.apply(snapshot(session: "A", revision: 1))
+        model.connected = true
+        model.draft = "Send only with the original grant"
+        model.addAttachment(file("A"))
+        model.submit(mode: "send")
+        let enteredPersistence = await XCTWaiter.fulfillment(of: [saving], timeout: 5)
+        XCTAssertEqual(enteredPersistence, .completed)
+        XCTAssertEqual(model.submissions.last?.status, "Sending")
+
+        model.updatePointGuardChatGrant("read")
+        model.updatePointGuardChatGrant("send")
+        allowSave.signal()
+        for _ in 0..<50 where model.submissions.last?.status == "Sending" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let receipt = try XCTUnwrap(model.submissions.last)
+        XCTAssertTrue(receipt.recoverable)
+        XCTAssertTrue(receipt.status.contains("access or conversation changed before sending"))
+        XCTAssertEqual(receipt.sessionId, "A")
+        XCTAssertEqual(receipt.attachments?.map(\.id), ["A"])
+    }
+
+    private func snapshot(session: String, revision: Int) -> PiSnapshot {
+        PiSnapshot(version: 1, epoch: "fixture", revision: revision, busy: false, sessionId: session,
+                   title: session, messages: [], tools: [], queue: [], dialogs: [], notices: [])
+    }
+
+    private func file(_ id: String) -> PiComposerAttachment {
+        PiComposerAttachment(id: id, name: id + ".txt", mimeType: "text/plain", data: Data(id.utf8))
     }
     #endif
 
