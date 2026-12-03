@@ -316,6 +316,83 @@ async fn given_huge_max_bytes_should_clamp_read_to_cap() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn given_expected_missing_file_should_create_once_and_preserve_concurrent_content() {
+    let (engine, _tmp, root, _outside) = setup().await;
+    let file = root.join("new.txt");
+    let write = |content: &'static [u8]| {
+        engine.handle_request(Request::FsWrite {
+            path: p(&file),
+            data_base64: b64(content),
+            expected_modified_ms: Some(-1),
+            create_dirs: false,
+        })
+    };
+
+    let (first, second) = tokio::join!(write(b"first"), write(b"second"));
+    if matches!(first, Response::FsWriteResult { .. }) {
+        assert_error(second, "conflict");
+        assert_eq!(std::fs::read(&file).unwrap(), b"first");
+    } else {
+        assert_error(first, "conflict");
+        assert!(
+            matches!(second, Response::FsWriteResult { .. }),
+            "{second:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+    }
+    assert!(std::fs::read_dir(&root).unwrap().all(|entry| {
+        let name = entry.unwrap().file_name();
+        !name.to_string_lossy().starts_with(".new.txt.pu-write-")
+    }));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_simultaneous_layout_writes_should_reject_the_stale_revision_and_keep_both_tabs_on_retry()
+ {
+    let (engine, _tmp, root, _outside) = setup().await;
+    let path = root.join(".pu/workspaces.json");
+    let write = |tabs: Vec<&str>, revision| {
+        let layout = serde_json::json!({ "tabs": tabs });
+        engine.handle_request(Request::FsWrite {
+            path: p(&path),
+            data_base64: b64(&serde_json::to_vec(&layout).unwrap()),
+            expected_modified_ms: Some(revision),
+            create_dirs: true,
+        })
+    };
+
+    let Response::FsWriteResult {
+        modified_ms: initial,
+        ..
+    } = write(vec!["anchor"], -1).await
+    else {
+        panic!("could not seed layout");
+    };
+    let (one, two) = tokio::join!(
+        write(vec!["anchor", "one"], initial),
+        write(vec!["anchor", "two"], initial)
+    );
+    let (winner, rejected, first, second) = match one {
+        Response::FsWriteResult { .. } => (one, two, "one", "two"),
+        _ => (two, one, "two", "one"),
+    };
+    let Response::FsWriteResult {
+        modified_ms: saved, ..
+    } = winner
+    else {
+        panic!("neither writer committed: {winner:?}, {rejected:?}");
+    };
+    assert_error(rejected, "conflict");
+    assert!(saved > initial);
+    assert!(matches!(
+        write(vec!["anchor", first, second], saved).await,
+        Response::FsWriteResult { modified_ms, .. } if modified_ms > saved
+    ));
+    let layout: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(layout["tabs"], serde_json::json!(["anchor", first, second]));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn given_stale_expected_modified_ms_should_reject_write_with_conflict() {
     let (engine, _tmp, root, _outside) = setup().await;
     let file = root.join("doc.txt");

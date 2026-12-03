@@ -202,6 +202,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     private func setupSearchField() {
         searchField.placeholderString = "Type to filter..."
+        searchField.setAccessibilityIdentifier("command-palette-search")
         searchField.isBordered = false
         searchField.isBezeled = false
         searchField.focusRingType = .none

@@ -213,7 +213,7 @@ impl AllowedRoots {
                     pu_core::canon::canonicalize(&entry)
                         .map_err(|e| FsError::Io(format!("{}: {e}", path.display())))?
                 } else {
-                    entry
+                    canonical_lenient(&entry)?
                 }
             }
         };
@@ -227,6 +227,10 @@ impl AllowedRoots {
         };
         if access == Access::Read {
             return Ok(resolved);
+        }
+        if access == Access::Write {
+            pu_core::private_fs::validate_workspace_layout_destination(path)
+                .map_err(|error| denied(path, &error.to_string()))?;
         }
         if access == Access::Entry && roots.iter().any(|r| same(r, &resolved)) {
             return Err(denied(path, "it is a project root."));

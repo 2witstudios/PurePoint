@@ -110,6 +110,8 @@ describe('daemonLayoutHostIO', () => {
       expected_modified_ms: 9,
       create_dirs: true,
     });
+    await expect(io.write('/p', 'é', null)).resolves.toBe(10);
+    expect(requests[3]).toMatchObject({ type: 'fs_write', expected_modified_ms: -1 });
   });
 
   it('maps not_found to a missing file and conflict to a write conflict', async () => {

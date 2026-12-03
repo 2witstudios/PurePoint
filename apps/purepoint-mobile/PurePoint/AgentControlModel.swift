@@ -9,6 +9,8 @@ import UserNotifications
     @Published private(set) var workspaceManagement = false
     private var homeGrants: [String: String] = [:]
     @Published private(set) var workspaceSupported = false
+    @Published private(set) var workspaceLayoutSupported = false
+    @Published private(set) var workspaceLayoutSelectionSupported = false
     /// Whether the bridge can save a machine's project order.
     @Published private(set) var projectOrderSupported = false
     @Published private(set) var localWorktreeRemovalSupported = false
@@ -242,6 +244,8 @@ import UserNotifications
         resumeScope = sameHost ? resume : nil
         self.request = request; self.connected = connected
         self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; scopedWorkspaceInventorySupported = false; permissionRevision += 1; terminalPermissionRevision += 1
+        workspaceLayoutSupported = false
+        workspaceLayoutSelectionSupported = false
         loading = false; error = nil; discovering = connected
         guard connected else { return }
         let token = generation
@@ -266,6 +270,8 @@ import UserNotifications
             workspaceManagement = envelope.workspaceManagement ?? false
             applyHomeGrants(envelope.machineHomes ?? [:])
             workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
+            workspaceLayoutSupported = (try? envelope.workspace?["layout"].decode(Bool.self)) ?? false
+            workspaceLayoutSelectionSupported = (try? envelope.workspace?["layoutSelection"].decode(Bool.self)) ?? false
             projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
             localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
             scopedWorkspaceInventorySupported = (try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false
@@ -283,6 +289,8 @@ import UserNotifications
         workspaceManagement = (try? data["workspaceManagement"].decode(Bool.self)) ?? false
         applyHomeGrants((try? data["machineHomes"].decode([String: String].self)) ?? [:])
         workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
+        workspaceLayoutSupported = (try? data["workspace"]["layout"].decode(Bool.self)) ?? false
+        workspaceLayoutSelectionSupported = (try? data["workspace"]["layoutSelection"].decode(Bool.self)) ?? false
         projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
         localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
         scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
@@ -310,6 +318,18 @@ import UserNotifications
         let value = try await request("workspace.catalog", ["machine": machine, "projectId": project]).decode(WorkspaceCatalog.self)
         guard token == generation, revision == permissionRevision, permission != .off else { throw AgentControlFailure(message: "Connection or read permission changed. Reload launch options.") }; return value
     }
+    func workspaceLayout(machine: String, project: String, agentId: String) async throws -> AgentWorkspaceLayout {
+        guard connected, workspaceLayoutSupported, permission != .off, let request else {
+            throw AgentControlFailure(message: "Connect to a bridge with workspace layouts to load panes and tabs.")
+        }
+        let token = generation, revision = permissionRevision
+        let value = try await request("workspace.layout", ["machine": machine, "projectId": project, "agentId": agentId])
+            .decode(AgentWorkspaceLayout.self)
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Reload workspace tabs.")
+        }
+        return value
+    }
     func workspaceRequest(_ operation: String, fields: [String: Any]) async throws -> WorkspaceOperation {
         guard canManage, let request else { throw AgentControlFailure(message: "Workspace management requires control and the separate workspace management grant in Connect Phone.") }
         let token = generation, revision = permissionRevision
@@ -323,6 +343,23 @@ import UserNotifications
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed while refreshing. Operation may already have committed; check status.") }
         return value
     }
+
+    func selectWorkspaceTab(
+        scope: AgentScope, project: String, workspace: String, selection: AgentWorkspaceLayout.Selection
+    ) async throws {
+        guard canManage, workspaceLayoutSelectionSupported, scope.host == host, let request else {
+            throw AgentControlFailure(message: "Saving workspace selection needs Full access and an updated bridge.")
+        }
+        let token = generation, revision = permissionRevision
+        let result = try await request("workspace.selectTab", [
+            "machine": scope.machine, "projectId": project, "anchorAgentId": scope.agent,
+            "workspaceId": workspace, "leafId": selection.leafId, "surfaceId": selection.surfaceId,
+        ])
+        guard token == generation, revision == permissionRevision, canManage,
+              (try? result["selected"].decode(Bool.self)) == true
+        else { throw AgentControlFailure(message: "Workspace selection could not be confirmed.") }
+    }
+
     private func applyProjectRemoval(machine: String, project: String) {
         projectsRemovedDuringRefresh[machine, default: []].insert(project)
         if let destination = workspaceSelection, destination.host == host,

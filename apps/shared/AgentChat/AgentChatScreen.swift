@@ -88,6 +88,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
     var phoneLayout = false
+    var showsHeader = true
     var fallbackTitle: String?
     var dropHost: String?
     var allowRetry = true
@@ -105,7 +106,7 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls, allowRetry: allowRetry),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
-            isFocused: isFocused, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
+            isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
             welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
     }
 }
@@ -126,6 +127,7 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
     var phoneLayout = false
+    var showsHeader = true
     var fallbackTitle: String?
     var welcomeBanner: AgentChatBanner? = nil
     var onSignIn: (() -> Void)? = nil
@@ -156,16 +158,18 @@ struct AgentChatScreenContent<Transcript: View>: View {
         let plan = self.plan
         let beside = showsPlanBeside
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
-            AgentChatHeaderBar(
-                title: AgentChatHeaderText.title(
-                    sessionTitle: snapshot?.session.title, agentName: agentName, isEmpty: isEmpty,
-                    fallbackTitle: fallbackTitle),
-                subtitle: AgentChatHeaderText.subtitle(agentName: agentName, project: project, branch: branch),
-                snapshot: snapshot,
-                plan: beside ? nil : plan,
-                canAct: canAct,
-                onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                phoneLayout: phoneLayout)
+            if showsHeader {
+                AgentChatHeaderBar(
+                    title: AgentChatHeaderText.title(
+                        sessionTitle: snapshot?.session.title, agentName: agentName, isEmpty: isEmpty,
+                        fallbackTitle: fallbackTitle),
+                    subtitle: AgentChatHeaderText.subtitle(agentName: agentName, project: project, branch: branch),
+                    snapshot: snapshot,
+                    plan: beside ? nil : plan,
+                    canAct: canAct,
+                    onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
+                    phoneLayout: phoneLayout)
+            }
         } transcript: {
             HStack(alignment: .top, spacing: AgentChatTheme.space32) {
                 VStack(spacing: 0) {

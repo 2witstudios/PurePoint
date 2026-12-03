@@ -425,6 +425,64 @@ struct WorkspaceCatalog: Decodable, Sendable {
     let terminalAvailable: Bool
     let complete: Bool
 }
+/// The project machine's saved panes in tree order, projected for compact navigation.
+struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
+    struct Selection: Equatable, Hashable, Sendable {
+        let leafId: Int
+        let surfaceId: Int
+    }
+
+    struct Pane: Decodable, Equatable, Identifiable, Sendable {
+        let leafId: Int
+        let activeTabId: Int?
+        let tabs: [Tab]
+        var id: Int { leafId }
+    }
+
+    struct Tab: Decodable, Equatable, Identifiable, Sendable {
+        let id: Int
+        let kind: String
+        let agentId: String?
+        let path: String?
+    }
+
+    let id: String
+    let focusedLeafId: Int
+    let canSplit: Bool
+    let panes: [Pane]
+
+    var selection: Selection? {
+        guard let focused = panes.first(where: { $0.leafId == focusedLeafId }),
+              let active = focused.activeTabId,
+              focused.tabs.contains(where: { $0.id == active })
+        else { return nil }
+        return Selection(leafId: focused.leafId, surfaceId: active)
+    }
+
+    func tab(at selection: Selection) -> Tab? {
+        panes.first(where: { $0.leafId == selection.leafId })?
+            .tabs.first(where: { $0.id == selection.surfaceId })
+    }
+
+    func location(ofAgent id: String) -> (pane: Pane, tab: Tab)? {
+        for pane in panes {
+            if let tab = pane.tabs.first(where: { $0.kind == "agent" && $0.agentId == id }) {
+                return (pane, tab)
+            }
+        }
+        return nil
+    }
+}
+
+struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
+    enum Action: String, Codable, Sendable { case tab, splitBelow }
+
+    let workspaceId: String
+    let anchorAgentId: String
+    let leafId: Int
+    let action: Action
+}
+
 struct WorkspaceOperation: Codable, Sendable {
     struct Detail: Codable, Sendable { let agentId: String?; let worktreeId: String?; var projectIds: [String]? }
     let operationId: String

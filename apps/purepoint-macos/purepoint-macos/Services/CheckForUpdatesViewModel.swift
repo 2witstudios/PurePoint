@@ -8,9 +8,9 @@ final class CheckForUpdatesViewModel: ObservableObject {
 
     let updaterController: SPUStandardUpdaterController
 
-    init() {
+    init(startingUpdater: Bool = true) {
         updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
+            startingUpdater: startingUpdater,
             updaterDelegate: nil,
             userDriverDelegate: nil
         )

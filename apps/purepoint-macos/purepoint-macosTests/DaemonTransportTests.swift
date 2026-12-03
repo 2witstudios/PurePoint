@@ -154,7 +154,7 @@ struct DaemonTransportTests {
     }
 
     @MainActor @Test(.timeLimit(.minutes(1)))
-    func spawningFromWorkspaceSelectionAddsATabToTheFocusedPane() async throws {
+    func spawningFromAnExplicitTabBindsTheRequestedSurface() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("spawn-tabs-\(UUID())")
         let registry = WorkspaceRegistry()
         defer {
@@ -188,7 +188,8 @@ struct DaemonTransportTests {
                 projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry,
                 endpoint: .local, host: LocalProjectHost.shared)
         }
-        project.createAgent(agent: "claude", prompt: "", selection: .workspace(id))
+        let surfaceId = try #require(registry.newTab(workspaceId: id, leafId: split.focusedLeafId))
+        project.spawnAgentForSurface(agent: "claude", prompt: "", workspaceId: id, surfaceId: surfaceId)
 
         // The spawn reply binds the reserved tab asynchronously. Wait for that registry update.
         let placements = Observations { registry.workspaceId(forAgent: "ag-chat") }
@@ -199,6 +200,45 @@ struct DaemonTransportTests {
         #expect(workspace.surface(id: original.id)?.content == .empty)
         #expect(workspace.panes[0]?.activeTab?.content == .agent(terminal.id))
         #expect(registry.workspaces(forProject: root.path).map(\.id) == [id])
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(1)))
+    func newAgentFromSelectedWorktreeWorkspaceKeepsItsOriginalTabs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("separate-launch-\(UUID())")
+        let registry = WorkspaceRegistry()
+        defer {
+            registry.forgetProject(root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let agent = AgentModel(
+            id: "ag-existing", name: "Existing Codex", agentType: "codex", status: .running,
+            prompt: "", startedAt: "")
+        let worktree = WorktreeModel(
+            id: "wt-1", name: "Worktree", path: root.appendingPathComponent("worktree").path,
+            branch: "pu/worktree", status: "active", agents: [agent])
+        registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [worktree])
+        let id = try #require(registry.workspaceId(forAgent: agent.id))
+        let original = try #require(registry.workspace(id: id))
+        let requests = AsyncStream<Data>.makeStream()
+        let transport = InMemoryTransport { server in
+            let line = try await DaemonLineReader(stream: server).readLine()
+            requests.continuation.yield(line)
+            requests.continuation.finish()
+            try await server.send(Data(#"{"type":"spawn_result","agent_id":"ag-new","status":"running"}"#.utf8) + [0x0A])
+        }
+        let project = DaemonEndpoint.$transportOverride.withValue({ _ in transport }) {
+            ProjectState(
+                projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry,
+                endpoint: .local, host: LocalProjectHost.shared)
+        }
+        project.createAgent(agent: "codex", prompt: "", selection: .workspace(id))
+        var iterator = requests.stream.makeAsyncIterator()
+        let line = try #require(await iterator.next())
+        let request = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        #expect(request["type"] as? String == "spawn")
+        #expect(request["worktree"] as? String == worktree.id)
+        #expect(request["placement"] == nil)
+        #expect(registry.workspace(id: id) == original)
     }
 
     @Test func sendRoundTripsRequestAndResponseOverTransport() async throws {

@@ -640,10 +640,10 @@ describe('ProjectState', () => {
           finishFlush = resolve;
         }),
       );
-      project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
-      expect(flush).toHaveBeenCalledOnce();
-      const surfaceId = registry.workspace(id)?.panes[0]?.activeTabId;
+      const surfaceId = registry.newTab(id, 0);
       if (surfaceId == null || surfaceId === 0) throw new Error('Expected the reserved tab');
+      project.spawnAgentForSurface({ agent: 'claude', prompt: '', workspaceId: id, surfaceId });
+      expect(flush).toHaveBeenCalledOnce();
 
       if (change === 'closed') registry.closeTab(id, surfaceId);
       else registry.openFile(id, surfaceId, 'README.md');
@@ -719,7 +719,9 @@ describe('ProjectState remote projects', () => {
       await until(() => registry.workspace(id) !== null);
       vi.useFakeTimers();
       try {
-        project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
+        const surfaceId = registry.newTab(id, 0);
+        if (surfaceId === null) throw new Error('Expected the reserved tab');
+        project.spawnAgentForSurface({ agent: 'claude', prompt: '', workspaceId: id, surfaceId });
         await vi.advanceTimersByTimeAsync(5000);
         expect(requests.filter((request) => request.type === 'spawn')).toHaveLength(
           outcome === 'saved' ? 1 : 0,

@@ -712,13 +712,40 @@ fn fs_write(
         Ok(p) => p,
         Err(e) => return e,
     };
-    if is_git_metadata(&resolved) || is_executable_pu_config(&resolved) {
+    if let Err(error) = pu_core::private_fs::validate_workspace_layout_destination(Path::new(path))
+    {
+        return io_error(Path::new(path), &error);
+    }
+    if is_git_metadata(&resolved)
+        || is_executable_pu_config(&resolved)
+        || pu_core::private_fs::is_workspace_layout_lock(Path::new(path))
+        || pu_core::private_fs::is_workspace_layout_lock(&resolved)
+    {
         return not_allowed(&resolved);
     }
     let data = match BASE64_STANDARD.decode(data_base64) {
         Ok(d) => d,
         Err(e) => return fs_error("invalid_base64", format!("data_base64: {e}")),
     };
+    let Some(parent) = resolved.parent() else {
+        return not_allowed(&resolved);
+    };
+    let is_layout = pu_core::private_fs::is_workspace_layout(&resolved);
+    if is_layout
+        && create_dirs
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return io_error(&resolved, &e);
+    }
+    let _layout_lock = match pu_core::private_fs::lock_workspace_layout(&resolved) {
+        Ok(lock) => lock,
+        Err(e) => return io_error(&resolved, &e),
+    };
+    for entry in [Path::new(path), resolved.as_path()] {
+        if let Err(error) = pu_core::private_fs::validate_workspace_layout_destination(entry) {
+            return io_error(entry, &error);
+        }
+    }
     let existing = match std::fs::metadata(&resolved) {
         Ok(meta) => Some(meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -730,9 +757,10 @@ fn fs_write(
             format!("{} is a directory", resolved.display()),
         );
     }
+    let create_exclusively = expected_modified_ms == Some(-1);
     if let Some(expected) = expected_modified_ms {
         let current = existing.as_ref().map(modified_ms);
-        if current != Some(expected) {
+        if current.unwrap_or(-1) != expected {
             return fs_error(
                 "conflict",
                 format!(
@@ -743,13 +771,26 @@ fn fs_write(
             );
         }
     }
-    let Some(parent) = resolved.parent() else {
-        return not_allowed(&resolved);
-    };
-    if create_dirs && let Err(e) = std::fs::create_dir_all(parent) {
-        return io_error(parent, &e);
+    if !is_layout
+        && create_dirs
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return io_error(&resolved, &e);
     }
-    if let Err(e) = write_atomically(&resolved, parent, &data, existing.as_ref()) {
+    if let Err(e) = write_atomically(
+        &resolved,
+        parent,
+        &data,
+        existing.as_ref(),
+        create_exclusively,
+        is_layout.then(|| existing.as_ref().map_or(0, |meta| modified_ms(meta) as u64)),
+    ) {
+        if create_exclusively && e.kind() == std::io::ErrorKind::AlreadyExists {
+            return fs_error(
+                "conflict",
+                "The file appeared before the conditional create",
+            );
+        }
         return io_error(&resolved, &e);
     }
     match std::fs::metadata(&resolved) {
@@ -769,16 +810,16 @@ fn write_atomically(
     parent: &Path,
     data: &[u8],
     existing: Option<&std::fs::Metadata>,
+    create_exclusively: bool,
+    layout_modified_ms: Option<u64>,
 ) -> std::io::Result<()> {
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = pu_core::id::session_id();
     let tmp = parent.join(format!(".{name}.pu-write-{}-{nonce}", std::process::id()));
+    let mut created = false;
     let result = (|| {
         // Created with the existing file's mode (narrowed by the umask), so the
         // temp file is never more readable than the file it replaces; a new
@@ -799,6 +840,7 @@ fn write_atomically(
             .write(true)
             .create_new(true)
             .open(&tmp)?;
+        created = true;
         #[cfg(unix)]
         if let Some(meta) = existing {
             // Restore bits the umask dropped, before any data is written.
@@ -807,11 +849,19 @@ fn write_atomically(
         #[cfg(windows)]
         let _ = existing;
         file.write_all(data)?;
+        if let Some(previous) = layout_modified_ms {
+            pu_core::private_fs::advance_workspace_modified(&file, previous)?;
+        }
         file.sync_all()?;
         drop(file);
-        pu_core::private_fs::replace_file(&tmp, target)
+        if create_exclusively {
+            // Link a complete file into the empty slot without overwriting a concurrent creator.
+            std::fs::hard_link(&tmp, target)
+        } else {
+            pu_core::private_fs::replace_file(&tmp, target)
+        }
     })();
-    if result.is_err() {
+    if created && (create_exclusively || result.is_err()) {
         let _ = pu_core::fs_retry::remove_file(&tmp);
     }
     result
@@ -822,14 +872,26 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
         Ok(p) => p,
         Err(e) => return e,
     };
+    if let Err(error) = pu_core::private_fs::validate_workspace_layout_destination(Path::new(path))
+    {
+        return io_error(Path::new(path), &error);
+    }
     // A root (project, worktree, transcript dir) or any ancestor of one, such
     // as `<project>/.pu/worktrees`, is never deletable here.
     if roots.all.iter().any(|root| root.starts_with(&resolved))
         || is_git_metadata(&resolved)
         || is_executable_pu_config(&resolved)
+        || pu_core::private_fs::is_workspace_layout_lock(&resolved)
+        || resolved
+            .join(pu_core::private_fs::WORKSPACE_LAYOUT_LOCK)
+            .exists()
     {
         return not_allowed(&resolved);
     }
+    let _layout_lock = match pu_core::private_fs::lock_workspace_layout(&resolved) {
+        Ok(lock) => lock,
+        Err(e) => return io_error(&resolved, &e),
+    };
     let meta = match std::fs::symlink_metadata(&resolved) {
         Ok(m) => m,
         Err(e) => return io_error(&resolved, &e),

@@ -56,6 +56,36 @@ final class AgentControlTests: XCTestCase {
         XCTAssertEqual(bridge.operations.filter { $0.0 == "workspace.removeWorktreeLocal" }.count, 1)
     }
 
+    @MainActor
+    func testGivenExplicitWorkspaceShouldFindOnlyItsSavedAgentTabs() throws {
+        let layout = try JSONDecoder().decode(AgentWorkspaceLayout.self, from: Data("""
+            {"id":"ws-a","focusedLeafId":3,"canSplit":true,"panes":[
+             {"leafId":0,"activeTabId":2,"tabs":[{"id":0,"kind":"agent","agentId":"a"},
+              {"id":2,"kind":"file","path":"notes.md"}]},
+             {"leafId":3,"activeTabId":4,"tabs":[{"id":4,"kind":"agent","agentId":"b"}]}]}
+            """.utf8))
+        XCTAssertEqual(layout.location(ofAgent: "a")?.tab.id, 0)
+        XCTAssertEqual(layout.location(ofAgent: "b")?.pane.leafId, 3)
+        XCTAssertNil(layout.location(ofAgent: "other-agent-in-this-worktree"))
+    }
+
+    @MainActor
+    func testGivenExplicitLaunchShouldPersistItsPaneAndKeepOrdinaryLaunchSeparate() throws {
+        let separately = QuickLaunch(
+            id: "form-001", host: "bridge", machine: "machine", machineName: "Mac",
+            project: "/repo", projectName: "Repo", worktree: "wt-one", branch: "fixture",
+            kind: "spawn", label: "Codex", agentType: "codex")
+        XCTAssertNil(separately.fields["workspaceId"])
+        var placed = separately
+        placed.placement = AgentWorkspacePlacement(workspaceId: "ws-anchor", anchorAgentId: "ag-anchor",
+                                                   leafId: 3, action: .splitBelow)
+        let restored = try JSONDecoder().decode(QuickLaunch.self, from: JSONEncoder().encode(placed))
+        XCTAssertEqual(restored.fields["workspaceId"] as? String, "ws-anchor")
+        XCTAssertEqual(restored.fields["anchorAgentId"] as? String, "ag-anchor")
+        XCTAssertEqual(restored.fields["leafId"] as? Int, 3)
+        XCTAssertEqual(restored.fields["placementAction"] as? String, "splitBelow")
+    }
+
     func testGivenUnknownScreenAwarePhaseShouldBlockPromptWhileLegacyStaysUnconfirmed() throws {
         for phase in ["null", "\"unknown\""] {
             let wire =
@@ -321,11 +351,13 @@ extension AgentControlTests {
         try await AgentControlScenarios.heldWorkspaceSpawnReceiptPreservesDurableRecoveryAndNeverReplays()
     }
     func testGivenWorkspaceOperationsShouldUseOnlyTheirExplicitReceiptBudgets() {
-        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn"), 390_000_000_000)
-        for operation in ["workspace.terminal", "workspace.createWorktree", "workspace.rename", "workspace.stop"] {
+        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn"), 440_000_000_000)
+        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.terminal"), 145_000_000_000)
+        XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab"), 45_000_000_000)
+        for operation in ["workspace.createWorktree", "workspace.rename", "workspace.stop"] {
             XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: operation), 100_000_000_000)
         }
-        for operation in ["workspace.catalog", "workspace.operation", "workspace.unrecognized", "sync"] {
+        for operation in ["workspace.catalog", "workspace.layout", "workspace.operation", "workspace.unrecognized", "sync"] {
             XCTAssertEqual(MobileRPCTiming.timeoutNanoseconds(for: operation), 35_000_000_000)
         }
     }

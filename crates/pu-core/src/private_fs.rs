@@ -29,6 +29,93 @@ pub fn open_private_file(path: &Path) -> io::Result<File> {
     imp::open_private(path, false)
 }
 
+/// Layout writers on Windows and the daemon share this permanent lock with macOS flock.
+pub const WORKSPACE_LAYOUT_LOCK: &str = ".workspaces.lock";
+
+pub fn is_workspace_layout_lock(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(WORKSPACE_LAYOUT_LOCK))
+}
+
+pub fn is_workspace_layout(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("workspaces.json"))
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(".pu"))
+}
+
+/// The layout and its `.pu` directory must be real entries. Check the caller's
+/// spelling before canonicalizing it, which could erase the reserved name.
+pub fn validate_workspace_layout_destination(path: &Path) -> io::Result<()> {
+    if !is_workspace_layout(path) {
+        return Ok(());
+    }
+    for entry in path.parent().into_iter().chain([path]) {
+        match std::fs::symlink_metadata(entry) {
+            Ok(metadata) if is_layout_link(&metadata) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "The workspace layout and its .pu directory must not be links",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn is_layout_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+/// Hold the returned file through validation and replacement. Never remove the lock file:
+/// a blocked writer must keep waiting on the same inode or Windows file handle.
+pub fn lock_workspace_layout(path: &Path) -> io::Result<Option<File>> {
+    if !is_workspace_layout(path) {
+        return Ok(None);
+    }
+    let lock_path = path.with_file_name(WORKSPACE_LAYOUT_LOCK);
+    let lock = match create_new_private_file(&lock_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            open_private_no_follow(&lock_path)?
+        }
+        Err(error) => return Err(error),
+    };
+    fs4::FileExt::lock(&lock)?;
+    Ok(Some(lock))
+}
+
+/// Distinct commits must receive distinct millisecond stamps, including two
+/// replacements in the same clock tick or after the system clock moves backwards.
+pub fn advance_workspace_modified(file: &File, previous: u64) -> io::Result<()> {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    let next = UNIX_EPOCH
+        .checked_add(Duration::from_millis(previous.saturating_add(2)))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid workspace modification time",
+            )
+        })?;
+    file.set_modified(next.max(SystemTime::now()))
+}
+
 /// Atomically replace `path` with `contents` in a private file.
 pub fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write;

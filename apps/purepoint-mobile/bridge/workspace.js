@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { daemonRequest, inventoryAgent } from "./daemon.js";
 import { grantedHome, readHomeAgents } from "./machine-home.js";
+import { workspaceLayout } from "./workspace-layout.js";
 
 export const workspaceFeatures = Object.freeze({
   version: 1,
@@ -10,9 +11,13 @@ export const workspaceFeatures = Object.freeze({
   operationStatus: true,
   projectOrder: true,
   removeWorktreeLocal: true,
+  layout: true,
+  layoutSelection: true,
 });
 export const workspaceOperations = [
   "workspace.catalog",
+  "workspace.layout",
+  "workspace.selectTab",
   "workspace.inventory",
   "workspace.operation",
   "workspace.spawn",
@@ -206,6 +211,28 @@ export async function projectMetadata(
   };
 }
 
+const placementFields = [
+  "workspaceId",
+  "anchorAgentId",
+  "leafId",
+  "placementAction",
+];
+function launchPlacement(request) {
+  if (!placementFields.some((field) => request[field] !== undefined))
+    return null;
+  const { workspaceId, anchorAgentId, leafId, placementAction } = request;
+  if (
+    !bounded(workspaceId, 4096) ||
+    !identifier(anchorAgentId) ||
+    !Number.isSafeInteger(leafId) ||
+    leafId < 0 ||
+    !["tab", "splitBelow"].includes(placementAction) ||
+    request.target === "newWorktree"
+  )
+    fail("invalid", "Exact workspace, pane and placement action required");
+  return { workspaceId, anchorAgentId, leafId, action: placementAction };
+}
+
 async function scopedInventory(machine, kind, projectId, signal) {
   const reply = await readInventory(machine, kind, { projectId, signal });
   if (
@@ -232,9 +259,10 @@ const fields = {
     "presetId",
     "prompt",
     "planMode",
+    ...placementFields,
   ],
   "workspace.createWorktree": ["name", "base", "parentWorktreeId"],
-  "workspace.terminal": ["target", "worktreeId"],
+  "workspace.terminal": ["target", "worktreeId", ...placementFields],
   "workspace.rename": ["agentId", "name"],
   "workspace.stop": ["agentId", "confirm"],
   "workspace.removeProject": ["confirm"],
@@ -438,13 +466,16 @@ export function workspaceConnection({
         receipt?.homeBinding,
       );
     }
-    const mutation = !["workspace.catalog", "workspace.inventory"].includes(
-      r.op,
-    );
+    const selecting = r.op === "workspace.selectTab";
+    const mutation = ![
+      "workspace.catalog",
+      "workspace.inventory",
+      "workspace.layout",
+    ].includes(r.op);
     allowed(mutation);
     const homeScope = homeGrant(r.machine) === r.projectId ? r.projectId : null;
     let entry;
-    if (mutation) {
+    if (mutation && !selecting) {
       if (!validOperation(r.operationId))
         fail("invalid", "Operation ID requires 8–128 safe ASCII characters");
       const accepted = new Set([
@@ -517,6 +548,77 @@ export function workspaceConnection({
           worktrees: worktrees.map(inventoryWorktree),
         };
       }
+      const layout =
+        project &&
+        workspaceLayout({
+          projectId: project.id,
+          request: async (ipc) => {
+            check();
+            return await daemonRequest(machine.socket, ipc, {
+              signal: abort.signal,
+              timeout: 2500,
+              maxFrameBytes: 6 * 1024 * 1024,
+            });
+          },
+        });
+      const layoutAnchor = async (agentId) => {
+        if (!identifier(agentId)) fail("invalid", "Exact agent required");
+        const agents = await scopedInventory(
+          machine,
+          "agents",
+          project.id,
+          abort.signal,
+        );
+        check();
+        const anchors = agents.filter((agent) => agent.id === agentId);
+        const [anchor] = anchors;
+        if (
+          anchors.length !== 1 ||
+          (anchor.worktree_id != null && !identifier(anchor.worktree_id))
+        )
+          fail("target", "Agent must belong to the registered project");
+        return anchor;
+      };
+      if (r.op === "workspace.layout") {
+        const anchor = await layoutAnchor(r.agentId);
+        const result = await layout.project(anchor.id, anchor.worktree_id);
+        await registeredProject(machine, r, abort.signal, check);
+        return result;
+      }
+      if (selecting) {
+        const { workspaceId, anchorAgentId, leafId, surfaceId } = r;
+        const accepted = new Set([
+          "version",
+          "id",
+          "clientId",
+          "op",
+          "machine",
+          "projectId",
+          "workspaceId",
+          "anchorAgentId",
+          "leafId",
+          "surfaceId",
+        ]);
+        if (
+          Object.keys(r).some((key) => !accepted.has(key)) ||
+          !identifier(workspaceId) ||
+          !Number.isSafeInteger(leafId) ||
+          leafId < 0 ||
+          !Number.isSafeInteger(surfaceId) ||
+          surfaceId < 0
+        )
+          fail("invalid", "Exact workspace, pane and tab required");
+        const anchor = await layoutAnchor(anchorAgentId);
+        await registeredProject(machine, r, abort.signal, check);
+        await layout.select(
+          { workspaceId, anchorAgentId, leafId, surfaceId },
+          anchor.worktree_id,
+        );
+        check();
+        return { selected: true };
+      }
+      const placement = launchPlacement(r);
+      let savedWorkspace = false;
       if (r.name !== undefined && !bounded(r.name, 80))
         fail("invalid", "Name requires 1–80 UTF-8 bytes");
       if (
@@ -676,6 +778,12 @@ export function workspaceConnection({
             fail("invalid", "Plan mode requires instructions or a preset");
         } else if (!choices.terminalAvailable)
           fail("unsupported", "Terminal unavailable");
+        if (placement) {
+          const anchor = await layoutAnchor(placement.anchorAgentId);
+          if ((anchor.worktree_id ?? null) !== (r.worktreeId ?? null))
+            fail("target", "The target pane is in another worktree");
+          savedWorkspace = await layout.validate(placement, r.worktreeId);
+        }
         ipc = {
           type: "spawn",
           project_root: project.id,
@@ -727,7 +835,6 @@ export function workspaceConnection({
         // These are bridge wait caps, not bounds on daemon Git/filesystem work.
         timeout: r.op === "workspace.spawn" ? 360000 : 65000,
       });
-      check();
       const expected = {
         "workspace.spawn": "spawn_result",
         "workspace.terminal": "spawn_result",
@@ -738,7 +845,14 @@ export function workspaceConnection({
         "workspace.removeWorktreeLocal": "delete_worktree_result",
         "workspace.reorderProjects": "project_order",
       }[r.op];
-      if (reply.type !== expected) throw new Error("Unexpected daemon receipt");
+      if (
+        reply.type !== expected ||
+        (expected === "spawn_result" && !identifier(reply.agent_id))
+      )
+        throw new Error("Unexpected daemon receipt");
+      // Socket/permission fencing still applies to placement and the outbound response.
+      // Once the daemon returns an agent ID, the device ledger must remember that launch.
+      if (expected !== "spawn_result") check();
       if (
         r.op === "workspace.removeWorktreeLocal" &&
         (reply.directory_removed !== true || reply.error != null)
@@ -762,7 +876,7 @@ export function workspaceConnection({
         r.op === "workspace.removeProject" && Array.isArray(reply.killed)
           ? reply.killed.length
           : 0;
-      entry.result = {
+      const result = {
         operationId: r.operationId,
         state: "succeeded",
         ...(r.op === "workspace.removeWorktreeLocal" &&
@@ -795,8 +909,36 @@ export function workspaceConnection({
             : {}),
         },
       };
+      if (placement) {
+        // Retry the conditional layout update using the confirmed agent ID.
+        try {
+          if ((reply.worktree_id ?? null) !== (r.worktreeId ?? null))
+            fail("target", "The agent started in another worktree");
+          if (!savedWorkspace) {
+            const anchor = await layoutAnchor(placement.anchorAgentId);
+            if (
+              anchor.state !== "running" ||
+              (anchor.worktree_id ?? null) !== (r.worktreeId ?? null)
+            )
+              fail(
+                "conflict",
+                "The agent anchoring this workspace is no longer there",
+              );
+          }
+          await registeredProject(machine, r, abort.signal, check);
+          await layout.place(
+            placement,
+            r.worktreeId,
+            reply.agent_id,
+            savedWorkspace,
+          );
+        } catch (error) {
+          result.message = `Agent started. Could not confirm its pane placement. ${error.message}`;
+        }
+      }
+      entry.result = result;
     } catch (error) {
-      if (!mutation) throw error;
+      if (!entry) throw error;
       const unsupportedRemoval =
         r.op === "workspace.removeWorktreeLocal" &&
         dispatched &&

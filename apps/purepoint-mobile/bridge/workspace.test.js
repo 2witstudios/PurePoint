@@ -34,6 +34,8 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
   let homeGrant = null;
   let reportedHome = "/private/state/home";
   const homeAgents = [];
+  let layoutDocument = null,
+    layoutRevision = 5;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
@@ -134,7 +136,32 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
               },
             ],
           });
-        else if (r.type === "spawn") {
+        else if (r.type === "fs_read") {
+          assert.equal(r.path, "/registered/.pu/workspaces.json");
+          send(
+            layoutDocument
+              ? {
+                  type: "fs_read_result",
+                  modified_ms: layoutRevision,
+                  truncated: false,
+                  data_base64: Buffer.from(
+                    JSON.stringify(layoutDocument),
+                  ).toString("base64"),
+                }
+              : { type: "error", code: "not_found" },
+          );
+        } else if (r.type === "fs_write") {
+          assert.equal(r.path, "/registered/.pu/workspaces.json");
+          if (r.expected_modified_ms !== (layoutDocument ? layoutRevision : -1))
+            send({ type: "error", code: "conflict" });
+          else {
+            layoutDocument = JSON.parse(
+              Buffer.from(r.data_base64, "base64").toString("utf8"),
+            );
+            layoutRevision += 1;
+            send({ type: "fs_write_result", modified_ms: layoutRevision });
+          }
+        } else if (r.type === "spawn") {
           const run = () => {
             const a = {
               id: `ag-${agents.length + 1}`,
@@ -153,6 +180,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
                 agent_id: a.id,
                 worktree_id: a.worktree_id,
               });
+            events.emit("spawned", a);
           };
           if (hold) held = run;
           else run();
@@ -235,6 +263,10 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     connect,
     grantHome(scope) { homeGrant = scope; },
     reportHome(scope) { reportedHome = scope; },
+    updateLayout(document) {
+      layoutDocument = document;
+      layoutRevision++;
+    },
     catalog(keys, type = "custom") {
       catalogKeys = keys;
       presetType = type;
@@ -351,6 +383,227 @@ test("a phone scopes child creation and receives the saved worktree parent", asy
     fixtureState.requests.some((r) => r.type === "create_worktree"),
     false,
   );
+});
+
+const layoutForm = form({
+  workspaceId: "ws-ag-1",
+  anchorAgentId: "ag-1",
+  leafId: 0,
+  placementAction: "tab",
+});
+const readLayout = (connection, agentId) =>
+  connection.request({
+    op: "workspace.layout",
+    machine: "local",
+    projectId: "/registered",
+    agentId,
+  });
+const layoutAgent = (id, agentId) => ({ id, kind: "agent", agentId });
+const layoutPane = (leafId, ...tabs) => ({
+  type: "leaf",
+  leafId,
+  activeTabId: tabs.at(-1).id,
+  tabs,
+});
+const layoutWorkspace = (tree) => ({
+  id: "ws-ag-1",
+  focusedLeafId: 0,
+  nextLeafId: 2,
+  nextSurfaceId: 2,
+  tree,
+});
+const layoutDocument = (tree) => ({
+  version: 4,
+  workspaces: [layoutWorkspace(tree)],
+});
+
+test("View projects saved tabs through scoped read-only inventory", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"))));
+  f.grant("view", false);
+  const from = f.requests.length;
+  const value = await readLayout(phone, "ag-1");
+  assert.equal(value.id, "ws-ag-1");
+  const reads = f.requests.slice(from);
+  assert.deepEqual(reads.map(({ type }) => type).sort(), [
+    "fs_read",
+    "inventory",
+    "inventory",
+    "inventory",
+    "inventory",
+  ]);
+  assert.ok(
+    reads.some(
+      ({ kind, project_root }) =>
+        kind === "agents" && project_root === "/registered",
+    ),
+  );
+});
+
+test("selection requires workspace management and reopens the real pane and surface", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  const tree = {
+    type: "split",
+    axis: "horizontal",
+    ratio: 0.38,
+    first: layoutPane(0, layoutAgent(0, "ag-1")),
+    second: layoutPane(1, { id: 1, kind: "file", path: "docs/notes.md" }),
+  };
+  f.updateLayout(layoutDocument(tree));
+  const selection = {
+    op: "workspace.selectTab",
+    machine: "local",
+    projectId: "/registered",
+    workspaceId: "ws-ag-1",
+    anchorAgentId: "ag-1",
+    leafId: 1,
+    surfaceId: 1,
+  };
+  f.grant("view", false);
+  const count = f.requests.length;
+  await assert.rejects(phone.request(selection), /permission/);
+  assert.equal(f.requests.length, count);
+  f.grant("control", false);
+  await assert.rejects(phone.request(selection), /permission/);
+  assert.equal(f.requests.length, count);
+  f.grant("control", true);
+  assert.deepEqual(await phone.request(selection), { selected: true });
+  await assert.rejects(
+    phone.request({ ...selection, surfaceId: 0 }),
+    /tab changed/,
+  );
+  const restored = await readLayout(f.connect(), "ag-1");
+  assert.equal(restored.focusedLeafId, 1);
+  assert.equal(restored.panes[1].activeTabId, 1);
+  assert.deepEqual(restored.panes[1].tabs, [
+    { id: 1, kind: "file", path: "docs/notes.md" },
+  ]);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 1);
+});
+
+test("retries only placement after a desktop saves over its first layout observation", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  const anchor = layoutAgent(0, "ag-1");
+  await phone.request(form({ operationId: "seed-0001" }));
+  await phone.request(form({ operationId: "seed-0002" }));
+  f.updateLayout(layoutDocument(layoutPane(0, anchor)));
+  f.events.once("fs_write", () => {
+    f.updateLayout(
+      layoutDocument(
+        layoutPane(0, anchor, { id: 1, kind: "file", path: "notes.md" }),
+      ),
+    );
+  });
+  const receipt = await phone.request(layoutForm);
+  assert.equal(
+    receipt.state,
+    "succeeded",
+    JSON.stringify({ receipt, requests: f.requests.map(({ type }) => type) }),
+  );
+  assert.equal(receipt.message, undefined);
+  assert.equal(receipt.detail.agentId, "ag-3");
+  assert.equal(f.requests.filter(({ type }) => type === "spawn").length, 3);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 2);
+  const reopened = f.connect();
+  assert.deepEqual((await readLayout(reopened, "ag-3")).panes[0].tabs, [
+    anchor,
+    { id: 1, kind: "file", path: "notes.md" },
+    layoutAgent(2, "ag-3"),
+  ]);
+  assert.deepEqual((await readLayout(reopened, "ag-2")).panes[0].tabs, [
+    layoutAgent(0, "ag-2"),
+  ]);
+});
+
+test("keeps the confirmed agent and does not recreate a pane closed during the spawn", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  const anchor = layoutAgent(0, "ag-1");
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.updateLayout(
+    layoutDocument({
+      type: "split",
+      axis: "vertical",
+      ratio: 0.5,
+      first: layoutPane(0, anchor),
+      second: layoutPane(1, { id: 1, kind: "empty" }),
+    }),
+  );
+  f.events.once("spawned", () =>
+    f.updateLayout(layoutDocument(layoutPane(0, anchor))),
+  );
+  const receipt = await phone.request({
+    ...layoutForm,
+    leafId: 1,
+    placementAction: "splitBelow",
+  });
+  assert.equal(
+    receipt.state,
+    "succeeded",
+    JSON.stringify({ receipt, requests: f.requests.map(({ type }) => type) }),
+  );
+  assert.equal(receipt.detail.agentId, "ag-2");
+  assert.match(receipt.message, /target pane changed/);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+  assert.deepEqual((await readLayout(phone, "ag-1")).panes[0].tabs, [anchor]);
+});
+
+test("does not recreate the saved workspace that was closed during spawn", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"))));
+  f.events.once("spawned", () =>
+    f.updateLayout({ version: 4, workspaces: [] }),
+  );
+  const receipt = await phone.request(layoutForm);
+  assert.equal(receipt.state, "succeeded");
+  assert.equal(receipt.detail.agentId, "ag-2");
+  assert.match(receipt.message, /target workspace changed/);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+});
+
+test("grant loss at the confirmed spawn boundary preserves the result for its device", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.events.once("spawned", () => f.grant("view", false));
+  const withdrawn = await phone.request(layoutForm);
+  assert.equal(withdrawn.state, "succeeded");
+  assert.equal(withdrawn.detail, undefined);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+  f.grant("control", true);
+  const recovered = await f.connect().request({
+    op: "workspace.operation",
+    operationId: layoutForm.operationId,
+  });
+  assert.equal(recovered.state, "succeeded");
+  assert.equal(recovered.detail.agentId, "ag-2");
+  assert.match(recovered.message, /Could not confirm/);
+});
+
+test("reconnecting after post-receipt disconnect recovers the ID without relaunching", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.events.once("spawned", () =>
+    f.events.once("fs_read", () => phone.dispose()),
+  );
+  await assert.rejects(phone.request(layoutForm), /workspace_permission/);
+  const reconnected = f.connect();
+  const receipt = await reconnected.request(layoutForm);
+  assert.equal(
+    receipt.state,
+    "succeeded",
+    JSON.stringify({ receipt, requests: f.requests.map(({ type }) => type) }),
+  );
+  assert.equal(receipt.detail.agentId, "ag-2");
+  assert.equal(f.requests.filter(({ type }) => type === "spawn").length, 2);
 });
 
 async function until(fn) {

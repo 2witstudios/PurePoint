@@ -120,7 +120,7 @@ export function daemonLayoutHostIO(client: DaemonRequester): LayoutHostIO {
         type: 'fs_write',
         path,
         data_base64: textToBase64(text),
-        expected_modified_ms: expectedModifiedMs,
+        expected_modified_ms: expectedModifiedMs ?? -1,
         create_dirs: true,
       });
       if (response.type === 'fs_write_result') return response.modified_ms;

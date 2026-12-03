@@ -600,7 +600,8 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
     /// The most recent model call or turn.
     var last: ConversationTokenCounts?
     /// Tokens now in the context.
-    var contextUsed = 0
+    var contextUsed: Int { reportedContextUsed ?? 0 }
+    var reportedContextUsed: Int?
     /// The context's size, when the agent says.
     var contextWindow: Int?
     /// What the session has cost so far, only when the agent reports cost.
@@ -618,7 +619,7 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         total = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .total)
         last = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .last)
-        contextUsed = (try? c.decodeIfPresent(Int.self, forKey: .contextUsed)) ?? 0
+        reportedContextUsed = try? c.decodeIfPresent(Int.self, forKey: .contextUsed)
         contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
         cost = try? c.decodeIfPresent(ConversationCost.self, forKey: .cost)
     }

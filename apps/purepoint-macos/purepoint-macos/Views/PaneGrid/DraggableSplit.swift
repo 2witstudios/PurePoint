@@ -131,6 +131,7 @@ struct DraggableSplit<First: View, Second: View>: View {
             )
             .accessibilityElement()
             .accessibilityLabel("Resize pane")
+            .accessibilityIdentifier("pane-split-divider")
             .accessibilityValue("\(Int((self.ratio * 100).rounded())) percent")
             .accessibilityAdjustableAction { direction in
                 let step: CGFloat = direction == .increment ? 0.05 : -0.05

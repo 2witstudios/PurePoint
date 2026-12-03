@@ -10,7 +10,7 @@
 // - Point Guard's chat surface is WIN-9.x; its tab shows a placeholder naming that view.
 // - A browser tab is BrowserPaneView, on the project's daemon (a remote project's machine runs
 //   its browser, reached through the same relay as its terminals).
-// - The empty tab's New Agent button, and the tab a split or New Tab creates, open the command
+// - The empty tab's Open in Tab button, and the tab a split or New Tab creates, open the command
 //   palette (views/palette/openPalette.ts `openEmptyTabPalette`).
 // - While a tab is dragged, the content is covered by a drop overlay: the centre appends the tab
 //   to this pane, an edge splits it off on that side (tabDrag.ts).
@@ -319,7 +319,7 @@ function EmptyTabView({
             openEmptyTabPalette(app, workspaceId, surfaceId);
           }}
         >
-          New Agent{'…'}
+          Open in Tab{'…'}
         </button>
         {supportsBrowser && (
           <button

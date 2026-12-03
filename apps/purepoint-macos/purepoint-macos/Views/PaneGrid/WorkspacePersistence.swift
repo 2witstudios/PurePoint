@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Codable representation of a PaneSplitNode tree for disk persistence.
@@ -139,40 +140,78 @@ nonisolated enum WorkspacePersistence {
     /// would downgrade it and silently drop whatever that build stored (an older build reading
     /// a v3 file this way is how tab groupings would be lost), so a newer file is left alone.
     static func save(_ workspaces: [Workspace], projectRoot: String, activeWorkspaceId: String? = nil) {
-        guard !isNewerThanSupported(projectRoot: projectRoot) else { return }
         guard let data = documentData(workspaces, activeWorkspaceId: activeWorkspaceId) else { return }
-
-        let url = URL(fileURLWithPath: filePath(projectRoot: projectRoot))
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        _ = try? withLocalLayoutLock(projectRoot: projectRoot) { url in
+            guard !isNewerThanSupported(projectRoot: projectRoot) else { return }
+            _ = try writeLocalLayout(data, to: url)
+        }
     }
 
-    /// Write a local project's layout unless the document on disk changed since this app last
-    /// read or wrote it (`expectedModifiedMs`, nil when there was no document). Another Mac
-    /// reaching this one over SSH writes the same file; its change is returned as a conflict
-    /// for the caller to adopt instead of being overwritten. A document deleted meanwhile has
-    /// nothing to adopt, so it is written again.
+    /// The daemon and Windows use this same file. Hold it from the revision comparison through rename.
+    private static func withLocalLayoutLock<T>(projectRoot: String, body: (URL) throws -> T) throws -> T {
+        let root = URL(fileURLWithPath: projectRoot, isDirectory: true).resolvingSymlinksInPath()
+        let url = URL(fileURLWithPath: filePath(projectRoot: root.path))
+        let directory = url.deletingLastPathComponent()
+        try validateLayoutDestination(url)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let lock = directory.appendingPathComponent(".workspaces.lock")
+        let fd = open(lock.path, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, mode_t(0o600))
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        var info = Darwin.stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else {
+            throw CocoaError(.fileLocking)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        try validateLayoutDestination(url)
+        return try body(url)
+    }
+
+    private static func validateLayoutDestination(_ url: URL) throws {
+        for entry in [url.deletingLastPathComponent(), url] {
+            var info = Darwin.stat()
+            if lstat(entry.path, &info) == 0 {
+                guard info.st_mode & S_IFMT != S_IFLNK else {
+                    throw CocoaError(.fileWriteInvalidFileName, userInfo: [NSFilePathErrorKey: entry.path])
+                }
+            } else if errno != ENOENT {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+    }
+
+    private static func writeLocalLayout(_ data: Data, to url: URL) throws -> Int64 {
+        let fm = FileManager.default
+        let attributes = try? fm.attributesOfItem(atPath: url.path)
+        let previous = ((attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000
+        let revision = max(Date(), Date(timeIntervalSince1970: (Double(previous) + 2) / 1000))
+        let scratch = url.deletingLastPathComponent().appendingPathComponent(".workspaces-\(UUID()).tmp")
+        try data.write(to: scratch, options: .withoutOverwriting)
+        defer { try? fm.removeItem(at: scratch) }
+        var updated: [FileAttributeKey: Any] = [.modificationDate: revision]
+        if let permissions = attributes?[.posixPermissions] { updated[.posixPermissions] = permissions }
+        try fm.setAttributes(updated, ofItemAtPath: scratch.path)
+        guard rename(scratch.path, url.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return try LocalProjectHost.shared.stat(path: url.path).modifiedMs
+    }
+
+    /// A revision changed on the owning machine is returned to the registry for a layout merge.
     static func saveLocal(_ data: Data, projectRoot: String, expectedModifiedMs: Int64?) -> RemoteSaveOutcome {
-        let host = LocalProjectHost.shared
-        let path = filePath(projectRoot: projectRoot)
-        guard let stat = try? host.stat(path: path) else { return .skipped }
-        let onDisk = stat.exists ? stat.modifiedMs : nil
-        if let onDisk, onDisk != expectedModifiedMs {
-            guard let current = try? host.read(path: path, maxBytes: maxRemoteLayoutBytes), !current.truncated,
-                !isNewerThanSupported(data: current.data)
-            else { return .skipped }
-            return .conflict(current.data, modifiedMs: current.modifiedMs)
-        }
-        guard !isNewerThanSupported(projectRoot: projectRoot) else { return .skipped }
-        do {
-            return .written(
-                modifiedMs: try host.write(
-                    path: path, data: data, expectedModifiedMs: onDisk, createDirectories: true
-                ).modifiedMs)
-        } catch {
-            return .skipped
-        }
+        (try? withLocalLayoutLock(projectRoot: projectRoot) { url in
+            let host = LocalProjectHost.shared
+            let stat = try host.stat(path: url.path)
+            if stat.exists, stat.modifiedMs != expectedModifiedMs {
+                let current = try host.read(path: url.path, maxBytes: maxRemoteLayoutBytes)
+                guard !current.truncated, !isNewerThanSupported(data: current.data) else { return .skipped }
+                return .conflict(current.data, modifiedMs: current.modifiedMs)
+            }
+            guard !isNewerThanSupported(projectRoot: projectRoot) else { return .skipped }
+            return .written(modifiedMs: try writeLocalLayout(data, to: url))
+        }) ?? .skipped
     }
 
     /// Modification time of a local project's layout document, nil when there is none.
@@ -271,7 +310,7 @@ nonisolated enum WorkspacePersistence {
                 // `onDisk` equals `expectedModifiedMs` when both are known. A document deleted
                 // since it was read has nothing to adopt, so it is written again.
                 modifiedMs: try host.write(
-                    path: path, data: data, expectedModifiedMs: onDisk, createDirectories: true
+                    path: path, data: data, expectedModifiedMs: onDisk ?? -1, createDirectories: true
                 ).modifiedMs)
         } catch HostError.conflict {
             // Changed between the read and the write: adopt what is there now.
@@ -294,21 +333,39 @@ nonisolated enum WorkspacePersistence {
     /// Never publish a new identity until its atomic write has succeeded.
     static func loadForRegistry(
         projectRoot: String,
-        writeMigration: (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+        writeMigration: (Data, URL) throws -> Void = { _ = try writeLocalLayout($0, to: $1) }
     ) throws -> [Workspace] {
         let url = URL(fileURLWithPath: filePath(projectRoot: projectRoot))
         if let data = try? Data(contentsOf: url),
             let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data)
         {
             let restored = document.workspaces.map { workspace(from: $0, projectRoot: projectRoot) }
-            // Copied/renamed project directories keep their layout, but must not publish an
-            // ID belonging to another open project. Persist the new ID for CLI routing too.
-            if zip(document.workspaces, restored).contains(where: { $0.id != $1.id }) {
-                try migrateWorkspaceIds(in: data, to: restored, at: url, write: writeMigration)
-            }
-            return restored
+            if zip(document.workspaces, restored).allSatisfy({ $0.id == $1.id }) { return restored }
+        } else if !FileManager.default.fileExists(atPath: legacyFilePath(projectRoot: projectRoot)) {
+            return []
         }
-        return migrateLegacyLayout(projectRoot: projectRoot)
+        return try withLocalLayoutLock(projectRoot: projectRoot) { url in
+            try loadLocked(projectRoot: projectRoot, url: url, writeMigration: writeMigration)
+        }
+    }
+
+    private static func loadLocked(
+        projectRoot: String, url: URL, writeMigration: (Data, URL) throws -> Void
+    ) throws -> [Workspace] {
+        if let data = try? Data(contentsOf: url) {
+            if let document = try? JSONDecoder().decode(PersistedWorkspaceDocument.self, from: data) {
+                let restored = document.workspaces.map { workspace(from: $0, projectRoot: projectRoot) }
+                // Copied/renamed project directories keep their layout, but must not publish an
+                // ID belonging to another open project. Persist the new ID for CLI routing too.
+                if zip(document.workspaces, restored).contains(where: { $0.id != $1.id }) {
+                    try migrateWorkspaceIds(in: data, to: restored, at: url, write: writeMigration)
+                }
+                return restored
+            }
+            // Even a version whose schema we cannot decode owns this destination.
+            guard !isNewerThanSupported(data: data) else { return [] }
+        }
+        return try migrateLegacyLayout(projectRoot: projectRoot, layoutURL: url)
     }
 
     /// Identity-only migration also works for decodable newer documents. Re-encoding the
@@ -420,7 +477,7 @@ nonisolated enum WorkspacePersistence {
 
     /// Fold a pre-workspace `grid-layout.json` into a single workspace, then retire the file.
     /// Agents that file never mentioned are adopted by the reconciler, so nothing is lost.
-    private static func migrateLegacyLayout(projectRoot: String) -> [Workspace] {
+    private static func migrateLegacyLayout(projectRoot: String, layoutURL: URL) throws -> [Workspace] {
         let legacyURL = URL(fileURLWithPath: legacyFilePath(projectRoot: projectRoot))
         guard let data = try? Data(contentsOf: legacyURL) else { return [] }
 
@@ -457,13 +514,17 @@ nonisolated enum WorkspacePersistence {
         )
 
         let migrated = [workspace]
-        save(migrated, projectRoot: projectRoot)
+        if let data = documentData(migrated, activeWorkspaceId: nil) {
+            _ = try writeLocalLayout(data, to: layoutURL)
+        }
         try? FileManager.default.removeItem(at: legacyURL)
         return migrated
     }
 
     static func clear(projectRoot: String) {
-        try? FileManager.default.removeItem(atPath: filePath(projectRoot: projectRoot))
+        _ = try? withLocalLayoutLock(projectRoot: projectRoot) { url in
+            try FileManager.default.removeItem(at: url)
+        }
     }
 }
 
