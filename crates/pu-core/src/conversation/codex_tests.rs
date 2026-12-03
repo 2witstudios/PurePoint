@@ -1023,6 +1023,39 @@ fn given_combined_instruction_advisory_should_keep_only_actionable_warnings_in_c
 }
 
 #[test]
+fn given_log_write_advisories_should_keep_actionable_warnings_and_errors_in_chat() {
+    let mut replay = Replay::new(PermissionMode::AgentDefault, None);
+    replay.play(STARTUP);
+    let with_feedback = "Codex couldn't save diagnostic logs to its local database. Use /feedback with logs included before closing Codex, or run `codex doctor` for diagnostics.";
+    let without_feedback = "Codex couldn't save diagnostic logs to its local database. Run `codex doctor` for diagnostics.";
+    let actionable = format!("{without_feedback} Free up disk space before retrying.");
+
+    for message in [with_feedback, without_feedback, actionable.as_str()] {
+        replay.feed(json!({"method": "warning", "params": {"message": message}}));
+    }
+    replay.feed(json!({"method": "error", "params": {
+        "willRetry": false, "error": {"message": without_feedback},
+    }}));
+
+    let snapshot = replay.snapshot();
+    let notices: Vec<_> = snapshot
+        .items
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Notice { level, text } => Some((level, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            (&NoticeLevel::Warning, actionable.as_str()),
+            (&NoticeLevel::Error, without_feedback),
+        ]
+    );
+}
+
+#[test]
 fn given_a_new_choice_during_turn_start_should_apply_it_to_the_following_turn() {
     let mut replay = Replay::new(PermissionMode::AgentDefault, None);
     replay.play(STARTUP);
