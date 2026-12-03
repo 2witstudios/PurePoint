@@ -144,12 +144,17 @@ async fn given_manifest_should_be_readable_by_macos_app() {
     handle.await.ok();
 }
 
+enum TestServer {
+    Task(tokio::task::JoinHandle<()>),
+    Child(tokio::process::Child),
+}
+
 /// Test harness that handles server setup, project init, and shutdown.
 struct TestHarness {
     _tmp: TempDir,
     sock: std::path::PathBuf,
     project: std::path::PathBuf,
-    handle: tokio::task::JoinHandle<()>,
+    server: TestServer,
 }
 
 impl TestHarness {
@@ -175,7 +180,7 @@ impl TestHarness {
             _tmp: tmp,
             sock,
             project,
-            handle,
+            server: TestServer::Task(handle),
         }
     }
 
@@ -192,8 +197,67 @@ impl TestHarness {
             _tmp: tmp,
             sock,
             project,
-            handle,
+            server: TestServer::Task(handle),
         }
+    }
+
+    /// Isolate Trace2 to the fixture server and its Git subprocesses. Fixture
+    /// setup pushes run in the parent and never enter the server's trace.
+    async fn traced() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let sock = tmp.path().join("trace.sock");
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "traced_worktree_fixture_server"])
+            .env("PU_TEST_WORKTREE_TRACE_SOCKET", &sock)
+            .env("GIT_TRACE2_EVENT", tmp.path().join("git-trace.jsonl"))
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while connect(&sock).await.is_err() {
+                assert!(child.try_wait().unwrap().is_none(), "fixture server exited");
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fixture server bound its socket");
+        let h = Self {
+            _tmp: tmp,
+            sock,
+            project,
+            server: TestServer::Child(child),
+        };
+        assert!(matches!(
+            h.send(&Request::Init {
+                project_root: h.project_root()
+            })
+            .await,
+            Response::InitResult { created: true }
+        ));
+        h
+    }
+
+    fn git_pushes(&self) -> Vec<Vec<String>> {
+        let trace = std::fs::read_to_string(self._tmp.path().join("git-trace.jsonl"))
+            .expect("Git wrote a Trace2 event log");
+        trace
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["event"] == "start")
+            .filter_map(|event| {
+                let args = event["argv"].as_array()?;
+                let push = args.iter().position(|arg| arg == "push")?;
+                Some(
+                    args[push..]
+                        .iter()
+                        .map(|arg| arg.as_str().unwrap().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
     }
 
     fn project_root(&self) -> String {
@@ -206,8 +270,28 @@ impl TestHarness {
 
     async fn shutdown(self) {
         send(&self.sock, &Request::Shutdown).await;
-        self.handle.await.ok();
+        match self.server {
+            TestServer::Task(handle) => {
+                handle.await.ok();
+            }
+            TestServer::Child(mut child) => {
+                let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                    .await
+                    .expect("fixture server shut down")
+                    .unwrap();
+                assert!(status.success());
+            }
+        }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "launched by the Trace2 worktree fixture"]
+async fn traced_worktree_fixture_server() {
+    let socket = std::path::PathBuf::from(
+        std::env::var_os("PU_TEST_WORKTREE_TRACE_SOCKET").expect("fixture socket"),
+    );
+    start_server(&socket).await.await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -469,6 +553,7 @@ fn init_git_repo(dir: &std::path::Path) {
 
 fn fixture_git(dir: &std::path::Path, args: &[&str]) -> Vec<u8> {
     let output = std::process::Command::new("git")
+        .env("GIT_ALLOW_PROTOCOL", "file")
         .args(args)
         .current_dir(dir)
         .output()
@@ -498,7 +583,7 @@ fn bare_fixture_remote(root: &std::path::Path) -> TempDir {
 
 #[tokio::test(flavor = "current_thread")]
 async fn given_published_worktrees_should_only_delete_the_explicitly_selected_remote_branch() {
-    let h = TestHarness::new().await;
+    let h = TestHarness::traced().await;
     let root = std::path::PathBuf::from(h.project_root());
     init_git_repo(&root);
     let remote = bare_fixture_remote(&root);
@@ -548,12 +633,20 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
         assert!(fixture_git(&root, &["for-each-ref", &branch_ref]).is_empty());
         let remote_refs = fixture_git(remote.path(), &["for-each-ref", &branch_ref]);
         if local_only {
+            assert!(
+                h.git_pushes().is_empty(),
+                "local-only must start no Git push"
+            );
             assert!(!remote_refs.is_empty());
             assert_eq!(
                 fixture_git(remote.path(), &["show-ref", "--verify", &branch_ref]),
                 published
             );
         } else {
+            assert_eq!(
+                h.git_pushes(),
+                [vec!["push", "origin", "--delete", "pu/delete-published"]]
+            );
             assert!(remote_refs.is_empty());
         }
     }
@@ -563,7 +656,7 @@ async fn given_published_worktrees_should_only_delete_the_explicitly_selected_re
 
 #[tokio::test(flavor = "current_thread")]
 async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manifest_entry() {
-    let h = TestHarness::new().await;
+    let h = TestHarness::traced().await;
     let project_path = std::path::PathBuf::from(h.project_root());
     init_git_repo(&project_path);
 
@@ -644,6 +737,10 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         other => panic!("expected DeleteWorktreeResult, got {other:?}"),
     }
     assert!(wt_path.exists(), "directory should still be on disk");
+    assert!(
+        h.git_pushes().is_empty(),
+        "a blocked local removal must start no Git push"
+    );
     assert_eq!(
         fixture_git(remote.path(), &["show-ref", "--verify", branch_ref]),
         published
@@ -687,6 +784,10 @@ async fn given_undeletable_worktree_directory_should_mark_failed_and_keep_manife
         "{retry:?}"
     );
     assert!(!wt_path.exists());
+    assert!(
+        h.git_pushes().is_empty(),
+        "a local retry must start no Git push"
+    );
     assert_eq!(
         fixture_git(remote.path(), &["show-ref", "--verify", branch_ref]),
         published
