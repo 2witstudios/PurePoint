@@ -18,7 +18,7 @@ owo-colors = "4"
 shell-words = "1"
 which = "8"
 libc = "0.2"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
