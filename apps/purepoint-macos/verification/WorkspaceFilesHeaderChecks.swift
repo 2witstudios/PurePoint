@@ -284,6 +284,39 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     }
 
     let evidence = ProcessInfo.processInfo.environment["PP_WORKSPACE_FILES_EVIDENCE"]
+    let headerHeight = PaneTabBar.height + 1  // Include the divider.
+
+    func checkViewportClip(_ scroll: NSScrollView, preview: FixturePreview? = nil, depth: CGFloat = 45) {
+        let sidebar = inspector.convert(inspector.bounds, to: nil)
+        let top = sidebar.maxY - headerHeight
+        let sample = NSPoint(x: sidebar.minX + 0.75 * sidebar.width, y: sidebar.maxY - depth)
+        var ancestor: NSView? = scroll.contentView
+        var boundary: NSView?
+        while let view = ancestor, view !== host {
+            let bounds = view.convert(view.bounds, to: nil)
+            if view.clipsToBounds, abs(bounds.maxY - top) <= 0.5, bounds.contains(sample) {
+                boundary = view
+                break
+            }
+            ancestor = view.superview
+        }
+        guard let boundary else {
+            preconditionFailure("Native scroll viewport has no clipping ancestor below the selector divider")
+        }
+        let clip = scroll.contentView
+        let visible = clip.convert(clip.visibleRect, to: nil)
+        precondition(
+            visible.maxY <= top + 0.5 && visible.contains(sample),
+            "Native viewport is not visible within the clipped sidebar body: \(visible)")
+        if let preview {
+            precondition(preview.isDescendant(of: boundary), "Native preview bypassed the sidebar's clipping ancestor")
+            let previewVisible = preview.convert(preview.visibleRect, to: nil)
+            precondition(
+                previewVisible.maxY <= top + 0.5 && previewVisible.contains(sample),
+                "Native preview is not visible below the selector divider: \(previewVisible)")
+        }
+    }
+
     func snapshot(_ name: String) -> NSBitmapImageRep {
         let sidebar = inspector.convert(inspector.bounds, to: nil)
         let strip = NSRect(x: sidebar.minX, y: sidebar.maxY - 90, width: sidebar.width, height: 90)
@@ -315,6 +348,16 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         return Data(bytes: image.bitmapData!, count: rows * image.bytesPerRow)
     }
 
+    func capturesScrollBody(_ image: NSBitmapImageRep, below top: CGFloat) -> Bool {
+        let firstBodyRow = Int((top + 1) * CGFloat(image.pixelsHigh) / 90)
+        for y in firstBodyRow..<image.pixelsHigh {
+            for x in 0..<(image.pixelsWide * 7 / 8) {
+                if image.colorAt(x: x, y: y)!.alphaComponent > 0 { return true }
+            }
+        }
+        return false
+    }
+
     func previewPixel(_ image: NSBitmapImageRep, depth: CGFloat) -> NSColor {
         let y = Int(depth * CGFloat(image.pixelsHigh) / 90)
         // Sample the fixture's solid gutter, away from the text and scroller.
@@ -330,11 +373,13 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         guard evidence != nil else { return }
         let sidebar = inspector.convert(inspector.bounds, to: nil)
         let point = NSPoint(x: sidebar.minX + 0.75 * sidebar.width, y: sidebar.maxY - depth)
-        let frame = visiblePreview(in: scroll).map { $0.convert($0.bounds, to: nil) }
+        let preview = visiblePreview(in: scroll)
+        let frame = preview.map { $0.convert($0.bounds, to: nil) }
+        let visible = preview.map { $0.convert($0.visibleRect, to: nil) }
         let pixel = previewPixel(image, depth: depth)
         let line =
             "\(name): clip \(scroll.contentView.bounds), preview \(String(describing: frame)), "
-            + "sample \(point) sRGBA \(pixel.redComponent),\(pixel.greenComponent),"
+            + "visible \(String(describing: visible)), sample \(point) sRGBA \(pixel.redComponent),\(pixel.greenComponent),"
             + "\(pixel.blueComponent),\(pixel.alphaComponent)\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
@@ -406,8 +451,13 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     settle()
     let files = fileScrollView()
     _ = waitForPreview(in: files)
-    let headerHeight = PaneTabBar.height + 1  // Include the divider.
-    let filesHeader = topPixels(snapshot("files-top"), height: headerHeight)
+    let filesTop = snapshot("files-top")
+    let filesHeader = topPixels(filesTop, height: headerHeight)
+    let filesPaintAvailable = capturesScrollBody(filesTop, below: headerHeight)
+    if !filesPaintAvailable {
+        FileHandle.standardError.write(
+            Data("Files capture omitted the scroll body; checking the native clipping hierarchy.\n".utf8))
+    }
     // Align to measured content. The lazy stack can revise its estimated document height
     // as rows enter the viewport, so a fixed offset need not land on the same content.
     for (index, fraction) in [CGFloat(0.25), 0.5].enumerated() {
@@ -416,24 +466,32 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         scrollPreview(fraction: fraction, toDepth: 45, in: files)
         let image = snapshot("files-preview-\(index + 1)")
         reportPreview("preview fraction \(fraction)", in: files, image: image, at: 45)
+        let scrolledPreview = waitForPreview(in: files)
+        let scrolledTop = scrolledPreview.convert(scrolledPreview.bounds, to: nil).maxY
+        let sidebarTop = inspector.convert(inspector.bounds, to: nil).maxY
+        precondition(
+            scrolledTop > previewTop && scrolledTop >= sidebarTop,
+            "The unclipped native preview must move through the selector's region")
+        checkViewportClip(files, preview: scrolledPreview)
         precondition(
             topPixels(image, height: headerHeight) == filesHeader,
             "Expanded preview drew above the selector divider at fraction \(fraction)")
         precondition(
-            visiblePreview(in: files).map { $0.convert($0.bounds, to: nil).maxY > previewTop } == true,
-            "Expected the live preview to move after scrolling to fraction \(fraction)")
-        precondition(
-            isPreviewVisible(image, depth: 45),
+            !(filesPaintAvailable || capturesScrollBody(image, below: headerHeight))
+                || isPreviewVisible(image, depth: 45),
             "Expected preview paint inside the viewport after scrolling to fraction \(fraction)")
         checkHeaderTargets()
     }
     scrollPreview(fraction: 1, toDepth: headerHeight - 8, in: files)
     let treeRows = snapshot("files-tree-rows")
+    checkViewportClip(files)
+    precondition(visiblePreview(in: files) == nil, "The expanded preview did not scroll out of the file tree viewport")
     precondition(
         topPixels(treeRows, height: headerHeight) == filesHeader,
         "File rows drew above the selector divider")
     precondition(
-        !isPreviewVisible(treeRows, depth: 45) && hasTreeRowInk(treeRows),
+        !(filesPaintAvailable || capturesScrollBody(treeRows, below: headerHeight))
+            || (!isPreviewVisible(treeRows, depth: 45) && hasTreeRowInk(treeRows)),
         "Expected tree rows after scrolling past the expanded preview")
     checkHeaderTargets()
 
@@ -451,6 +509,7 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
         preconditionFailure("Did not reach end of tree with expected preview state")
     }
     scrollToEnd(files)
+    checkViewportClip(files)
     precondition(
         topPixels(snapshot("files-bottom"), height: headerHeight) == filesHeader,
         "File rows drew above the selector divider near the bottom")
@@ -460,8 +519,11 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     settle()
     scrollToEnd(files, expectingPreview: true)
     let bottomPreview = snapshot("files-bottom-preview")
+    checkViewportClip(files, preview: waitForPreview(in: files))
     precondition(
-        topPixels(bottomPreview, height: headerHeight) == filesHeader && isPreviewVisible(bottomPreview, depth: 45),
+        topPixels(bottomPreview, height: headerHeight) == filesHeader
+            && (!(filesPaintAvailable || capturesScrollBody(bottomPreview, below: headerHeight))
+                || isPreviewVisible(bottomPreview, depth: 45)),
         "The final file's preview must scroll below the selector divider")
     checkHeaderTargets()
 
@@ -471,11 +533,15 @@ func checkWorkspaceFilesHeader(appState: AppState, defaults: UserDefaults) {
     let changes = fileScrollView()
     _ = waitForPreview(in: changes)
     let pinnedHeaderHeight = headerHeight + 30
-    let pinnedHeader = topPixels(snapshot("changes-top"), height: pinnedHeaderHeight)
+    let changesTop = snapshot("changes-top")
+    let pinnedHeader = topPixels(changesTop, height: pinnedHeaderHeight)
     scroll(changes, to: 500)
     let diff = snapshot("changes-scrolled")
+    checkViewportClip(changes, preview: waitForPreview(in: changes), depth: 75)
     precondition(
-        topPixels(diff, height: pinnedHeaderHeight) == pinnedHeader && isPreviewVisible(diff, depth: 75),
+        topPixels(diff, height: pinnedHeaderHeight) == pinnedHeader
+            && (!(capturesScrollBody(changesTop, below: pinnedHeaderHeight)
+                || capturesScrollBody(diff, below: pinnedHeaderHeight)) || isPreviewVisible(diff, depth: 75)),
         "The expanded diff must scroll beneath its pinned header")
     checkHeaderTargets()
     state.toggleFile(state.files[0])
