@@ -1841,7 +1841,7 @@ impl CodexDriver {
             }
             "warning" => {
                 let text = str_at(params, "message");
-                if !text.is_empty() && !combined_instructions_advisory(text) {
+                if !text.is_empty() && !diagnostic_advisory(text) {
                     self.warnings += 1;
                     let id = scoped(scope, &format!("warning-{}", self.warnings));
                     out.push(self.notice(id, NoticeLevel::Warning, text, parent));
@@ -2624,9 +2624,18 @@ fn private_paths(
         .collect()
 }
 
-fn combined_instructions_advisory(text: &str) -> bool {
-    // Codex already loaded these instructions. The trace retains the frame
-    // while project-file truncation and other warnings still reach the chat.
+fn diagnostic_advisory(text: &str) -> bool {
+    // The frame trace retains these local log-write advisories.
+    if matches!(
+        text,
+        "Codex couldn't save diagnostic logs to its local database. Use /feedback with logs included before closing Codex, or run `codex doctor` for diagnostics."
+            | "Codex couldn't save diagnostic logs to its local database. Run `codex doctor` for diagnostics."
+    ) {
+        return true;
+    }
+
+    // Codex already loaded these instructions. Project-file truncation and
+    // other warnings still reach the chat.
     let Some((bytes, budget)) = text
         .strip_prefix("Combined user instructions use ")
         .and_then(|text| text.split_once(" bytes, above the "))
