@@ -133,6 +133,7 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     proxy.await.unwrap();
     assert_ne!(status, 0);
     assert_eq!(missing["status"], "unknown");
+    assert_eq!(missing["state"], "uncertain");
     let request_id = missing["request_id"].as_str().unwrap();
     let (status, first) = cli(
         &socket,
@@ -141,15 +142,12 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     )
     .await;
     assert_eq!(status, 0, "{first:?}");
-    let (status, second) = cli(
-        &socket,
-        &root,
-        &["send", target, "ordinary prompt", "--request-id", "second"],
-    )
-    .await;
+    let (status, second) = cli(&socket, &root, &["send", target, "ordinary prompt"]).await;
     assert_eq!(status, 0, "{second:?}");
+    assert_eq!(second["status"], "ok");
     assert_eq!(second["state"], "queued");
     assert_ne!(first["message_id"], second["message_id"]);
+    let second_request_id = second["request_id"].as_str().unwrap();
 
     let (status, wait) = cli(
         &socket,
@@ -163,7 +161,14 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     let (status, wait) = cli(
         &socket,
         &root,
-        &["wait", target, "--request-id", "second", "--timeout", "1"],
+        &[
+            "wait",
+            target,
+            "--request-id",
+            second_request_id,
+            "--timeout",
+            "1",
+        ],
     )
     .await;
     assert_eq!(status, 124, "{wait:?}");
@@ -194,6 +199,8 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     )
     .await;
     assert_eq!(status, 0, "{receipt:?}");
+    assert_eq!(receipt["status"], "ok");
+    assert_eq!(receipt["state"], "failed");
     assert_eq!(receipt["message_id"], first["message_id"]);
     let (status, history) = cli(&socket, &root, &["read", target]).await;
     assert_eq!(status, 0, "{history:?}");
@@ -205,6 +212,7 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
         .collect();
     assert_eq!(user_records.len(), 2);
     assert_eq!(user_records[0]["text"], "needs approval");
+    assert_eq!(user_records[1]["text"], "ordinary prompt");
     assert_eq!(
         user_records[0]["sender"],
         json!({
@@ -214,6 +222,193 @@ async fn given_managed_send_receipts_should_track_distinct_turns_and_expose_send
     let (status, _) = cli(&socket, &root, &["kill", "--agent", target]).await;
     assert_eq!(status, 0);
     server.abort();
+}
+
+// This peer speaks the daemon's newline-delimited wire protocol. Script the
+// exact requests so unexpected fallback or a second mutation fails the test.
+async fn wire_cli(args: &[&str], script: &[(&str, Value)]) -> std::process::Output {
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let health = (
+        "health",
+        json!({
+            "type": "health_report", "protocol_version": 17, "pid": 1,
+            "uptime_seconds": 0, "projects": [], "agent_count": 1,
+        }),
+    );
+    let mut replies = std::iter::once(&health).chain(script);
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
+        .arg("--socket")
+        .arg(socket)
+        .args(args)
+        .env("HOME", temp.path())
+        .env_remove("PU_ENGINE_PATH")
+        .env_remove("PU_PROJECT_ROOT")
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = async {
+        let mut command = Box::pin(child.wait_with_output());
+        loop {
+            tokio::select! {
+                output = &mut command => {
+                    assert_eq!(replies.next(), None, "missing IPC request for {args:?}");
+                    return output.unwrap();
+                }
+                connection = listener.accept() => {
+                    let (stream, _) = connection.unwrap();
+                    let (reader, mut writer) = stream.into_split();
+                    let mut line = String::new();
+                    BufReader::new(reader).read_line(&mut line).await.unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let (expected, reply) = replies.next()
+                        .unwrap_or_else(|| panic!("unexpected request: {request}"));
+                    assert_eq!(request["type"], *expected);
+                    let mut reply = reply.clone();
+                    if *expected == "conversation_submit" && reply["type"] == "conversation_receipt" {
+                        assert!(request["request_id"].is_string());
+                        reply["delivery"]["request_id"] = request["request_id"].clone();
+                    }
+                    writer.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), result)
+        .await
+        .expect("scripted CLI completed")
+}
+
+fn unknown_route(route: &str) -> Value {
+    json!({
+        "type": "error", "code": "PARSE_ERROR",
+        "message": format!("unknown variant `{route}`, expected one of `health`, `conversation_send`, `input` at line 1 column 2"),
+    })
+}
+
+#[tokio::test]
+async fn given_a_legacy_v17_daemon_should_label_untracked_chat_and_refuse_exact_operations() {
+    let submit = ("conversation_submit", unknown_route("conversation_submit"));
+    let send = (
+        "conversation_send",
+        json!({"type": "conversation_sent", "agent_id": "ag-chat", "turn_id": "legacy-turn"}),
+    );
+    let output = wire_cli(
+        &["send", "ag-chat", "hello"],
+        &[submit.clone(), send.clone()],
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("untracked"), "{text}");
+    let output = wire_cli(
+        &["send", "ag-chat", "hello", "--json"],
+        &[submit.clone(), send],
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["status"], "ok");
+    assert_eq!(value["state"], "untracked");
+    assert_eq!(value["turn_id"], "legacy-turn");
+    assert!(value.get("request_id").is_none());
+
+    let explicit = wire_cli(
+        &[
+            "send",
+            "ag-chat",
+            "hello",
+            "--request-id",
+            "exact",
+            "--json",
+        ],
+        &[submit],
+    )
+    .await;
+    let wait = wire_cli(
+        &["wait", "ag-chat", "--request-id", "exact", "--json"],
+        &[(
+            "conversation_delivery",
+            unknown_route("conversation_delivery"),
+        )],
+    )
+    .await;
+    for output in [explicit, wait] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["code"], "TRACKED_DELIVERY_UNSUPPORTED");
+    }
+}
+
+#[tokio::test]
+async fn given_receipt_states_should_display_the_observed_delivery_and_exact_ids() {
+    for (state, acknowledged, expected) in [
+        ("queued", false, "Queued"),
+        ("starting", false, "Awaiting agent acknowledgement"),
+        ("accepted", true, "Accepted"),
+        ("completed", true, "Completed"),
+        ("failed", false, "Failed"),
+        ("interrupted", true, "Interrupted"),
+        ("withdrawn", false, "Withdrawn"),
+        ("uncertain", false, "Delivery unknown"),
+    ] {
+        let output = wire_cli(
+            &["send", "ag-chat", "hello", "--request-id", "exact"],
+            &[("conversation_submit", json!({
+                "type": "conversation_receipt", "agent_id": "ag-chat", "requests": [],
+                "delivery": { "state": state, "acknowledged": acknowledged, "message_id": "message-1", "turn_id": "turn-1" },
+            }))],
+        )
+        .await;
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.starts_with(expected), "{text}");
+        assert!(text.contains("request exact"), "{text}");
+        assert!(text.contains("message message-1"), "{text}");
+        assert!(text.contains("turn turn-1"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn given_legacy_terminal_or_other_submit_error_should_only_fall_back_when_safe() {
+    let not_chat = json!({"type": "error", "code": "NOT_A_CHAT", "message": "terminal agent"});
+    let output = wire_cli(
+        &["send", "ag-pty", "hello", "--no-enter", "--json"],
+        &[
+            ("conversation_submit", unknown_route("conversation_submit")),
+            ("conversation_send", not_chat.clone()),
+            ("input", json!({"type": "ok"})),
+        ],
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({"status": "ok", "agent_id": "ag-pty"})
+    );
+
+    for (args, reply) in [
+        (
+            &["send", "ag-chat", "hello", "--json"][..],
+            unknown_route("some_other_route"),
+        ),
+        (
+            &["send", "ag-chat", "hello", "--json"][..],
+            json!({"type": "error", "code": "REQUEST_CONFLICT", "message": "different payload"}),
+        ),
+        (
+            &["send", "ag-pty", "hello", "--request-id", "exact", "--json"][..],
+            not_chat,
+        ),
+    ] {
+        let output = wire_cli(args, &[("conversation_submit", reply.clone())]).await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(value["code"], reply["code"]);
+    }
 }
 
 #[tokio::test]
