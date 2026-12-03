@@ -4624,6 +4624,7 @@ while IFS= read -r frame; do
     *'"turn/steer"'*)
       touch steer-written
       while [ ! -f release-steer ]; do sleep 0.02; done
+      [ ! -f exit-before-steer-reply ] || exit 1
       printf '{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"native-%s","status":"completed"}}}\n' "$first_id"
       printf '{"id":%s,"error":{"message":"stale expectedTurnId"}}\n' "$id" ;;
     *) [ -z "$id" ] || printf '{"id":%s,"result":{}}\n' "$id" ;;
@@ -4774,6 +4775,64 @@ done
                 .map(|item| item.id.clone())
                 .collect::<Vec<_>>(),
             [plain.message_id, steering.message_id]
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_stale_composer_turn_should_leave_the_newer_turn_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _) = steering_codex(dir.path()).await;
+        let message = UserMessage {
+            text: "for the turn I saw".into(),
+            ..Default::default()
+        };
+        let delivery = chat
+            .submit_tracked(
+                "from-composer",
+                "composer-payload".into(),
+                message,
+                SubmitMode::Steer {
+                    expected_turn: Some("an-older-turn"),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(delivery.state, DeliveryState::Queued);
+        assert_eq!(
+            delivery.steer_outcome,
+            Some(SteerOutcome::QueuedForNextTurn)
+        );
+        assert!(
+            !outgoing_frames(dir.path())
+                .iter()
+                .any(|frame| frame["method"] == "turn/steer")
+        );
+        chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_codex_exits_before_replying_should_retire_the_input_as_uncertain() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, mut updates) = steering_codex(dir.path()).await;
+        let steering = submit_steer(&chat, "steer", "steered message").await;
+        std::fs::write(dir.path().join("exit-before-steer-reply"), "").unwrap();
+        std::fs::write(dir.path().join("release-steer"), "").unwrap();
+        until(&mut updates, |event| {
+            matches!(event, Event::Delivery { delivery }
+            if delivery.request_id == "steer" && delivery.state == DeliveryState::Uncertain)
+        })
+        .await;
+        let repeated = submit_steer(&chat, "steer", "steered message").await;
+        assert_eq!(repeated.message_id, steering.message_id);
+        assert_eq!(repeated.steer_outcome, Some(SteerOutcome::Uncertain));
+        assert!(chat.snapshot().await.queued.is_empty());
+        assert_eq!(
+            outgoing_frames(dir.path())
+                .iter()
+                .filter(|frame| frame["method"] == "turn/steer")
+                .count(),
+            1
         );
         chat.stop().await;
     }
