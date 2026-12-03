@@ -66,7 +66,7 @@ async fn given_migrated_parent_should_land_two_child_reviews_in_one_integration_
     let review = tmp.path().join("review");
     let socket = tmp.path().join("pu.sock");
     std::fs::create_dir(&root).unwrap();
-    let root = root.canonicalize().unwrap();
+    let root = pu_core::canon::canonicalize(root).unwrap();
     let project_root = root.to_string_lossy().into_owned();
     git(&root, &["init", "-b", "main"]);
     git(&root, &["commit", "--allow-empty", "-m", "initial project"]);
