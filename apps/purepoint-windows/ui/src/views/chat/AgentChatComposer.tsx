@@ -148,7 +148,9 @@ function QueueDisclosure({
         type="button"
         className="agent-chat-chip"
         aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
+        onClick={() => {
+          setExpanded((value) => !value);
+        }}
       >
         <ChatIcon name={expanded ? 'chevronDown' : 'chevronRight'} size={12} />
         Queued · {queueCount}

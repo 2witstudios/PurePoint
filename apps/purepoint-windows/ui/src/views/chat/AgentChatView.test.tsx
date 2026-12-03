@@ -1483,7 +1483,7 @@ describe('AgentChatView: composer', () => {
       requests: [],
       capabilities: { ...snapshot.capabilities, steer: true },
       queued: Array.from({ length: 64 }, (_, index) => ({
-        id: `q${index + 1}`,
+        id: `q${String(index + 1)}`,
         text: index === 63 ? 'Also update the Linux guide' : 'a'.repeat(64 * 1024),
         state: index === 63 ? 'handed_over' : 'held',
         sender: { source: 'managed_agent', name: 'Builder' },
@@ -1502,7 +1502,7 @@ describe('AgentChatView: composer', () => {
     const list = screen.getByRole('list', { name: 'Queued messages' });
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(64);
-    expect(rows[0]?.textContent?.length).toBeLessThan(260);
+    expect(rows[0].textContent?.length).toBeLessThan(260);
     expect(screen.getByTestId('agent-chat-composer')).toBe(composer);
     expect(screen.getByRole('main')).toBe(transcript);
     const row = rows[63];
