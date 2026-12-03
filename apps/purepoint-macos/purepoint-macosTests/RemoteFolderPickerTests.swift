@@ -215,6 +215,8 @@ struct RemoteFolderBrowserTests {
     }
 }
 
+#endif
+
 // MARK: - Opening a folder on a machine
 
 /// A daemon that answers each request with the next canned line, recording the requests.
@@ -361,5 +363,3 @@ struct MachineRemoveProjectTests {
         }
     }
 }
-
-#endif
