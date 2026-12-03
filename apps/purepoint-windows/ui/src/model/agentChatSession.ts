@@ -310,13 +310,11 @@ export function approvalCard(request: RuntimeRequest): ApprovalCard {
     ...allows.filter((option) => option !== primary),
     ...options.filter(isDeny),
   ];
-  const buttons = ordered.map(
-    (option): ApprovalButton => ({
-      option,
-      label: buttonLabel(kind, option),
-      role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
-    }),
-  );
+  const buttons = ordered.map((option): ApprovalButton => ({
+    option,
+    label: buttonLabel(kind, option),
+    role: option === primary ? 'primary' : isDeny(option) ? 'deny' : 'secondary',
+  }));
   let title: string;
   switch (kind) {
     case 'command':
