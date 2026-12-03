@@ -168,7 +168,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Status pill | "Ready" · "Working · 0:48" |
 | Composer | placeholder "Message {Agent}" · labels "Attach files or images", "Send message", "Stop {Agent}", "Remove {file}" |
 | Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" |
-| Queue | "Queued · N" · sender · one-line preview · "Queued" / "Awaiting agent" · "Send now" · label "Remove queued message" |
+| Queue | "Queued · N" · sender (including "You" and "Unattributed") · one-line preview · "Queued" / "Awaiting agent" · "Send now" · "Showing M of N" (phone preview) · label "Remove queued message" |
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought 8s, read 4 files, searched 2" · "Edited agentChat.css +2" · "Edited 3 files +214 −31, ran 2, 1 failed" · "Created", "Deleted" · "Ran npm test" · "Running cargo test 0:14" · "Explore agent, map the browser code, 2m 14s" · "Open" · "N more lines" · "Copy" · "Earlier messages summarized" |
 | Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
