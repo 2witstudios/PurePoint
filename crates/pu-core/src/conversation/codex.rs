@@ -1026,6 +1026,9 @@ impl CodexDriver {
 
     fn open_thread(&mut self) -> Effect {
         let mut params = json!({"cwd": self.options.cwd});
+        if let Some(note) = &self.options.workspace_instructions {
+            params["developerInstructions"] = note.clone().into();
+        }
         let mode = Mode::from_permission(self.options.permission);
         if let Some(mode) = mode {
             params["approvalPolicy"] = mode.approval_policy().into();

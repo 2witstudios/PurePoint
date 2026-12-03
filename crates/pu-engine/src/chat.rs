@@ -79,6 +79,7 @@ pub struct Launch {
     /// Shown once in the conversation: the installed agent is older than
     /// the one this chat mode was tested with.
     pub version_note: Option<String>,
+    pub(crate) workspace_context: Option<crate::engine::workspace_context::WorkspaceContext>,
 }
 
 /// One change, with the revision the conversation reached by applying it.
@@ -1090,7 +1091,7 @@ impl ChatSession {
                 "{model} is not one of the agent's models"
             )));
         }
-        self.ensure_process(&mut inner, Start::Explicit)?;
+        self.ensure_process(&mut inner, Start::Explicit).await?;
         let process = inner.process.as_mut().expect("ensured above");
         let effects = process.driver.set_listed_model(model)?;
         self.run(&mut inner, effects);
@@ -1110,7 +1111,7 @@ impl ChatSession {
                 "{mode} is not one of the agent's modes"
             )));
         }
-        self.ensure_process(&mut inner, Start::Explicit)?;
+        self.ensure_process(&mut inner, Start::Explicit).await?;
         let process = inner.process.as_mut().expect("ensured above");
         let effects = process.driver.set_mode(mode)?;
         self.run(&mut inner, effects);
@@ -1484,7 +1485,7 @@ impl ChatSession {
             }
             return Ok(());
         }
-        self.ensure_process(inner, Start::Explicit)?;
+        self.ensure_process(inner, Start::Explicit).await?;
         self.hand_over(inner, mine).await
     }
 
@@ -1839,7 +1840,7 @@ impl ChatSession {
         if !std::mem::take(&mut inner.allow_background_start) {
             return None;
         }
-        if let Err(error) = self.ensure_process(&mut inner, start) {
+        if let Err(error) = self.ensure_process(&mut inner, start).await {
             tracing::debug!(agent = %self.agent_id, %error, "chat agent did not open");
             return None;
         }
@@ -1904,7 +1905,11 @@ impl ChatSession {
         }
     }
 
-    fn ensure_process(self: &Arc<Self>, inner: &mut Inner, start: Start) -> Result<(), ChatError> {
+    async fn ensure_process(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        start: Start,
+    ) -> Result<(), ChatError> {
         if inner.shutting_down
             || self
                 .store
@@ -2013,10 +2018,30 @@ impl ChatSession {
             .or_else(|| snapshot.session.current_mode.clone());
         let background = start != Start::Explicit;
         let scope = process_scope();
+        let workspace_note = match &self.launch.workspace_context {
+            Some(context) => context.refresh().await,
+            None => None,
+        };
+        let claude_flags = if self.launch.kind == DriverKind::Claude {
+            self.launch
+                .workspace_context
+                .as_ref()
+                .filter(|_| workspace_note.is_some())
+                .map(|context| {
+                    context.claude_args(
+                        &self.launch.args,
+                        resume.as_ref().and(self.launch.version.as_deref()),
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut driver = driver::open(
             self.launch.kind,
             OpenOptions {
                 cwd: self.launch.cwd.clone(),
+                workspace_instructions: workspace_note,
                 session_id,
                 resume,
                 permission: self.launch.permission,
@@ -2028,6 +2053,7 @@ impl ChatSession {
             },
         );
         let mut args = self.launch.args.clone();
+        args.extend(claude_flags);
         args.extend(driver.launch_args());
 
         let mut command = agent_command(
@@ -3227,6 +3253,7 @@ mod tests {
             cwd: dir.display().to_string(),
             env: std::env::vars().collect(),
             env_remove: vec![],
+            workspace_context: None,
             permission: PermissionMode::AgentDefault,
             codex_sandbox: None,
             model: None,
@@ -5495,6 +5522,7 @@ rl.on('line', (line) => {
             session_id: None,
             version: None,
             version_note: None,
+            workspace_context: None,
         };
         let chat = ChatSession::new("ag-win", "/project", launch, None, None, Arc::new(|| {}));
         (chat, pid_file)

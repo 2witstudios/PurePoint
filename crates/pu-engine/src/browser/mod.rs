@@ -706,10 +706,18 @@ impl BrowserManager {
         }
     }
 
+    fn executable() -> Option<PathBuf> {
+        let path = std::env::var_os("PATH");
+        let configured = std::env::var_os(launch::BROWSER_ENV);
+        launch::find_browser(configured.as_deref(), path.as_deref())
+    }
+
+    pub(crate) fn available(&self) -> bool {
+        self.base_dir.is_some() && Self::executable().is_some()
+    }
+
     async fn launch(&self, root: &str) -> Result<Arc<Instance>> {
-        let path_var = std::env::var_os("PATH");
-        let override_path = std::env::var_os(launch::BROWSER_ENV);
-        let executable = launch::find_browser(override_path.as_deref(), path_var.as_deref())
+        let executable = Self::executable()
             .ok_or_else(|| {
                 BrowserError::new(
                     "BROWSER_NOT_FOUND",

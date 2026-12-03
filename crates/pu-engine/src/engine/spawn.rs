@@ -140,7 +140,7 @@ impl Engine {
                 &agent_cfg,
                 &agent_entry,
                 &cwd,
-                worktree_id.is_some(),
+                worktree_id.as_deref(),
                 &extra_args,
             )
             .await
@@ -559,11 +559,13 @@ impl Engine {
         let prompt = &prompt;
 
         // When a terminal command is set, it becomes the PTY process directly
-        let (command, mut args, session_id, inject_prompt_via_stdin) = if mode.is_chat() {
+        let (command, mut args, session_id, inject_prompt_via_stdin, prompt_index) = if mode
+            .is_chat()
+        {
             // The chat host builds its own command line. Claude accepts a
             // session ID chosen up front; other agents assign their own.
             let session_id = (agent_type == "claude").then(pu_core::id::session_id);
-            (String::new(), Vec::new(), session_id, false)
+            (String::new(), Vec::new(), session_id, false, None)
         } else if let Some(ref cmd) = terminal_command {
             let has_metacharacters = cmd.contains('|')
                 || cmd.contains("&&")
@@ -589,7 +591,7 @@ impl Engine {
                     )
                 }
             };
-            (cmd_bin, cmd_args, None, false)
+            (cmd_bin, cmd_args, None, false, None)
         } else {
             // Standard agent flow
             let (command, cmd_args) = match Self::parse_agent_command(&agent_cfg, &agent_type) {
@@ -629,6 +631,10 @@ impl Engine {
             // for Claude (and terminal agent). Codex/OpenCode accept startup prompts via CLI args.
             let inject_prompt_via_stdin =
                 Self::should_inject_prompt_via_stdin(&agent_type, agent_cfg.interactive, prompt);
+            let prompt_index = args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(args.len());
             if !inject_prompt_via_stdin && !prompt.is_empty() {
                 let prompt_flag =
                     Self::resolved_prompt_flag(&agent_type, agent_cfg.prompt_flag.as_deref());
@@ -641,7 +647,13 @@ impl Engine {
                 }
             }
 
-            (command, args, session_id, inject_prompt_via_stdin)
+            (
+                command,
+                args,
+                session_id,
+                inject_prompt_via_stdin,
+                Some(prompt_index),
+            )
         };
 
         // Determine working directory
@@ -720,8 +732,22 @@ impl Engine {
             agent_type.as_str()
         };
         let mut env = self.pty_env(launch_type).await;
-        env.push(("PU_AGENT_ID".into(), agent_id.clone()));
-        env.push(("PU_PROJECT_ROOT".into(), project_root.to_string()));
+        let context = self.workspace_context(
+            &project_root,
+            &agent_id,
+            &agent_name,
+            worktree_id.as_deref(),
+            &cwd,
+        );
+        context.set_env(&mut env);
+        if let Some(index) = prompt_index {
+            let flags = context
+                .terminal_args(launch_type, &command, &args[..index], None)
+                .await;
+            args.splice(index..index, flags);
+        } else {
+            context.write().await;
+        }
         crate::build_cache::apply_cargo_target_env(
             &mut env,
             worktree_id.as_ref().map(|_| Path::new(&cwd)),

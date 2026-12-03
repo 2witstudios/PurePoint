@@ -12,6 +12,7 @@
 // Difference from Swift: the conversation is caught up by polling for changes
 // (state/agentConversation.ts, CONV-016), not streamed.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStore } from 'zustand';
 import {
   accountPlan,
   agentDisplayName,
@@ -52,11 +53,13 @@ import { AgentChatHeader, type UsagePopoverData } from './AgentChatHeader.tsx';
 import { PLAN_PANEL_MIN_WIDTH, PlanPanel } from './AgentChatPlan.tsx';
 import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscript.tsx';
 import { useNow } from './agentChatParts.tsx';
+import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
 
 /** What the app around the pane provides: where the agent works and what the pane can open. */
 export interface AgentChatHost {
   readonly projectName?: string | null;
+  readonly agentNames?: ReadonlyMap<string, string> | undefined;
   /** The worktree's branch; absent outside a worktree. */
   readonly branch?: string | null;
   /** The directory the agent works in, for relative paths and opening files. */
@@ -114,12 +117,15 @@ export function AgentChatPane({
   registry?: WorkspaceRegistry;
 }) {
   const app = useAppState();
+  useStore(app.store, (state) => state.projectRevision);
   const agent = app.agent(agentId);
   const project = app.projectStateForAgent(agentId);
   const worktree =
     project?.worktrees.find((candidate) => candidate.agents.some((a) => a.id === agentId)) ?? null;
   const projectRoot = project?.projectRoot ?? null;
   const root = worktree?.path ?? projectRoot;
+  const owner = workspaceId === undefined ? null : app.projectStateForWorkspace(workspaceId);
+  const agentNames = useProjectAgentNames(owner === project ? project : null);
   const host = useMemo((): AgentChatHost => {
     const listFiles = async (): Promise<PaletteFileEntry[]> => {
       if (root === null || project === null) return [];
@@ -136,6 +142,7 @@ export function AgentChatPane({
     };
     return {
       projectName: project?.projectName ?? null,
+      agentNames,
       branch: worktree?.branch ?? null,
       root,
       projectRoot,
@@ -154,7 +161,7 @@ export function AgentChatPane({
             },
           }),
     };
-  }, [project, worktree?.branch, root, projectRoot, registry, workspaceId, leafId]);
+  }, [project, worktree?.branch, root, projectRoot, registry, workspaceId, leafId, agentNames]);
   return (
     <AgentChatView
       agentId={agentId}
@@ -429,6 +436,7 @@ export function AgentChatView({
   );
   const context: TranscriptContext = {
     agentName: agent,
+    agentNames: host.agentNames,
     turn: snapshot?.turn,
     deliveriesByMessage: Object.fromEntries(
       Object.values(snapshot?.deliveries ?? {}).map((delivery) => [delivery.message_id, delivery]),

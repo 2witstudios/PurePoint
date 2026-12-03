@@ -291,6 +291,7 @@ struct PiPointGuardChatView: View {
 
     @ViewBuilder
     private func transcriptRows(_ rows: [PiTranscriptRow]) -> some View {
+        let names = agentNames
         let hidden = transcriptWindow.firstIndex(in: rows)
         if hidden > 0 {
             Button("Show earlier messages (\(hidden) more)") { transcriptWindow.showEarlier(in: rows) }
@@ -299,7 +300,7 @@ struct PiPointGuardChatView: View {
         }
         ForEach(transcriptWindow.visible(rows)) { row in
             switch row {
-            case .message(let message): messageView(message)
+            case .message(let message): messageView(message, agentNames: names)
             case .activity(let tools): PiToolActivityView(tools: tools, onLayoutChange: transcriptScroll.userLayoutChanged)
             }
         }
@@ -390,10 +391,17 @@ struct PiPointGuardChatView: View {
         }
     }
 
+    private var agentNames: [String: String] {
+        // History has no project identity. The live Mac session reports its own folder.
+        guard model.browsing == nil, let root = appState.pointGuardRoot,
+              let project = appState.projectState(forRoot: root), !project.isUnavailable else { return [:] }
+        return Dictionary(project.allAgents.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private static let replyFill = Color(nsColor: Theme.userBubbleBackground)
 
     @ViewBuilder
-    private func messageView(_ message: PiChatMessage) -> some View {
+    private func messageView(_ message: PiChatMessage, agentNames: [String: String]) -> some View {
         if message.role == "user" {
             VStack(alignment: .trailing, spacing: 6) {
                 ChatBubble(sender: .user, compact: compact) {
@@ -411,7 +419,7 @@ struct PiPointGuardChatView: View {
         } else {
             ChatBubble(sender: .assistant, compact: compact, assistantFill: Self.replyFill) {
                 VStack(alignment: .leading, spacing: 14) {
-                    ChatMarkdownView(text: message.text).equatable()
+                    ChatMarkdownView(text: message.text, agentNames: agentNames).equatable()
                     if let error = message.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 }
             }

@@ -881,6 +881,14 @@ struct AgentScreen: View {
         guard let machine, let agent = model.agent else { return [] }
         return machine.agents.filter { $0.projectRoot == agent.projectRoot && $0.worktreeId == agent.worktreeId }
     }
+    private func agentNames(for conversation: PhoneConversation) -> [String: String] {
+        guard model.selected == conversation.scope, model.bridgeIdentity == conversation.scope.host,
+              let machine, machine.online,
+              let root = model.agent?.projectRoot else { return [:] }
+        let peers = machine.agents.filter { $0.projectRoot == root }
+        return Dictionary(peers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+
     private var target: WorkspaceTarget? {
         guard let machine, let agent = model.agent, let project = agent.projectRoot else { return nil }
         let worktree = machine.worktrees?.first { $0.id == agent.worktreeId }
@@ -898,7 +906,7 @@ struct AgentScreen: View {
                 AgentConversationView(
                     conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
                     agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
-                    projectRoot: root,
+                    projectRoot: root, agentNames: agentNames(for: conversation),
                     onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
                     onClose: { model.closeScreen(screen: token) })
                 .id(conversation.scope)

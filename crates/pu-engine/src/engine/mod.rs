@@ -10,6 +10,7 @@ mod fs_ops;
 mod helpers;
 mod inventory;
 mod pty_operations;
+pub(crate) mod workspace_context;
 pub(crate) use pty_operations::{AttachmentCursor, AttachmentUpdate, PtySize};
 mod read;
 mod scheduler;

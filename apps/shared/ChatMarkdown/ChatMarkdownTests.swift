@@ -168,3 +168,43 @@ final class ChatMarkdownTests: XCTestCase {
     }
 
 }
+
+extension ChatMarkdownTests {
+    func testGivenScopedRosterShouldResolveProseAndLabelsWhileKeepingExecutableTextAndLinks() {
+        let names = ["ag-f8luidyr": "River [Price]"]
+        let prose = "**ag-f8luidyr** met ag-unknown1 and ag-f8luidyr-extra. See [ag-f8luidyr](https://example.com/ag-f8luidyr)."
+        let code = "`pu send ag-f8luidyr`"
+        let command = "pu --project /repo send ag-f8luidyr hello"
+        let url = "https://example.com/?to=ag-f8luidyr"
+        let source = [prose, code, command, url, "```sh\npu read ag-f8luidyr\n```"].joined(separator: "\n\n")
+        let prepared = ChatMarkdown.document(source, agentNames: names)
+
+        let content = prepared.inlineContent[prose]!
+        XCTAssertTrue(String(content.characters).contains("River [Price] met ag-unknown1 and ag-f8luidyr-extra."))
+        let link = content.runs.first { $0.link != nil }!
+        XCTAssertEqual(String(content[link.range].characters), "River [Price]")
+        XCTAssertEqual(link.link?.absoluteString, "https://example.com/ag-f8luidyr")
+        XCTAssertEqual(String(prepared.inlineContent[code]!.characters), "pu send ag-f8luidyr")
+        XCTAssertEqual(String(prepared.inlineContent[command]!.characters), command)
+        XCTAssertEqual(String(prepared.inlineContent[url]!.characters), url)
+        XCTAssertEqual(prepared.blocks.last, .code(language: "sh", text: "pu read ag-f8luidyr"))
+        XCTAssertEqual(ChatAgentNameDisplay.prose("Agent ag-f8luidyr", names: names), "Agent River [Price]")
+        XCTAssertEqual(ChatMarkdown.parse(source), prepared.blocks)
+    }
+
+    func testGivenStreamedReferenceShouldResolveAssembledTokenWithCurrentRoster() {
+        let partial = "Checking ag-f8l"
+        let assembled = partial + "uidyr."
+        let names = ["ag-f8luidyr": "River"]
+        func display(_ text: String, names: [String: String]) -> String {
+            String(ChatMarkdown.document(text, agentNames: names).inlineContent[text]!.characters)
+        }
+
+        XCTAssertEqual(display(partial, names: names), partial)
+        XCTAssertEqual(display("Check `ag-f8luidyr", names: names), "Check `ag-f8luidyr")
+        XCTAssertEqual(display("Check ag-f8luidyr/path", names: names), "Check ag-f8luidyr/path")
+        XCTAssertEqual(display(assembled, names: names), "Checking River.")
+        XCTAssertEqual(display(assembled, names: ["ag-f8luidyr": "Renamed"]), "Checking Renamed.")
+        XCTAssertEqual(display(assembled, names: [:]), assembled)
+    }
+}

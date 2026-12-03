@@ -569,16 +569,23 @@ nonisolated enum AgentChatSubagent {
     }
 
     /// "Explore agent, map the chat UI", or the title alone when the agent type is unknown.
-    static func title(_ item: ConversationItem) -> String {
+    static func title(_ item: ConversationItem, agentNames: [String: String] = [:]) -> String {
         guard case .subagent(let title, let agent) = item.body else { return "" }
-        guard let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty else { return title }
+        let namedTitle = agentNames[title].flatMap { $0.isEmpty ? nil : $0 }
+        guard let agent = agent?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty else {
+            return namedTitle ?? title
+        }
         let type = agent.prefix(1).uppercased() + agent.dropFirst()
-        let label = type.lowercased().hasSuffix("agent") ? type : type + " agent"
+        let label = if agent.hasPrefix("ag-") {
+            agentNames[agent].flatMap { $0.isEmpty ? nil : $0 } ?? agent
+        } else {
+            type.lowercased().hasSuffix("agent") ? type : type + " agent"
+        }
         guard !title.isEmpty else { return label }
         let prefix = title.prefix(2)
         let sentence = prefix.count == 2 && prefix.allSatisfy(\.isUppercase)
             ? title : title.prefix(1).lowercased() + title.dropFirst()
-        return "\(label), \(sentence)"
+        return "\(label), \(namedTitle ?? sentence)"
     }
 
     static func duration(_ item: ConversationItem, turn: ConversationTurn?, nowMs: Int64) -> String? {

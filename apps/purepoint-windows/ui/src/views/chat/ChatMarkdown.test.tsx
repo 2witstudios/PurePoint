@@ -117,3 +117,54 @@ describe('ChatMarkdown', () => {
     expect(await screen.findByRole('button', { name: 'Code copied' })).toHaveTextContent('Copied');
   });
 });
+
+it('resolves scoped references in prose and link labels while keeping executable text literal', () => {
+  const text = [
+    '**ag-f8luidyr** met ag-unknown1 and ag-f8luidyr-extra. See [ag-f8luidyr](https://example.com/ag-f8luidyr).',
+    '`pu send ag-f8luidyr`',
+    'pu --project /repo send ag-f8luidyr hello',
+    'https://example.com/?to=ag-f8luidyr',
+    '```sh\npu read ag-f8luidyr\n```',
+  ].join('\n\n');
+  const { container } = render(
+    <ChatMarkdown text={text} agentNames={new Map([['ag-f8luidyr', 'River [Price]']])} />,
+  );
+  expect(container.querySelector('strong')).toHaveTextContent('River [Price]');
+  expect(screen.getByText(/met ag-unknown1 and ag-f8luidyr-extra/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'River [Price]' })).toHaveAttribute(
+    'href',
+    'https://example.com/ag-f8luidyr',
+  );
+  expect(container.querySelector('p code')).toHaveTextContent('pu send ag-f8luidyr');
+  expect(screen.getByText('pu --project /repo send ag-f8luidyr hello')).toBeInTheDocument();
+  expect(screen.getByText('https://example.com/?to=ag-f8luidyr')).toBeInTheDocument();
+  expect(container.querySelector('pre code')).toHaveTextContent('pu read ag-f8luidyr');
+});
+
+it('resolves an assembled streaming token, respects roster changes, and memoizes unchanged replies', () => {
+  const renderCode = vi.fn((_language: string, code: string) => <code>{code}</code>);
+  const completed = '```sh\npu read ag-f8luidyr\n```';
+  const names = new Map([['ag-f8luidyr', 'River']]);
+  const conversation = (stream: string, agentNames: ReadonlyMap<string, string>) => (
+    <>
+      <ChatMarkdown text={completed} renderCode={renderCode} agentNames={agentNames} />
+      <ChatMarkdown text={stream} agentNames={agentNames} />
+    </>
+  );
+  const partial = 'Checking ag-f8l';
+  const { rerender } = render(conversation(partial, names));
+  expect(screen.getByText(partial)).toBeInTheDocument();
+  rerender(conversation('Check `ag-f8luidyr', names));
+  expect(screen.getByText('Check `ag-f8luidyr')).toBeInTheDocument();
+  rerender(conversation('Check ag-f8luidyr/path', names));
+  expect(screen.getByText('Check ag-f8luidyr/path')).toBeInTheDocument();
+  const assembled = partial + 'uidyr.';
+  const renderCount = renderCode.mock.calls.length;
+  rerender(conversation(assembled, names));
+  expect(screen.getByText('Checking River.')).toBeInTheDocument();
+  expect(renderCode).toHaveBeenCalledTimes(renderCount);
+  rerender(conversation(assembled, new Map([['ag-f8luidyr', 'Renamed']])));
+  expect(screen.getByText('Checking Renamed.')).toBeInTheDocument();
+  rerender(conversation(assembled, new Map([['ag-outside1', 'Outside project']])));
+  expect(screen.getByText(assembled)).toBeInTheDocument();
+});

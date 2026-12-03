@@ -315,15 +315,23 @@ export function subagentChildren(items: readonly Item[]): Map<string, Item[]> {
 }
 
 /** "Explore agent, map the chat UI"; the title alone when the agent type is not known. */
-export function subagentTitle(item: Extract<Item, { type: 'subagent' }>): string {
+export function subagentTitle(
+  item: Extract<Item, { type: 'subagent' }>,
+  agentNames?: ReadonlyMap<string, string>,
+): string {
   const agent = (item.agent ?? '').trim();
-  if (agent === '') return item.title;
+  const namedTitle = agentNames?.get(item.title);
+  if (agent === '') return namedTitle || item.title;
   const type = agent.charAt(0).toUpperCase() + agent.slice(1);
-  const label = type.toLowerCase().endsWith('agent') ? type : `${type} agent`;
+  const label = agent.startsWith('ag-')
+    ? agentNames?.get(agent) || agent
+    : type.toLowerCase().endsWith('agent')
+      ? type
+      : `${type} agent`;
   const title = /^\p{Lu}{2}/u.test(item.title)
     ? item.title
     : item.title.charAt(0).toLowerCase() + item.title.slice(1);
-  return title === '' ? label : `${label}, ${title}`;
+  return title === '' ? label : `${label}, ${namedTitle || title}`;
 }
 
 /**

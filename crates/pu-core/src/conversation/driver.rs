@@ -87,6 +87,8 @@ pub struct OpenOptions {
     pub id_scope: String,
     /// The agent program's version, if the host probed it.
     pub agent_version: Option<String>,
+    /// PurePoint-managed workspace guidance. Drivers opt in through native channels.
+    pub workspace_instructions: Option<String>,
 }
 
 /// IDs the engine assigns to a submitted message and the turn it starts.

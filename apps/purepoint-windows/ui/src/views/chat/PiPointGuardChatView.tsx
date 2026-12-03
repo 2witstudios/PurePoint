@@ -64,6 +64,7 @@ import { useConversationListReload } from './useConversationListReload.ts';
 import { ChatSheet, ConfirmDialog, MenuButton, TypingIndicatorBubble } from './pointGuardParts.tsx';
 import { toolStatusLabel } from './ToolCallCardView.tsx';
 import { onToggleChatSidebar } from './chatSidebarEvents.ts';
+import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './pointGuard.css';
 
 /** The model's setters, called outside render (React treats props as immutable there). */
@@ -469,7 +470,15 @@ function ConversationList({
   );
 }
 
-function MessageView({ message, compact }: { message: PiChatMessage; compact: boolean }) {
+function MessageView({
+  message,
+  compact,
+  agentNames,
+}: {
+  message: PiChatMessage;
+  compact: boolean;
+  agentNames: ReadonlyMap<string, string> | undefined;
+}) {
   if (message.role === 'user') {
     return (
       <div className="pg-message-user-row" data-testid="pg-message-user">
@@ -495,7 +504,7 @@ function MessageView({ message, compact }: { message: PiChatMessage; compact: bo
   return (
     <div className="pg-message-assistant-row" data-testid="pg-message-assistant">
       <div className="pg-bubble pg-bubble-assistant" data-compact={compact}>
-        <ChatMarkdown text={message.text} />
+        <ChatMarkdown text={message.text} agentNames={agentNames} />
         {message.error != null && <div className="pg-message-error">{message.error}</div>}
       </div>
     </div>
@@ -598,6 +607,12 @@ function Transcript({
   const { chat } = session;
   const rows = useStore(chat.store, (s) => s.transcriptRows);
   const browsing = useStore(chat.store, (s) => s.browsing);
+  const app = useAppState();
+  const root = useStore(app.store, (s) => s.pointGuardRoot);
+  useStore(app.store, (s) => s.projectRevision);
+  // This Point Guard session runs on the local host. History has no project identity.
+  const project = browsing === null && root !== null ? app.projectState(root) : null;
+  const agentNames = useProjectAgentNames(project?.isRemote === false ? project : null);
   const busy = useStore(chat.store, (s) => s.snapshot?.busy === true);
   const notices = useStore(chat.store, (s) => s.snapshot?.notices ?? null);
   const sessionId = useStore(chat.store, (s) => s.snapshot?.sessionId ?? null);
@@ -782,7 +797,12 @@ function Transcript({
           )}
           {visible.map((row) =>
             row.kind === 'message' ? (
-              <MessageView key={row.id} message={row.message} compact={compact} />
+              <MessageView
+                key={row.id}
+                message={row.message}
+                compact={compact}
+                agentNames={agentNames}
+              />
             ) : (
               <PiToolActivityView key={row.id} tools={row.tools} onLayoutChange={layoutChanged} />
             ),

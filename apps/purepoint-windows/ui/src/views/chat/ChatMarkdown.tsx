@@ -2,6 +2,7 @@
 import {
   type CSSProperties,
   createContext,
+  memo,
   type ReactNode,
   useContext,
   useMemo,
@@ -11,8 +12,10 @@ import {
   type ChatInline,
   type ChatMarkdownBlock,
   type ChatTableAlignment,
+  displayAgentNames,
   document as prepareDocument,
   parseInline,
+  resolveInlineAgentNames,
 } from '../../model/chatMarkdown.ts';
 import { openExternal } from '../../services/opener.ts';
 import './ChatMarkdown.css';
@@ -23,23 +26,29 @@ export type ChatMarkdownCodeRenderer = (language: string, code: string) => React
 const CodeRendererContext = createContext<ChatMarkdownCodeRenderer | null>(null);
 
 /** Selectable Point Guard chat Markdown with the shared ChatMarkdown rules. */
-export function ChatMarkdown({
+export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   renderCode,
+  agentNames,
 }: {
   text: string;
   renderCode?: ChatMarkdownCodeRenderer;
+  agentNames?: ReadonlyMap<string, string> | undefined;
 }) {
-  const prepared = useMemo(() => prepareDocument(text), [text]);
-  const inline = (source: string) => prepared.inlineContent.get(source) ?? parseInline(source);
+  const prepared = useMemo(
+    () => prepareDocument(text, agentNames === undefined ? {} : { agentNames }),
+    [text, agentNames],
+  );
+  const inline = (source: string) =>
+    prepared.inlineContent.get(source) ?? resolveInlineAgentNames(parseInline(source), agentNames);
   return (
     <CodeRendererContext.Provider value={renderCode ?? null}>
       <div className="chat-markdown">
-        <Blocks blocks={prepared.blocks} inline={inline} />
+        <Blocks blocks={prepared.blocks} inline={inline} agentNames={agentNames} />
       </div>
     </CodeRendererContext.Provider>
   );
-}
+});
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
   const render = useContext(CodeRendererContext);
@@ -61,18 +70,34 @@ export function ChatInlineMarkdown({ text, className }: { text: string; classNam
 
 type InlineLookup = (source: string) => ChatInline[];
 
-function Blocks({ blocks, inline }: { blocks: ChatMarkdownBlock[]; inline: InlineLookup }) {
+function Blocks({
+  blocks,
+  inline,
+  agentNames,
+}: {
+  blocks: ChatMarkdownBlock[];
+  inline: InlineLookup;
+  agentNames: ReadonlyMap<string, string> | undefined;
+}) {
   return (
     <div className="chat-markdown-blocks">
       {blocks.map((block, index) => (
         // Blocks have no identity beyond their position, as in the Swift view.
-        <Block key={index} block={block} inline={inline} />
+        <Block key={index} block={block} inline={inline} agentNames={agentNames} />
       ))}
     </div>
   );
 }
 
-function Block({ block, inline }: { block: ChatMarkdownBlock; inline: InlineLookup }): ReactNode {
+function Block({
+  block,
+  inline,
+  agentNames,
+}: {
+  block: ChatMarkdownBlock;
+  inline: InlineLookup;
+  agentNames: ReadonlyMap<string, string> | undefined;
+}): ReactNode {
   switch (block.kind) {
     case 'paragraph':
       return <p className="chat-markdown-paragraph">{renderInline(inline(block.text))}</p>;
@@ -113,13 +138,13 @@ function Block({ block, inline }: { block: ChatMarkdownBlock; inline: InlineLook
           className="chat-markdown-list-continuation"
           style={{ '--chat-markdown-depth': block.depth } as CSSProperties}
         >
-          <Blocks blocks={block.blocks} inline={inline} />
+          <Blocks blocks={block.blocks} inline={inline} agentNames={agentNames} />
         </div>
       );
     case 'quote':
       return (
         <blockquote className="chat-markdown-quote">
-          <Blocks blocks={block.blocks} inline={inline} />
+          <Blocks blocks={block.blocks} inline={inline} agentNames={agentNames} />
         </blockquote>
       );
     case 'code':
@@ -153,7 +178,7 @@ function Block({ block, inline }: { block: ChatMarkdownBlock; inline: InlineLook
         </div>
       );
     case 'image':
-      return <ChatMarkdownImage alt={block.alt} url={block.url} />;
+      return <ChatMarkdownImage alt={displayAgentNames(block.alt, agentNames)} url={block.url} />;
   }
 }
 

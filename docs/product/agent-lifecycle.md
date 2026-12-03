@@ -20,6 +20,12 @@ Alive state (`is_alive()`): Running. Terminal process state: Broken.
 
 ! [AL-001] Process liveness is `Running`/`Broken`, determined solely by observed process exit (`effective_status(exit_code)` in `pu-engine/src/agent_monitor.rs`). No shell prompt or output-inactivity heuristic establishes turn activity, attention, or success. The optional passive signal contract in `pu-core/src/signals.rs` keeps activity, pending attention, terminal outcomes and observation health separate without changing process/PTY/session ownership or launch/input/resume/shutdown semantics.
 
+## Managed identity and lifecycle controls
+
+A project agent gets the manifest display name, agent ID, project root, and worktree ID and path when applicable. The daemon writes the context at spawn, refreshes the note after rename, and resolves the current identity on reopen. A running provider may retain the launch name. Use the exact scoped `pu status --agent` lookup in the note for the current name. Replacement agents have their own IDs and notes.
+
+`pu kill --agent <id>` and `pu bench <id>` reject the calling managed agent's ID. Managed `pu kill --worktree`, `pu kill --all`, and `pu bench --all` exclude the caller. Owner invocations without an agent identity can still target that agent. A managed bulk bench uses a wire target that older daemons reject rather than treating it as unrestricted `all`.
+
 ## Signal contract
 
 - Given owned launch identity, observations must match agent, optional worktree, launch ID/generation and exact native root session. Child, stale-generation, unknown-session, duplicate and reordered events cannot transition the root. Cwd is diagnostic only.

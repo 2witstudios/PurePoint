@@ -36,6 +36,7 @@ const renderCode = (language: string, code: string) => (
 
 export interface TranscriptContext {
   readonly agentName: string;
+  readonly agentNames?: ReadonlyMap<string, string> | undefined;
   readonly turn: Turn | undefined;
   readonly deliveriesByMessage?: Record<string, Delivery>;
   readonly now: number;
@@ -235,7 +236,9 @@ function SubagentTool({
     item.ended_at_ms === undefined &&
     (context.turn?.id !== item.turn_id || context.turn?.ended_at_ms === undefined);
   const label: ActivityLabel[] = [
-    { text: [subagentTitle(item), duration].filter(Boolean).join(', ') },
+    {
+      text: [subagentTitle(item, context.agentNames), duration].filter(Boolean).join(', '),
+    },
   ];
   if (isFailedItem(item)) label.push({ text: ', ' }, { text: '1 failed', tone: 'error' });
   return (
@@ -291,7 +294,11 @@ function Block({
     case 'text':
       return (
         <div className="agent-chat-text">
-          <ChatMarkdown text={block.item.text} renderCode={renderCode} />
+          <ChatMarkdown
+            text={block.item.text}
+            renderCode={renderCode}
+            agentNames={context.agentNames}
+          />
         </div>
       );
     case 'activity':

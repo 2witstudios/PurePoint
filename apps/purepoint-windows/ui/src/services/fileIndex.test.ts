@@ -30,6 +30,19 @@ describe('FileIndex remote listing', () => {
     ]);
   });
 
+  it('keeps managed context files out of search without hiding project config or similarly named files', () => {
+    const listing = [
+      entry('/r/.pu/agent-context/ag-12345678.md'),
+      entry('/r/.pu/worktrees/wt-example/.pu/agent-context/ag-abcdefgh.md'),
+      entry('/r/.pu/config.yaml'),
+      entry('/r/docs/agent-context/ag-12345678.md'),
+    ];
+    expect(entriesFromListing('/r', listing, 2).map((e) => e.relativePath)).toEqual([
+      '.pu/config.yaml',
+      'docs/agent-context/ag-12345678.md',
+    ]);
+  });
+
   it('stops at the limit', () => {
     const listing = ['a', 'b', 'c'].map((n) => entry(`/r/${n}`));
     expect(entriesFromListing('/r', listing, 2).map((e) => e.relativePath)).toEqual(['a', 'b']);

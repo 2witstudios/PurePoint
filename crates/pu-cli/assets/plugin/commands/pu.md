@@ -162,7 +162,7 @@ pu schedule delete <name>          # remove a schedule
 ### Bench and play (suspend/resume)
 ```bash
 pu bench <agent_id>                # suspend one agent
-pu bench --all                     # suspend all active agents
+pu bench --all                     # suspend active project agents, excluding the managed caller
 pu play <agent_id>                 # resume a benched agent
 ```
 

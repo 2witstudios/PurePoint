@@ -1666,3 +1666,43 @@ describe('AgentChatView: composer', () => {
     expect(sent.some((request) => request.type === 'attach_file')).toBe(true);
   });
 });
+
+it('given the pane roster should resolve assistant prose and structured labels without changing command output', async () => {
+  const text = 'Checking ag-f8luidyr and ag-outside1.';
+  const { client } = daemon(() => ({
+    ...snapshot,
+    requests: [],
+    items: [
+      {
+        id: 'message',
+        turn_id: 't1',
+        type: 'assistant_message',
+        status: 'completed',
+        text,
+      },
+      {
+        id: 'worker',
+        turn_id: 't1',
+        type: 'subagent',
+        status: 'completed',
+        title: 'Checking status',
+        agent: 'ag-f8luidyr',
+      },
+      {
+        id: 'command',
+        turn_id: 't1',
+        type: 'command',
+        status: 'completed',
+        command: 'pu read ag-f8luidyr',
+        output: 'ag-f8luidyr',
+        exit_code: 0,
+      },
+    ],
+  }));
+  renderChat(client, { agentNames: new Map([['ag-f8luidyr', 'River Price']]) });
+  expect(await screen.findByText('Checking River Price and ag-outside1.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'River Price, checking status' })).toBeInTheDocument();
+  const command = screen.getByRole('button', { name: /pu read ag-f8luidyr/ });
+  fireEvent.click(command);
+  expect(screen.getByText('ag-f8luidyr')).toBeInTheDocument();
+});

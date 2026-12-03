@@ -24,11 +24,57 @@ nonisolated struct ChatMarkdownDocument: Sendable {
 /// prevents streamed revisions from starting overlapping full-document parses.
 actor ChatMarkdownPreparation {
     nonisolated static let shared = ChatMarkdownPreparation()
-    func prepare(_ source: String) -> ChatMarkdownDocument { ChatMarkdown.document(source) }
+    func prepare(_ source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument {
+        ChatMarkdown.document(source, agentNames: agentNames)
+    }
+}
+
+/// The caller supplies only the roster belonging to this conversation.
+nonisolated enum ChatAgentNameDisplay {
+    // Match executable spans and bare URLs before matching exact agent tokens.
+    // A sentence's final period is punctuation, while a file extension is part of its token.
+    private static let references = try! NSRegularExpression(pattern: "(?m)" + [
+        #"^[ \t]*(?:\$[ \t]+|(?:echo|printf|export|curl|sudo|git|bash|sh|zsh|pwsh|powershell|pu(?:\.exe)?)[ \t]+)[^\r\n]*"#,
+        #"(?<![\w-])pu(?:\.exe)?[ \t]+(?:(?:read|send|logs|kill|bench|play|stop|resume|attach|wait)[ \t]+(?:--agent[ \t]+)?|status[ \t]+--agent[ \t]+)[\x22\x27]?ag-[a-z0-9]{8}(?![\w-])"#,
+        #"(?<![\w+.-])(?:[a-zA-Z][a-zA-Z0-9+.-]*://|mailto:|www\.)[^\s<>]+"#,
+        #"`[^\r\n]*"#,
+        #"(?<![\w/@\\-])(ag-[a-z0-9]{8})(?![\w/\\-]|\.[\w])"#,
+    ].joined(separator: "|"))
+
+    static func prose(_ text: String, names: [String: String]) -> String {
+        guard !names.isEmpty, text.contains("ag-") else { return text }
+        var display = ""
+        var start = text.startIndex
+        var replaced = false
+        for match in references.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range(at: 1), in: text),
+                  let name = names[String(text[range])], !name.isEmpty else { continue }
+            display += text[start..<range.lowerBound] + name
+            start = range.upperBound
+            replaced = true
+        }
+        return replaced ? display + text[start...] : text
+    }
+
+    static func attributed(_ content: AttributedString, names: [String: String]) -> AttributedString {
+        guard !names.isEmpty else { return content }
+        var result = AttributedString()
+        for run in content.runs {
+            let part = content[run.range]
+            if run[AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute.self]?.contains(.code) == true {
+                result += part
+            } else {
+                let source = String(part.characters)
+                let display = prose(source, names: names)
+                result += display == source ? AttributedString(part) : AttributedString(display, attributes: run.attributes)
+            }
+        }
+        return result
+    }
 }
 
 nonisolated enum ChatMarkdown {
-    static func document(_ source: String) -> ChatMarkdownDocument {
+    static func document(_ source: String, agentNames: [String: String] = [:]) -> ChatMarkdownDocument {
         let blocks = parse(source)
         var inlineContent: [String: AttributedString] = [:]
         func prepare(_ text: String) {
@@ -39,7 +85,7 @@ nonisolated enum ChatMarkdown {
                     content[run.range][AttributeScopes.FoundationAttributes.LinkAttribute.self] = nil
                 }
             }
-            inlineContent[text] = content
+            inlineContent[text] = ChatAgentNameDisplay.attributed(content, names: agentNames)
         }
         func visit(_ blocks: [ChatMarkdownBlock]) {
             for block in blocks {

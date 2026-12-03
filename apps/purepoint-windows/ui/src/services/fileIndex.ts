@@ -44,6 +44,9 @@ export function entriesFromListing(
   for (const entry of entries) {
     if (result.length >= limit) break;
     if (entry.is_dir || entry.ignored) continue;
+    // A remote listing can include generated notes even when Git ignores are unavailable.
+    const parts = entry.path.split(/[\\/]/u);
+    if (parts.some((part, at) => part === '.pu' && parts[at + 1] === 'agent-context')) continue;
     const relativePath = entry.path.startsWith(`${root}/`)
       ? entry.path.slice(root.length + 1)
       : entry.path;

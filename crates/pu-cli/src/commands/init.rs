@@ -1,3 +1,5 @@
+use std::io::{ErrorKind, Write};
+
 use pu_core::paths;
 
 use crate::error::CliError;
@@ -27,12 +29,14 @@ pub async fn run_at(socket: &std::path::Path, root: String, json: bool) -> Resul
 fn write_agent_context(project_root: &std::path::Path) {
     let pu_dir = paths::pu_dir(project_root);
     let path = pu_dir.join("agent-context.md");
-    if path.exists() {
-        return;
-    }
-    // Write a stripped-down version of the skill content for non-Claude tools
-    let content = skill::skill_content();
-    if let Err(e) = std::fs::write(&path, content) {
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(skill::skill_content().as_bytes()));
+    if let Err(e) = result
+        && e.kind() != ErrorKind::AlreadyExists
+    {
         eprintln!("warning: failed to write agent-context.md: {e}");
     }
 }
