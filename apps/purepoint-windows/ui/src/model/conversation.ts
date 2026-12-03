@@ -54,8 +54,6 @@ export function steeringLabel(delivery: Delivery | undefined): string | undefine
   switch (delivery?.steer_outcome) {
     case 'pending':
       return 'Awaiting steering acknowledgement';
-    case 'joined_running_turn':
-      return 'Joined running turn';
     case 'interrupted_and_sent_next':
       return 'Interrupted and sent next';
     case 'queued_for_next_turn':

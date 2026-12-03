@@ -177,13 +177,6 @@ struct ConversationModelTests {
         }
     }
 
-    @Test func givenASteeringReceiptShouldShowItsOutcomeAndEffectiveTurn() throws {
-        let receipt = try JSONDecoder().decode(ConversationDelivery.self, from: Data(
-            #"{"request_id":"req","message_id":"user-1","turn_id":"reserved","accepted_turn_id":"active","state":"accepted","steer_outcome":"joined_running_turn"}"#.utf8))
-        #expect(receipt.steeringLabel == "Joined running turn")
-        #expect(receipt.effectiveTurnId == "active")
-    }
-
     @MainActor
     @Test func givenADisconnectedSendShouldReportFailureWithoutChangingTheDraft() async {
         let conversation = AgentConversation(agentId: "ag-1")

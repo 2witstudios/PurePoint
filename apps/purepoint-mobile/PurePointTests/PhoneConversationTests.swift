@@ -258,6 +258,33 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertEqual(chat.steeringFeedback, "Queued for next turn")
     }
 
+    func testGivenPendingSteeringShouldClearComposerFeedbackOnJoinedDelivery() async throws {
+        let bridge = Bridge()
+        let chat = conversation(bridge)
+        let pending = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","state":"starting","steer_outcome":"pending"}"#
+        let joined = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","accepted_turn_id":"t1","state":"accepted","steer_outcome":"joined_running_turn"}"#
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        await chat.pollOnce()
+        bridge.answer("conversation_steer_tracked", try Self.json(
+            #"{"type":"conversation_receipt","agent_id":"ag-chat","delivery":\#(pending)}"#))
+        chat.sendNow(queuedId: "q1")
+        await settle()
+        XCTAssertEqual(chat.steeringFeedback, "Awaiting steering acknowledgement")
+
+        bridge.answer("conversation_poll", try Self.json(#"""
+        {"type":"conversation_updates","agent_id":"ag-chat","revision":4,"events":[
+          {"type":"item","item":{"id":"q1","turn_id":"t1","status":"completed","type":"user_message","text":"Follow up"}},
+          {"type":"delivery","delivery":\#(joined)}
+        ]}
+        """#))
+        await chat.pollOnce()
+        XCTAssertNil(chat.steeringFeedback)
+        XCTAssertEqual(chat.snapshot?.items.last?.id, "q1")
+        let delivery = try XCTUnwrap(chat.snapshot?.deliveries["req"])
+        XCTAssertNil(delivery.label)
+        XCTAssertEqual(delivery.effectiveTurnId, "t1")
+    }
+
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
         let bridge = Bridge()
         bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))

@@ -185,7 +185,6 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
         if nativeInboxAccepted == true { return "Accepted by native inbox" }
         switch steerOutcome {
         case "pending": return "Awaiting steering acknowledgement"
-        case "joined_running_turn": return "Joined running turn"
         case "interrupted_and_sent_next": return "Interrupted and sent next"
         case "queued_for_next_turn": return "Queued for next turn"
         case "uncertain": return "Steering outcome uncertain"
