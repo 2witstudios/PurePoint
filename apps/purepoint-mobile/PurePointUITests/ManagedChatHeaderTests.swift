@@ -78,11 +78,10 @@ final class ManagedChatHeaderTests: XCTestCase {
 
         back.tap()
         XCTAssertTrue(app.buttons["Open fixture workspace"].waitForExistence(timeout: 5))
-        app.terminate()
-        app.launch()
-        openWorkspace()
-        waitUntil { split.exists && split.isSelected }
+        relaunchWorkspace()
+        XCTAssertTrue(split.wait(for: \.isSelected, toEqual: true, timeout: 15))
         XCTAssertTrue(created.exists)
+        capture("iPhone managed chat · saved split after reopen")
         more.tap()
         app.buttons["Workspace tabs"].tap()
         XCTAssertTrue(menuTab("Review diff").waitForExistence(timeout: 5))
@@ -131,10 +130,9 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertTrue(meter.waitForNonExistence(timeout: 10))
         back.tap()
         XCTAssertTrue(app.buttons["Open fixture workspace"].waitForExistence(timeout: 5))
-        app.terminate()
-        app.launch()
-        openWorkspace()
-        waitUntil { self.tab(0, 0).isSelected && self.meter.exists }
+        relaunchWorkspace()
+        XCTAssertTrue(tab(0, 0).wait(for: \.isSelected, toEqual: true, timeout: 15))
+        XCTAssertTrue(meter.waitForExistence(timeout: 10))
     }
 
     private func launch(_ mode: String, narrow: Bool = false) {
@@ -143,21 +141,17 @@ final class ManagedChatHeaderTests: XCTestCase {
             "PUREPOINT_MANAGED_CHAT_SESSION": UUID().uuidString,
         ]
         if narrow { app.launchEnvironment["PUREPOINT_MANAGED_CHAT_WIDTH"] = "320" }
-        app.launch()
-        openWorkspace()
+        openFixture()
     }
 
-    private func openWorkspace() {
-        let open = app.buttons["Open fixture workspace"]
-        XCTAssertTrue(open.waitForExistence(timeout: 10))
-        waitUntil { open.isEnabled && !open.frame.isEmpty }
-        // The hosted launcher sometimes provides no accessibility activation
-        // point just after launch. Tap the visible fixture button's bounds.
-        let frame = open.frame
-        let window = app.frame
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-            .withOffset(CGVector(dx: frame.midX - window.minX, dy: frame.midY - window.minY)).tap()
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+    private func relaunchWorkspace() {
+        app.terminate()
+        openFixture()
+    }
+
+    private func openFixture() {
+        app.launch()
+        XCTAssertTrue(back.waitForExistence(timeout: 20))
     }
 
     private func tab(_ pane: Int, _ surface: Int) -> XCUIElement {

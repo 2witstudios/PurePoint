@@ -19,21 +19,27 @@ import SwiftUI
 
     var body: some View {
         NavigationStack(path: $path) {
-            Button("Open fixture workspace") {
-                if let machine = control.machines.first, let agent = machine.agents.first(where: { $0.id == "ag-first" }) {
-                    open(machine, agent)
-                    if control.selected?.agent == agent.id { path = [.agent] }
+            Button("Open fixture workspace", action: openWorkspace)
+                .disabled(control.machines.isEmpty)
+                .navigationDestination(for: MobileRoute.self) { _ in
+                    AgentScreen(model: control, actions: actions, open: open)
+                        .frame(width: width)
                 }
-            }
-            .disabled(control.machines.isEmpty)
-            .navigationDestination(for: MobileRoute.self) { _ in
-                AgentScreen(model: control, actions: actions, open: open)
-                    .frame(width: width)
-            }
+        }
+        // Enter through the same fixture route once the disposable bridge is ready.
+        .onChange(of: control.machines.isEmpty) { _, isEmpty in
+            if !isEmpty { openWorkspace() }
         }
         .task {
             control.transport(host: "fixture-only", connected: true, request: bridge.request)
         }
+    }
+
+    private func openWorkspace() {
+        guard let machine = control.machines.first,
+              let agent = machine.agents.first(where: { $0.id == "ag-first" }) else { return }
+        open(machine, agent)
+        if control.selected?.agent == agent.id { path = [.agent] }
     }
 
     private func open(_ machine: AgentMachine, _ agent: ControlledAgent) {
