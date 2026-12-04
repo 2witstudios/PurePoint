@@ -515,6 +515,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     is_dir: at(o, 'is_dir', boolean, '$'),
     size: at(o, 'size', number, '$'),
     modified_ms: at(o, 'modified_ms', number, '$'),
+    supports_exclusive_create: at(o, 'supports_exclusive_create', optional(boolean, false), '$'),
   }),
   fs_read_result: (o) => ({
     type: 'fs_read_result',

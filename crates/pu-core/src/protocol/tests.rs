@@ -2592,6 +2592,7 @@ fn given_fs_and_git_responses_should_round_trip_with_spec_shapes() {
                 is_dir: true,
                 size: 0,
                 modified_ms: 1,
+                supports_exclusive_create: Some(true),
             },
             "fs_stat_result",
         ),

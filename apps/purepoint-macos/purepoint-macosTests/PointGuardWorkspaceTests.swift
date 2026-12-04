@@ -127,6 +127,40 @@ import Testing
         }
     }
 
+    @Test func unsupportedNewerLayoutKeepsBothWorkspaceAndLegacyFiles() throws {
+        try withRegistry { _, root in
+            let layout = URL(fileURLWithPath: WorkspacePersistence.filePath(projectRoot: root))
+            let directory = layout.deletingLastPathComponent()
+            let legacy = directory.appendingPathComponent("grid-layout.json")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let newer = Data(#"{"version":900,"workspaces":{"future":"opaque"}}"#.utf8)
+            let old = Data(#"{"type":"leaf","leafId":0,"agentId":"ag-old"}"#.utf8)
+            try newer.write(to: layout)
+            try old.write(to: legacy)
+
+            #expect(try WorkspacePersistence.loadForRegistry(projectRoot: root).isEmpty)
+            #expect(try Data(contentsOf: layout) == newer)
+            #expect(try Data(contentsOf: legacy) == old)
+        }
+    }
+
+    @Test func localLayoutSaveRefusesALinkedDestination() throws {
+        try withRegistry { _, root in
+            let layout = URL(fileURLWithPath: WorkspacePersistence.filePath(projectRoot: root))
+            let target = layout.deletingLastPathComponent().appendingPathComponent("saved-layout.json")
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let original = Data(#"{"version":4,"workspaces":[]}"#.utf8)
+            try original.write(to: target)
+            try FileManager.default.createSymbolicLink(at: layout, withDestinationURL: target)
+
+            let revision = try LocalProjectHost.shared.stat(path: target.path).modifiedMs
+            #expect(WorkspacePersistence.saveLocal(Data(), projectRoot: root, expectedModifiedMs: revision) == .skipped)
+            WorkspacePersistence.clear(projectRoot: root)
+            #expect(try Data(contentsOf: target) == original)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: layout.path) == target.path)
+        }
+    }
+
     @Test func projectRootsHaveDistinctPointGuardLayouts() throws {
         try withRegistry { registry, root in
             let first = try registry.ensurePointGuardWorkspace(projectRoot: root)

@@ -1,0 +1,42 @@
+import { createInterface } from 'node:readline';
+
+if (process.argv.includes('--version')) {
+  console.log('codex-cli 0.171.0');
+  process.exit(0);
+}
+
+const input = createInterface({ input: process.stdin });
+const threadId = 'fixture-thread';
+const turnId = 'fixture-turn';
+const send = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+input.on('line', (line) => {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) return;
+  switch (method) {
+    case 'thread/start':
+    case 'thread/resume':
+      send({ id, result: { thread: { id: threadId, turns: [] }, model: 'fixture-model' } });
+      break;
+    case 'account/read':
+      send({ id, result: { account: { type: 'apiKey' } } });
+      break;
+    case 'turn/start':
+      send({ id, result: { turn: { id: turnId, status: 'inProgress' } } });
+      send({ method: 'turn/started', params: { threadId, turn: { id: turnId } } });
+      send({
+        method: 'item/completed',
+        params: {
+          threadId,
+          turnId,
+          item: { id: 'fixture-reply', type: 'agentMessage', text: 'Saved chat fixture reply' },
+        },
+      });
+      send({
+        method: 'turn/completed',
+        params: { threadId, turn: { id: turnId, status: 'completed' } },
+      });
+      break;
+    default:
+      send({ id, result: { data: [] } });
+  }
+});

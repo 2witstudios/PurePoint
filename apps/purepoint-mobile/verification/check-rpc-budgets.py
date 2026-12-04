@@ -8,6 +8,7 @@ bridge = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "bridge"
 terminals = (bridge / "terminals.js").read_text()
 daemon = (bridge / "daemon.js").read_text()
 workspace = (bridge / "workspace.js").read_text()
+layout = (bridge / "workspace-layout.js").read_text()
 timing = (root / "PurePoint/ChatDomain.swift").read_text().split("enum MobileRPCTiming", 1)[1]
 fleet = terminals.split('if (r.op === "agents") {', 1)[1].split('if (r.op === "terminal.open"', 1)[0]
 limit = int(re.search(r"machines.length > (\d+)", fleet)[1])
@@ -47,9 +48,13 @@ assert re.search(r'daemonRequest\(\s*machine\.socket,\s*\{ type: "health" \}', s
 target_ms = 3 * request_ms
 global_management_ms = 2 * request_ms
 catalog_ms = catalog_stages * request_ms
+layout_request_ms = int(re.search(r"timeout:\s*(\d+),\s*maxFrameBytes", workspace)[1])
+layout_attempts = int(re.search(r"attempt < (\d+)", layout)[1])
+# Include both anchor checks and the post-spawn registration recheck.
+placement_ms = 3 * request_ms + (1 + 3 * layout_attempts) * layout_request_ms
 matrix = {
-    "workspace.spawn": (target_ms + catalog_ms + spawn_dispatch_ms, 390_000),
-    "workspace.terminal": (target_ms + catalog_ms + short_dispatch_ms, 100_000),
+    "workspace.spawn": (target_ms + catalog_ms + spawn_dispatch_ms + placement_ms, 440_000),
+    "workspace.terminal": (target_ms + catalog_ms + short_dispatch_ms + placement_ms, 145_000),
     "workspace.createWorktree": (target_ms + short_dispatch_ms, 100_000),
     "workspace.rename": (target_ms + short_dispatch_ms, 100_000),
     "workspace.stop": (target_ms + short_dispatch_ms, 100_000),
@@ -58,6 +63,8 @@ matrix = {
     "workspace.reorderProjects": (global_management_ms + short_dispatch_ms, 100_000),
     "workspace.catalog": (target_ms + catalog_ms, 35_000),
     "workspace.inventory": (target_ms, 35_000),
+    "workspace.layout": (target_ms + request_ms + layout_request_ms, 35_000),
+    "workspace.selectTab": (target_ms + request_ms + 3 * layout_attempts * layout_request_ms, 50_000),
 }
 for operation, (bridge_ms, expected_phone_ms) in matrix.items():
     assert phone_ms.get(operation, 35_000) == expected_phone_ms, (operation, "Exact receipt deadline mismatch")

@@ -275,6 +275,7 @@ export type Response =
       is_dir: boolean;
       size: number;
       modified_ms: number;
+      supports_exclusive_create?: boolean;
     }
   | {
       type: 'fs_read_result';

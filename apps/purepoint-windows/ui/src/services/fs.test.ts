@@ -82,6 +82,7 @@ describe('daemonLayoutHostIO', () => {
             is_dir: false,
             size: 0,
             modified_ms: 0,
+            supports_exclusive_create: true,
           };
         case 'fs_read':
           return {
@@ -110,6 +111,22 @@ describe('daemonLayoutHostIO', () => {
       expected_modified_ms: 9,
       create_dirs: true,
     });
+    await expect(io.write('/p', 'é', null)).resolves.toBe(10);
+    expect(requests[3]).toMatchObject({ type: 'fs_stat' });
+    expect(requests[4]).toMatchObject({ type: 'fs_write', expected_modified_ms: -1 });
+  });
+
+  it('asks for a daemon update before creating a layout on an older remote', async () => {
+    const { io, requests } = host(() => ({
+      type: 'fs_stat_result',
+      path: '/p',
+      exists: false,
+      is_dir: false,
+      size: 0,
+      modified_ms: 0,
+    }));
+    await expect(io.write('/p', '{}', null)).rejects.toThrow('Update the remote daemon');
+    expect(requests.map(({ type }) => type)).toEqual(['fs_stat']);
   });
 
   it('maps not_found to a missing file and conflict to a write conflict', async () => {

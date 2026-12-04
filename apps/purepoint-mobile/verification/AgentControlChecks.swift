@@ -27,6 +27,7 @@ import Foundation
         try await AgentControlScenarios.reconnectReopensDroppedAgentOnlyOnSameHost()
         try await AgentControlScenarios.relaunchedSelectionUsesExactNestedDestination()
         try await AgentControlScenarios.closeUsesOriginatingTransportAndNeverLeavesPendingDraft()
+        try await AgentControlScenarios.replacingAChatKeepsTheDestinationOpen()
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()
         try await AgentControlScenarios.eventsBeforeReceiptAndReset()
         try await AgentControlScenarios.hostSwitchFencesLateOpenAndDraftCallbacks()

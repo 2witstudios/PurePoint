@@ -254,7 +254,7 @@ describe('PaneGridView', () => {
     });
     const openBrowser = screen.queryByRole('button', { name: 'Open Browser' });
     expect(openBrowser).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'New Agent…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Tab…' }));
     await waitFor(() => {
       const presentation = usePaletteStore.getState().presentation;
       expect(presentation?.items.some((item) => item.kind === 'files')).toBe(true);

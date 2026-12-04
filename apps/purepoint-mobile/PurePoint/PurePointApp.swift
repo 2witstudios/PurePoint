@@ -9,9 +9,24 @@ enum LaunchLog {
     init() { LaunchLog.logger.notice("SwiftUI App initialized") }
     var body: some Scene {
         WindowGroup {
-            ChatView().tint(Theme.accentText).preferredColorScheme(.dark)
+            root.tint(Theme.accentText).preferredColorScheme(.dark)
                 // The iPhone has no tree-sitter grammars; fenced code uses the shared regex highlighter.
                 .environment(\.chatCodeHighlighter, .regex)
         }
+    }
+
+    @ViewBuilder private var root: some View {
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let mode = environment["PUREPOINT_MANAGED_CHAT_FIXTURE"], ["fresh", "active", "view", "inventory-gap"].contains(mode),
+           let session = environment["PUREPOINT_MANAGED_CHAT_SESSION"].flatMap(UUID.init(uuidString:)) {
+            ManagedChatAcceptanceFixture(
+                mode: mode, width: environment["PUREPOINT_MANAGED_CHAT_WIDTH"] == "320" ? 320 : nil, session: session)
+        } else {
+            ChatView()
+        }
+        #else
+        ChatView()
+        #endif
     }
 }

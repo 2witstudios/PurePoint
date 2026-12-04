@@ -5,6 +5,7 @@
 //  Created by Jonathan Woodall on 2/28/26.
 //
 
+import AppKit
 import XCTest
 
 final class purepoint_macosUITests: XCTestCase {
@@ -29,6 +30,128 @@ final class purepoint_macosUITests: XCTestCase {
         app.launch()
 
         // Use XCTAssert and related functions to verify your tests produce the correct results.
+    }
+
+    @MainActor
+    func testFreshCodexShowsAndOpensPaneControls() throws {
+        try exerciseChatChrome(active: false)
+    }
+
+    @MainActor
+    func testExistingCodexShowsAndRestoresPaneControls() throws {
+        try exerciseChatChrome(active: true)
+    }
+
+    @MainActor
+    private func exerciseChatChrome(active: Bool) throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launchEnvironment["PP_CHAT_CHROME_ACTIVE"] = active ? "1" : "0"
+        app.launchArguments += ["-PP_appearance", active ? "dark" : "light"]
+        app.launch()
+        defer { app.terminate() }
+
+        let message = "Check restored workspace tabs"
+        let chat = active
+            ? app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", message, message)).firstMatch
+            : app.staticTexts["agent-chat-welcome-title"]
+        retain(app.screenshot(), named: "Candidate launch")
+        XCTAssertTrue(chat.waitForExistence(timeout: 12), app.debugDescription)
+        let plus = app.buttons.matching(identifier: "pane-action-New Tab").firstMatch
+        let split = app.buttons.matching(identifier: "pane-action-Split Below").firstMatch
+        try assertPainted(plus)
+        try assertPainted(split)
+        retain(app.windows.firstMatch.screenshot(), named: active ? "Existing Codex" : "Fresh Codex")
+
+        let window = app.windows.firstMatch
+        let hideSidebar = app.buttons.matching(identifier: "pane-action-Hide Workspace Sidebar").firstMatch
+        XCTAssertTrue(hideSidebar.waitForExistence(timeout: 3))
+        hideSidebar.click()
+        let showSidebar = app.buttons.matching(identifier: "pane-action-Show Workspace Sidebar").firstMatch
+        XCTAssertTrue(showSidebar.waitForExistence(timeout: 3))
+        let originalWidth = window.frame.width
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.998, dy: 0.998))
+            .press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.998)))
+        XCTAssertLessThan(window.frame.width, originalWidth)
+        try assertPainted(plus)
+        try assertPainted(split)
+        retain(window.screenshot(), named: "Narrow workspace with files sidebar hidden")
+
+        let tab = { (surface: Int) in
+            app.descendants(matching: .any).matching(identifier: "pane-tab-\(surface)").firstMatch
+        }
+        let paletteSearch = app.descendants(matching: .any).matching(identifier: "command-palette-search").firstMatch
+        // Click the coordinate instead of asking accessibility to invoke the button.
+        plus.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(paletteSearch.waitForExistence(timeout: 4))
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(tab(2).waitForExistence(timeout: 4))
+        split.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(paletteSearch.waitForExistence(timeout: 4))
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(app.buttons.matching(identifier: "pane-action-Close Pane").firstMatch.waitForExistence(timeout: 4))
+
+        let divider = app.descendants(matching: .any).matching(identifier: "pane-split-divider").firstMatch
+        XCTAssertTrue(divider.waitForExistence(timeout: 3))
+        XCTAssertTrue(tab(3).exists)
+        let unadjusted = tab(3).frame.minY
+        let dividerPoint = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        dividerPoint.press(forDuration: 0.1, thenDragTo: dividerPoint.withOffset(CGVector(dx: 0, dy: 48)))
+        XCTAssertGreaterThan(tab(3).frame.minY, unadjusted + 24)
+        let ratio = splitFraction(top: tab(0), bottom: tab(3), window: window)
+        tab(1).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(tab(1).isSelected)
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+
+        app.launch()
+        XCTAssertTrue(app.buttons.matching(identifier: "pane-action-Close Pane").firstMatch.waitForExistence(timeout: 12))
+        XCTAssertEqual(app.buttons.matching(identifier: "pane-action-New Tab").count, 2)
+        XCTAssertTrue(tab(1).isSelected)
+        XCTAssertTrue(tab(1).label.contains("Companion Codex"))
+        XCTAssertTrue(tab(3).exists)
+        XCTAssertFalse([0, 2, 1, 3].contains { tab($0).label.contains("Separate Codex") })
+        XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "pane-tab-")).count, 4)
+        XCTAssertTrue(showSidebar.exists)
+        XCTAssertLessThan(tab(0).frame.minX, tab(2).frame.minX)
+        XCTAssertLessThan(tab(2).frame.minX, tab(1).frame.minX)
+        XCTAssertLessThan(tab(2).frame.minY, tab(3).frame.minY)
+        XCTAssertEqual(splitFraction(top: tab(0), bottom: tab(3), window: window), ratio, accuracy: 0.02)
+        retain(app.windows.firstMatch.screenshot(), named: "Reopened workspace")
+        tab(0).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(chat.waitForExistence(timeout: 4))
+    }
+
+    private func splitFraction(top: XCUIElement, bottom: XCUIElement, window: XCUIElement) -> CGFloat {
+        (bottom.frame.minY - top.frame.minY) / (window.frame.maxY - top.frame.minY)
+    }
+
+    @MainActor
+    private func assertPainted(_ button: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertTrue(button.waitForExistence(timeout: 4), file: file, line: line)
+        XCTAssertTrue(button.isHittable, file: file, line: line)
+        let pixels = try XCTUnwrap(NSBitmapImageRep(data: button.screenshot().pngRepresentation), file: file, line: line)
+        let x = pixels.pixelsWide / 2
+        let y = pixels.pixelsHigh / 2
+        var darkPixels = 0
+        var lightPixels = 0
+        for column in max(0, x - 5)..<min(pixels.pixelsWide, x + 6) {
+            for row in max(0, y - 5)..<min(pixels.pixelsHigh, y + 6) {
+                guard let pixel = pixels.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB) else { continue }
+                let brightness = (pixel.redComponent + pixel.greenComponent + pixel.blueComponent) / 3
+                if brightness < 0.3 { darkPixels += 1 }
+                if brightness > 0.5 { lightPixels += 1 }
+            }
+        }
+        XCTAssertGreaterThan(darkPixels, 4, "The icon needs a visible dark strip behind it", file: file, line: line)
+        XCTAssertGreaterThan(lightPixels, 4, "The strip must paint a visible icon", file: file, line: line)
+    }
+
+    private func retain(_ screenshot: XCUIScreenshot, named name: String) {
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
 }

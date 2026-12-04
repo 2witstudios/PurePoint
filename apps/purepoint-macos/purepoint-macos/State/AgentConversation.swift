@@ -44,6 +44,12 @@ final class AgentConversation {
         self.agentId = agentId
     }
 
+    #if DEBUG && os(macOS)
+    func installFixtureSnapshot(_ snapshot: ConversationSnapshot) {
+        self.snapshot = snapshot
+    }
+    #endif
+
     var items: [ConversationItem] { snapshot?.items ?? [] }
     var requests: [ConversationRequest] { snapshot?.requests ?? [] }
     var isRunning: Bool { snapshot?.isRunning ?? false }

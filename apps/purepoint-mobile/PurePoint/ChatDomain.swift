@@ -422,8 +422,9 @@ enum MobileRPCTiming {
         switch operation {
         case "agents": return 150_000_000_000
         case "agent.prompt": return 390_000_000_000
-        case "workspace.spawn": return 390_000_000_000
-        case "workspace.terminal": return 100_000_000_000
+        case "workspace.spawn": return 440_000_000_000
+        case "workspace.terminal": return 145_000_000_000
+        case "workspace.selectTab": return 50_000_000_000
         case "workspace.createWorktree": return 100_000_000_000
         case "workspace.rename": return 100_000_000_000
         case "workspace.stop": return 100_000_000_000

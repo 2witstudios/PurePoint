@@ -40,8 +40,11 @@ struct PaneCellView: View {
         } else {
             VStack(spacing: 0) {
                 tabBar
+                    .fixedSize(horizontal: false, vertical: true)
+                    .zIndex(1)
                 content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
             }
         }
     }
@@ -180,7 +183,7 @@ private struct EmptyTabView: View {
                 .font(.caption)
                 .foregroundStyle(.quaternary)
             HStack(spacing: 8) {
-                Button("New Agent\u{2026}") {
+                Button("Open in Tab\u{2026}") {
                     openCommandPalette()
                 }
                 Button("Open Browser") {
