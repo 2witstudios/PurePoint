@@ -618,6 +618,8 @@ export function workspaceConnection({
         return { selected: true };
       }
       const placement = launchPlacement(r);
+      if (placement && project?.isMachineHome)
+        fail("target", "Pane placement requires a registered project");
       let savedWorkspace = false;
       if (r.name !== undefined && !bounded(r.name, 80))
         fail("invalid", "Name requires 1–80 UTF-8 bytes");

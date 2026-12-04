@@ -1030,7 +1030,8 @@ struct AgentScreen: View {
         return layout
     }
     private var compact: Bool {
-        guard UIDevice.current.userInterfaceIdiom == .phone, target != nil, let agent = model.agent else { return false }
+        guard UIDevice.current.userInterfaceIdiom == .phone, let target, !target.isMachineHome,
+              let agent = model.agent else { return false }
         return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
     }
 
@@ -1051,7 +1052,7 @@ struct AgentScreen: View {
         VStack(spacing: 0) {
             if compact, let target {
                 compactHeader(target)
-            } else if (UIDevice.current.userInterfaceIdiom != .phone || model.agent?.isChat == false),
+            } else if (UIDevice.current.userInterfaceIdiom != .phone || model.agent?.isChat == false || target?.isMachineHome == true),
                       siblings.count > 1 || target != nil {
                 tabStrip
             }
@@ -1083,7 +1084,7 @@ struct AgentScreen: View {
         }
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: open,
-                         newWorktree: target.placement == nil ? { creatingWorktree = target } : nil,
+                         newWorktree: target.placement == nil && !target.isMachineHome ? { creatingWorktree = target } : nil,
                          workspaceHeader: compact)
         }
         .sheet(isPresented: $usagePresented) {

@@ -2014,6 +2014,20 @@ test("given a paired Home grant, should fence launch by the exact machine and ac
   assert.deepEqual(current.agents.map((agent) => agent.id), ["ag-home-first"]);
   assert.deepEqual(current.worktrees, []);
 
+  const beforePlacement = f.requests.length;
+  const placement = await paired.request({
+    ...request,
+    operationId: "home-placement",
+    workspaceId: "ws-ag-home-first",
+    anchorAgentId: "ag-home-first",
+    leafId: 0,
+    placementAction: "tab",
+  });
+  assert.equal(placement.state, "failed");
+  assert.match(placement.message, /requires a registered project/);
+  assert.equal(f.requests.slice(beforePlacement).some(({ type }) =>
+    ["fs_read", "fs_write", "spawn_machine_home"].includes(type)), false);
+
   f.reportHome("/private/state/different-home");
   assert.equal((await paired.request({ ...request, operationId: "home-repointed" })).state, "failed");
   f.grantHome(null);
