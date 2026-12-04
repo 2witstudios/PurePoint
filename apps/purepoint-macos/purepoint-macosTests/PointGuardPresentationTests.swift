@@ -297,11 +297,11 @@ final class PointGuardPresentationTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
         }
-        let saving = expectation(description: "Submission is waiting for confirmed persistence")
+        let enteredSave = DispatchSemaphore(value: 0)
         let allowSave = DispatchSemaphore(value: 0)
         let model = PiChatModel(defaults: defaults, recoveryDirectory: directory, confirmSubmissionSave: { receipts in
-            saving.fulfill()
-            guard allowSave.wait(timeout: .now() + .seconds(10)) == .success else { throw CancellationError() }
+            enteredSave.signal()
+            guard allowSave.wait(timeout: .now() + .seconds(60)) == .success else { throw CancellationError() }
             try PiLocalRecoveryStore.save(receipts, name: "submissions", directory: directory)
         })
         model.updatePointGuardChatGrant("send")
@@ -310,15 +310,20 @@ final class PointGuardPresentationTests: XCTestCase {
         model.draft = "Send only with the original grant"
         model.addAttachment(file("A"))
         model.submit(mode: "send")
-        let enteredPersistence = await XCTWaiter.fulfillment(of: [saving], timeout: 5)
-        XCTAssertEqual(enteredPersistence, .completed)
-        XCTAssertEqual(model.submissions.last?.status, "Sending")
-
-        model.updatePointGuardChatGrant("read")
-        model.updatePointGuardChatGrant("send")
-        allowSave.signal()
-        for _ in 0..<50 where model.submissions.last?.status == "Sending" {
-            try await Task.sleep(for: .milliseconds(20))
+        do {
+            defer { allowSave.signal() }
+            // Let the main-actor submission task advance while the persistence writer starts.
+            guard try await waitForPersistence({ enteredSave.wait(timeout: .now()) == .success }) else {
+                XCTFail("The submission did not reach confirmed persistence.")
+                return
+            }
+            XCTAssertEqual(model.submissions.last?.status, "Sending")
+            model.updatePointGuardChatGrant("read")
+            model.updatePointGuardChatGrant("send")
+        }
+        guard try await waitForPersistence({ model.submissions.last?.status != "Sending" }) else {
+            XCTFail("The submission did not finish after confirmed persistence.")
+            return
         }
 
         let receipt = try XCTUnwrap(model.submissions.last)
@@ -326,6 +331,15 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertTrue(receipt.status.contains("access or conversation changed before sending"))
         XCTAssertEqual(receipt.sessionId, "A")
         XCTAssertEqual(receipt.attachments?.map(\.id), ["A"])
+    }
+
+    @MainActor private func waitForPersistence(_ ready: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !ready() {
+            guard ContinuousClock.now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return true
     }
 
     #endif
