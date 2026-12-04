@@ -76,6 +76,7 @@ struct SidebarResizeHandle: View {
                 return .handled
             }
             .accessibilityElement()
+            .accessibilityIdentifier("sidebar-resize-handle")
             .accessibilityLabel("Resize sidebar")
             .accessibilityValue(width == SidebarWidth.rail ? "Rail" : "\(Int(width)) points")
             .accessibilityAdjustableAction { direction in
