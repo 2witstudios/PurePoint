@@ -221,10 +221,12 @@ impl Engine {
         let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, bare_launch);
         configured.extend_from_slice(extra_args);
         let mut session = configured_session(kind, configured);
-        // A model in the launch args wins; then the agent's configured default.
-        session.model = session
-            .model
-            .or_else(|| agent_cfg.chat_model().map(str::to_owned));
+        // A model named in the agent's command is as explicit as one in the
+        // launch args; the configured default applies only when neither names
+        // one. The command's flags precede the launch args on a terminal command
+        // line, so a launch-args model wins over a command model.
+        let command_model = configured_session(kind, args.clone()).model;
+        session.model = session.model.or(command_model);
         let cannot_translate = |arg: &str| Response::Error {
             code: "INVALID_ARGUMENT".into(),
             message: match arg.split('=').next() {
@@ -272,13 +274,17 @@ impl Engine {
                 return Err(cannot_translate(arg));
             }
             // The command's flags precede launchArgs and --agent-args in a terminal.
-            session.model = session.model.or(command_session.model);
             session.sandbox = session.sandbox.or(command_session.sandbox);
             if session.permission == PermissionMode::AgentDefault {
                 session.permission = command_session.permission;
             }
             args = std::mem::take(&mut command_session.rest);
         }
+
+        // The configured default is the last resort.
+        session.model = session
+            .model
+            .or_else(|| agent_cfg.chat_model().map(str::to_owned));
 
         // A custom command may already start the protocol server.
         if agent_cfg.driver.is_none() || args.is_empty() {
@@ -1811,13 +1817,13 @@ mod tests {
         (engine, pr, tmp)
     }
 
-    fn fake_chat_launch(pr: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
+    fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
         Request::Spawn {
             prefer_chat: Default::default(),
             mode,
             project_root: pr.into(),
             prompt: prompt.into(),
-            agent: "fake".into(),
+            agent: agent.into(),
             name: None,
             base: None,
             root: true,
@@ -1833,13 +1839,30 @@ mod tests {
     }
 
     async fn spawn(engine: &Engine, pr: &str, prompt: &str, mode: Option<AgentMode>) -> Response {
+        spawn_as(engine, pr, "fake", prompt, mode).await
+    }
+
+    async fn spawn_as(
+        engine: &Engine,
+        pr: &str,
+        agent: &str,
+        prompt: &str,
+        mode: Option<AgentMode>,
+    ) -> Response {
         engine
-            .handle_request(fake_chat_launch(pr, prompt, mode))
+            .handle_request(fake_chat_launch(pr, agent, prompt, mode))
             .await
     }
 
     async fn spawned(engine: &Engine, pr: &str, prompt: &str) -> String {
         match spawn(engine, pr, prompt, None).await {
+            Response::SpawnResult { agent_id, .. } => agent_id,
+            other => panic!("expected SpawnResult, got {other:?}"),
+        }
+    }
+
+    async fn spawned_as(engine: &Engine, pr: &str, agent: &str) -> String {
+        match spawn_as(engine, pr, agent, "", None).await {
             Response::SpawnResult { agent_id, .. } => agent_id,
             other => panic!("expected SpawnResult, got {other:?}"),
         }
@@ -2025,15 +2048,22 @@ mod tests {
         assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
     }
 
+    /// The config for one chat agent running `command`.
+    fn agent_yaml(agent: &str, driver: &str, command: &str, fields: &str) -> String {
+        format!(
+            "agents:\n  {agent}:\n    name: {agent}\n    command: {command}\n    driver: {driver}\n    mode: chat\n{fields}"
+        )
+    }
+
     /// A project whose `fake` chat agent has `fields` added to its config.
     async fn configured(driver: &str, fields: &str) -> (Engine, String, TempDir) {
         let (engine, pr, tmp) = project().await;
-        let script = tmp.path().join("agent.sh");
-        let config = format!(
-            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: {driver}\n    mode: chat\n{fields}",
-            script.display()
-        );
-        std::fs::write(Path::new(&pr).join(".pu/config.yaml"), config).unwrap();
+        let command = format!("sh {}", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("fake", driver, &command, fields),
+        )
+        .unwrap();
         (engine, pr, tmp)
     }
 
@@ -2077,6 +2107,86 @@ mod tests {
         .await;
 
         // then
+        assert_eq!(launch.model.as_deref(), Some("args/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_command_that_sets_a_model_should_win_over_the_configured_one() {
+        // given — the command's flags come before the launch args in a terminal
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {} -m cmd/model", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("codex", "codex", &command, "    model: config/model\n"),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "codex").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("cmd/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_claude_command_that_sets_a_model_should_win_over_the_configured_one() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let command = format!(
+            "sh {} --model cmd/model",
+            tmp.path().join("agent.sh").display()
+        );
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("fake", "claude", &command, "    model: config/model\n"),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("cmd/model"));
+    }
+
+    #[tokio::test]
+    async fn given_launch_args_that_set_a_model_should_win_over_a_command_model() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {} -m cmd/model", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml(
+                "codex",
+                "codex",
+                &command,
+                "    launchArgs: \"--model args/model\"\n    model: config/model\n",
+            ),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "codex").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
         assert_eq!(launch.model.as_deref(), Some("args/model"));
     }
 
@@ -2965,7 +3075,7 @@ done
             .handle_request(Request::SpawnMachineHome {
                 scope: scope.clone(),
                 request_id: "machine-home-chat".into(),
-                launch: Box::new(fake_chat_launch("", "list the files", None)),
+                launch: Box::new(fake_chat_launch("", "fake", "list the files", None)),
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = reply else {

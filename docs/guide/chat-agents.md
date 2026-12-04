@@ -125,9 +125,9 @@ agents:
 ```
 
 Each agent keeps its own default, so changing one does not change the others.
-A `--model` in the agent's `launchArgs` wins over `model`, and a conversation
-you already have keeps the model you picked in it; the setting starts new
-conversations.
+A model set in the agent's `command` or `launchArgs` wins over `model` (launch
+args win over the command), and a conversation you already have keeps the model
+you picked in it; the setting starts new conversations.
 
 What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. Available models, modes and image upload appear as soon as the agent reports them. The model picker says **Model** until a current model is available.
 

@@ -28,9 +28,10 @@ export type AgentConfig = {
    */
   driver?: DriverKind;
   /**
-   * The model a chat agent starts on, in the agent's own `provider/model`
-   * form. A model in the launch args wins. Unset, the agent's own default
-   * applies; a terminal agent gets no flag for it.
+   * The model a chat agent starts on, as the agent itself names it (OpenCode
+   * uses `provider/model`, Claude `opus`). A model named in the agent's
+   * command or launch args wins (launch args over the command). Unset, the
+   * agent's own default applies; a terminal agent gets no flag for it.
    */
   model?: string;
 };
