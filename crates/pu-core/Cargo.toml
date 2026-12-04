@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+byo-agent-kit = { git = "https://github.com/2witstudios/byo-agent-kit", tag = "v0.1.0-alpha.1", version = "=0.1.0-alpha.1" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }
@@ -27,7 +28,7 @@ ts-rs = { version = "12", optional = true, features = ["chrono-impl", "indexmap-
 
 [features]
 # Derive `ts_rs::TS` on the wire protocol types; see apps/purepoint-windows/README.md.
-ts = ["dep:ts-rs"]
+ts = ["dep:ts-rs", "byo-agent-kit/ts"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
