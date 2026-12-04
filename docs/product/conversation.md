@@ -13,7 +13,7 @@ Research and the comparison with T3 Code: `docs/research/unified-conversation-ad
 ```
 agent's own program (claude, codex, opencode, …), signed in as usual
    ↕  newline-delimited JSON over stdin/stdout
-driver  (pure state machine, pu-core/src/conversation/{claude,codex,acp}.rs)
+driver  (pure state machine, selected by pu-core; byo-agent-kit supplies ACP)
    →  Event  →  Conversation reducer  →  Snapshot
 chat host  (pu-engine/src/chat.rs): process, pipes, persistence
    →  conversation_get / conversation_subscribe / conversation_poll  →  CLI and apps
@@ -235,6 +235,8 @@ PurePoint supplies the note through the adapter's instruction channel when avail
 - An idle ACP process can be reopened by exact native ID. If the adapter cannot load it or refuses, the saved transcript remains readable and the user can explicitly start a new conversation. A failed load never creates a replacement session or replays its prompt. Point Guard does not queue additional turns on the daemon while an active turn is running.
 - ACP approvals use the current session and process's exact request and option IDs. Session-scoped ACP forms can ask text, choice or boolean questions through the shared renderer. URL forms and fields outside the supported form subset are rejected. Model, mode, compaction and attachment controls reflect the adapter's reported capabilities.
 - The existing phone grant rules in CONV-033 and REQ-CONV-042 apply to ordinary chat agents. Point Guard uses the stricter PGSET rules, including for approvals, questions, attachments, interrupt and history selection. Read access includes browsing older conversations in the host's selected backend and folder without changing the host selection.
+
+[The ACP upgrade check](../../scripts/check-point-guard-acp-upgrade.py) creates a disposable Point Guard conversation with a baseline daemon and resumes it with a candidate daemon. It checks the conversation and native session IDs, transcript, authorization, approval options, native mode, and persisted paths.
 
 ## Requirements
 

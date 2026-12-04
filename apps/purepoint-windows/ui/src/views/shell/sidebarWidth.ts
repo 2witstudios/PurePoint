@@ -1,52 +1,75 @@
-// The left sidebar's width (WIN-7.1). The Mac's sidebar column is fixed at the ideal width; on
-// Windows it is resizable between the theme's min and max widths (PurePointTheme.sidebarMinWidth,
-// sidebarMaxWidth) and the width survives a relaunch.
 import { create } from 'zustand';
 import { browserStorage } from '../../state/storage.ts';
 
 export const SIDEBAR_WIDTH_KEY = 'purepoint.sidebar.width.v1';
-/** PurePointTheme.sidebarMinWidth / sidebarIdealWidth / sidebarMaxWidth (tokens.css). */
-export const SIDEBAR_MIN_WIDTH = 200;
+const EXPANDED_KEY = 'purepoint.sidebar.expanded-width.v1';
+export const SIDEBAR_MIN_WIDTH = 52;
 export const SIDEBAR_IDEAL_WIDTH = 240;
-export const SIDEBAR_MAX_WIDTH = 320;
+export const SIDEBAR_MAX_WIDTH = 360;
+export const SIDEBAR_MIN_EXPANDED_WIDTH = 120;
+const SNAP_WIDTH = 100;
+const WORKSPACE_MIN_WIDTH = 300;
 
-export function clampSidebarWidth(width: number): number {
-  if (!Number.isFinite(width)) return SIDEBAR_IDEAL_WIDTH;
-  return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+export function sidebarCapacity(shellWidth: number): number {
+  if (shellWidth <= 0) return SIDEBAR_MAX_WIDTH;
+  return clampSidebarWidth(shellWidth - WORKSPACE_MIN_WIDTH - 1);
 }
 
-export function loadSidebarWidth(storage: Storage | null): number {
+export function clampSidebarWidth(width: number, maximum = SIDEBAR_MAX_WIDTH): number {
+  if (!Number.isFinite(width)) return SIDEBAR_IDEAL_WIDTH;
+  return Math.round(Math.min(maximum, Math.max(SIDEBAR_MIN_WIDTH, width)));
+}
+
+export function visibleSidebarWidth(width: number, maximum: number): number {
+  return maximum < SIDEBAR_MIN_EXPANDED_WIDTH
+    ? SIDEBAR_MIN_WIDTH
+    : clampSidebarWidth(width, maximum);
+}
+
+function settledWidth(width: number, maximum = SIDEBAR_MAX_WIDTH): number {
+  const bounded = clampSidebarWidth(width, maximum);
+  return bounded <= SNAP_WIDTH || maximum < SIDEBAR_MIN_EXPANDED_WIDTH
+    ? SIDEBAR_MIN_WIDTH
+    : Math.max(SIDEBAR_MIN_EXPANDED_WIDTH, bounded);
+}
+
+function readWidth(storage: Storage | null, key: string): number {
   try {
-    const raw = storage?.getItem(SIDEBAR_WIDTH_KEY) ?? null;
-    return raw === null ? SIDEBAR_IDEAL_WIDTH : clampSidebarWidth(Number(raw));
+    const raw = storage?.getItem(key) ?? null;
+    return raw === null ? SIDEBAR_IDEAL_WIDTH : settledWidth(Number(raw));
   } catch {
     return SIDEBAR_IDEAL_WIDTH;
   }
 }
 
-export interface SidebarWidthState {
+interface SidebarWidthState {
   readonly width: number;
-  /** Live width while dragging; not saved. */
-  preview(width: number): void;
-  /** Sets and saves the width. */
+  readonly expandedWidth: number;
+  readonly previewWidth: number | null;
+  preview(width: number | null): void;
   commit(width: number): void;
 }
 
-/** A store backed by `storage` (localStorage by default; null keeps it in memory). */
 export function createSidebarWidthStore(storage: Storage | null = browserStorage()) {
-  return create<SidebarWidthState>()((set) => ({
-    width: loadSidebarWidth(storage),
-    preview: (width) => {
-      set({ width: clampSidebarWidth(width) });
+  const width = readWidth(storage, SIDEBAR_WIDTH_KEY);
+  const expandedWidth = width > SIDEBAR_MIN_WIDTH ? width : readWidth(storage, EXPANDED_KEY);
+  return create<SidebarWidthState>()((set, get) => ({
+    width,
+    expandedWidth: Math.max(SIDEBAR_MIN_EXPANDED_WIDTH, expandedWidth),
+    previewWidth: null,
+    preview: (previewWidth) => {
+      set({ previewWidth });
     },
-    commit: (width) => {
-      const clamped = clampSidebarWidth(width);
+    commit: (value) => {
+      const next = settledWidth(value);
+      const expanded = next === SIDEBAR_MIN_WIDTH ? get().expandedWidth : next;
       try {
-        storage?.setItem(SIDEBAR_WIDTH_KEY, String(clamped));
+        storage?.setItem(EXPANDED_KEY, String(expanded));
+        storage?.setItem(SIDEBAR_WIDTH_KEY, String(next));
       } catch {
-        // Storage full or blocked: the width still applies for this session.
+        // The preference still applies in memory if storage is unavailable.
       }
-      set({ width: clamped });
+      set({ width: next, expandedWidth: expanded, previewWidth: null });
     },
   }));
 }

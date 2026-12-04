@@ -395,6 +395,12 @@ struct SidebarRowPresentation {
     var tooltip: String?
     var accessibilityLabel: String
 
+    mutating func includePath(_ path: [String]) {
+        var path = path
+        if let tooltip, tooltip != title { path.append(tooltip) }
+        tooltip = path.joined(separator: " › ")
+    }
+
     static func projectIsProminent(hasChildren: Bool, unread: Int) -> Bool {
         hasChildren || unread > 0
     }
