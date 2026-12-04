@@ -41,7 +41,6 @@ Key behaviors:
 | `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project for every client of its owning daemon. Keeps the checkout, Git data and `.pu/`. Refuses while agents run unless `--suspend-agents` |
 | `pu agents list` | `--global`, `--state running\|suspended\|broken\|unknown`, `--json` | List agent instances with ownership |
 | `pu worktrees list` | `--global`, `--json` | List worktrees with ownership |
-| `pu migrate-worktrees` | `--all`, `--apply`, `--parent CHILD=PARENT`, `--json` | Preview or apply the worktree manifest conversion on the owning host |
 | `pu bench [agent_id]` | `--all`, `--json` | Suspend (bench) agents |
 | `pu play <agent_id>` | `--json` | Resume a benched agent |
 | `pu kill` | `--agent`, `--worktree`, `--all` (mutually exclusive), `--include-root` (requires `--all`), `--json` | Kill agent(s) |
@@ -135,7 +134,7 @@ Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supp
 
 Validation: `crates/pu-cli/tests/global_inventory.rs` exercises real CLI processes and IPC from an unrelated cwd across two projects, root/worktree agents, scoped rejection, send/logs, bench/kill, standalone shells and registry restart. Engine inventory tests cover aliases, corrupt stores, invalid registrations, duplicate IDs, partial inventories and exited handles before reaping.
 
-The CLI verifies the daemon's wire protocol version before daemon commands. PurePoint release v0.14.0 shipped wire protocol 19 and introduced project manifest version 2. An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified.
+The CLI verifies the daemon's protocol version before daemon commands (currently 17). An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified.
 
 
 Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, session_id? }` returns `ReadResult` with runtime, exact session ID, source kind, normalized records, cursor and completeness indicators. See [Agent Conversation Reads](../product/agent-read.md). Resume uses exact recorded native identity; legacy unbound workers require `pu read AGENT --session ID`. No newest-session selection.
@@ -147,20 +146,6 @@ Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, 
 Without `--suspend-agents`, live terminal and chat agents block removal. With it, resumable agents are suspended and sessions that cannot be saved are reported as stopped (`killed` in JSON). A missing or unreadable manifest remains as found. If a readable manifest cannot be written, removal fails before the agents are stopped. If the later registry write fails, the project stays registered and the error identifies any suspension or stops already performed. Retrying can complete removal.
 
 Protocol 18 uses `reopen_project` for explicit registration. A legacy `init` aimed at a removed root returns `PROJECT_REMOVED` with instructions to update and reopen. Project spawn and resume require explicit reopen after removal.
-
-### Migrating worktree manifests
-
-`pu migrate-worktrees` previews one project on its owning host. Select the project
-with the global `--project ROOT` flag or run from the project root. With
-`--all`, preview the host's registered local projects. Supply `--apply` to
-write the conversion after reviewing the preview and upgrading the host so that
-all remaining writers are compatible. Parent overrides apply to one project.
-
-The migration leaves daemon lifecycle to the operator. A compatible daemon can
-read the converted worktrees immediately. If startup recovery of saved agents or
-held messages is needed, advise one relaunch after the full host batch. Omit
-restart guidance for previews and already-converted retries. See
-[WT-003 and REQ-WT-004](worktree-management.md#wt-003-nested-worktrees-and-child-prs).
 
 ## Chat delivery receipts
 
