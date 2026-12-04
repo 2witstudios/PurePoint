@@ -5,6 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- Set `model` on an agent in `.pu/config.yaml` to start its new chats on that model. Each agent keeps its own default, so changing one does not change the others; a `--model` in the agent's launch args still wins, and a conversation you already have keeps the model you picked in it. See `docs/guide/chat-agents.md`.
 - Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.
 - Use `pu send --steer` or the chat composer's send options to steer Codex or ask Claude to interrupt and send next. The receipt reports whether the message joined the turn, went into the queue, or has an uncertain outcome.
 - Point Guard can use Pi, Claude Code or another Agent Client Protocol adapter. Select the backend in Settings › Point Guard. ACP uses the rich agent chat in desktop panes and on paired phones, preserves separate history per backend, and follows the device's existing Point Guard access. The bundled Pi setup and its conversations are still available.

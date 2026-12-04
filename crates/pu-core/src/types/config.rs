@@ -30,6 +30,12 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub driver: Option<crate::conversation::DriverKind>,
+    /// The model a chat agent starts on, in the agent's own `provider/model`
+    /// form. A model in the launch args wins. Unset, the agent's own default
+    /// applies; a terminal agent gets no flag for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub model: Option<String>,
     /// Machine-level launch args from `~/.pu/agent-settings.yaml`, used only when
     /// the project leaves `launch_args` unset. Filled in at config resolution.
     #[serde(skip)]
@@ -55,6 +61,7 @@ impl AgentConfig {
             launch_args: None,
             mode: None,
             driver: None,
+            model: None,
             machine_launch_args: None,
             project_command: None,
             machine_command: None,
@@ -75,6 +82,15 @@ impl AgentConfig {
         self.launch_args
             .as_deref()
             .or(self.machine_launch_args.as_deref())
+    }
+
+    /// The model a chat agent starts on, or `None` for the agent's own
+    /// default. A blank value is unset.
+    pub fn chat_model(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
     }
 
     /// Drop every configured launch arg so the agent launches its bare command.
@@ -461,6 +477,44 @@ launchArgs: '--model opus --append-system-prompt "be terse"'
             config.configured_launch_args(),
             Some(&["--model".to_string(), "opus".to_string()][..])
         );
+    }
+
+    #[test]
+    fn given_an_agent_configured_with_a_model_should_keep_it_when_the_config_is_written() {
+        // given
+        let config: AgentConfig = serde_yaml_ng::from_str(
+            "name: opencode\ncommand: opencode\nmodel: zai-coding-plan/glm-5.4\n",
+        )
+        .unwrap();
+
+        // when
+        let written = serde_yaml_ng::to_string(&config).unwrap();
+
+        // then — a Settings save writes the config back and must not drop the model
+        assert!(
+            written.contains("model: zai-coding-plan/glm-5.4"),
+            "{written}"
+        );
+        let bare = serde_yaml_ng::to_string(&AgentConfig::named("opencode")).unwrap();
+        assert!(!bare.contains("model:"), "{bare}");
+    }
+
+    #[test]
+    fn given_a_blank_model_should_leave_the_agent_its_own_default() {
+        // given
+        let mut config = AgentConfig::named("opencode");
+
+        // then
+        for blank in ["", "  "] {
+            config.model = Some(blank.to_string());
+            assert_eq!(config.chat_model(), None, "{blank:?}");
+        }
+
+        // when
+        config.model = Some(" zai-coding-plan/glm-5.4 ".to_string());
+
+        // then
+        assert_eq!(config.chat_model(), Some("zai-coding-plan/glm-5.4"));
     }
 
     #[test]

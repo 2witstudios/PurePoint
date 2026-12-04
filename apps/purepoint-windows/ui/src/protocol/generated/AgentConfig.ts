@@ -27,4 +27,10 @@ export type AgentConfig = {
    * command that starts the agent's ACP server.
    */
   driver?: DriverKind;
+  /**
+   * The model a chat agent starts on, in the agent's own `provider/model`
+   * form. A model in the launch args wins. Unset, the agent's own default
+   * applies; a terminal agent gets no flag for it.
+   */
+  model?: string;
 };

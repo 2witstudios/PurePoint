@@ -1614,6 +1614,7 @@ mod tests {
         pu_core::types::AgentConfig {
             driver: Default::default(),
             mode: Default::default(),
+            model: Default::default(),
             name: name.into(),
             command: name.into(),
             prompt_flag: None,
@@ -1935,6 +1936,7 @@ mod tests {
         pu_core::types::AgentConfig {
             driver: Default::default(),
             mode: Default::default(),
+            model: Default::default(),
             name: name.into(),
             command: name.into(),
             prompt_flag: None,
@@ -1995,6 +1997,7 @@ mod workspace_catalog_tests {
         pu_core::types::AgentConfig {
             driver: Default::default(),
             mode: Default::default(),
+            model: Default::default(),
             name: "Friendly display label".into(),
             command: command.into(),
             prompt_flag: None,
@@ -2194,6 +2197,7 @@ mod windows_catalog_tests {
         pu_core::types::AgentConfig {
             driver: None,
             mode: None,
+            model: None,
             name: "Agent".into(),
             command: command.into(),
             prompt_flag: None,

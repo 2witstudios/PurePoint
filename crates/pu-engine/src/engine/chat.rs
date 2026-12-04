@@ -221,6 +221,10 @@ impl Engine {
         let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, bare_launch);
         configured.extend_from_slice(extra_args);
         let mut session = configured_session(kind, configured);
+        // A model in the launch args wins; then the agent's configured default.
+        session.model = session
+            .model
+            .or_else(|| agent_cfg.chat_model().map(str::to_owned));
         let cannot_translate = |arg: &str| Response::Error {
             code: "INVALID_ARGUMENT".into(),
             message: match arg.split('=').next() {
@@ -1957,6 +1961,98 @@ mod tests {
         let chat = engine.chat(&agent_id).await.expect("a chat agent");
         assert_eq!(chat.launch().model.as_deref(), Some("fast/model"));
         assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
+    }
+
+    /// A project whose `fake` chat agent has `fields` added to its config.
+    async fn configured(driver: &str, fields: &str) -> (Engine, String, TempDir) {
+        let (engine, pr, tmp) = project().await;
+        let script = tmp.path().join("agent.sh");
+        let config = format!(
+            "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: {driver}\n    mode: chat\n{fields}",
+            script.display()
+        );
+        std::fs::write(Path::new(&pr).join(".pu/config.yaml"), config).unwrap();
+        (engine, pr, tmp)
+    }
+
+    /// The launch of the chat agent that `configured` set up, once spawned.
+    async fn launch_with(driver: &str, fields: &str) -> crate::chat::Launch {
+        let (engine, pr, _tmp) = configured(driver, fields).await;
+        let agent_id = spawned(&engine, &pr, "").await;
+        engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_default_model_should_launch_its_chat_on_it() {
+        // given / when
+        let launch = launch_with("acp", "    model: fast/model\n").await;
+
+        // then
+        assert_eq!(launch.model.as_deref(), Some("fast/model"));
+    }
+
+    #[tokio::test]
+    async fn given_claude_and_codex_chats_should_also_start_on_the_configured_model() {
+        // given / when / then — each driver hands the model to its agent its own way
+        for driver in ["claude", "codex"] {
+            let launch = launch_with(driver, "    model: fast/model\n").await;
+            assert_eq!(launch.model.as_deref(), Some("fast/model"), "{driver}");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_launch_args_that_set_a_model_should_win_over_the_configured_one() {
+        // given / when
+        let launch = launch_with(
+            "acp",
+            "    launchArgs: \"--model args/model\"\n    model: config/model\n",
+        )
+        .await;
+
+        // then
+        assert_eq!(launch.model.as_deref(), Some("args/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_blank_configured_model_should_leave_the_chat_on_the_agent_s_own_default() {
+        // given / when
+        let launch = launch_with("acp", "    model: \"\"\n").await;
+
+        // then
+        assert_eq!(launch.model, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_default_model_should_set_it_when_its_session_opens() {
+        // given — the agent opens on "a/one" and confirms whichever model it is set to
+        let (engine, pr, tmp) = configured("acp", "    model: b/two\n").await;
+        std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_MODEL).unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then — the model is set before anything is prompted
+        let opened = until(&engine, &agent_id, |s| {
+            s.session.current_model.as_deref() == Some("b/two")
+        })
+        .await;
+        assert!(opened.turn.is_none());
+        let frames = Engine::chat_store(Path::new(&pr), &agent_id).with_extension("frames.ndjson");
+        let frames = std::fs::read_to_string(frames).unwrap();
+        let sent: Vec<&str> = frames
+            .lines()
+            .filter(|line| line.starts_with("{\"dir\":\"out\""))
+            .filter(|line| line.contains("session/set_config_option"))
+            .collect();
+        assert_eq!(sent.len(), 1, "{frames}");
+        assert!(sent[0].contains("\"value\":\"b/two\""), "{frames}");
+        assert!(!frames.contains("session/prompt"), "{frames}");
+        engine.chat(&agent_id).await.unwrap().stop().await;
     }
 
     #[tokio::test]
