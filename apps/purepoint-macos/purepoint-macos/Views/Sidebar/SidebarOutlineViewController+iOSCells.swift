@@ -306,7 +306,7 @@ enum SidebarRowContent {
         return group
     }
 
-    static func inlineAddButton(action: UIAction? = nil, menu: UIMenu? = nil) -> UIButton {
+    static func inlineAddButton(action: UIAction) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.contentInsets = .zero
         config.image = UIImage(systemName: "plus")
@@ -315,11 +315,7 @@ enum SidebarRowContent {
         button.tintColor = Theme.sidebarSecondaryText
         button.accessibilityLabel = "Add"
         button.isPointerInteractionEnabled = true
-        if let action { button.addAction(action, for: .primaryActionTriggered) }
-        if let menu {
-            button.menu = menu
-            button.showsMenuAsPrimaryAction = true
-        }
+        button.addAction(action, for: .primaryActionTriggered)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.widthAnchor.constraint(equalToConstant: 20).isActive = true
         button.heightAnchor.constraint(equalToConstant: 24).isActive = true

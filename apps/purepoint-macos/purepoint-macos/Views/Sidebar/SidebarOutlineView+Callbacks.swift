@@ -34,21 +34,6 @@ extension SidebarOutlineView {
             }
         }
 
-        vc.onAddTerminal = { project, worktree in
-            if settingsState.usePointGuardNames {
-                project.createAgent(agent: "terminal", prompt: "", selection: .worktree(worktree.id))
-            } else {
-                CommandPalettePanel.requestOpen {
-                    CommandPalettePanel.show(
-                        relativeTo: NSApp.keyWindow, items: [.builtIn(.terminal)],
-                        usePointGuardNames: false, initialItem: .builtIn(.terminal)
-                    ) { result in
-                        project.handlePaletteResult(result, selection: .worktree(worktree.id), hub: hub)
-                    }
-                }
-            }
-        }
-
         // Closing the row closes everything in it — agent tabs (killed via the registry's
         // onCloseAgent) and file tabs alike — so a workspace of only files can be closed too.
         vc.onKillWorkspace = { [registry] _, workspaceId in

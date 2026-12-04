@@ -42,7 +42,7 @@ final class SidebarMacCell: NSTableCellView {
     private var isRowHovered = false
     var isRowSelected = false { didSet { updateControls() } }
     var onToggle: (() -> Void)?
-    var onAdd: ((NSView) -> Void)?
+    var onAdd: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -151,7 +151,7 @@ final class SidebarMacCell: NSTableCellView {
         if onAdd != nil {
             let button = makeButton("plus", description: "Add", size: 11)
             button.target = self
-            button.action = #selector(add(_:))
+            button.action = #selector(add)
             button.widthAnchor.constraint(equalToConstant: 20).isActive = true
             button.heightAnchor.constraint(equalToConstant: 20).isActive = true
             stack.addArrangedSubview(button)
@@ -167,11 +167,12 @@ final class SidebarMacCell: NSTableCellView {
             })
         }
         if onAdd != nil {
-            actions.append(NSAccessibilityCustomAction(name: "Add") { [weak self] in
-                guard let self, let onAdd else { return false }
-                onAdd(self)
-                return true
-            })
+            actions.append(
+                NSAccessibilityCustomAction(name: "Add") { [weak self] in
+                    guard let onAdd = self?.onAdd else { return false }
+                    onAdd()
+                    return true
+                })
         }
         toolTip = row.tooltip
         setAccessibilityLabel(row.accessibilityLabel)
@@ -187,7 +188,7 @@ final class SidebarMacCell: NSTableCellView {
     }
 
     @objc private func toggle() { onToggle?() }
-    @objc private func add(_ sender: NSButton) { onAdd?(sender) }
+    @objc private func add() { onAdd?() }
 
     private func makeSlot(_ glyph: SidebarGlyph, machineColor: NSColor?) -> NSView {
         let slot = NSView()
