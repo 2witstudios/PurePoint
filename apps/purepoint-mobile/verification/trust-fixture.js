@@ -88,12 +88,13 @@ const timer = setInterval(async () => {
     await trust.revokeDevice(device.deviceId);
     await writeFile(path.join(directory, "revoked"), "done");
   } catch {}
-  for (const chat of ["off", "read", "send"])
+  for (const chat of ["off", "read", "restore-read", "send"])
     try {
       await rm(path.join(directory, `chat-${chat}`));
       const [terminals, management] = {
         off: ["off", false],
         read: ["view", false],
+        "restore-read": ["control", false],
         send: ["control", true],
       }[chat];
       await trust.setTerminals(device.deviceId, terminals);

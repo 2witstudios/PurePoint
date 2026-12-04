@@ -38,9 +38,6 @@ async function fontSizes(): Promise<(number | null)[]> {
 
 describe('Settings', () => {
   before(async () => {
-    await browser.execute(() => {
-      (window as unknown as HookWindow).__PU_OPENER_SPY__ = [];
-    });
     // Show the fixture's terminal agent, so the font size has a terminal to apply to.
     const row = $('[data-testid^="sidebar-row-agent-"]');
     await row.waitForExist({ timeout: 30_000 });
@@ -50,6 +47,10 @@ describe('Settings', () => {
         ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
     });
     await expect($('[data-testid="terminal-pane"] .xterm')).toBeDisplayed({ wait: 30_000 });
+    // WebDriver can start before the app replaces the initial WebView document.
+    await browser.execute(() => {
+      (window as unknown as HookWindow).__PU_OPENER_SPY__ = [];
+    });
   });
 
   it('changes the appearance and the terminal font size live', async () => {
