@@ -126,6 +126,16 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
 
     var recoverable: [PiSubmission] { submissions.filter(canRestore) }
 
+    var dismissOnlyRecoveries: [PiSubmission] {
+        guard canSendPointGuardChat, browsing == nil else { return [] }
+        return submissions.filter { $0.recoverable && $0.status != "Sending" && !canRestore($0) }
+    }
+
+    func recoveryPreview(_ submission: PiSubmission) -> String? {
+        guard canSendPointGuardChat, submission.originHost == recoveryHost else { return nil }
+        return submission.text
+    }
+
     private func canRestore(_ submission: PiSubmission) -> Bool {
         let session = snapshot?.sessionId
         // Older records only have their native session UUID.
@@ -707,6 +717,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         submissions.removeAll { $0.id == saved.id }
     }
     func dismissSubmission(_ id: String) {
+        guard canSendPointGuardChat else { return }
         guard submissions.first(where: { $0.id == id })?.status != "Sending" else {
             error = "Wait for this message's delivery result before dismissing it."; return
         }

@@ -370,24 +370,34 @@ struct PointGuardScreen: View {
                 HStack { Text("Extension offered a draft").font(.footnote); Spacer(); Button("Add to draft") { model.useEditorOffer() }; Button("Dismiss") { model.editorOffer = nil } }
                     .font(.footnote).padding(.horizontal, 8).accessibilityHint(String(offer.prefix(200)))
             }
-            if !model.recoverable.isEmpty {
-                DisclosureGroup("Recover messages (\(model.recoverable.count))") {
-                    ForEach(model.recoverable) { item in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(item.text).font(.callout).lineLimit(3).textSelection(.enabled)
-                            if let files = item.attachments, !files.isEmpty { Text(files.map(\.name).joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted) }
-                            Text(item.status).font(.caption).foregroundStyle(Theme.muted)
-                            HStack {
-                                if let scope = model.writeScope {
-                                    Button("Restore to draft") { model.restore(item, within: scope) }
-                                        .foregroundStyle(Theme.accentText)
+            let dismissible = model.dismissibleRecoveries
+            if !dismissible.isEmpty {
+                DisclosureGroup("Recover messages (\(dismissible.count))") {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(dismissible) { item in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(item.text).font(.callout).lineLimit(3).textSelection(.enabled)
+                                    if let files = item.attachments, !files.isEmpty {
+                                        Text(files.map(\.name).joined(separator: ", "))
+                                            .font(.caption).foregroundStyle(Theme.muted)
+                                    }
+                                    Text(item.status).font(.caption).foregroundStyle(Theme.muted)
+                                    HStack {
+                                        if model.canRestore(item), let scope = model.writeScope {
+                                            Button("Restore to draft") { model.restore(item, within: scope) }
+                                                .foregroundStyle(Theme.accentText)
+                                        }
+                                        Spacer()
+                                        Button("Dismiss") { model.dismissSubmission(item.id) }.foregroundStyle(Theme.muted)
+                                    }
+                                    .font(.footnote.weight(.semibold))
                                 }
-                                Spacer()
-                                Button("Dismiss") { model.dismissSubmission(item.id) }.foregroundStyle(Theme.muted)
+                                .padding(.vertical, 8)
                             }
-                            .font(.footnote.weight(.semibold))
-                        }.padding(.vertical, 8)
+                        }
                     }
+                    .frame(maxHeight: 156)
                 }
                 .font(.footnote.weight(.semibold)).tint(Theme.warning).foregroundStyle(Theme.warning)
                 .padding(.horizontal, 14).padding(.vertical, 10)

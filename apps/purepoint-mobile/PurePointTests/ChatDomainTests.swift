@@ -430,6 +430,7 @@ extension ChatDomainTests {
         model.draft = "Draft B"
         model.addAttachment(file("B"))
         XCTAssertTrue(model.recoverable.isEmpty)
+        XCTAssertEqual(model.dismissibleRecoveries.map(\.id), ["saved"])
         model.restore(receipt, within: scopeA)
         model.restore(receipt, within: try XCTUnwrap(model.writeScope))
         XCTAssertEqual(model.draft, "Draft B")
@@ -440,6 +441,7 @@ extension ChatDomainTests {
         let priorGrant = try XCTUnwrap(model.writeScope)
         model.applyChatGrant(.read, resync: false)
         XCTAssertTrue(model.recoverable.isEmpty)
+        XCTAssertTrue(model.dismissibleRecoveries.isEmpty)
         model.restore(receipt, within: priorGrant)
         model.applyChatGrant(.send, resync: false)
         model.restore(receipt, within: priorGrant)
@@ -456,6 +458,10 @@ extension ChatDomainTests {
         try model.apply(snapshot("B", 4))
         XCTAssertEqual(model.draft, "Draft B")
         XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        model.submissions = [receipt]
+        XCTAssertEqual(model.dismissibleRecoveries.map(\.id), ["saved"])
+        model.dismissSubmission(receipt.id)
+        XCTAssertTrue(model.submissions.isEmpty)
     }
 
     #if DEBUG

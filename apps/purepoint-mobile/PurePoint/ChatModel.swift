@@ -101,7 +101,12 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
     var draftKey: String { machineKey + ":" + (snapshot?.sessionId ?? machineSessions[machineKey] ?? "local") }
     var recoverable: [Submission] { submissions.filter(canRestore) }
 
-    private func canRestore(_ submission: Submission) -> Bool {
+    var dismissibleRecoveries: [Submission] {
+        guard chatGrant.canSend, browsing == nil else { return [] }
+        return submissions.filter { $0.recoverable && $0.status != "Sending" }
+    }
+
+    func canRestore(_ submission: Submission) -> Bool {
         chatGrant.canSend && browsing == nil && snapshot?.sessionId == submission.sessionId
             && submission.recoverable && submission.status != "Sending"
     }
@@ -711,6 +716,7 @@ private struct RecoveryPreferences: @unchecked Sendable { let value: UserDefault
         submissions.removeAll { $0.id == saved.id }
     }
     func dismissSubmission(_ id: String) {
+        guard chatGrant.canSend else { return }
         guard submissions.first(where: { $0.id == id })?.status != "Sending" else { error = "Wait for this message's delivery result before dismissing it."; return }
         submissions.removeAll { $0.id == id }
     }

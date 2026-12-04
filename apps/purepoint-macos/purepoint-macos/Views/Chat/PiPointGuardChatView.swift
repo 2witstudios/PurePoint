@@ -492,6 +492,25 @@ struct PiPointGuardChatView: View {
                     }
                 }
             }
+            let dismissOnly = model.dismissOnlyRecoveries
+            if !dismissOnly.isEmpty {
+                DisclosureGroup("Other saved messages (\(dismissOnly.count))") {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(dismissOnly) { receipt in
+                                HStack {
+                                    Text(model.recoveryPreview(receipt) ?? "Saved message")
+                                        .lineLimit(1).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Dismiss") { model.dismissSubmission(receipt.id) }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 156)
+                }
+                .font(AgentChatTheme.captionFont)
+            }
             if model.submissions.contains(where: { $0.status == "Sending" }) {
                 Text("Sending…").font(.system(size: 11)).foregroundStyle(.secondary)
             }
