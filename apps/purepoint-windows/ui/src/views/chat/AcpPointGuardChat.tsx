@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Request, Response } from '../../protocol';
 import type { DaemonRequester } from '../../services/daemonConnection.ts';
 import type { PiChatModel } from '../../state/piChat.ts';
+import { isLoopbackUrl } from '../../model/browser.ts';
 import type { JsonValue } from '../../model/piChatDomain.ts';
 import { AgentChatView } from './AgentChatView.tsx';
 import { PointGuardConversationLayout } from './PointGuardConversationLayout.tsx';
@@ -95,6 +96,7 @@ export function AcpPointGuardChat({
   expanded,
   onToggle,
   isFocused,
+  endpoint = '',
   tabBar,
 }: {
   chat: Pick<PiChatModel, 'pointGuardRequest'>;
@@ -103,6 +105,7 @@ export function AcpPointGuardChat({
   expanded: boolean;
   onToggle: () => void;
   isFocused: boolean;
+  endpoint?: string;
   tabBar?: ReactNode;
 }) {
   const client = useMemo(() => requester(chat, selected.session), [chat, selected.session]);
@@ -175,7 +178,11 @@ export function AcpPointGuardChat({
             client={client}
             directSend
             autoFocus={isFocused}
-            host={{ root: selected.cwd, allowRetry: false }}
+            host={{
+              root: selected.cwd,
+              allowRetry: false,
+              machineIdentity: isLoopbackUrl(endpoint.replace(/^ws/, 'http')) ? 'local' : null,
+            }}
           />
         </div>
       </PointGuardConversationLayout>

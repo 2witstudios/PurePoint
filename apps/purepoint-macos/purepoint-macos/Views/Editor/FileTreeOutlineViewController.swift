@@ -14,6 +14,7 @@ class FileTreeOutlineViewController: NSViewController, NSOutlineViewDataSource, 
     var onNodeCollapsed: ((FileTreeNode) -> Void)?
     /// Remote trees cannot be revealed in Finder; their files open as fetched local copies.
     var isLocal = true
+    var hostIdentity = "local"
     var onOpenLocalCopy: ((String) -> Void)?
 
     private var contextClickedNode: FileTreeNode?
@@ -38,6 +39,8 @@ class FileTreeOutlineViewController: NSViewController, NSOutlineViewDataSource, 
         outlineView.style = .sourceList
         outlineView.indentationPerLevel = 12
         outlineView.backgroundColor = .clear
+        outlineView.setDraggingSourceOperationMask(.copy, forLocal: true)
+        outlineView.setDraggingSourceOperationMask([], forLocal: false)
 
         let contextMenu = NSMenu()
         contextMenu.delegate = self
@@ -84,6 +87,15 @@ class FileTreeOutlineViewController: NSViewController, NSOutlineViewDataSource, 
             }
         }
         expandMatching(in: rootNodes)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> (any NSPasteboardWriting)? {
+        guard let node = item as? FileTreeNode, !node.isDirectory,
+              let data = try? JSONEncoder().encode(ChatComposerFilePath(absolutePath: node.absolutePath, host: hostIdentity))
+        else { return nil }
+        let writer = NSPasteboardItem()
+        writer.setData(data, forType: .init(ChatComposerFilePath.type))
+        return writer
     }
 
     // MARK: - NSOutlineViewDataSource
