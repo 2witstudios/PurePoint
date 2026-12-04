@@ -5,7 +5,7 @@
 // AgentsHubModels `AgentDefinition` / `SwarmDefinition` are thin copies of them). Their ids are
 // `scope:name`, as on the Mac.
 import type { AgentDefInfo, SwarmDefInfo } from '../protocol';
-import type { AgentVariant } from './agentVariant';
+import { type AgentVariant, createsWorktree } from './agentVariant';
 
 /** A file that can be opened into a file pane. */
 export interface PaletteFileEntry {
@@ -38,7 +38,11 @@ export type CommandPaletteResult =
       readonly name: string | null;
     }
   | { readonly kind: 'runSwarm'; readonly def: SwarmDefInfo }
-  | { readonly kind: 'createWorktree'; readonly name: string | null }
+  /**
+   * `nested` creates the worktree under the worktree the palette captured when it opened.
+   * Otherwise the worktree is created at the project level.
+   */
+  | { readonly kind: 'createWorktree'; readonly name: string | null; readonly nested: boolean }
   /** Show the file navigator in the pane, optionally opened on `path`. */
   | { readonly kind: 'openFilePane'; readonly path: string | null }
   | { readonly kind: 'openBrowserPane' }
@@ -214,7 +218,7 @@ export function skipsPromptPhase(item: CommandPaletteItem): boolean {
 export function isIndividualLaunch(item: CommandPaletteItem): boolean {
   switch (item.kind) {
     case 'builtIn':
-      return item.variant.kind !== 'worktree';
+      return !createsWorktree(item.variant);
     case 'agentDef':
       return true;
     default:
@@ -227,13 +231,13 @@ export const isQueryOnly = (item: CommandPaletteItem): boolean => item.kind === 
 
 /** The worktree-style name field should be shown in the prompt phase. */
 export const showsNameField = (item: CommandPaletteItem): boolean =>
-  item.kind === 'builtIn' && item.variant.kind === 'worktree';
+  item.kind === 'builtIn' && createsWorktree(item.variant);
 
 /** Whether the prompt field shows in the prompt phase. Worktree items only need a name. */
 export function showsPromptField(item: CommandPaletteItem): boolean {
   switch (item.kind) {
     case 'builtIn':
-      return item.variant.kind !== 'worktree';
+      return !createsWorktree(item.variant);
     case 'agentDef':
       return true;
     default:
@@ -250,6 +254,18 @@ export interface BuildItemsInput {
   readonly files?: readonly PaletteFileEntry[];
   /** Item ids in the user's order; unknown and repeated ids are ignored. */
   readonly preferredOrder?: readonly string[];
+  /** Where Worktree creates, which is always the project level. */
+  readonly worktreeSubtitle?: string | null;
+  /**
+   * Where Child Worktree creates under. Null (the default) means no worktree is selected, so there
+   * is nothing to create a child under and the row is not offered.
+   */
+  readonly childWorktreeSubtitle?: string | null;
+}
+
+/** Swift `AgentVariant.withSubtitle`: the same item, saying where it will create. */
+function withSubtitle(variant: AgentVariant, subtitle: string): AgentVariant {
+  return { ...variant, subtitle };
 }
 
 /**
@@ -259,7 +275,18 @@ export interface BuildItemsInput {
 export function buildItems(input: BuildItemsInput): CommandPaletteItem[] {
   const { includeFiles = false, includeBrowser = false, files = [], preferredOrder = [] } = input;
   const items: CommandPaletteItem[] = [
-    ...input.builtInVariants.map(builtInItem),
+    ...input.builtInVariants.flatMap((variant) => {
+      if (variant.kind === 'childWorktree') {
+        // A child needs a selected worktree to create under.
+        return input.childWorktreeSubtitle == null
+          ? []
+          : [builtInItem(withSubtitle(variant, input.childWorktreeSubtitle))];
+      }
+      if (variant.kind === 'worktree' && input.worktreeSubtitle != null) {
+        return [builtInItem(withSubtitle(variant, input.worktreeSubtitle))];
+      }
+      return [builtInItem(variant)];
+    }),
     ...(includeFiles ? [FILES_ITEM] : []),
     ...(includeBrowser ? [BROWSER_ITEM] : []),
     ...(includeFiles ? files.map(fileItem) : []),

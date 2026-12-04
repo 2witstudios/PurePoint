@@ -293,7 +293,8 @@ struct AppCommands: Commands {
                 agents: hub.agents,
                 swarms: hub.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
-                worktreeSubtitle: destination.subtitle
+                worktreeSubtitle: destination.subtitle,
+                childWorktreeSubtitle: destination.childSubtitle
             )
 
             CommandPalettePanel.show(
@@ -311,7 +312,8 @@ struct AppCommands: Commands {
                 agents: hub.agents,
                 swarms: hub.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
-                worktreeSubtitle: destination.subtitle
+                worktreeSubtitle: destination.subtitle,
+                childWorktreeSubtitle: destination.childSubtitle
             )
 
             AppLifecycleHooks.presentPalette?(

@@ -664,8 +664,8 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         let result: CommandPaletteResult
         switch item {
         case .builtIn(let v):
-            if v.kind == .worktree {
-                result = .createWorktree(name: nameOrNil)
+            if v.createsWorktree {
+                result = .createWorktree(name: nameOrNil, nested: v.kind == .childWorktree)
             } else {
                 result = .spawnBuiltIn(variant: v, prompt: promptOrNil, name: nameOrNil)
             }

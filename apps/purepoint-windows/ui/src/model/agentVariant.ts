@@ -4,7 +4,7 @@
 // `AgentConfigState` updates; here the caller passes them to `allVariants` explicitly.
 import type { SfSymbolName } from '../theme/icons';
 
-export type AgentVariantKind = 'agent' | 'terminal' | 'worktree';
+export type AgentVariantKind = 'agent' | 'terminal' | 'worktree' | 'childWorktree';
 
 export interface AgentVariant {
   readonly id: string;
@@ -62,6 +62,23 @@ export const WORKTREE: AgentVariant = {
   kind: 'worktree',
 };
 
+/**
+ * A child of the selected worktree. The palette offers it only while a worktree is selected; like
+ * `WORKTREE` it creates a checkout and never spawns, so its id is never sent.
+ */
+export const CHILD_WORKTREE: AgentVariant = {
+  id: 'claude',
+  displayName: 'Child Worktree',
+  icon: 'arrow.triangle.branch',
+  subtitle: 'Child of the selected worktree',
+  promptPlaceholder: 'Enter prompt...',
+  kind: 'childWorktree',
+};
+
+/** Swift `AgentVariant.createsWorktree`: the item creates a worktree instead of launching into the selected one. */
+export const createsWorktree = (variant: AgentVariant): boolean =>
+  variant.kind === 'worktree' || variant.kind === 'childWorktree';
+
 /** An agent the user added: its type is its name, and it runs `command`. */
 export function addedAgentVariant(name: string, command: string): AgentVariant {
   return {
@@ -79,6 +96,10 @@ export function allVariants(addedAgents: readonly AgentVariant[] = []): AgentVar
   return [CLAUDE, CODEX, OPENCODE, ...addedAgents, TERMINAL];
 }
 
+/**
+ * Both worktree actions. `Worktree` always creates at the project level; `Child Worktree` needs a
+ * selected worktree, so `buildItems` offers it only with one.
+ */
 export function variantsWithWorktree(addedAgents: readonly AgentVariant[] = []): AgentVariant[] {
-  return [...allVariants(addedAgents), WORKTREE];
+  return [...allVariants(addedAgents), WORKTREE, CHILD_WORKTREE];
 }

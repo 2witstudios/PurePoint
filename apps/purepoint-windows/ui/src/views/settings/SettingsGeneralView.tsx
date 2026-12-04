@@ -13,7 +13,11 @@ import {
   itemId,
 } from '../../model/commandPalette.ts';
 import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
-import { type AgentVariant, variantsWithWorktree } from '../../model/agentVariant.ts';
+import {
+  type AgentVariant,
+  CHILD_WORKTREE,
+  variantsWithWorktree,
+} from '../../model/agentVariant.ts';
 import type { AppState } from '../../state/appState.ts';
 import { agentConfigStateFor } from '../../state/agentConfigState.ts';
 import { agentsHubStateFor } from '../../state/agentsHubState.ts';
@@ -37,6 +41,9 @@ export function paletteItems(
 ): CommandPaletteItem[] {
   return buildItems({
     builtInVariants: variantsWithWorktree(addedAgents),
+    // Child Worktree is listed so it can be ordered like every other row; the palette itself
+    // offers it only while a worktree is selected.
+    childWorktreeSubtitle: CHILD_WORKTREE.subtitle,
     agents: agents.map(agentDefInfo),
     swarms: swarms.map(swarmDefInfo),
     preferredOrder: order,

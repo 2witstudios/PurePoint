@@ -50,11 +50,13 @@ contains pre-upgrade state.
 
 ## Create a child
 
-Choose **Worktree** from the **+** on the parent worktree or one of its agents,
-or press **Cmd+N** inside its workspace. The palette shows the destination.
-Once created, the branch has its own row below the parent. Use the same action
-on a child to create another level. The hierarchy belongs to the daemon that
-hosts the checkouts, so clients connected to that host see the same tree.
+Select the parent worktree or one of its agents, or press **Cmd+N** inside its
+workspace, then choose **Child Worktree**. The row names the branch the child
+starts from. **Worktree** always creates a top-level worktree, so making several
+in a row keeps them as siblings even though the selection moves into each one
+you make. Once created, the branch has its own row below the parent. Select a
+child to create another level. The hierarchy belongs to the daemon that hosts
+the checkouts, so clients connected to that host see the same tree.
 
 From a managed local checkout, `pu spawn "Build the first slice" --name feature-part1`
 uses that checkout as the parent. Use `--parent-worktree <id>` for an explicit

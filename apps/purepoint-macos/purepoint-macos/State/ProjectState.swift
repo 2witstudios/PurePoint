@@ -606,14 +606,22 @@ final class ProjectState: Identifiable {
         return .nestedWorktree(projectRoot: projectRoot, parentWorktreeId: parentWorktreeId, request: request)
     }
 
-    func worktreePaletteDestination(selection: SidebarSelection?) -> (parentId: String?, subtitle: String) {
+    /// Where the palette's worktree actions create, from the selection it opened with.
+    ///
+    /// **Worktree** (`subtitle`) always creates at the project level, so creating several in a row
+    /// leaves them siblings however the selection moves between them. **Child Worktree** creates
+    /// under the selected worktree (`parentId`); with none selected there is no child to offer.
+    func worktreePaletteDestination(
+        selection: SidebarSelection?
+    ) -> (parentId: String?, subtitle: String, childSubtitle: String?) {
         let parentId = SpawnTargetResolver.worktreeId(for: selection) { workspaceId in
             guard registry?.projectRoot(forWorkspace: workspaceId) == projectId else { return nil }
             return registry?.workspace(id: workspaceId)?.container.worktreeId
         }
-        guard let parentId else { return (nil, "Create in \(projectName)") }
+        let subtitle = "Create in \(projectName)"
+        guard let parentId else { return (nil, subtitle, nil) }
         let branch = worktrees.first(where: { $0.id == parentId })?.branch ?? parentId
-        return (parentId, "Create under \(branch)")
+        return (parentId, subtitle, "Create under \(branch)")
     }
 
     func handlePaletteResult(
@@ -622,7 +630,7 @@ final class ProjectState: Identifiable {
         switch result {
         case .spawnBuiltIn(let variant, let prompt, let name):
             createAgent(
-                agent: variant.id, prompt: prompt ?? "", name: name, isWorktree: variant.kind == .worktree,
+                agent: variant.id, prompt: prompt ?? "", name: name, isWorktree: variant.createsWorktree,
                 selection: selection)
         case .spawnAgentDef(let def, let prompt, let name):
             createAgent(
@@ -636,8 +644,11 @@ final class ProjectState: Identifiable {
             } else {
                 Task { await hub.runSwarm(projectRoot: root, name: def.name) }
             }
-        case .createWorktree(let name):
-            createWorktree(name: name, parentWorktreeId: parentWorktreeId)
+        case .createWorktree(let name, let nested):
+            // Only Child Worktree creates under the selection. Worktree creates at the project
+            // level even while a worktree is selected, which is where the selection is left after
+            // creating one or spawning into it.
+            createWorktree(name: name, parentWorktreeId: nested ? parentWorktreeId : nil)
         case .openFilePane, .openBrowserPane, .addProject:
             break  // Pane-targeted palettes handle these actions.
         }

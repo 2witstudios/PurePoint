@@ -4,13 +4,15 @@
 // through its AppKit fields; these drive the same flow through `CommandPaletteFlow`, with
 // `isNameFieldVisible` / `isPromptFieldVisible` standing in for the fields' `isHidden`.
 import { describe, expect, it } from 'vitest';
-import { CODEX, WORKTREE, allVariants } from './agentVariant';
+import { CODEX, WORKTREE, allVariants, variantsWithWorktree } from './agentVariant';
 import {
   type CommandPaletteItem,
   type CommandPaletteResult,
   FILES_ITEM,
   agentDefItem,
   builtInItem,
+  buildItems,
+  displayName,
   swarmItem,
 } from './commandPalette';
 import { agentDef, swarmDef } from './commandPaletteFixtures';
@@ -129,5 +131,45 @@ describe('CommandPaletteNamingTests', () => {
     vc.selectItem(FILES_ITEM);
     vc.selectItem(swarmItem(swarmDef('team')));
     expect(results).toHaveLength(2);
+  });
+
+  /** The palette offered while a worktree is selected. */
+  function nestedPalette(): CommandPaletteItem[] {
+    return buildItems({
+      builtInVariants: variantsWithWorktree(),
+      agents: [],
+      swarms: [],
+      worktreeSubtitle: 'Create in PurePoint',
+      childWorktreeSubtitle: 'Create under pu/integration',
+    });
+  }
+
+  function worktreeRow(named: string): CommandPaletteItem {
+    const item = nestedPalette().find((candidate) => displayName(candidate) === named);
+    if (item === undefined) throw new Error(`Expected the ${named} row`);
+    return item;
+  }
+
+  it('choosingWorktreeInsideAWorktreeCreatesItAtTheProjectLevel', () => {
+    const { vc, results } = flow();
+
+    vc.selectItem(worktreeRow('Worktree'));
+    expect([vc.isNameFieldVisible, vc.isPromptFieldVisible]).toEqual([true, false]);
+    vc.name = 'slice';
+    vc.enterName();
+
+    // Wherever the selection is, Worktree never nests: creating several in a row keeps siblings.
+    expect(results).toEqual([{ kind: 'createWorktree', name: 'slice', nested: false }]);
+  });
+
+  it('choosingChildWorktreeNamesItUnderTheSelectedWorktree', () => {
+    const { vc, results } = flow();
+
+    vc.selectItem(worktreeRow('Child Worktree'));
+    expect([vc.isNameFieldVisible, vc.isPromptFieldVisible]).toEqual([true, false]);
+    vc.name = 'slice';
+    vc.enterName();
+
+    expect(results).toEqual([{ kind: 'createWorktree', name: 'slice', nested: true }]);
   });
 });

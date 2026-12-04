@@ -1,6 +1,13 @@
 // Item properties of Models/CommandPaletteItem.swift (WIN-6.6) not covered by the Swift suites.
 import { describe, expect, it } from 'vitest';
-import { CLAUDE, TERMINAL, WORKTREE, addedAgentVariant, allVariants } from './agentVariant';
+import {
+  CHILD_WORKTREE,
+  CLAUDE,
+  TERMINAL,
+  WORKTREE,
+  addedAgentVariant,
+  allVariants,
+} from './agentVariant';
 import {
   FILES_ITEM,
   agentDefItem,
@@ -25,6 +32,7 @@ describe('CommandPaletteItem', () => {
   it('ids match the Mac', () => {
     expect(itemId(builtInItem(CLAUDE))).toBe('builtin:claude:agent');
     expect(itemId(builtInItem(WORKTREE))).toBe('builtin:claude:worktree');
+    expect(itemId(builtInItem(CHILD_WORKTREE))).toBe('builtin:claude:childWorktree');
     expect(itemId(agentDefItem(agentDef('x', { scope: 'global' })))).toBe('agentdef:global:x');
     expect(itemId(swarmItem(swarmDef('team')))).toBe('swarm:local:team');
     expect(itemId(FILES_ITEM)).toBe('files');
@@ -77,6 +85,13 @@ describe('CommandPaletteItem', () => {
     expect([showsNameField(worktree), showsPromptField(worktree)]).toEqual([true, false]);
     expect(isIndividualLaunch(worktree)).toBe(false);
     expect(isIndividualLaunch(builtInItem(TERMINAL))).toBe(true);
+  });
+
+  it('a child worktree takes a name the same way', () => {
+    const child = builtInItem(CHILD_WORKTREE);
+    expect([showsNameField(child), showsPromptField(child)]).toEqual([true, false]);
+    expect(isIndividualLaunch(child)).toBe(false);
+    expect([skipsPromptPhase(child), categoryLabel(child)]).toEqual([false, null]);
   });
 
   it('added agents sit between the built-ins and Terminal', () => {
