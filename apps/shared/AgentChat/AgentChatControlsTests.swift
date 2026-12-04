@@ -567,6 +567,35 @@ final class ChatComposerFocusTests: XCTestCase {
         XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: true))
         XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: false))
     }
+
+    func testGivenAComposerStillOffScreenShouldKeepAskingUntilItTakesKeyboardFocus() {
+        // A composer that just appeared asks before SwiftUI has put its text view in a window.
+        var focus = ChatComposerFocus()
+        XCTAssertTrue(focus.paneFocusChanged(to: true), "The composer appears in a focused pane")
+        XCTAssertTrue(focus.paneFocusChanged(to: true), "Its text view is not in a window yet")
+
+        focus.keyboardFocusTaken()
+        XCTAssertFalse(focus.paneFocusChanged(to: true), "It holds keyboard focus")
+    }
+
+    func testGivenAFocusedPaneThatRerendersShouldLeaveTheKeyboardToACustomAnswer() {
+        var focus = ChatComposerFocus()
+        XCTAssertTrue(focus.paneFocusChanged(to: true))
+        focus.keyboardFocusTaken()
+
+        // An approval card's answer has the keyboard while the pane keeps updating.
+        XCTAssertFalse(focus.paneFocusChanged(to: true))
+        XCTAssertFalse(focus.paneFocusChanged(to: true))
+    }
+
+    func testGivenThePaneLosingFocusBeforeTheComposerTakesItShouldDropTheRequest() {
+        var focus = ChatComposerFocus()
+        XCTAssertTrue(focus.paneFocusChanged(to: true))
+
+        XCTAssertFalse(focus.paneFocusChanged(to: false), "Another pane took focus first")
+        XCTAssertFalse(focus.paneFocusChanged(to: false))
+        XCTAssertTrue(focus.paneFocusChanged(to: true), "The pane gains focus again")
+    }
 }
 
 final class AgentChatFileDropTests: XCTestCase {

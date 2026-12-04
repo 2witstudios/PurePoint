@@ -110,6 +110,7 @@ relaunch. If recovery already ran, you're done.
 - On Windows, agent chat fills its pane, with a full-width header and a centred transcript and composer.
 - Codex chat uses the configured sandbox, including after switching out of Plan mode.
 - The Apple chat composer leaves focus in the custom answer field while you type.
+- Splitting a pane and spawning a chat agent into it now moves the keyboard cursor to the new pane's composer, including when the pane appears before the agent does.
 - The chat sign-in banner clears after a successful login. Use Retry on the failed-message banner to resend the message.
 - New Agent opens a tab in the selected workspace’s focused pane on macOS, iPad, and Windows. The New Tab and split controls stay in reach when a pane is narrow.
 - The worktree **+** on macOS and iPad opens the command palette directly. Choose an agent or Terminal to launch it in that worktree.
