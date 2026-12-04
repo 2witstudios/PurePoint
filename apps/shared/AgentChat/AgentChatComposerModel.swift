@@ -37,7 +37,8 @@ nonisolated enum AgentChatMenu {
     /// The `/` menu: Commands (kind `command` and `agent`), Skills (kind `skill`) and Saved prompts,
     /// each ranked for `query`; empty groups are left out.
     static func slashGroups(
-        query: String, commands: [ConversationCommand], savedPrompts: [ConversationSavedPrompt]
+        query: String, commands: [ConversationCommand], savedPrompts: [ConversationSavedPrompt],
+        skillsOnly: Bool = false
     ) -> [AgentChatMenuGroup] {
         func commandRows(_ kinds: Set<String>) -> [AgentChatMenuRow] {
             let matching = commands.filter { kinds.contains($0.kind) }
@@ -49,6 +50,8 @@ nonisolated enum AgentChatMenu {
                     action: .command(name: command.name, hint: command.argumentHint.flatMap { $0.isEmpty ? nil : $0 }))
             }
         }
+        let skills = AgentChatMenuGroup(title: "Skills", rows: commandRows(["skill"]))
+        if skillsOnly { return skills.rows.isEmpty ? [] : [skills] }
         let prompts = ChatFuzzyMatch.rank(
             savedPrompts, query: query, limit: rowsPerGroup, name: \.name, text: { "\($0.name) \($0.description)" }
         ).map { prompt in
@@ -58,7 +61,7 @@ nonisolated enum AgentChatMenu {
         }
         return [
             AgentChatMenuGroup(title: "Commands", rows: commandRows(["command", "agent"])),
-            AgentChatMenuGroup(title: "Skills", rows: commandRows(["skill"])),
+            skills,
             AgentChatMenuGroup(title: "Saved prompts", rows: prompts),
         ].filter { !$0.rows.isEmpty }
     }
