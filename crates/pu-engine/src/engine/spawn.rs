@@ -11,6 +11,7 @@ use pu_core::types::{AgentEntry, AgentMode, AgentStatus, WorktreeEntry, Worktree
 
 use super::SpawnParams;
 use super::session_repair::inject_initial_prompt;
+use super::worktree_ops::{WorktreeBase, checkout_worktree};
 use crate::git;
 use crate::pty_manager::{NativePtyHost, SpawnConfig};
 
@@ -46,6 +47,7 @@ struct ChatSpawn {
     worktree_id: Option<String>,
     created_worktree: bool,
     base_branch: String,
+    parent_worktree_id: Option<String>,
     session_id: Option<String>,
     extra_args: Vec<String>,
     plan_mode: bool,
@@ -70,6 +72,7 @@ impl Engine {
             worktree_id,
             created_worktree,
             base_branch,
+            parent_worktree_id,
             session_id,
             extra_args,
             plan_mode,
@@ -182,7 +185,7 @@ impl Engine {
             }
         };
 
-        let undo = async |message: String| {
+        let undo_unregistered = async |message: String| {
             self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
                 .await;
             if created_worktree {
@@ -202,7 +205,7 @@ impl Engine {
             && let Err(e) =
                 Self::save_chat_args(Self::chat_args_path(root_path, &agent_id), extra_args).await
         {
-            return undo(format!("failed to save chat launch arguments: {e}")).await;
+            return undo_unregistered(format!("failed to save chat launch arguments: {e}")).await;
         }
 
         let wt_id_for_manifest = worktree_id.clone();
@@ -221,6 +224,7 @@ impl Engine {
                                 path: manifest_cwd.clone(),
                                 branch: format!("pu/{agent_name}"),
                                 base_branch: Some(base_branch.clone()),
+                                parent_worktree_id,
                                 status: WorktreeStatus::Active,
                                 agents: IndexMap::new(),
                                 created_at: chrono::Utc::now(),
@@ -238,26 +242,59 @@ impl Engine {
         .unwrap_or_else(|e| Err(PuError::Io(std::io::Error::other(e))));
 
         if let Err(e) = manifest_result {
-            return undo(format!("failed to update manifest: {e}")).await;
+            return undo_unregistered(format!("failed to update manifest: {e}")).await;
         }
         if !prompt.trim().is_empty()
             && let Err(e) = session.send(&prompt).await
         {
-            let pr = project_root.clone();
-            let id = agent_id.clone();
-            tokio::task::spawn_blocking(move || {
-                manifest::update_manifest(Path::new(&pr), move |mut m| {
-                    m.agents.shift_remove(&id);
-                    for wt in m.worktrees.values_mut() {
-                        wt.agents.shift_remove(&id);
+            let mut message = e.to_string();
+            if let Some(id) = worktree_id.as_deref().filter(|_| created_worktree) {
+                // The child is already registered, so undo it through the
+                // normal removal path. Its gate is distinct from the parent's
+                // shared gate held by the spawn, and deletion never pushes here.
+                let removed = self.handle_delete_worktree(&project_root, id, false).await;
+                match removed {
+                    Response::DeleteWorktreeResult {
+                        directory_removed: true,
+                        branch_deleted: true,
+                        error: None,
+                        ..
+                    } => {}
+                    Response::DeleteWorktreeResult {
+                        error: Some(error), ..
                     }
-                    m
+                    | Response::Error { message: error, .. } => {
+                        message.push_str(&format!("; cleanup of worktree {id} failed: {error}"));
+                    }
+                    _ => message.push_str(&format!(
+                        "; PurePoint could not finish removing worktree {id} and its local branch"
+                    )),
+                }
+            } else {
+                let pr = project_root.clone();
+                let id = agent_id.clone();
+                let removed = tokio::task::spawn_blocking(move || {
+                    manifest::update_manifest(Path::new(&pr), move |mut m| {
+                        m.agents.shift_remove(&id);
+                        for wt in m.worktrees.values_mut() {
+                            wt.agents.shift_remove(&id);
+                        }
+                        m
+                    })
                 })
-                .ok();
-            })
-            .await
-            .ok();
-            return undo(e.to_string()).await;
+                .await
+                .unwrap_or_else(|error| Err(PuError::Io(std::io::Error::other(error))));
+                if let Err(error) = removed {
+                    message.push_str(&format!("; cleanup of agent {agent_id} failed: {error}"));
+                }
+                self.remove_chats(&project_root, std::slice::from_ref(&agent_id))
+                    .await;
+                self.notify_status_change(&project_root).await;
+            }
+            return Response::Error {
+                code: "SPAWN_FAILED".into(),
+                message,
+            };
         }
         if prompt.trim().is_empty() {
             let activity = self.project_activity_lock(&project_root);
@@ -356,6 +393,7 @@ impl Engine {
             agent_type,
             name,
             base,
+            parent_worktree_id,
             root,
             worktree,
             terminal_command,
@@ -373,12 +411,8 @@ impl Engine {
         }
         let root_path = Path::new(&project_root);
 
-        // Ensure initialized
-        if !paths::manifest_path(root_path).exists() {
-            return Response::Error {
-                code: "NOT_INITIALIZED".into(),
-                message: "not initialized — run `pu init` first".into(),
-            };
+        if let Err(error) = self.read_manifest_async(&project_root).await {
+            return Self::error_response(&error);
         }
 
         // Resolve agent config (strict: surface YAML parse errors)
@@ -557,13 +591,6 @@ impl Engine {
             // Root agents and existing-worktree agents get auto-generated names
             name.unwrap_or_else(pu_core::id::root_agent_name)
         };
-        let base_branch = match base {
-            Some(b) => b,
-            None => git::resolve_base_ref(root_path, "HEAD")
-                .await
-                .unwrap_or_else(|_| "HEAD".into()),
-        };
-
         // Normalize empty command to None
         let terminal_command = terminal_command.filter(|c| !c.is_empty());
 
@@ -692,6 +719,18 @@ impl Engine {
             )
         };
 
+        let WorktreeBase {
+            branch: base_branch,
+            pinned_commit,
+            parent_worktree_id,
+            _parent_activity,
+        } = match self
+            .resolve_worktree_base(&project_root, base, parent_worktree_id)
+            .await
+        {
+            Ok(base) => base,
+            Err(error) => return error,
+        };
         let worktree_guard = if let Some(id) = worktree.as_deref() {
             let Ok(guard) = self.worktree_activity(&project_root, id).try_read_owned() else {
                 return Response::Error {
@@ -733,7 +772,15 @@ impl Engine {
             let wt_path = paths::worktree_path(root_path, &wt_id);
             let branch = format!("pu/{agent_name}");
 
-            if let Err(e) = git::create_worktree(root_path, &wt_path, &branch, &base_branch).await {
+            if let Err(e) = checkout_worktree(
+                root_path,
+                &wt_path,
+                &branch,
+                &base_branch,
+                pinned_commit.as_deref(),
+            )
+            .await
+            {
                 return Response::Error {
                     code: "SPAWN_FAILED".into(),
                     message: format!("failed to create worktree: {e}"),
@@ -772,6 +819,7 @@ impl Engine {
                     worktree_id,
                     created_worktree: creating_new_worktree,
                     base_branch,
+                    parent_worktree_id,
                     session_id,
                     extra_args,
                     plan_mode,
@@ -1019,6 +1067,7 @@ impl Engine {
                                 path: cwd.clone(),
                                 branch: format!("pu/{agent_name}"),
                                 base_branch: Some(base_branch.clone()),
+                                parent_worktree_id,
                                 status: WorktreeStatus::Active,
                                 agents: IndexMap::new(),
                                 created_at: chrono::Utc::now(),
@@ -1495,6 +1544,7 @@ mod chat_spawn_tests {
                 worktree_id: Some("wt-ghost".into()),
                 created_worktree: true,
                 base_branch: "HEAD".into(),
+                parent_worktree_id: None,
                 session_id: None,
                 extra_args: vec![],
                 plan_mode: false,

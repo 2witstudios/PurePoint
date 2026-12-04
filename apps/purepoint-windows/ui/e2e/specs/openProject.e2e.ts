@@ -39,7 +39,7 @@ describe('Open Project', () => {
     await browser.keys(['Control', 'Shift', 'o']);
     await expect(projectRow('picked-repo')).toBeDisplayed({ wait: 30_000 });
     // The daemon registered it (`init` wrote the manifest).
-    await browser.waitUntil(() => existsSync(join(root, '.pu', 'manifest.json')), {
+    await browser.waitUntil(() => existsSync(join(root, '.pu', 'manifest-v2.json')), {
       timeout: 30_000,
       timeoutMsg: 'the daemon never initialized the picked folder',
     });
@@ -52,7 +52,7 @@ describe('Open Project', () => {
     await queuePick(root);
     await $('button[aria-label="Open"]').click();
     await expect(projectRow('plain-folder')).toBeDisplayed({ wait: 30_000 });
-    await browser.waitUntil(() => existsSync(join(root, '.pu', 'manifest.json')), {
+    await browser.waitUntil(() => existsSync(join(root, '.pu', 'manifest-v2.json')), {
       timeout: 30_000,
       timeoutMsg: 'the daemon never initialized the plain folder',
     });

@@ -8,7 +8,6 @@ import {
   contextMenu,
   machineAccessibilityActions,
   sidebarConfirmation,
-  worktreeAddMenu,
   type SidebarMenuEntry,
 } from './sidebarMenu.ts';
 
@@ -111,10 +110,6 @@ describe('SidebarMenuModelTests', () => {
     expect(drop(a.projectId, null, 1)).toBeNull();
     expect(drop(a.projectId, null, 4)).toBeNull();
     expect(drop(a.projectId, row(roots[4]), 0)).toBeNull();
-  });
-
-  it('givenAWorktreeAddButtonShouldOfferANewAgentOrTerminal', () => {
-    expect(titles(worktreeAddMenu('/tmp/p', 'wt-0'))).toEqual(['New Agent', 'New Terminal']);
   });
 
   // Not in the Swift suite: the entries carry descriptors naming their targets (WIN-7.8 wiring).

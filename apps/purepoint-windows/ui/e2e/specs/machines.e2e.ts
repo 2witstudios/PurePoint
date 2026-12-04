@@ -116,7 +116,7 @@ describe('Machines', () => {
     await expect(picker).not.toBeExisting({ wait: 30_000 });
 
     // The machine's daemon registered it, and it is listed under the machine.
-    expect(existsSync(join(remoteProject, '.pu', 'manifest.json'))).toBe(true);
+    expect(existsSync(join(remoteProject, '.pu', 'manifest-v2.json'))).toBe(true);
     const row = projectRow('remote-project');
     await expect(row).toBeDisplayed({ wait: 30_000 });
     await expect(machineRow('local')).toHaveAttribute('aria-label', 'local (fakehost): 1 project', {

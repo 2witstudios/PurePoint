@@ -69,9 +69,11 @@ struct DetailView: View {
                 ScheduleView()
             }
 
-        case .worktree(let id):
-            if let wt = appState.projectState(forWorktreeId: id)?.worktrees.first(where: { $0.id == id }) {
-                WorktreeDetailView(worktree: wt, project: appState.projectState(forWorktreeId: id))
+        case .worktree(let id, let projectId):
+            if let project = appState.projectState(forWorktreeId: id, inProject: projectId),
+                let wt = project.worktrees.first(where: { $0.id == id })
+            {
+                WorktreeDetailView(worktree: wt, project: project)
             } else {
                 placeholderView(icon: "arrow.triangle.branch", title: "Worktree not found")
             }

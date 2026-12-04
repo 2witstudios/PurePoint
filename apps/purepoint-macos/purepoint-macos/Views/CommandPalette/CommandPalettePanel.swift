@@ -502,6 +502,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         prepareItemPhase(item: item)
 
         let showName = item.showsNameField
+        if showName { nameLabel.stringValue = item.subtitle }
         nameLabel.isHidden = !showName
         nameField.isHidden = !showName
         slugPreview.isHidden = !showName

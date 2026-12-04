@@ -426,7 +426,7 @@ async fn given_projects_add_and_remove_should_change_what_every_client_lists() {
     )
     .await;
     assert_eq!(removed["removed"], true);
-    assert!(root.join(".pu/manifest.json").exists());
+    assert!(pu_core::paths::manifest_path(&root).exists());
     let listed = json(&socket, tmp.path(), &["projects", "list", "--json"]).await;
     assert_eq!(listed["projects"], serde_json::json!([]));
     match wire(&socket, Request::Health).await {
@@ -491,7 +491,7 @@ async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_an
     std::fs::write(&layout, saved_layout).unwrap();
     let channel = root.join(".pu/fixture.txt");
     std::fs::write(&channel, "keep project data").unwrap();
-    let manifest = std::fs::read(root.join(".pu/manifest.json")).unwrap();
+    let manifest = std::fs::read(pu_core::paths::manifest_path(&root)).unwrap();
     assert_eq!(roots(&mut first).await, [root_s]);
     assert_eq!(roots(&mut second).await, [root_s]);
 
@@ -507,7 +507,7 @@ async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_an
     assert_eq!(roots(&mut first).await, [root_s, unrelated_s]);
     assert_eq!(roots(&mut second).await, [root_s, unrelated_s]);
     // Keep an unrelated, unavailable project in the registry while removing the target.
-    std::fs::remove_file(unrelated.join(".pu/manifest.json")).unwrap();
+    std::fs::remove_file(pu_core::paths::manifest_path(&unrelated)).unwrap();
     let removed = json(
         &socket,
         tmp.path(),
@@ -548,7 +548,7 @@ async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_an
         "checkout"
     );
     assert_eq!(
-        std::fs::read(root.join(".pu/manifest.json")).unwrap(),
+        std::fs::read(pu_core::paths::manifest_path(&root)).unwrap(),
         manifest
     );
     assert_eq!(

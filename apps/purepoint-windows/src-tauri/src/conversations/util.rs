@@ -72,7 +72,7 @@ pub fn compact(text: Option<&str>, max_length: usize) -> Option<String> {
     Some(format!("{}...", head.trim_matches(' ')))
 }
 
-/// The nearest ancestor of `path` (itself included) holding `.pu/manifest.json`, memoised in
+/// The nearest ancestor of `path` (itself included) holding `.pu/manifest-v2.json`, memoised in
 /// `cache` because many sessions share a project.
 pub fn locate_pure_point_project_root(
     path: &str,
@@ -83,7 +83,7 @@ pub fn locate_pure_point_project_root(
     }
     let found = Path::new(path)
         .ancestors()
-        .find(|dir| !dir.as_os_str().is_empty() && dir.join(".pu").join("manifest.json").is_file())
+        .find(|dir| !dir.as_os_str().is_empty() && pu_core::paths::manifest_path(dir).is_file())
         .map(|dir| dir.to_string_lossy().into_owned());
     cache.insert(path.to_string(), found.clone());
     found

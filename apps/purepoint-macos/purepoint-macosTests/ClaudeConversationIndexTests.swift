@@ -4,13 +4,27 @@ import Testing
 
 struct ClaudeConversationIndexTests {
 
+    @Test func givenLegacyManifestShouldOnlyResolveTheProjectAfterMigration() throws {
+        let root = try Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent(".pu", isDirectory: true)
+        try Self.createDirectory(folder)
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("manifest.json"))
+        var before: [String: String?] = [:]
+        #expect(ClaudeConversationIndex.locatePurePointProjectRoot(startingAt: root.path, cache: &before) == nil)
+
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("manifest-v2.json"))
+        var after: [String: String?] = [:]
+        #expect(ClaudeConversationIndex.locatePurePointProjectRoot(startingAt: root.path, cache: &after) == root.path)
+    }
+
     @Test func indexedSessionsUseSummaryAndResolvePurePointRoot() throws {
         let tempRoot = try Self.makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let projectRoot = tempRoot.appendingPathComponent("purepoint", isDirectory: true)
         let worktreePath = projectRoot.appendingPathComponent(".pu/worktrees/wt-dashboard", isDirectory: true)
-        let manifestPath = projectRoot.appendingPathComponent(".pu/manifest.json")
+        let manifestPath = projectRoot.appendingPathComponent(".pu/manifest-v2.json")
 
         try Self.createDirectory(projectRoot)
         try Self.createDirectory(worktreePath)
@@ -73,7 +87,7 @@ struct ClaudeConversationIndexTests {
 
         let projectRoot = tempRoot.appendingPathComponent("repo", isDirectory: true)
         let worktreePath = projectRoot.appendingPathComponent(".pu/worktrees/wt-raw", isDirectory: true)
-        let manifestPath = projectRoot.appendingPathComponent(".pu/manifest.json")
+        let manifestPath = projectRoot.appendingPathComponent(".pu/manifest-v2.json")
 
         try Self.createDirectory(projectRoot)
         try Self.createDirectory(worktreePath)

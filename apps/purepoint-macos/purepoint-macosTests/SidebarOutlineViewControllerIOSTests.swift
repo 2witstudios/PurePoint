@@ -279,7 +279,7 @@ struct SidebarOutlineViewControllerIOSTests {
         view.selectItem(at: indexPath, animated: false, scrollPosition: [])
         controller.collectionView(view, didSelectItemAt: indexPath)
 
-        #expect(reported == [.worktree("0")])
+        #expect(reported == [.worktree("0", projectId: project.projectId)])
         // Clicking the selected row again changes nothing.
         #expect(!controller.collectionView(view, shouldSelectItemAt: indexPath))
     }
@@ -302,7 +302,7 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(controller.isExpanded(projectKey))
 
         #expect(controller.handleArrowKey(.down))
-        #expect(reported.last == .worktree("0"))
+        #expect(reported.last == .worktree("0", projectId: project.projectId))
         // The worktree has no rows under it, so it reads closed, as its chevron does: Left
         // climbs straight to its parent.
         #expect(controller.projectNodes[0].children[0].children.isEmpty)
@@ -315,7 +315,7 @@ struct SidebarOutlineViewControllerIOSTests {
         let selected = try #require(controller.outlineView.indexPathsForSelectedItems?.first)
         #expect(visibleIds(controller)[selected.item] == SidebarNode.machineKey(machine.id))
         // A machine row reports no selection; Return acts on it instead.
-        #expect(reported.last == .worktree("0"))
+        #expect(reported.last == .worktree("0", projectId: project.projectId))
     }
 
     @Test func givenReturnOnARowThatIsNotAMachineShouldLeaveTheKeyUnhandled() throws {

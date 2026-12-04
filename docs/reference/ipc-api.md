@@ -593,10 +593,24 @@ The client sends `browser` requests on the same connection. They act as the pers
 
 **Response**: `{"type": "create_worktree_result", "worktree_id": "wt-abc12345"}`
 
+### NestedWorktree
+
+**Request**:
+`{"type": "nested_worktree", "project_root": "/path", "parent_worktree_id": "wt-parent", "request": {"type": "create_worktree", "project_root": "/path", "name": "feature-part1"}}`
+
+The child starts at the parent checkout's verified branch. The inner request
+can also be a `spawn` that creates a new worktree. Requests that join an
+existing worktree, launch a root agent, or change project scope are rejected.
+The response is the corresponding `create_worktree_result` or `spawn_result`.
+An older daemon rejects the distinct operation. Clients keep the requested
+scope on failure and retry.
+
 ### DeleteWorktree and DeleteWorktreeLocal
 
 - `{"type": "delete_worktree", "project_root": "/path", "worktree_id": "wt-abc12345"}` removes the worktree and attempts to delete its branch from `origin`.
 - `{"type": "delete_worktree_local", "project_root": "/path", "worktree_id": "wt-abc12345"}` uses the same local cleanup without contacting the Git remote. An older daemon rejects the new type with `PARSE_ERROR`. Clients must keep the selected scope on refusal, transport failure and retry.
+
+A registered parent with children cannot be removed with either operation.
 
 **Response**:
 ```json

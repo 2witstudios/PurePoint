@@ -47,7 +47,7 @@ pub enum ChannelAction {
 
 // Explicit and environment paths identify the project directly. Git discovery
 // follows common metadata, so linked worktrees and root subdirectories agree.
-fn resolve_root(
+pub(super) fn resolve_root(
     explicit: Option<&str>,
     env_root: Option<&str>,
     cwd: &Path,
@@ -57,8 +57,7 @@ fn resolve_root(
             .to_string_lossy()
             .into_owned());
     }
-    let git = pu_core::process::command("git")
-        .current_dir(cwd)
+    let git = super::project_command("git", cwd)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()?;
     if !git.status.success() {
@@ -69,13 +68,11 @@ fn resolve_root(
     let common = PathBuf::from(String::from_utf8_lossy(&git.stdout).trim());
     // The primary checkout can use a separate metadata directory. Its own
     // gitdir equals common-dir, so show-toplevel is safe for that checkout.
-    let own = pu_core::process::command("git")
-        .current_dir(cwd)
+    let own = super::project_command("git", cwd)
         .args(["rev-parse", "--absolute-git-dir"])
         .output()?;
     if own.status.success() && Path::new(String::from_utf8_lossy(&own.stdout).trim()) == common {
-        let top = pu_core::process::command("git")
-            .current_dir(cwd)
+        let top = super::project_command("git", cwd)
             .args(["rev-parse", "--show-toplevel"])
             .output()?;
         if top.status.success() {
@@ -88,8 +85,7 @@ fn resolve_root(
     }
     // Separate git dirs have no predictable parent: ask Git for the primary
     // worktree instead of treating the metadata directory as the project.
-    let list = pu_core::process::command("git")
-        .current_dir(cwd)
+    let list = super::project_command("git", cwd)
         .args(["worktree", "list", "--porcelain", "-z"])
         .output()?;
     if list.status.success()
@@ -100,7 +96,13 @@ fn resolve_root(
     {
         let candidate =
             pu_core::canon::canonicalize(Path::new(&String::from_utf8_lossy(root).into_owned()))?;
-        let manifest = pu_core::manifest::read_manifest(&candidate).map_err(|error| CliError::Other(format!("Git cannot identify an initialized primary project ({error}); use --project-root or PU_PROJECT_ROOT")))?;
+        let manifest = pu_core::manifest::read_manifest(&candidate).map_err(|error| match error {
+            error @ (pu_core::error::PuError::ManifestMigrationRequired
+            | pu_core::error::PuError::ManifestLegacyConflict) => CliError::WorkspaceManifest(error),
+            error => CliError::Other(format!(
+                "Git cannot identify an initialized primary project ({error}); use --project-root or PU_PROJECT_ROOT"
+            )),
+        })?;
         if pu_core::canon::canonicalize(&manifest.project_root)? != candidate {
             return Err(CliError::Other("Git primary checkout does not match its project manifest; use --project-root or PU_PROJECT_ROOT".into()));
         }

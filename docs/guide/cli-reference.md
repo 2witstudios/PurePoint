@@ -55,7 +55,9 @@ pu spawn [prompt] [options]
 | `prompt` | The prompt text (optional if `--template` or `--file` provided) |
 | `-a, --agent <type>` | Agent type: claude (default), codex, opencode, terminal |
 | `-n, --name <name>` | Worktree name (becomes branch `pu/{name}`) |
-| `-b, --base <branch>` | Base branch to fork from |
+| `-b, --base <branch>` | Base branch for a top-level checkout, or the same branch as an explicit parent |
+| `--parent-worktree <id>` | Create a child from this managed worktree |
+| `--top-level` | Create a top-level checkout even when running inside a worktree |
 | `--root` | Spawn in project root, no worktree (conflicts with `--worktree`) |
 | `-w, --worktree <id>` | Add agent to existing worktree (conflicts with `--root`) |
 | `--template <name>` | Use a saved prompt template (conflicts with `--file`) |

@@ -49,8 +49,10 @@ import UserNotifications
     /// Project reorders sent but not yet answered.
     private var projectOrdersPending = 0
     private var pendingOpen: AgentPendingOpen?
-    // The agent a transport drop closed, reopened once the same host reconnects.
+    // Legacy bridge agents may lack a registered project association.
     private var resumeScope: AgentScope?
+    private var workspaceSelection: WorkspaceAgentDestination?
+    private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
     private var refreshTask: Task<Void, Never>?
     private var discovering = false
     private var inventoryInFlight = false
@@ -74,6 +76,9 @@ import UserNotifications
     init(defaults: UserDefaults = .standard, inventoryRefreshNanoseconds: UInt64 = 5_000_000_000) {
         self.inventoryRefreshNanoseconds = inventoryRefreshNanoseconds
         self.defaults = defaults
+        if let data = defaults.data(forKey: Self.workspaceSelectionKey) {
+            workspaceSelection = try? JSONDecoder().decode(WorkspaceAgentDestination.self, from: data)
+        }
         if let data = defaults.data(forKey: "pi.agentNavigation.v1"), let saved = try? JSONDecoder().decode(AgentNavigationPreferences.self, from: data) { navigation = saved }
         drafts = defaults.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String] ?? [:]
         if let data = defaults.data(forKey: "pi.agentRecovery.v1") {
@@ -126,8 +131,11 @@ import UserNotifications
     }
 
     var agent: ControlledAgent? {
-        guard let selected else { return nil }
-        return machines.first { $0.id == selected.machine }?.agents.first { $0.id == selected.agent }
+        guard let selected, let machine = machines.first(where: { $0.id == selected.machine }) else { return nil }
+        if let destination = workspaceSelection, destination.scope == selected {
+            return destination.matchingAgent(in: machine)
+        }
+        return machine.agents.first { $0.id == selected.agent }
     }
     var destinationContext: AgentDestinationContext? {
         selected.map { AgentDestinationContext.resolve(scope: $0, machines: machines, connected: connected) }
@@ -227,8 +235,8 @@ import UserNotifications
                 reason: "Connection changed. Delivery may be uncertain. Inspect the terminal before sending again.")
         }
         // Close through the originating transport before adopting another host.
-        let resume = selected ?? resumeScope
-        closeScreen()
+        let resume = (selected == workspaceSelection?.scope ? nil : selected) ?? resumeScope
+        closeCurrentScreen()
         let sameHost = self.host == host
         resumeScope = sameHost ? resume : nil
         self.request = request; self.connected = connected
@@ -299,6 +307,10 @@ import UserNotifications
     }
     private func applyProjectRemoval(machine: String, project: String) {
         projectsRemovedDuringRefresh[machine, default: []].insert(project)
+        if let destination = workspaceSelection, destination.host == host,
+           destination.machine == machine && destination.project == project {
+            rememberWorkspaceSelection(nil)
+        }
         guard let index = machines.firstIndex(where: { $0.id == machine }) else { return }
         if let selected, selected.machine == machine,
            machines[index].agents.contains(where: { $0.id == selected.agent && $0.projectRoot == project }) {
@@ -412,7 +424,10 @@ import UserNotifications
         restartVisibleInventory()
         if value != .control { rawTyping = false; rawText = "" }
         if value == .off {
-            machines = []; defaults.removeObject(forKey: inventoryCacheKey); refreshRevision += 1; closeScreen()
+            machines = []; defaults.removeObject(forKey: inventoryCacheKey); refreshRevision += 1
+            if workspaceSelection?.host == host { rememberWorkspaceSelection(nil) }
+            resumeScope = nil
+            closeCurrentScreen()
         } else if previous != value, pendingOpen != nil {
             // An open begun under a different permission is never adopted.
             closeScreen()
@@ -484,7 +499,7 @@ import UserNotifications
             }
             storeInventoryCache()
             loading = false
-            resumeAfterReconnect()
+            resumeAfterReconnect(in: inventory)
             return true
         } catch {
             guard token == generation, revision == refreshRevision else { return false }
@@ -498,10 +513,17 @@ import UserNotifications
 
     func open(machine: AgentMachine, agent: ControlledAgent, context token: Int, interactive: Bool = true) {
         guard token == generation, connected, permission != .off, machine.online, machine.metadataStatus != "error", let request else { return }
-        closeScreen()
+        closeCurrentScreen()
+        resumeScope = nil
         let scope = AgentScope(host: host, machine: machine.id, agent: agent.id)
         // A lifecycle reopen is not a navigation choice, so it never touches Recents or hidden entries.
-        if interactive { recordInteraction(scope) }
+        if interactive {
+            recordInteraction(scope)
+            let project = machine.registeredProjects?.first { $0.id == agent.projectRoot && $0.available }
+            rememberWorkspaceSelection(project.map {
+                WorkspaceAgentDestination(host: host, machine: machine.id, project: $0.id, worktree: agent.worktreeId, agent: agent.id)
+            })
+        }
         if agent.isChat {
             // Chat agents open as conversations over the bridge relay, under the same grant.
             selected = scope; error = nil
@@ -564,18 +586,43 @@ import UserNotifications
         }
     }
 
-    private func resumeAfterReconnect() {
+    private func resumeAfterReconnect(in inventory: AgentInventory) {
+        guard selected == nil else { return }
+        if let destination = workspaceSelection {
+            guard projectsRemovedDuringRefresh[destination.machine]?.contains(destination.project) != true,
+                  let (machine, agent) = destination.resolve(host: host, machines: inventory.machines) else { return }
+            open(machine: machine, agent: agent, context: generation, interactive: false)
+            return
+        }
         guard let scope = resumeScope else { return }
         resumeScope = nil
-        guard selected == nil, scope.host == host,
+        guard scope.host == host,
             let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
             let agent = machine.agents.first(where: { $0.id == scope.agent })
         else { return }
         open(machine: machine, agent: agent, context: generation, interactive: false)
     }
 
-    func closeScreen() {
+    private func rememberWorkspaceSelection(_ destination: WorkspaceAgentDestination?) {
+        workspaceSelection = destination
+        if let destination, let data = try? JSONEncoder().encode(destination) {
+            defaults.set(data, forKey: Self.workspaceSelectionKey)
+        } else {
+            defaults.removeObject(forKey: Self.workspaceSelectionKey)
+        }
+    }
+
+    func cancelPendingAgentRestore() {
         resumeScope = nil
+        rememberWorkspaceSelection(nil)
+    }
+
+    func closeScreen() {
+        cancelPendingAgentRestore()
+        closeCurrentScreen()
+    }
+
+    private func closeCurrentScreen() {
         if let submission = composer.pending {
             if let selected {
                 settleRecovery(

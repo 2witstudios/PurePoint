@@ -56,6 +56,27 @@ struct SidebarOutlineModelTests {
         #expect(nodes[0].children.map(\.id) == ["wt-0"])
     }
 
+    @Test func givenAChangedWorktreeParentShouldRebuildTheOutlineAndKeepItsRowKey() throws {
+        let project = makeProject(root: "/tmp/sidebar-nested", worktreeCount: 4)
+        let workspace = Workspace.adopting(agentId: "agent-2", container: .worktree("wt-2"))
+        let scopedWorkspaces = [project.projectId: [workspace]]
+        let oldRender = SidebarRenderState.make(
+            projects: [project], machines: [], workspacesByProject: scopedWorkspaces, activeWorkspaceId: nil)
+        let oldChild = SidebarNode.projectNode(project, workspaces: [workspace]).children[2]
+        project.worktrees[1].parentWorktreeId = "wt-0"
+        project.worktrees[2].parentWorktreeId = "wt-1"
+        let newRender = SidebarRenderState.make(
+            projects: [project], machines: [], workspacesByProject: scopedWorkspaces, activeWorkspaceId: nil)
+        let root = SidebarNode.projectNode(project, workspaces: [workspace])
+        let child = try #require(root.children.first?.children.first?.children.first)
+
+        #expect(newRender != oldRender)
+        #expect(root.children.map(\.id) == ["wt-0", "wt-3"])
+        #expect(child.id == "wt-2")
+        #expect(child.rowKey == oldChild.rowKey)
+        #expect(child.children.map(\.id) == [workspace.id])
+    }
+
     @Test func givenAClosedRowShouldNotOpenItsChildrenButShouldKeepTheirClosedState() {
         let project = makeProject(root: "/tmp/expansion", worktreeCount: 2)
         let nodes = SidebarTree.build(projects: [project], machines: [], workspacesByProject: [:])
@@ -88,7 +109,7 @@ struct SidebarOutlineModelTests {
         let worktree = nodes[0].children[0]
 
         #expect(SidebarTree.selection(for: nodes[0]) == .project(project.projectId))
-        #expect(SidebarTree.selection(for: worktree) == .worktree("wt-0"))
+        #expect(SidebarTree.selection(for: worktree) == .worktree("wt-0", projectId: project.projectId))
         #expect(SidebarTree.selection(for: worktree.children[0]) == .workspace(workspace.id))
         #expect(SidebarTree.selection(for: nodes[1]) == nil)
         #expect(SidebarTree.selection(for: nodes[2]) == nil)

@@ -205,6 +205,9 @@ extension AgentControlTests {
     @MainActor func testGivenTransportDropShouldReopenSameAgentOnlyOnSameHostUnlessClosed() async throws {
         try await AgentControlScenarios.reconnectReopensDroppedAgentOnlyOnSameHost()
     }
+    @MainActor func testGivenARelaunchedPhoneShouldRestoreOnlyTheExactNestedAgent() async throws {
+        try await AgentControlScenarios.relaunchedSelectionUsesExactNestedDestination()
+    }
     @MainActor func testGivenDroppedAgentMissingAfterReconnectShouldStayClosed() async throws {
         try await AgentControlScenarios.reconnectSkipsDroppedAgentMissingFromInventory()
     }

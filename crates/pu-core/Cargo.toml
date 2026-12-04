@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 byo-agent-kit = { git = "https://github.com/2witstudios/byo-agent-kit", tag = "v0.1.0-alpha.1", version = "=0.1.0-alpha.1" }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 base64 = { workspace = true }
 serde_yaml_ng = "0.10"
 thiserror = { workspace = true }
@@ -34,6 +34,7 @@ ts = ["dep:ts-rs", "byo-agent-kit/ts"]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+junction = "2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

@@ -414,6 +414,7 @@ class CommandPaletteViewController: UIViewController, UITextFieldDelegate, UITex
         prepareItemPhase(item: item)
 
         let showName = item.showsNameField
+        if showName { nameLabel.text = item.subtitle }
         nameLabel.isHidden = !showName
         nameField.isHidden = !showName
         slugPreview.isHidden = !showName

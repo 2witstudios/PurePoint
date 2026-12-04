@@ -96,11 +96,7 @@ struct purepoint_macosApp: App {
         // Restore saved projects from UserDefaults
         appState.restoreProjects()
 
-        // Restore the workspace that was on screen, once reconcile has run for each project.
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            appState.restoreActiveWorkspace()
-        }
+        appState.restoreSidebarSelection()
     }
 }
 #endif

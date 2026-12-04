@@ -1,9 +1,12 @@
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use super::agent::AgentEntry;
 use super::worktree::WorktreeEntry;
+
+pub const WORKTREE_MANIFEST_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -11,6 +14,7 @@ use super::worktree::WorktreeEntry;
 pub struct Manifest {
     pub version: u32,
     pub project_root: String,
+    #[serde(rename = "worktreesById", deserialize_with = "deserialize_worktrees")]
     pub worktrees: IndexMap<String, WorktreeEntry>,
     #[serde(default)]
     pub agents: IndexMap<String, AgentEntry>,
@@ -22,13 +26,51 @@ impl Manifest {
     pub fn new(project_root: String) -> Self {
         let now = Utc::now();
         Self {
-            version: 1,
+            version: WORKTREE_MANIFEST_VERSION,
             project_root,
             worktrees: IndexMap::new(),
             agents: IndexMap::new(),
             created_at: now,
             updated_at: now,
         }
+    }
+
+    pub fn validate_worktrees(&self) -> Result<(), crate::error::PuError> {
+        use crate::error::PuError;
+
+        if self.version != WORKTREE_MANIFEST_VERSION {
+            return Err(PuError::InvalidArgument(format!(
+                "unsupported manifest version {}",
+                self.version
+            )));
+        }
+        let mut checked = HashSet::new();
+        for (id, entry) in &self.worktrees {
+            if entry.id != *id {
+                return Err(PuError::InvalidArgument(format!(
+                    "worktree key {id} does not match its id {}",
+                    entry.id
+                )));
+            }
+            let mut path = HashSet::new();
+            let mut current = Some(id.as_str());
+            while let Some(id) = current {
+                if checked.contains(id) {
+                    break;
+                }
+                if !path.insert(id) {
+                    return Err(PuError::InvalidArgument(format!(
+                        "worktree parent cycle includes {id}"
+                    )));
+                }
+                let worktree = self.worktrees.get(id).ok_or_else(|| {
+                    PuError::InvalidArgument(format!("unknown parent worktree {id}"))
+                })?;
+                current = worktree.parent_worktree_id.as_deref();
+            }
+            checked.extend(path);
+        }
+        Ok(())
     }
 
     pub fn find_agent(&self, agent_id: &str) -> Option<AgentLocation<'_>> {
@@ -67,6 +109,33 @@ impl Manifest {
     }
 }
 
+fn deserialize_worktrees<'de, D>(
+    deserializer: D,
+) -> Result<IndexMap<String, WorktreeEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PersistedWorktree {
+        #[serde(deserialize_with = "Option::deserialize")]
+        parent_worktree_id: Option<String>,
+        #[serde(flatten)]
+        entry: WorktreeEntry,
+    }
+
+    Ok(
+        IndexMap::<String, PersistedWorktree>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(id, worktree)| {
+                let mut entry = worktree.entry;
+                entry.parent_worktree_id = worktree.parent_worktree_id;
+                (id, entry)
+            })
+            .collect(),
+    )
+}
+
 pub enum AgentLocation<'a> {
     Root(&'a AgentEntry),
     Worktree {
@@ -82,9 +151,9 @@ mod tests {
     use indexmap::IndexMap;
 
     #[test]
-    fn given_new_manifest_should_have_version_1_and_empty_collections() {
+    fn given_new_manifest_should_have_version_2_and_empty_collections() {
         let m = Manifest::new("/test".into());
-        assert_eq!(m.version, 1);
+        assert_eq!(m.version, WORKTREE_MANIFEST_VERSION);
         assert!(m.worktrees.is_empty());
         assert!(m.agents.is_empty());
         assert_eq!(m.project_root, "/test");
@@ -173,6 +242,7 @@ mod tests {
                 path: "/tmp".into(),
                 branch: "pu/test".into(),
                 base_branch: None,
+                parent_worktree_id: None,
                 status: WorktreeStatus::Active,
                 agents,
                 created_at: chrono::Utc::now(),
@@ -230,6 +300,7 @@ mod tests {
                 path: "/tmp".into(),
                 branch: "pu/test".into(),
                 base_branch: None,
+                parent_worktree_id: None,
                 status: WorktreeStatus::Active,
                 agents: wt_agents,
                 created_at: now,

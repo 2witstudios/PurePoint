@@ -121,7 +121,7 @@ mod tests {
         let temp = TempDir::new();
         let project = temp.path().join("repo");
         std::fs::create_dir_all(project.join(".pu")).unwrap();
-        std::fs::write(project.join(".pu").join("manifest.json"), "{}").unwrap();
+        std::fs::write(pu_core::paths::manifest_path(&project), "{}").unwrap();
         let directory = project.to_string_lossy().into_owned();
         temp.write(
             "session/proj-hash/ses_a.json",

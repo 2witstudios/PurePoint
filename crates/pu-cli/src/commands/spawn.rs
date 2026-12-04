@@ -17,6 +17,8 @@ pub async fn run(
     base: Option<String>,
     root: bool,
     worktree: Option<String>,
+    parent_worktree: Option<String>,
+    top_level: bool,
     template_name: Option<String>,
     file: Option<String>,
     command: Option<String>,
@@ -31,7 +33,23 @@ pub async fn run(
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
-    let project_root = commands::project_root_string()?;
+    let infer_parent = parent_worktree.is_none()
+        && !root
+        && worktree.is_none()
+        && !top_level
+        && base.is_none()
+        && !crate::machine_target::is_remote();
+    let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
+        let root = commands::worktrees::project()?;
+        let parent = if infer_parent {
+            commands::worktrees::current_worktree(&root)?
+        } else {
+            None
+        };
+        Ok::<_, CliError>((root, parent))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let project_root_path = std::path::PathBuf::from(&project_root);
 
     // Parse --var KEY=VALUE pairs
@@ -72,28 +90,43 @@ pub async fn run(
         None => vec![],
     };
 
-    let resp = client::send_request(
-        socket,
-        &Request::Spawn {
-            prefer_chat: Default::default(),
-            mode,
+    let spawn = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode,
+        project_root: project_root.clone(),
+        prompt: final_prompt,
+        agent,
+        name,
+        base,
+        root,
+        worktree,
+        command: resolved_command,
+        no_auto,
+        extra_args,
+        plan_mode,
+        no_trigger,
+        trigger,
+        placement: None,
+    };
+    let request = match parent_worktree.or(inferred_parent) {
+        Some(parent_worktree_id) => Request::NestedWorktree {
             project_root,
-            prompt: final_prompt,
-            agent,
-            name,
-            base,
-            root,
-            worktree,
-            command: resolved_command,
-            no_auto,
-            extra_args,
-            plan_mode,
-            no_trigger,
-            trigger,
-            placement: None,
+            parent_worktree_id,
+            request: Box::new(spawn),
         },
-    )
-    .await?;
+        None => spawn,
+    };
+    let resp = match client::send_request(socket, &request).await? {
+        Response::Error { code, .. }
+            if code == "PARSE_ERROR" && matches!(&request, Request::NestedWorktree { .. }) =>
+        {
+            Response::Error {
+                code: "NOT_SUPPORTED".into(),
+                message: "Update the owning daemon to create nested worktrees.".into(),
+            }
+        }
+        response => response,
+    };
     let resp = output::check_response(resp, json)?;
     output::print_response(&resp, json)?;
     Ok(())

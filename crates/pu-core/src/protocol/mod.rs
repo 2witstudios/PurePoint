@@ -460,6 +460,13 @@ pub enum Request {
         #[serde(default)]
         base: Option<String>,
     },
+    /// Create a checkout under a managed worktree. Older daemons reject the
+    /// operation instead of ignoring a parent field on a top-level request.
+    NestedWorktree {
+        project_root: String,
+        parent_worktree_id: String,
+        request: Box<Request>,
+    },
     DeleteWorktree {
         project_root: String,
         worktree_id: String,
@@ -1166,6 +1173,7 @@ impl Request {
             | Self::Rename { project_root, .. }
             | Self::AssignTrigger { project_root, .. }
             | Self::CreateWorktree { project_root, .. }
+            | Self::NestedWorktree { project_root, .. }
             | Self::DeleteWorktree { project_root, .. }
             | Self::DeleteWorktreeLocal { project_root, .. }
             | Self::ListTemplates { project_root, .. }

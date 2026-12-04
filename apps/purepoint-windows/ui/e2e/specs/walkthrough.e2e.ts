@@ -20,7 +20,13 @@ import { join } from 'node:path';
 import { browser, $, $$, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { workspace } from '../fixtures/paths.ts';
-import { agentRow, agentRowSelector, projectRow, worktreeRow } from '../fixtures/sidebar.ts';
+import {
+  agentRow,
+  agentRowSelector,
+  launchTerminalFromWorktree,
+  projectRow,
+  worktreeRow,
+} from '../fixtures/sidebar.ts';
 
 interface Probe {
   agentId: string;
@@ -316,12 +322,7 @@ describe('Parity walkthrough', () => {
     expect(worktreePath).not.toBe('');
 
     const before = await agentRowIds();
-    await worktreeRow(WORKTREE).moveTo();
-    await worktreeRow(WORKTREE).$('button[aria-label="Add"]').click();
-    expect(await menuTitles()).toEqual(['New Agent', 'New Terminal']);
-    await $(
-      '//*[@data-testid="sidebar-context-menu"]//*[@role="menuitem"][normalize-space()="New Terminal"]',
-    ).click();
+    await launchTerminalFromWorktree(WORKTREE);
     await browser.waitUntil(async () => (await agentRowIds()).some((id) => !before.includes(id)), {
       timeout: 30_000,
       timeoutMsg: 'New Terminal never added an agent row',

@@ -433,6 +433,7 @@ fn given_pulse_report_should_not_panic() {
             worktree_id: "wt-1".into(),
             worktree_name: "feature-5".into(),
             branch: "pu/feature-5".into(),
+            parent_worktree_id: None,
             elapsed_seconds: 3661,
             agents: vec![pu_core::protocol::AgentPulseEntry {
                 id: "ag-1".into(),
@@ -479,6 +480,7 @@ fn given_pulse_report_json_should_produce_valid_json() {
             worktree_id: "wt-1".into(),
             worktree_name: "test".into(),
             branch: "pu/test".into(),
+            parent_worktree_id: None,
             elapsed_seconds: 60,
             agents: vec![],
             files_changed: 0,

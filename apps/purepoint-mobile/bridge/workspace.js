@@ -74,6 +74,8 @@ const entryValid = {
     typeof w.name === "string" &&
     inventoryPath(w.path) &&
     typeof w.branch === "string" &&
+    (w.parent_worktree_id == null || identifier(w.parent_worktree_id)) &&
+    (w.base_branch == null || typeof w.base_branch === "string") &&
     ["active", "merging", "merged", "failed", "cleaned"].includes(w.status) &&
     Array.isArray(w.agent_ids) &&
     w.agent_ids.every(identifier),
@@ -136,6 +138,8 @@ const inventoryWorktree = (w) => ({
   name: w.name,
   path: w.path,
   branch: w.branch,
+  parentWorktreeId: w.parent_worktree_id ?? null,
+  baseBranch: w.base_branch ?? null,
   status: w.status,
   agentIds: w.agent_ids,
 });
@@ -219,6 +223,7 @@ const fields = {
   "workspace.spawn": [
     "target",
     "worktreeId",
+    "parentWorktreeId",
     "name",
     "base",
     "agentType",
@@ -226,7 +231,7 @@ const fields = {
     "prompt",
     "planMode",
   ],
-  "workspace.createWorktree": ["name", "base"],
+  "workspace.createWorktree": ["name", "base", "parentWorktreeId"],
   "workspace.terminal": ["target", "worktreeId"],
   "workspace.rename": ["agentId", "name"],
   "workspace.stop": ["agentId", "confirm"],
@@ -651,6 +656,28 @@ export function workspaceConnection({
           plan_mode: r.planMode === true,
         };
       }
+      if (r.parentWorktreeId !== undefined) {
+        if (
+          !identifier(r.parentWorktreeId) ||
+          !worktrees.some(
+            (worktree) =>
+              worktree.id === r.parentWorktreeId &&
+              worktree.status === "active",
+          )
+        )
+          fail("target", "Exact active project parent worktree required");
+        if (
+          r.op !== "workspace.createWorktree" &&
+          !(r.op === "workspace.spawn" && r.target === "newWorktree")
+        )
+          fail("invalid", "Parent worktree requires a new worktree");
+        ipc = {
+          type: "nested_worktree",
+          project_root: project.id,
+          parent_worktree_id: r.parentWorktreeId,
+          request: ipc,
+        };
+      }
       if (project && r.op !== "workspace.removeProject")
         await registeredProject(machine, r, abort.signal, check);
       check();
@@ -735,14 +762,23 @@ export function workspaceConnection({
         r.op === "workspace.removeWorktreeLocal" &&
         dispatched &&
         error.daemonCode === "PARSE_ERROR";
+      const unsupportedNesting =
+        r.parentWorktreeId !== undefined &&
+        dispatched &&
+        error.daemonCode === "PARSE_ERROR";
       entry.result = {
         operationId: r.operationId,
-        state: dispatched && !unsupportedRemoval ? "uncertain" : "failed",
+        state:
+          dispatched && !unsupportedRemoval && !unsupportedNesting
+            ? "uncertain"
+            : "failed",
         message: unsupportedRemoval
           ? "workspace_unsupported: Update the machine's daemon to remove worktrees locally only."
-          : dispatched
-            ? "Mutation may have committed. Refresh operation status and authoritative inventory; never automatically retry."
-            : error.message,
+          : unsupportedNesting
+            ? "workspace_unsupported: Update the machine's daemon to create child worktrees."
+            : dispatched
+              ? "Mutation may have committed. Refresh operation status and authoritative inventory; never automatically retry."
+              : error.message,
       };
     } finally {
       abort.abort();

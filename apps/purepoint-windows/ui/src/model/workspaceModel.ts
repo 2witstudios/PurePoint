@@ -45,6 +45,7 @@ export interface WorktreeModel {
   readonly status: WorktreeStatus;
   readonly agents: readonly AgentModel[];
   readonly baseBranch: string | null;
+  readonly parentWorktreeId: string | null;
 }
 
 type Defaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
@@ -54,7 +55,7 @@ export type AgentModelInit = Defaulted<
   'sessionId' | 'suspended' | 'command' | 'signal' | 'placement' | 'isChat'
 >;
 
-export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch'>;
+export type WorktreeModelInit = Defaulted<WorktreeModel, 'baseBranch' | 'parentWorktreeId'>;
 
 /** Swift's memberwise `AgentModel.init`, with the same defaults. */
 export function makeAgentModel(init: AgentModelInit): AgentModel {
@@ -75,7 +76,11 @@ export function makeAgentModel(init: AgentModelInit): AgentModel {
 }
 
 export function makeWorktreeModel(init: WorktreeModelInit): WorktreeModel {
-  return { ...init, baseBranch: init.baseBranch ?? null };
+  return {
+    ...init,
+    baseBranch: init.baseBranch ?? null,
+    parentWorktreeId: init.parentWorktreeId ?? null,
+  };
 }
 
 /**

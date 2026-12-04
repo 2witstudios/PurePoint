@@ -1,11 +1,11 @@
 // Test helpers for the shell: an AppState that never reaches the backend.
-import { AppState } from '../../state/appState.ts';
+import { AppState, type AppStorage } from '../../state/appState.ts';
 
-export function makeTestApp(): AppState {
+export function makeTestApp(storage: AppStorage | null = null): AppState {
   return new AppState({
     client: { send: () => Promise.resolve({ type: 'ok' }) },
     followsLocalDaemon: false,
-    storage: null,
+    storage,
     startProject: () => undefined,
   });
 }

@@ -146,6 +146,16 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
           send({ type: "rename_result", agent_id: r.agent_id });
         } else if (r.type === "kill")
           send({ type: "kill_result", killed: [r.target.agent] });
+        else if (r.type === "nested_worktree")
+          send(
+            legacy
+              ? {
+                  type: "error",
+                  code: "PARSE_ERROR",
+                  message: "unknown variant nested_worktree",
+                }
+              : { type: "create_worktree_result", worktree_id: "wt-child" },
+          );
         else if (r.type === "create_worktree")
           send({ type: "create_worktree_result", worktree_id: "wt-created" });
         else if (r.type === "delete_worktree_local")
@@ -248,6 +258,81 @@ const form = (extra = {}) => ({
   projectId: "/registered",
   target: "root",
   ...extra,
+});
+
+test("a phone scopes child creation and receives the saved worktree parent", async (t) => {
+  const fixtureState = await fixture(t);
+  const client = fixtureState.connect();
+  t.after(client.dispose);
+  fixtureState.inventory((request, reply) =>
+    request.kind === "worktrees"
+      ? {
+          ...reply,
+          worktrees: [
+            ...reply.worktrees,
+            {
+              ...reply.worktrees[0],
+              id: "wt-child",
+              parent_worktree_id: "wt-one",
+              base_branch: "pu/one",
+              branch: "pu/child",
+            },
+          ],
+        }
+      : reply,
+  );
+  const request = {
+    op: "workspace.createWorktree",
+    operationId: "nested-0001",
+    machine: "local",
+    projectId: "/registered",
+    name: "child",
+    parentWorktreeId: "wt-one",
+  };
+  const result = await client.request(request);
+  assert.equal(result.state, "succeeded");
+  assert.deepEqual(fixtureState.requests.at(-1), {
+    type: "nested_worktree",
+    project_root: "/registered",
+    parent_worktree_id: "wt-one",
+    request: {
+      type: "create_worktree",
+      project_root: "/registered",
+      name: "child",
+    },
+  });
+  const machine = (await fixtureState.daemons.machines())[0];
+  const child = (await projectMetadata(machine)).worktrees.find(
+    (worktree) => worktree.id === "wt-child",
+  );
+  assert.equal(child.parentWorktreeId, "wt-one");
+  assert.equal(child.baseBranch, "pu/one");
+
+  const rejected = await client.request({
+    ...request,
+    operationId: "nested-0002",
+    parentWorktreeId: "wt-foreign",
+  });
+  assert.equal(rejected.state, "failed");
+  assert.equal(
+    fixtureState.requests.filter((r) => r.type === "nested_worktree").length,
+    1,
+  );
+
+  fixtureState.legacy(true);
+  const unsupported = await client.request({
+    ...request,
+    operationId: "nested-0003",
+  });
+  assert.equal(unsupported.state, "failed");
+  assert.match(
+    unsupported.message,
+    /Update the machine's daemon to create child worktrees/,
+  );
+  assert.equal(
+    fixtureState.requests.some((r) => r.type === "create_worktree"),
+    false,
+  );
 });
 
 async function until(fn) {

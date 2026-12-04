@@ -125,8 +125,8 @@ struct SidebarFooter: View {
         switch selection {
         case .workspace(let id):
             return appState.registry?.projectRoot(forWorkspace: id).flatMap { appState.projectState(forId: $0) }
-        case .worktree(let id):
-            return appState.projectState(forWorktreeId: id)
+        case .worktree(let id, let projectId):
+            return appState.projectState(forWorktreeId: id, inProject: projectId)
         case .project(let projectId), .channel(let projectId):
             return appState.projectState(forId: projectId)
         default:
@@ -158,6 +158,7 @@ struct SidebarFooter: View {
         }
         guard let project = activeProject else { return }
         let sel = selection
+        let destination = project.worktreePaletteDestination(selection: sel)
         let hub = appState.agentsHubState
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
@@ -166,13 +167,14 @@ struct SidebarFooter: View {
                 builtInVariants: AgentVariant.variantsWithWorktree,
                 agents: hub.agents,
                 swarms: hub.swarms,
-                preferredOrder: settingsState.commandPaletteOrder
+                preferredOrder: settingsState.commandPaletteOrder,
+                worktreeSubtitle: destination.subtitle
             )
 
             CommandPalettePanel.show(
                 relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
             ) { result in
-                project.handlePaletteResult(result, selection: sel, hub: hub)
+                project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
             }
         }
     }

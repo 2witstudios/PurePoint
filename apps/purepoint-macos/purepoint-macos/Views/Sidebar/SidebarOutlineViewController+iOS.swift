@@ -145,7 +145,7 @@ class SidebarOutlineViewController: UIViewController {
             activeWorkspaceId: activeWorkspaceId, now: now)
         guard nextRenderState != lastRenderState else { return }
 
-        let oldSelectedId = selectedNodeId()
+        let oldSelectedKey = selectedNode()?.rowKey
         let scrollOffset = outlineView.contentOffset
 
         projectNodes = SidebarTree.build(
@@ -155,8 +155,8 @@ class SidebarOutlineViewController: UIViewController {
         restoreExpansionState()
         reconfigureVisibleRows()
 
-        if let oldSelectedId {
-            selectNode(withId: oldSelectedId)
+        if let oldSelectedKey {
+            selectNode { $0.rowKey == oldSelectedKey }
         }
 
         outlineView.layoutIfNeeded()
@@ -217,19 +217,19 @@ class SidebarOutlineViewController: UIViewController {
         outlineView.indexPathsForSelectedItems?.first
     }
 
-    private func selectedNodeId() -> String? {
-        selectedIndexPath.flatMap(node(at:))?.id
+    private func selectedNode() -> SidebarNode? {
+        selectedIndexPath.flatMap(node(at:))
     }
 
     // MARK: - Programmatic Selection
 
     func selectNode(for selection: SidebarSelection?) {
-        guard let targetId = SidebarTree.targetId(for: selection) else {
+        guard let selection, SidebarTree.targetId(for: selection) != nil else {
             deselectAll()
             return
         }
 
-        selectNode(withId: targetId)
+        selectNode { SidebarTree.matches($0, selection: selection) }
     }
 
     private func deselectAll() {
@@ -240,22 +240,21 @@ class SidebarOutlineViewController: UIViewController {
         suppressSelectionCallback = false
     }
 
-    private func selectNode(withId targetId: String) {
-        if selectedNodeId() == targetId {
+    private func selectNode(where matches: (SidebarNode) -> Bool) {
+        if let node = selectedNode(), matches(node) {
             return
         }
 
         // A row inside a closed row has no row of its own yet, so its ancestors are opened
         // first — otherwise selecting a workspace inside a collapsed project would silently
         // find nothing.
-        let closedAncestors = SidebarTree.ancestors(where: { $0.id == targetId }, in: projectNodes)
+        let closedAncestors = SidebarTree.ancestors(where: matches, in: projectNodes)
             .filter { expansionStore.closedRowKeys.contains($0.rowKey) || !section.isExpanded($0.rowKey) }
         for ancestor in closedAncestors {
             setExpanded(ancestor.rowKey, true, animated: false)
         }
 
-        guard
-            let key = section.visibleItems.first(where: { nodesByKey[$0]?.id == targetId }),
+        guard let key = section.visibleItems.first(where: { nodesByKey[$0].map(matches) == true }),
             let indexPath = dataSource.indexPath(for: key)
         else { return }
         suppressSelectionCallback = true
@@ -422,23 +421,16 @@ class SidebarOutlineViewController: UIViewController {
         var machineColor: UIColor?
         var addButton: UIButton?
         var actions: [UIAccessibilityCustomAction] = []
-        switch node.kind {
-        case .project(let project):
-            let projectId = project.projectId
-            addButton = SidebarRowContent.inlineAddButton(action: UIAction { [weak self] _ in
-                guard let self, let project = findProject(byRoot: projectId) else { return }
-                onShowCommandPalette?(project, nil, true)
-            })
-        case .worktree:
+        if node.canAdd {
             let action = UIAction { [weak self] _ in
                 guard let self, let node = nodesByKey[key] else { return }
-                showWorktreeCommandPalette(for: node)
+                showCommandPalette(for: node)
             }
             addButton = SidebarRowContent.inlineAddButton(action: action)
-        case .machine(let machine):
+        }
+        if case .machine(let machine) = node.kind {
             machineColor = machine.state.sidebarStatusColor
             actions = machineAccessibilityActions(machine, key: key)
-        case .workspace, .sectionHeader: break
         }
 
         cell.onToggleExpansion = { [weak self] in self?.toggleExpansion(key) }
