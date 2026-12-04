@@ -10,6 +10,7 @@ enum PaneSplitNode { enum Axis { case vertical, horizontal } }
     var pointGuardRoot: String? = "/fixture"
     var activeProjectRoot: String? = "/fixture"
     var projects = [ProjectFixture(projectRoot: "/fixture")]
+    var machines: [MachineFixture] = []
     let pointGuardChat: PiChatModel
     let pointGuardService = ServiceFixture()
     init(chat: PiChatModel) { pointGuardChat = chat }
@@ -17,6 +18,11 @@ enum PaneSplitNode { enum Axis { case vertical, horizontal } }
     func projectState(forRoot root: String) -> ProjectFixture? { projects.first { $0.projectRoot == root } }
     func pointGuardPrompts() async -> [PointGuardPrompt]? { [] }
     func pointGuardPrompt(named name: String) async -> PointGuardPrompt? { nil }
+}
+struct MachineFixture {
+    struct Machine { let name: String }
+    let id: UUID
+    let machine: Machine
 }
 struct ProjectFixture {
     let projectRoot: String
@@ -61,6 +67,7 @@ struct Workspace {
 struct PointGuardSetupView: View {
     let service: ServiceFixture
     let chat: PiChatModel
+    let homeMachines: [(id: String, name: String)]
     var body: some View { Color.clear }
 }
 struct PointGuardPhoneView: View {

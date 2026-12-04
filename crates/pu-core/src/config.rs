@@ -290,7 +290,16 @@ envFiles:
 #     command: opencode
 #     launchArgs: "--auto"
 "#;
-    std::fs::write(&path, yaml)?;
+    use std::io::Write;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => file.write_all(yaml.as_bytes())?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 

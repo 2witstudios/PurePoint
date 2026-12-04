@@ -1,0 +1,284 @@
+#![cfg(unix)]
+
+use super::Engine;
+use pu_core::protocol::{Request, Response};
+use serde_json::json;
+use std::path::Path;
+use tempfile::TempDir;
+
+async fn request(engine: &Engine, value: serde_json::Value) -> Response {
+    engine
+        .handle_request(serde_json::from_value::<Request>(value).unwrap())
+        .await
+}
+
+#[tokio::test]
+async fn given_a_gitless_daemon_should_track_home_agents_outside_project_inventory() {
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    assert_eq!(info["type"], "machine_home");
+    assert_eq!(
+        info["cwd"],
+        home.canonicalize().unwrap().to_string_lossy().as_ref()
+    );
+    let scope = &info["scope"];
+    let launch = json!({
+        "type":"spawn_machine_home", "scope":scope, "request_id":"home-first-launch",
+        "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal"}
+    });
+    let first = serde_json::to_value(request(&engine, launch.clone()).await).unwrap();
+    assert_eq!(first["type"], "spawn_result", "{first}");
+    assert_eq!(first["worktree_id"], serde_json::Value::Null);
+    assert_eq!(
+        first,
+        serde_json::to_value(request(&engine, launch).await).unwrap()
+    );
+    let status =
+        serde_json::to_value(request(&engine, json!({"type":"status","project_root":scope})).await)
+            .unwrap();
+    assert_eq!(status["agents"][0]["id"], first["agent_id"]);
+    assert!(engine.registered_projects().is_empty());
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+    engine
+        .shutdown(
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+    let restarted = engine_for(sandbox.path(), &home);
+    let info_again =
+        serde_json::to_value(request(&restarted, json!({"type":"open_machine_home"})).await)
+            .unwrap();
+    assert_eq!(info_again["scope"], *scope);
+    let status = serde_json::to_value(
+        request(&restarted, json!({"type":"status","project_root":scope})).await,
+    )
+    .unwrap();
+    assert_eq!(status["agents"][0]["id"], first["agent_id"]);
+    let resolved = request(
+        &restarted,
+        json!({"type":"resolve_agent","agent_id":first["agent_id"]}),
+    )
+    .await;
+    assert!(
+        matches!(resolved, Response::AgentResolved { project_root: Some(root), .. }
+        if root == scope.as_str().unwrap())
+    );
+}
+
+fn engine_for(state: &Path, home: &Path) -> Engine {
+    let mut engine = Engine::with_project_registry(state.join("projects.json")).unwrap();
+    engine.home = Some(home.into());
+    engine
+}
+
+#[tokio::test]
+async fn given_a_selected_folder_should_prepare_its_first_worktree_without_staging_files() {
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    let folder = home.join("Field Notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("local.txt"), "keep me local").unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let add = json!({"type":"add_project", "project_root":folder, "scope":info["scope"]});
+    let root = folder.canonicalize().unwrap();
+    let wrong_owner = request(
+        &engine,
+        json!({"type":"add_project", "project_root":folder, "scope":"different-owner"}),
+    )
+    .await;
+    assert!(matches!(wrong_owner, Response::Error { code, .. } if code == "HOME_SCOPE_CHANGED"));
+    assert!(!folder.join(".git").exists());
+
+    let added = request(&engine, add.clone()).await;
+    assert!(
+        matches!(added, Response::InitResult { created: true }),
+        "{added:?}"
+    );
+    let head = git(&folder, &["rev-parse", "HEAD"]);
+    assert_eq!(git(&folder, &["ls-tree", "-r", "--name-only", "HEAD"]), "");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("local.txt")).unwrap(),
+        "keep me local"
+    );
+    assert!(matches!(
+        request(&engine, add).await,
+        Response::InitResult { created: false }
+    ));
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        engine.registered_projects(),
+        [root.to_string_lossy().into_owned()]
+    );
+
+    let worktree = request(
+        &engine,
+        json!({"type":"create_worktree", "project_root":folder, "name":"first"}),
+    )
+    .await;
+    assert!(
+        matches!(worktree, Response::CreateWorktreeResult { .. }),
+        "{worktree:?}"
+    );
+}
+
+#[tokio::test]
+async fn given_home_replaced_and_retried_should_keep_its_scope_and_refuse_a_new_launch() {
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let scope = &info["scope"];
+    std::fs::rename(&home, sandbox.path().join("previous-home")).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let refreshed =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    assert_eq!(refreshed["scope"], *scope);
+    assert_eq!(refreshed["available"], false);
+
+    let launch = request(
+        &engine,
+        json!({
+            "type":"spawn_machine_home", "scope":scope, "request_id":"home-launch",
+            "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal"}
+        }),
+    )
+    .await;
+    assert!(matches!(launch, Response::Error { code, .. } if code == "HOME_UNAVAILABLE"));
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn given_home_is_also_a_git_project_should_keep_its_shell_when_the_project_is_removed() {
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    git(&home, &["init", "--quiet"]);
+    let mut engine = Engine::with_project_registry(sandbox.path().join("projects.json")).unwrap();
+    let project = home.canonicalize().unwrap();
+    // Load the same entry a legacy installation could have registered before Home was guarded.
+    engine.home = None;
+    let initialized = request(&engine, json!({"type":"init","project_root":project})).await;
+    assert!(
+        matches!(initialized, Response::InitResult { .. }),
+        "{initialized:?}"
+    );
+    assert_eq!(engine.registered_projects().len(), 1);
+    engine.home = Some(home.clone());
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let scope = &info["scope"];
+
+    let launch = request(
+        &engine,
+        json!({
+            "type":"spawn_machine_home", "scope":scope, "request_id":"home-also-project",
+            "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal"}
+        }),
+    )
+    .await;
+    let Response::SpawnResult { agent_id, .. } = launch else {
+        panic!("{launch:?}");
+    };
+    let removed = request(
+        &engine,
+        json!({
+            "type":"remove_project", "project_root":project, "suspend_agents":true,
+        }),
+    )
+    .await;
+    assert!(matches!(
+        removed,
+        Response::ProjectRemoved { removed: true, .. }
+    ));
+    assert!(engine.registered_projects().is_empty());
+    let status = request(
+        &engine,
+        json!({
+            "type":"status", "project_root":scope, "agent_id":agent_id,
+        }),
+    )
+    .await;
+    assert!(
+        matches!(status, Response::AgentStatus(agent) if agent.pid.is_some() && !agent.suspended)
+    );
+    engine
+        .shutdown(
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_millis(500),
+        )
+        .await;
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(folder)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test]
+async fn given_an_ended_home_terminal_should_reopen_it_under_the_same_agent_id() {
+    use std::time::Duration;
+
+    let sandbox = TempDir::new().unwrap();
+    let home = sandbox.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let engine = engine_for(sandbox.path(), &home);
+    let info =
+        serde_json::to_value(request(&engine, json!({"type":"open_machine_home"})).await).unwrap();
+    let scope = &info["scope"];
+    let spawn = request(&engine, json!({
+        "type":"spawn_machine_home", "scope":scope, "request_id":"pwd-and-exit",
+        "launch":{"type":"spawn","project_root":"","prompt":"","agent":"terminal","command":"pwd"}
+    })).await;
+    let Response::SpawnResult { agent_id, .. } = spawn else {
+        panic!("{spawn:?}")
+    };
+    let mut exit = engine.sessions.lock().await[&agent_id].exit_rx.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        exit.wait_for(|code| code.is_some()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let logs = request(&engine, json!({"type":"logs","agent_id":agent_id})).await;
+    assert!(
+        format!("{logs:?}").contains(&*home.canonicalize().unwrap().to_string_lossy()),
+        "{logs:?}"
+    );
+
+    let reopened = request(
+        &engine,
+        json!({"type":"resume","project_root":scope,"agent_id":agent_id}),
+    )
+    .await;
+    assert!(
+        matches!(reopened, Response::ResumeResult { agent_id: ref id, .. } if id == &agent_id),
+        "{reopened:?}"
+    );
+    let status =
+        serde_json::to_value(request(&engine, json!({"type":"status","project_root":scope})).await)
+            .unwrap();
+    assert_eq!(status["agents"][0]["id"], agent_id);
+    assert_eq!(status["agents"][0]["status"], "running");
+    engine
+        .shutdown(Duration::from_secs(4), Duration::from_millis(500))
+        .await;
+}

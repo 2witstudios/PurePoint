@@ -413,6 +413,12 @@ final class AgentChatComposerMenuTests: XCTestCase {
         XCTAssertTrue(AgentChatMenu.slashGroups(query: "zzz", commands: commands, savedPrompts: prompts).isEmpty)
     }
 
+    func testInlineSlashMenuOnlyOffersSkills() {
+        let groups = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts, skillsOnly: true)
+        XCTAssertEqual(groups.map(\.title), ["Skills"])
+        XCTAssertEqual(AgentChatMenu.rows(groups).map(\.title), ["/rust-skills"])
+    }
+
     func testSlashMenuShowsAtMostEightPerGroup() {
         let many = (0..<20).map { command("cmd\($0)", kind: "command") }
         XCTAssertEqual(AgentChatMenu.slashGroups(query: "cmd", commands: many, savedPrompts: []).first?.rows.count, 8)
@@ -478,7 +484,7 @@ final class AgentChatComposerMenuTests: XCTestCase {
 final class AgentChatComposerRuleTests: XCTestCase {
     func testTriggersSlashAtStartAndAtAfterWhitespace() {
         XCTAssertEqual(ChatComposerTrigger.find(in: "/rev", cursor: 4)?.kind, .command)
-        XCTAssertNil(ChatComposerTrigger.find(in: "x /rev", cursor: 6))
+        XCTAssertEqual(ChatComposerTrigger.find(in: "x /rev", cursor: 6)?.kind, .skill)
         XCTAssertEqual(ChatComposerTrigger.find(in: "see @src", cursor: 8)?.kind, .mention)
         XCTAssertNil(ChatComposerTrigger.find(in: "a@b", cursor: 3))
     }
@@ -560,5 +566,39 @@ final class ChatComposerFocusTests: XCTestCase {
         XCTAssertTrue(ChatComposerFocus.shouldRequest(previousPaneFocus: false, paneFocused: true))
         XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: true))
         XCTAssertFalse(ChatComposerFocus.shouldRequest(previousPaneFocus: true, paneFocused: false))
+    }
+}
+
+final class AgentChatFileDropTests: XCTestCase {
+    func testViewerPathRequiresTheReceivingHost() throws {
+        let file = ChatComposerFilePath(absolutePath: "/work/résumé notes.txt", host: "machine:test")
+        let received = try JSONDecoder().decode(ChatComposerFilePath.self, from: JSONEncoder().encode(file))
+        XCTAssertEqual(try received.path(on: "machine:test"), "/work/résumé notes.txt")
+        XCTAssertThrowsError(try received.path(on: "local"))
+    }
+
+    @MainActor
+    func testLoadsFileURLProvider() async throws {
+        let url = URL(fileURLWithPath: "/tmp/example file.txt")
+        let provider = NSItemProvider(object: url as NSURL)
+        guard case .file(let resolved) = try await ChatComposerFileDrop.resolve(.provider(provider)) else {
+            return XCTFail("Expected a file URL")
+        }
+        XCTAssertEqual(resolved.path, url.path)
+    }
+
+    @MainActor
+    func testLoadsViewerProvider() async throws {
+        let file = ChatComposerFilePath(absolutePath: "/tmp/example file.txt", host: "local")
+        guard case .path(let resolved) = try await ChatComposerFileDrop.resolve(.provider(file.itemProvider())) else {
+            return XCTFail("Expected a viewer path")
+        }
+        XCTAssertEqual(try resolved.path(on: "local"), file.absolutePath)
+    }
+
+    func testInsertionPreservesSpacesAndQuotes() {
+        XCTAssertEqual(
+            ChatComposerFileDrop.insertion(["/work/a b.txt", "/work/don't.txt"]),
+            " '/work/a b.txt' '/work/don'\\''t.txt' ")
     }
 }

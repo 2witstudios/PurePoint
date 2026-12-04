@@ -15,6 +15,12 @@ struct AcpPointGuardChatView: View {
     @State private var history: String?
     @State private var changing = false
 
+    private var dropHost: String? {
+        guard let host = PiConnectionAddress.url(model.endpoint)?.host?.lowercased(),
+              ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) else { return nil }
+        return "local"
+    }
+
     private var label: String { selection.label ?? "Point Guard" }
     private var target: String { history ?? session }
     private var canAct: Bool { history == nil && model.canSendPointGuardChat }
@@ -60,7 +66,7 @@ struct AcpPointGuardChatView: View {
                     answering: conversation.answering,
                     canAct: canAct, actions: conversation.actions,
                     agentName: label, codeHighlighter: .treeSitter, isFocused: isFocused,
-                    fallbackTitle: "Point Guard"
+                    fallbackTitle: "Point Guard", dropHost: dropHost
                 ) {
                     AgentChatTranscript(
                         followKey: conversation.snapshot?.revision ?? 0,

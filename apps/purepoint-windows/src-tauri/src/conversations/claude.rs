@@ -510,12 +510,12 @@ mod tests {
         path.to_string_lossy().into_owned()
     }
 
-    /// A PurePoint project (`.pu/manifest.json`) with one worktree; returns (root, worktree).
+    /// A PurePoint project (`.pu/manifest-v2.json`) with one worktree; returns (root, worktree).
     fn pure_point_project(temp: &TempDir, name: &str, worktree: &str) -> (PathBuf, PathBuf) {
         let root = temp.path().join(name);
         let worktree = root.join(".pu").join("worktrees").join(worktree);
         mkdir(&worktree);
-        std::fs::write(root.join(".pu").join("manifest.json"), "{}").unwrap();
+        std::fs::write(pu_core::paths::manifest_path(&root), "{}").unwrap();
         (root, worktree)
     }
 

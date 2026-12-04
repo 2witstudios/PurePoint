@@ -6,6 +6,7 @@ import type { Response } from './Response';
 export const requestInputs: Request[] = [
   { type: 'health' },
   { type: 'subscribe_projects' },
+  { type: 'reopen_project', project_root: '/test' },
   { type: 'remove_project', project_root: '/test' },
   { type: 'spawn', project_root: '/test', prompt: 'fix bug' },
   {
@@ -181,6 +182,7 @@ export const requestInputs: Request[] = [
 export const requestOutputs: Request[] = [
   { type: 'health' },
   { type: 'subscribe_projects' },
+  { type: 'reopen_project', project_root: '/test' },
   { type: 'remove_project', project_root: '/test', suspend_agents: false },
   {
     type: 'spawn',
@@ -506,7 +508,7 @@ export const responseOutputs: Response[] = [
     type: 'health_report',
     pid: 1,
     uptime_seconds: 10,
-    protocol_version: 17,
+    protocol_version: 19,
     projects: ['/a'],
     agent_count: 2,
   },
@@ -521,6 +523,7 @@ export const responseOutputs: Response[] = [
         path: '/tmp/wt',
         branch: 'pu/fix',
         baseBranch: 'main',
+        parentWorktreeId: null,
         status: 'active',
         agents: {
           'ag-1': {
@@ -720,6 +723,8 @@ export const responseOutputs: Response[] = [
         name: 'fix',
         path: '/a/wt',
         branch: 'pu/fix',
+        parent_worktree_id: null,
+        base_branch: null,
         status: 'merged',
         agent_ids: [],
       },
@@ -851,6 +856,7 @@ export const responseOutputs: Response[] = [
         worktree_id: 'wt-1',
         worktree_name: 'fix',
         branch: 'pu/fix',
+        parent_worktree_id: null,
         elapsed_seconds: 9,
         agents: [],
         files_changed: 1,

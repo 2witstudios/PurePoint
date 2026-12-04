@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // The whole chat screen from one `AgentConversationControls` (CHAT-3.4–3.6): header with usage
 // and plan, the host's transcript with the request cards after it, the plan panel beside it on
@@ -87,7 +88,9 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
     var phoneLayout = false
+    var showsHeader = true
     var fallbackTitle: String?
+    var dropHost: String?
     var allowRetry = true
     var welcomeBanner: AgentChatBanner? = nil
     var onSignIn: (() -> Void)? = nil
@@ -103,8 +106,8 @@ struct AgentChatScreen<Controls: AgentConversationControls, Transcript: View>: V
             canAct: controls.canAct,
             actions: AgentChatActions(controls: controls, allowRetry: allowRetry),
             agentName: agentName, project: project, branch: branch, codeHighlighter: codeHighlighter,
-            isFocused: isFocused, phoneLayout: phoneLayout, fallbackTitle: fallbackTitle,
-            welcomeBanner: welcomeBanner, onSignIn: onSignIn, transcript: transcript)
+            isFocused: isFocused, phoneLayout: phoneLayout, showsHeader: showsHeader, fallbackTitle: fallbackTitle,
+            welcomeBanner: welcomeBanner, onSignIn: onSignIn, dropHost: dropHost, transcript: transcript)
     }
 }
 
@@ -124,14 +127,20 @@ struct AgentChatScreenContent<Transcript: View>: View {
     var codeHighlighter: ChatCodeHighlighter = .regex
     var isFocused = false
     var phoneLayout = false
+    var showsHeader = true
     var fallbackTitle: String?
     var welcomeBanner: AgentChatBanner? = nil
     var onSignIn: (() -> Void)? = nil
+    var dropHost: String?
     @ViewBuilder var transcript: () -> Transcript
 
     @State private var size: CGSize = .zero
     // The welcome and transcript layouts each create a composer view.
     @State private var composerDraft = AgentChatComposerDraft()
+    @State private var controller = ChatComposerController()
+    @State private var dropTargeted = false
+    @State private var dropTask: Task<Void, Never>?
+    @State private var dropErrors: [String] = []
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     private var isCompact: Bool { sizeClass == .compact }
@@ -149,16 +158,18 @@ struct AgentChatScreenContent<Transcript: View>: View {
         let plan = self.plan
         let beside = showsPlanBeside
         AgentChatView(isEmpty: isEmpty, codeHighlighter: codeHighlighter) {
-            AgentChatHeaderBar(
-                title: AgentChatHeaderText.title(
-                    sessionTitle: snapshot?.session.title, agentName: agentName, isEmpty: isEmpty,
-                    fallbackTitle: fallbackTitle),
-                subtitle: AgentChatHeaderText.subtitle(agentName: agentName, project: project, branch: branch),
-                snapshot: snapshot,
-                plan: beside ? nil : plan,
-                canAct: canAct,
-                onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
-                phoneLayout: phoneLayout)
+            if showsHeader {
+                AgentChatHeaderBar(
+                    title: AgentChatHeaderText.title(
+                        sessionTitle: snapshot?.session.title, agentName: agentName, isEmpty: isEmpty,
+                        fallbackTitle: fallbackTitle),
+                    subtitle: AgentChatHeaderText.subtitle(agentName: agentName, project: project, branch: branch),
+                    snapshot: snapshot,
+                    plan: beside ? nil : plan,
+                    canAct: canAct,
+                    onCompact: snapshot?.capabilities.compact == true ? actions.compact : nil,
+                    phoneLayout: phoneLayout)
+            }
         } transcript: {
             HStack(alignment: .top, spacing: AgentChatTheme.space32) {
                 VStack(spacing: 0) {
@@ -174,7 +185,24 @@ struct AgentChatScreenContent<Transcript: View>: View {
         } composer: {
             composer
         }
+        .contentShape(Rectangle())
+        .onDrop(
+            of: acceptsFileDrop ? ChatComposerFileDrop.paneTypes : [],
+            delegate: AgentChatPaneDrop(targeted: $dropTargeted) {
+                startDrop($0.map { .provider($0) }, inComposer: false)
+            })
+        .overlay {
+            if dropTargeted && acceptsFileDrop {
+                Rectangle().strokeBorder(AgentChatTheme.accent, lineWidth: 2)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { size = $0 }
+        .onDisappear(perform: cancelDrop)
+        .onChange(of: snapshot?.agentId) { _, _ in cancelDrop() }
+        .onChange(of: snapshot?.thread.nativeSessionId) { _, _ in cancelDrop() }
+        .onChange(of: dropHost) { _, _ in cancelDrop() }
+        .onChange(of: canAct) { _, allowed in if !allowed { cancelDrop() } }
     }
 
     private var composer: some View {
@@ -187,6 +215,10 @@ struct AgentChatScreenContent<Transcript: View>: View {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error).textSelection(.enabled)
+            }
+            if !dropErrors.isEmpty {
+                Label(dropErrors.joined(separator: "\n"), systemImage: "exclamationmark.triangle")
+                    .font(AgentChatTheme.captionFont).foregroundStyle(AgentChatTheme.error)
             }
             if canAct, let steeringFeedback {
                 Text(steeringFeedback)
@@ -210,9 +242,118 @@ struct AgentChatScreenContent<Transcript: View>: View {
             if canAct {
                 AgentChatComposerBox(
                     snapshot: snapshot, draft: $draft, agentName: agentName, actions: actions,
-                    composerDraft: composerDraft,
+                    composerDraft: composerDraft, controller: controller, add: addImages,
+                    onFileDrop: acceptsFileDrop ? { startDrop($0, inComposer: true) } : nil,
                     isFocused: isFocused, maxTextHeight: max(20, size.height / 3))
             }
         }
+    }
+
+    private var acceptsFileDrop: Bool {
+        canAct && actions.upload != nil && !composerDraft.isSending && !composerDraft.isImportingDrop
+    }
+
+    private func cancelDrop() {
+        dropTask?.cancel()
+        dropTask = nil
+        composerDraft.isImportingDrop = false
+        dropTargeted = false
+        dropErrors = []
+    }
+
+    private func startDrop(_ items: [ChatComposerFileDrop.Item], inComposer: Bool) {
+        guard acceptsFileDrop, let upload = actions.upload else { return }
+        composerDraft.isImportingDrop = true
+        dropErrors = []
+        let original = draft
+        let acceptsImages = snapshot?.capabilities.attachments == true
+        dropTask = Task {
+            defer {
+                if !Task.isCancelled { composerDraft.isImportingDrop = false }
+            }
+            var paths: [String] = []
+            for item in items {
+                guard !Task.isCancelled else { return }
+                do {
+                    switch try await ChatComposerFileDrop.resolve(item) {
+                    case .path(let file):
+                        paths.append(try file.path(on: dropHost))
+                    case .file(let url):
+                        let attachment = try await uploadFile(at: url, using: upload)
+                        guard !Task.isCancelled else { return }
+                        if acceptsImages, ChatComposerImageFile.isImage(url) {
+                            var pending = AgentChatPendingAttachment(name: url.lastPathComponent, localURL: url)
+                            pending.state = .uploaded(attachment)
+                            composerDraft.attachments.append(pending)
+                        } else {
+                            paths.append(attachment.path)
+                        }
+                    }
+                } catch {
+                    if !Task.isCancelled { dropErrors.append(error.localizedDescription) }
+                }
+            }
+            guard !Task.isCancelled, !paths.isEmpty else { return }
+            let insertion = ChatComposerFileDrop.insertion(paths)
+            if inComposer && draft == original && controller.insert(insertion) {
+                controller.focus()
+            } else {
+                draft += insertion
+            }
+        }
+    }
+
+    /// Picker and clipboard images keep their removable pending chips during upload.
+    private func addImages(_ urls: [URL]) {
+        guard canAct, snapshot?.capabilities.attachments == true, !composerDraft.isSending,
+              let upload = actions.upload else { return }
+        for url in urls {
+            let pending = AgentChatPendingAttachment(name: url.lastPathComponent, localURL: url)
+            composerDraft.attachments.append(pending)
+            Task {
+                let state: AgentChatPendingAttachment.State
+                do {
+                    state = .uploaded(try await uploadFile(at: url, using: upload))
+                } catch {
+                    state = .failed
+                }
+                if let index = composerDraft.attachments.firstIndex(where: { $0.id == pending.id }) {
+                    composerDraft.attachments[index].state = state
+                }
+            }
+        }
+    }
+
+    private func uploadFile(
+        at url: URL, using upload: (String, String, Data) async throws -> ConversationAttachment
+    ) async throws -> ConversationAttachment {
+        let data = try await Task.detached { try ChatComposerFileDrop.read(url) }.value
+        try Task.checkCancellation()
+        let name = url.lastPathComponent
+        return try await upload(name, AgentChatSendRule.mime(forFileName: name), data)
+    }
+}
+
+@MainActor
+private struct AgentChatPaneDrop: DropDelegate {
+    @Binding var targeted: Bool
+    let receive: ([NSItemProvider]) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: ChatComposerFileDrop.paneTypes)
+    }
+
+    func dropEntered(info: DropInfo) { targeted = true }
+
+    func dropExited(info: DropInfo) { targeted = false }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .copy) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        targeted = false
+        let files = info.itemProviders(for: ChatComposerFileDrop.paneTypes).filter(ChatComposerFileDrop.accepts)
+        guard !files.isEmpty else { return false }
+        receive(files)
+        return true
     }
 }

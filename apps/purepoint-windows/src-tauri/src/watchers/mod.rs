@@ -40,7 +40,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub enum WatchEvent {
-    /// `.pu/manifest.json` changed (ProjectState refreshes).
+    /// `.pu/manifest-v2.json` changed (ProjectState refreshes).
     ManifestChanged { project_root: String },
     /// A worktree's git metadata (HEAD, index, refs) changed (DiffState refreshes).
     WorktreesChanged { worktree_path: String },

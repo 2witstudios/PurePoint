@@ -215,6 +215,8 @@ struct RemoteFolderBrowserTests {
     }
 }
 
+#endif
+
 // MARK: - Opening a folder on a machine
 
 /// A daemon that answers each request with the next canned line, recording the requests.
@@ -277,9 +279,38 @@ struct MachineOpenProjectTests {
         let state = MachineState(machine: machine, appState: appState, registry: nil)
         let daemon = CannedDaemon(replies: [#"{"type":"init_result","created":true}"#])
         try await state.openProject(root: "/home/me/code/app", client: DaemonClient(transport: daemon))
-        #expect(daemon.requests.first?["type"] as? String == "init")
+        #expect(daemon.requests.first?["type"] as? String == "reopen_project")
         #expect(daemon.requests.first?["project_root"] as? String == "/home/me/code/app")
         #expect(appState.activeProjectRoot == ProjectKey(machineId: machine.id, root: "/home/me/code/app").id)
+    }
+
+    @Test func givenABusyDaemonShouldRetryProjectRegistration() async throws {
+        let daemon = CannedDaemon(replies: [
+            #"{"type":"error","code":"BUSY","message":"full"}"#,
+            #"{"type":"error","code":"BUSY","message":"full"}"#,
+            #"{"type":"init_result","created":true}"#,
+        ])
+        let client = DaemonClient(transport: daemon)
+        let result = try await client.sendProjectRegistration(
+            .reopenProject(projectRoot: "/srv/app"), sleep: { _ in })
+        if case .initResult(let created) = result {
+            #expect(created)
+        } else {
+            Issue.record("Expected successful project registration")
+        }
+        #expect(daemon.requests.compactMap { $0["type"] as? String } == [
+            "reopen_project", "reopen_project", "reopen_project",
+        ])
+    }
+
+    @Test func givenALegacyDaemonShouldOpenWithInitAfterTheUnknownRequest() async throws {
+        let state = MachineState(machine: machine, appState: nil, registry: nil)
+        let daemon = CannedDaemon(replies: [
+            #"{"type":"error","code":"PARSE_ERROR","message":"unknown variant `reopen_project`, expected `init`"}"#,
+            #"{"type":"init_result","created":false}"#
+        ])
+        try await state.openProject(root: "/home/me/code/app", client: DaemonClient(transport: daemon))
+        #expect(daemon.requests.compactMap { $0["type"] as? String } == ["reopen_project", "init"])
     }
 
     @Test func givenAHiddenFolderShouldShowItAgainWhenOpened() async throws {
@@ -332,5 +363,3 @@ struct MachineRemoveProjectTests {
         }
     }
 }
-
-#endif

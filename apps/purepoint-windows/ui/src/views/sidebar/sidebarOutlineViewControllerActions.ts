@@ -223,18 +223,6 @@ export function performSidebarMenuAction(
       );
       return;
     }
-    case 'newAgentInWorktree':
-      if (findProject(nodes, action.projectId) === null) return;
-      callbacks.onShowCommandPalette?.(
-        action.projectId,
-        { kind: 'worktree', id: action.worktreeId },
-        false,
-      );
-      return;
-    case 'newTerminalInWorktree':
-      if (findWorktree(nodes, action.worktreeId) === null) return;
-      callbacks.onAddTerminal?.(action.projectId, action.worktreeId);
-      return;
   }
 }
 

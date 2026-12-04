@@ -11,6 +11,7 @@ export interface SpawnTarget {
 
 export type SpawnSelection =
   | { readonly kind: 'nav'; readonly item: string }
+  | { readonly kind: 'environment'; readonly id: string }
   | { readonly kind: 'workspace'; readonly id: string }
   | { readonly kind: 'worktree'; readonly id: string }
   | { readonly kind: 'channel'; readonly id: string }

@@ -53,17 +53,7 @@ export type SidebarMenuAction =
   | { readonly kind: 'hideProject'; readonly projectId: string }
   | { readonly kind: 'removeProject'; readonly projectId: string }
   | { readonly kind: 'moveProjectUp'; readonly projectId: string }
-  | { readonly kind: 'moveProjectDown'; readonly projectId: string }
-  | {
-      readonly kind: 'newAgentInWorktree';
-      readonly projectId: string;
-      readonly worktreeId: string;
-    }
-  | {
-      readonly kind: 'newTerminalInWorktree';
-      readonly projectId: string;
-      readonly worktreeId: string;
-    };
+  | { readonly kind: 'moveProjectDown'; readonly projectId: string };
 
 /** One line of a sidebar menu. */
 export type SidebarMenuEntry =
@@ -118,14 +108,6 @@ export function contextMenu(
   }
 }
 
-/** The menu behind a worktree row's add button. */
-export function worktreeAddMenu(projectId: string, worktreeId: string): SidebarMenuEntry[] {
-  return [
-    item('New Agent', { kind: 'newAgentInWorktree', projectId, worktreeId }),
-    item('New Terminal', { kind: 'newTerminalInWorktree', projectId, worktreeId }),
-  ];
-}
-
 export interface SidebarAccessibilityAction {
   readonly name: string;
   readonly action: SidebarMenuAction;
@@ -160,6 +142,7 @@ export function machineAccessibilityActions(
 }
 
 function machineMenu(machine: MachineSnapshot): SidebarMenuEntry[] {
+  if (machine.isLocal === true) return [];
   const machineId = machine.id;
   const entries: SidebarMenuEntry[] = [];
   if (machineIsConnectedOrConnecting(machine)) {
@@ -381,13 +364,6 @@ export const sidebarConfirmation = {
   removeProject(project: ProjectSnapshot, context: SidebarMenuContext = {}): SidebarConfirmation {
     const name = projectName(project);
     const isRemote = projectIsRemote(project);
-    if (!isRemote && context.isPointGuardFolder?.(project.projectRoot) === true) {
-      return confirmation(
-        `Remove ${name}?`,
-        `Point Guard still uses this folder, so it only leaves the sidebar on this ${SIDEBAR_DEVICE}.`,
-        'Remove',
-      );
-    }
     const machine = isRemote ? machineName(project, context) : null;
     const alive = projectAllAgents(project).filter(
       (agent) => isAgentAlive(agent) && !agent.suspended,
@@ -402,7 +378,7 @@ export const sidebarConfirmation = {
       machine === null ? `Remove ${name}?` : `Remove ${name} from ${machine}?`,
       `It disappears from PurePoint on ${machine ?? `this ${SIDEBAR_DEVICE}`} and every device connected to it.` +
         agents +
-        ' Any other session in the folder is stopped. The folder and .pu/ are kept.' +
+        ' Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept.' +
         unsavedWarning(unsavedFileNames(project, context)),
       'Remove',
     );

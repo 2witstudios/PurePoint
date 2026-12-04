@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useStore } from 'zustand';
 import type { FileNode } from '../../model/fileNode.ts';
+import { filePathDrag } from '../../services/filePathDrag';
 import { fileHostErrorMessage, type FileHost } from '../../services/fileHost.ts';
 import type { FileDiff, Hunk } from '../../services/git.ts';
 import {
@@ -208,6 +209,7 @@ function InlineFileTreeRow({
         type="button"
         className="workspace-tree-row"
         title={node.relativePath}
+        {...(!node.isDirectory && filePathDrag(node.absolutePath, state.fileHost.identity))}
         aria-label={`${node.relativePath}, ${expanded ? 'Collapse' : 'Expand'}`}
         aria-expanded={expanded}
         style={{ paddingLeft: 10 + depth * 12 }}

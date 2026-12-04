@@ -108,7 +108,11 @@ impl Live {
         for effect in effects {
             match effect {
                 Effect::Steer { outcome, .. } => self.steering.push(outcome),
-                Effect::NativeInboxAccepted { .. } => {}
+                Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory { .. } => {}
                 Effect::Write(frame) => {
                     self.writes.push(frame.clone());
                     if let Some(at) = self.deferred.iter().position(|d| *d == frame) {
@@ -459,6 +463,25 @@ fn given_both_claude_queue_capabilities_should_publish_steer_until_lost() {
 }
 
 #[test]
+fn given_an_active_claude_turn_should_keep_goal_commands_on_validated_dispatch() {
+    let mut driver = running();
+    assert!(driver.can_steer(&UserMessage {
+        text: "ordinary message".into(),
+        ..Default::default()
+    }));
+    let goal = UserMessage {
+        text: " /goal pause".into(),
+        ..Default::default()
+    };
+    assert!(
+        driver
+            .steer_prepared(ids("2"), &goal, &[])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn given_a_handed_over_message_should_refuse_native_cancellation_when_support_is_lost() {
     let mut driver = running();
     driver.send(ids("2"), "later").unwrap();
@@ -718,6 +741,45 @@ fn given_a_model_change_should_show_it_only_once_claude_confirms_it() {
     );
     let update = session_updates(&confirmed);
     assert_eq!(update[0].current_model.as_deref(), Some("sonnet"));
+}
+
+#[test]
+fn given_native_goal_discovery_should_use_the_structured_local_command_and_goal_frames() {
+    let mut driver = ClaudeDriver::new(options());
+    let message = UserMessage {
+        text: "/goal Finish the fixture".into(),
+        ..Default::default()
+    };
+    let held = driver.send_message(&message, &[]).unwrap();
+    assert!(writes(&held).is_empty());
+    let ready = driver.handle(&json!({"type":"control_response","response":{
+        "request_id":"pu-init","subtype":"success","response":{
+            "commands":[{"name":"goal","builtin":true}],
+        },
+    }}));
+    assert_eq!(
+        writes(&ready)[0]["message"]["content"][0]["text"],
+        message.text
+    );
+    let active = effect_events(
+        driver.handle(&json!({"type":"active_goal","value":{"condition":"Finish the fixture"}})),
+    );
+    assert_eq!(
+        session_updates(&active)[0]
+            .goal
+            .as_ref()
+            .unwrap()
+            .current
+            .as_ref()
+            .unwrap()
+            .objective,
+        "Finish the fixture"
+    );
+    let cleared = effect_events(driver.handle(&json!({"type":"active_goal","value":null})));
+    assert_eq!(
+        session_updates(&cleared)[0].goal,
+        Some(crate::conversation::GoalState::default())
+    );
 }
 
 #[test]

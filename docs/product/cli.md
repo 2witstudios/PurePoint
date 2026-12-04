@@ -38,7 +38,7 @@ Key behaviors:
 | `pu status` | `--global`, `--agent <id>`, `--json` | Show project, global summary, or agent status |
 | `pu projects list` | `--global`, `--json` | List daemon-known projects |
 | `pu projects add [path]` | `--json` | Add a folder as a project, initializing it if needed; path defaults to `--project`, then cwd. Works with `--machine` given an absolute path |
-| `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project from the daemon for every device; files, including `.pu/`, are kept. Refuses while agents run unless `--suspend-agents` |
+| `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project for every client of its owning daemon. Keeps the checkout, Git data and `.pu/`. Refuses while agents run unless `--suspend-agents` |
 | `pu agents list` | `--global`, `--state running\|suspended\|broken\|unknown`, `--json` | List agent instances with ownership |
 | `pu worktrees list` | `--global`, `--json` | List worktrees with ownership |
 | `pu bench [agent_id]` | `--all`, `--json` | Suspend (bench) agents |
@@ -139,6 +139,14 @@ The CLI verifies the daemon's protocol version before daemon commands (currently
 
 Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, session_id? }` returns `ReadResult` with runtime, exact session ID, source kind, normalized records, cursor and completeness indicators. See [Agent Conversation Reads](../product/agent-read.md). Resume uses exact recorded native identity; legacy unbound workers require `pu read AGENT --session ID`. No newest-session selection.
 
+### Removing and reopening projects
+
+`pu projects remove [path]` removes the project from the selected daemon's persistent registry. The removal survives daemon restart and client reconnect. A second removal reports `removed: false`. Use `pu projects add [path]`, `pu init`, or the updated app's Open Project to reopen it with the saved checkout, Git data, worktrees, layouts and `.pu/` data.
+
+Without `--suspend-agents`, live terminal and chat agents block removal. With it, resumable agents are suspended and sessions that cannot be saved are reported as stopped (`killed` in JSON). A missing or unreadable manifest remains as found. If a readable manifest cannot be written, removal fails before the agents are stopped. If the later registry write fails, the project stays registered and the error identifies any suspension or stops already performed. Retrying can complete removal.
+
+Protocol 18 uses `reopen_project` for explicit registration. A legacy `init` aimed at a removed root returns `PROJECT_REMOVED` with instructions to update and reopen. Project spawn and resume require explicit reopen after removal.
+
 ## Chat delivery receipts
 
 - REQ-CLI-008: Given a receipt from `pu send`, should show the request, message and reserved turn IDs and distinguish queued, awaiting agent acknowledgement, accepted, completed, failed, interrupted, withdrawn and unknown delivery. By default a send returns immediately with the observed receipt. JSON retains `status: "ok"` and exit 0 when a receipt is returned. Read its `state` for the delivery outcome and `acknowledged` for agent acknowledgement. The states for awaiting acknowledgement and unknown delivery are `starting` and `uncertain`. With `--steer`, should briefly wait for a steering result on a chat submission and report `steer_outcome` and the effective turn when known.
@@ -181,3 +189,7 @@ See [Machines over SSH](machines.md) (MACH-003). Clients that cannot `ssh -L` a 
 `pu daemon proxy --mux` is the multiplexed relay the Windows app holds one of per machine (MACH-013; wire contract in [machines.md](machines.md), Multiplexed relay). It writes `PUMUX 1\n`, checks the client's `PUMUX 1\n`, then serves frames: each channel `open` connects to the daemon socket (`--socket` honoured) and fails with reason 1 when none answers, instead of exiting 69. Never starts a daemon; stdout carries only the hello and frames, diagnostics go to stderr. Exits 0 when stdin closes, 1 on a wrong client version, a protocol error, or 60 s with nothing received. Server and client are `pu_transport::mux` (`serve`, `MuxClient`).
 
 Validation: unit tests in `daemon_proxy.rs` relay 256 KiB both ways through an echo daemon, check half-close draining and daemon-side close; `crates/pu-cli/tests/daemon_proxy.rs` runs the real binary against a fake protocol daemon and the in-process `pu-engine` daemon (a `{"type":"health"}` line yields exactly the health response line) and against a missing socket (non-zero exit, empty stdout, no daemon started). For `--mux`, `crates/pu-transport/src/mux/` tests the codec bounds and a real client and server over in-memory pipes (200 concurrent channels, an 8 MiB round trip, an unread channel not blocking another, window overruns, channel limit, half-close, daemon close, and in virtual time a blackholed link ending in a ping timeout, a cut link, and the 60 s idle exit); `crates/pu-cli/tests/daemon_proxy.rs` runs the real `pu daemon proxy --mux` against the in-process daemon (four channels each get a health report), a missing daemon (`NoDaemon`, none started), a wrong client version (exit 1) and stdin closing (exit 0).
+
+### Machine Home scope
+
+`pu --home spawn --agent terminal` starts a managed terminal in the daemon account's home directory without Git. `pu --home status` lists Home sessions. Combine `--home` with `--machine <name>` to use the remote account's home directory instead. Session IDs work with the ordinary terminal and agent commands, and `--home` selects the Home scope for commands such as status, rename, bench and kill. Project `--root` remains the root of the selected project.

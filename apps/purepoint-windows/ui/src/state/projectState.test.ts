@@ -96,7 +96,7 @@ function owner(): ProjectStateOwner & {
   toasts: string[];
   active: string | null;
   pendingAgent: string | null;
-  pendingWorktree: string | null;
+  pendingWorktree: { projectId: string; worktreeId: string } | null;
   project: unknown;
 } {
   const o = {
@@ -107,7 +107,7 @@ function owner(): ProjectStateOwner & {
     },
     active: null as string | null,
     pendingAgent: null as string | null,
-    pendingWorktree: null as string | null,
+    pendingWorktree: null as { projectId: string; worktreeId: string } | null,
     project: null as unknown,
     setDaemonError(message: string | null) {
       o.errors.push(message);
@@ -121,8 +121,8 @@ function owner(): ProjectStateOwner & {
     setPendingSelectAgentId(id: string | null) {
       o.pendingAgent = id;
     },
-    setPendingSelectWorktreeId(id: string | null) {
-      o.pendingWorktree = id;
+    setPendingWorktreeDestination(destination: { projectId: string; worktreeId: string } | null) {
+      o.pendingWorktree = destination;
     },
   };
   return o;
@@ -191,7 +191,7 @@ function setup(answer: (request: Request) => Response | Promise<Response>) {
 }
 
 describe('ProjectState', () => {
-  it('inits, watches, subscribes, applies the first snapshot and resumes suspended agents', async () => {
+  it('watches an already registered project without registering again and resumes suspended agents', async () => {
     const { project, registry, requests, calls } = setup((request) => {
       if (request.type === 'init') return { type: 'init_result', created: false };
       if (request.type === 'status') return status([report('ag-1', { suspended: true })]);
@@ -202,7 +202,6 @@ describe('ProjectState', () => {
     // The channel's background poll (WIN-8.10) reads alongside the workspace requests.
     expect(requests.some((r) => r.type === 'channel_read')).toBe(true);
     expect(requests.map((r) => r.type).filter((type) => type !== 'channel_read')).toEqual([
-      'init',
       'status',
       'resume',
     ]);
@@ -231,24 +230,24 @@ describe('ProjectState', () => {
     expect(project.keepsSuspendedAgentsOnNextOpen).toBe(false);
   });
 
-  it('retries a busy daemon with backoff and logs a project-open refusal', async () => {
+  it('retries registration after BUSY and surfaces an explicit refusal', async () => {
     let attempts = 0;
     const busy = setup((request) => {
-      if (request.type !== 'init') return status();
+      if (request.type !== 'reopen_project') return status();
       attempts += 1;
       return attempts < 3
         ? { type: 'error', code: 'BUSY', message: 'busy' }
         : { type: 'init_result', created: true };
     });
-    busy.project.startWatching();
+    busy.project.startWatching('picker');
     await until(() => busy.project.hasLoadedWorktrees);
     expect(attempts).toBe(3);
 
     const refused = setup(() => ({ type: 'error', code: 'BAD_ROOT', message: 'no such root' }));
-    refused.project.startWatching();
-    await until(() => refused.logs.some((entry) => entry.includes('no such root')));
+    refused.project.startWatching('picker');
+    await until(() => refused.owner.toasts.length > 0);
     expect(refused.owner.errors).toEqual([]);
-    expect(refused.owner.toasts).toEqual([]);
+    expect(refused.owner.toasts).toContain(`Could not open ${root}: no such root`);
   });
 
   it('shows a daemon refusal when the user chose the project from the picker', async () => {
@@ -263,17 +262,17 @@ describe('ProjectState', () => {
     }));
     project.startWatching('picker');
     await until(() => o.toasts.length > 0);
-    expect(o.toasts).toEqual(['Register a project directory instead']);
+    expect(o.toasts).toEqual([`Could not open ${root}: Register a project directory instead`]);
     expect(o.errors).toEqual([]);
     expect(requests).toHaveLength(1);
   });
 
-  it('gives up after the connect budget', async () => {
-    const { project, owner: o, logs } = setup(() => Promise.reject(new Error('pipe closed')));
-    project.startWatching();
-    await until(() => logs.some((entry) => entry.includes('giving up')));
-    expect(o.errors).toEqual([]);
-    expect(o.toasts).toEqual([]);
+  it('does not resend a registration whose reply was lost', async () => {
+    const { project, owner: o, requests } = setup(() => Promise.reject(new Error('pipe closed')));
+    project.startWatching('picker');
+    await until(() => o.toasts.length > 0);
+    expect(requests.map((request) => request.type)).toEqual(['reopen_project']);
+    expect(o.toasts).toEqual([`Could not open ${root}: pipe closed`]);
   });
 
   it('applies status events and drops a killed agent until the manifest catches up', async () => {
@@ -451,16 +450,16 @@ describe('ProjectState', () => {
     project.startWatching();
     await until(() => project.hasLoadedWorktrees);
     expect(project.rootAgents[0]?.signal).not.toBeNull();
-    let inits = requests.filter((r) => r.type === 'init').length;
-    expect(inits).toBe(1);
+    expect(requests.filter((r) => r.type === 'status')).toHaveLength(1);
     project.handleSubscriptionState({ kind: 'grid', projectRoot: root, state: 'daemon_lost' });
     project.handleSubscriptionState({ kind: 'status', projectRoot: root, state: 'subscribed' });
-    expect(requests.filter((r) => r.type === 'init')).toHaveLength(1);
+    expect(requests.filter((r) => r.type === 'status')).toHaveLength(1);
     project.handleSubscriptionState({ kind: 'status', projectRoot: root, state: 'daemon_lost' });
     expect(project.rootAgents[0]?.signal).toBeNull();
-    await until(() => requests.filter((r) => r.type === 'init').length === 2);
-    inits = requests.filter((r) => r.type === 'init').length;
-    expect(inits).toBe(2);
+    await until(() => requests.filter((r) => r.type === 'status').length === 2);
+    expect(
+      requests.some((request) => request.type === 'init' || request.type === 'reopen_project'),
+    ).toBe(false);
   });
 
   it('refreshes on a manifest change', async () => {
@@ -507,7 +506,8 @@ describe('ProjectState', () => {
     expect(o.pendingAgent).toBe('ag-new');
     expect(o.active).toBe(root);
     project.createWorktree('feature');
-    await until(() => o.pendingWorktree === 'wt-9');
+    await until(() => o.pendingWorktree !== null);
+    expect(o.pendingWorktree).toEqual({ projectId: root, worktreeId: 'wt-9' });
   });
 
   it('routes palette results', async () => {
@@ -533,9 +533,19 @@ describe('ProjectState', () => {
     );
     expect(swarms).toEqual([`${root}:full`]);
     project.handlePaletteResult({ kind: 'createWorktree', name: null }, null);
+    project.handlePaletteResult(
+      { kind: 'createWorktree', name: 'child' },
+      { kind: 'worktree', id: 'wt-parent', projectId: root },
+    );
     project.handlePaletteResult({ kind: 'openFilePane', path: null }, null);
-    await until(() => requests.length === 1);
+    await until(() => requests.length === 2);
     expect(requests[0]).toEqual({ type: 'create_worktree', project_root: root, name: null });
+    expect(requests[1]).toEqual({
+      type: 'nested_worktree',
+      project_root: root,
+      parent_worktree_id: 'wt-parent',
+      request: { type: 'create_worktree', project_root: root, name: 'child' },
+    });
   });
 
   it('sends worktree removals through the watcher release', async () => {
@@ -630,10 +640,10 @@ describe('ProjectState', () => {
           finishFlush = resolve;
         }),
       );
-      project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
-      expect(flush).toHaveBeenCalledOnce();
-      const surfaceId = registry.workspace(id)?.panes[0]?.activeTabId;
+      const surfaceId = registry.newTab(id, 0);
       if (surfaceId == null || surfaceId === 0) throw new Error('Expected the reserved tab');
+      project.spawnAgentForSurface({ agent: 'claude', prompt: '', workspaceId: id, surfaceId });
+      expect(flush).toHaveBeenCalledOnce();
 
       if (change === 'closed') registry.closeTab(id, surfaceId);
       else registry.openFile(id, surfaceId, 'README.md');
@@ -709,7 +719,9 @@ describe('ProjectState remote projects', () => {
       await until(() => registry.workspace(id) !== null);
       vi.useFakeTimers();
       try {
-        project.createAgent({ agent: 'claude', prompt: '', selection: { kind: 'workspace', id } });
+        const surfaceId = registry.newTab(id, 0);
+        if (surfaceId === null) throw new Error('Expected the reserved tab');
+        project.spawnAgentForSurface({ agent: 'claude', prompt: '', workspaceId: id, surfaceId });
         await vi.advanceTimersByTimeAsync(5000);
         expect(requests.filter((request) => request.type === 'spawn')).toHaveLength(
           outcome === 'saved' ? 1 : 0,

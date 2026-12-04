@@ -338,6 +338,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "byo-agent-kit"
+version = "0.1.0-alpha.1"
+source = "git+https://github.com/2witstudios/byo-agent-kit?tag=v0.1.0-alpha.1#f5a2a4d6f935cdf421bd7704c5179ede2f7d26c5"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2079,6 +2091,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "junction"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cde48f36530cbd91b65f050101e6c056d6eb743cea2a8f0f19beef69c6742ff8"
+dependencies = [
+ "scopeguard",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "keyboard-types"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3035,10 +3057,12 @@ name = "pu-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "byo-agent-kit",
  "chrono",
  "dunce",
  "fs4",
  "indexmap 2.14.2",
+ "junction",
  "libc",
  "rand 0.10.4",
  "serde",

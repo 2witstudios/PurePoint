@@ -5,7 +5,19 @@ pub fn pu_dir(project_root: &Path) -> PathBuf {
 }
 
 pub fn manifest_path(project_root: &Path) -> PathBuf {
+    pu_dir(project_root).join("manifest-v2.json")
+}
+
+pub fn legacy_manifest_path(project_root: &Path) -> PathBuf {
     pu_dir(project_root).join("manifest.json")
+}
+
+pub fn manifest_backup_path(project_root: &Path) -> PathBuf {
+    pu_dir(project_root).join("manifest.v1.json.bak")
+}
+
+pub fn manifest_lock_path(project_root: &Path) -> PathBuf {
+    pu_dir(project_root).join("manifest.json.lock")
 }
 
 pub fn config_path(project_root: &Path) -> PathBuf {
@@ -202,7 +214,7 @@ mod tests {
         let root = Path::new("/projects/myapp");
         assert_eq!(
             manifest_path(root),
-            PathBuf::from("/projects/myapp/.pu/manifest.json")
+            PathBuf::from("/projects/myapp/.pu/manifest-v2.json")
         );
     }
 

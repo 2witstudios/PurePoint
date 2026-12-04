@@ -13,38 +13,38 @@ extension SidebarOutlineView {
             selection.wrappedValue = newSelection
         }
 
+        #if os(macOS)
+        vc.onShowMachinePalette = { machine in
+            MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
+        }
+        #endif
         let hub = appState.agentsHubState
-        vc.onShowCommandPalette = { project, sel, includeWorktree in
-            let builtIns = includeWorktree ? AgentVariant.variantsWithWorktree : AgentVariant.allVariants
+        vc.onShowCommandPalette = { project, sel, includeSwarms in
+            if project.isMachineHome {
+                #if os(macOS)
+                let machine = appState.machine(for: project)
+                if !project.isRemote || machine != nil {
+                    MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
+                }
+                #endif
+                return
+            }
+            let destination = project.worktreePaletteDestination(selection: sel)
             let window = NSApp.keyWindow
             CommandPalettePanel.requestOpen {
                 await hub.loadAll(projectRoots: appState.libraryProjectRoots)
                 let items = CommandPaletteItem.buildItems(
-                    builtInVariants: builtIns,
+                    builtInVariants: AgentVariant.variantsWithWorktree,
                     agents: hub.agents,
-                    swarms: includeWorktree ? hub.swarms : [],
-                    preferredOrder: settingsState.commandPaletteOrder
+                    swarms: includeSwarms ? hub.swarms : [],
+                    preferredOrder: settingsState.commandPaletteOrder,
+                    worktreeSubtitle: destination.subtitle
                 )
 
                 CommandPalettePanel.show(
                     relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
                 ) { result in
-                    project.handlePaletteResult(result, selection: sel, hub: hub)
-                }
-            }
-        }
-
-        vc.onAddTerminal = { project, worktree in
-            if settingsState.usePointGuardNames {
-                project.createAgent(agent: "terminal", prompt: "", selection: .worktree(worktree.id))
-            } else {
-                CommandPalettePanel.requestOpen {
-                    CommandPalettePanel.show(
-                        relativeTo: NSApp.keyWindow, items: [.builtIn(.terminal)],
-                        usePointGuardNames: false, initialItem: .builtIn(.terminal)
-                    ) { result in
-                        project.handlePaletteResult(result, selection: .worktree(worktree.id), hub: hub)
-                    }
+                    project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
                 }
             }
         }

@@ -16,7 +16,7 @@ pub async fn run(socket: &Path, action: ProjectsAction) -> Result<(), CliError> 
                 // Locally, adding is `pu init`: it also writes the agent context file.
                 return crate::commands::init::run_at(socket, root, json).await;
             }
-            send(socket, Request::Init { project_root: root }, json).await
+            send(socket, Request::ReopenProject { project_root: root }, json).await
         }
         ProjectsAction::Remove {
             path,

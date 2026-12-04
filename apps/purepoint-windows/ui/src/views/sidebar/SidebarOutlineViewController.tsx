@@ -52,7 +52,6 @@ import {
   type SidebarMenuContext,
   type SidebarMenuEntry,
   contextMenu,
-  worktreeAddMenu,
 } from '../../model/sidebarMenu.ts';
 import {
   hasDisclosure,
@@ -177,10 +176,8 @@ export interface SidebarOutlineCallbacks {
   readonly onToggleMachineConnection?: (machineId: string) => void;
   /** A machine's Start Daemon (Swift `machine.startDaemon()`). */
   readonly onStartDaemon?: (machineId: string) => void;
-  /** A machine row's add button: choose a folder on it to open as a project. */
-  readonly onOpenRemoteProject?: (machineId: string) => void;
-  /** The worktree add menu's New Terminal: (project, worktree). */
-  readonly onAddTerminal?: (projectId: string, worktreeId: string) => void;
+  /** A machine row’s add button opens its Home palette. */
+  readonly onShowMachinePalette?: (machineId: string) => void;
   readonly onKillWorktreeAgents?: (projectId: string, worktreeId: string) => void;
   readonly onKillAllProjectAgents?: (projectId: string) => void;
   /** Hide on This PC: a remote project leaves this PC's sidebar only. */
@@ -346,7 +343,7 @@ function AddButton({
   tabIndex,
 }: {
   label: string;
-  onClick: (anchor: DOMRect) => void;
+  onClick: () => void;
   tabIndex: number;
 }) {
   return (
@@ -361,7 +358,7 @@ function AddButton({
       }}
       onClick={(event) => {
         event.stopPropagation();
-        onClick(event.currentTarget.getBoundingClientRect());
+        onClick();
       }}
     >
       <Icon name="plus" size={11} />
@@ -372,7 +369,7 @@ function AddButton({
 type CellActionsProps = {
   readonly node: SidebarNode;
   readonly tabIndex: number;
-  readonly onAdd: (node: SidebarNode, anchor: DOMRect) => void;
+  readonly onAdd: (node: SidebarNode) => void;
   readonly onStartDaemon: ((machineId: string) => void) | undefined;
 };
 
@@ -399,14 +396,15 @@ function CellActions({ node, tabIndex, onAdd, onStartDaemon }: CellActionsProps)
   if (
     node.kind === 'project' ||
     node.kind === 'worktree' ||
+    node.kind === 'workspace' ||
     (node.kind === 'machine' && isDaemonRunning(node.machine.state))
   ) {
     return (
       <AddButton
-        label={node.kind === 'machine' ? 'Open Remote Project' : 'Add'}
+        label={node.kind === 'machine' ? 'Open Machine Launcher' : 'Add'}
         tabIndex={tabIndex}
-        onClick={(anchor) => {
-          onAdd(node, anchor);
+        onClick={() => {
+          onAdd(node);
         }}
       />
     );
@@ -605,15 +603,24 @@ export function SidebarOutlineViewController({
   // The selected row: the user's pick while it still stands for the shell's selection, otherwise
   // the first row the selection names (Swift `selectNode(for:)`).
   const target = targetId(selection);
+  const matchesSelection = (node: SidebarNode) =>
+    selection?.kind === 'worktree' && selection.projectId !== undefined
+      ? node.kind === 'worktree' &&
+        node.id === selection.id &&
+        node.projectId === selection.projectId
+      : node.id === target;
   let selectedNode: SidebarNode | null = null;
   if (pick !== null) {
     const picked = findNode(nodes, (node) => node.rowKey === pick.rowKey);
-    if (picked !== null && (picked.id === target || selectionsEqual(pick.selection, selection))) {
+    if (
+      picked !== null &&
+      (matchesSelection(picked) || selectionsEqual(pick.selection, selection))
+    ) {
       selectedNode = picked;
     }
   }
   if (selectedNode === null && target !== null) {
-    selectedNode = findNode(nodes, (node) => node.id === target);
+    selectedNode = findNode(nodes, matchesSelection);
   }
   const selectedKey = selectedNode?.rowKey ?? null;
   const selectedIndex =
@@ -745,18 +752,14 @@ export function SidebarOutlineViewController({
     if (refocus) scroller.current?.focus();
   }, []);
 
-  /** The add buttons: a project's opens the palette, a worktree's its add menu (Swift `worktreeAddClicked`). */
-  const add = (node: SidebarNode, anchor: DOMRect) => {
+  /** Open the palette for the clicked row, even if another project is selected. */
+  const add = (node: SidebarNode) => {
     if (node.kind === 'machine') {
-      callbacks.onOpenRemoteProject?.(node.machine.id);
+      callbacks.onShowMachinePalette?.(node.machine.id);
     } else if (node.kind === 'project') {
       callbacks.onShowCommandPalette?.(node.project.projectId, null, true);
-    } else if (node.kind === 'worktree') {
-      openMenu(
-        worktreeAddMenu(node.projectId, node.worktree.id),
-        { x: anchor.left, y: anchor.bottom },
-        'Add',
-      );
+    } else if (node.kind === 'worktree' || node.kind === 'workspace') {
+      callbacks.onShowCommandPalette?.(node.projectId, selectionFor(node), true);
     }
   };
 
@@ -890,6 +893,17 @@ export function SidebarOutlineViewController({
     const tabIndex = isVisible ? 0 : -1;
     const disclosure = hasDisclosure(node);
     const cell = sidebarRowPresentation(node, disclosure && row.isExpanded);
+    const path = [node.kind === 'worktree' ? node.worktree.branch : cell.title];
+    for (let parent = row.parent; parent !== null;) {
+      const ancestor = rows[parent];
+      if (ancestor === undefined) break;
+      path.unshift(sidebarRowPresentation(ancestor.node, ancestor.isExpanded).title);
+      parent = ancestor.parent;
+    }
+    const tooltip =
+      cell.tooltip && cell.tooltip !== path.at(-1)
+        ? `${path.join(' › ')} · ${cell.tooltip}`
+        : path.join(' › ');
     const isRenaming = node.kind === 'workspace' && renaming?.workspaceId === node.workspace.id;
     const selected = node.rowKey === selectedKey;
     return (
@@ -908,7 +922,7 @@ export function SidebarOutlineViewController({
         aria-selected={isSelectable(node) ? selected : undefined}
         aria-expanded={disclosure ? row.isExpanded : undefined}
         aria-label={cell.accessibilityLabel}
-        title={cell.tooltip}
+        title={tooltip}
         style={
           { top: rowY, height: SIDEBAR_ROW_HEIGHT, '--sidebar-depth': row.depth } as CSSProperties
         }
@@ -1039,7 +1053,7 @@ export function SidebarOutlineViewController({
         ref={scroller}
         className="sidebar-outline"
         role="tree"
-        aria-label="Projects"
+        aria-label="Environments"
         tabIndex={0}
         aria-activedescendant={
           selectedKey !== null && selectedIndex !== null && selectedIndex >= 0

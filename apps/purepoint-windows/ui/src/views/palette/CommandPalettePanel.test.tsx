@@ -414,7 +414,7 @@ describe('CommandPalettePanel naming', () => {
 
 describe('CommandPaletteHost', () => {
   it.each(['New Agent', 'sidebar New'])(
-    '%s keeps a spawned chat in the workspace that opened the palette',
+    '%s launches separately from the workspace that opened the palette',
     async (entryPoint) => {
       const root = '/fixture/project';
       const persistence = new MemoryWorkspacePersistence();
@@ -460,7 +460,6 @@ describe('CommandPaletteHost', () => {
       const split = registry.workspace(id);
       const originalSplitTab = split === null ? null : focusedSurface(split);
       if (split === null || originalSplitTab === null) throw new Error('Expected an empty split');
-      const placement = { workspace: id, surface: split.nextSurfaceId };
       const selection = { kind: 'workspace', id } as const;
       const otherSelection = { kind: 'workspace', id: 'ws-ag-other' } as const;
       app.updateActiveProject(selection);
@@ -475,19 +474,19 @@ describe('CommandPaletteHost', () => {
       key(screen.getByRole('textbox', { name: 'Prompt' }), 'Enter');
 
       await waitFor(() => {
-        expect(spawned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ placement }));
+        expect(spawned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ root: true }));
+        expect(spawned.mock.calls[0]?.[0]).not.toHaveProperty('placement');
       });
       const chat = {
         ...terminal,
         id: 'ag-chat',
         agent_type: 'claude',
         mode: 'chat',
-        placement,
       } as const;
       project.applyStatusEvent([], [terminal, otherTerminal, chat]);
       await waitFor(() => {
         expect(project.agent('ag-chat')?.isChat).toBe(true);
-        expect(registry.workspaceIdForAgent('ag-chat')).toBe(id);
+        expect(registry.workspaceIdForAgent('ag-chat')).toBe('ws-ag-chat');
       });
       expect(registry.activeWorkspaceId).toBe(otherSelection.id);
       registry.activate(id);
@@ -497,16 +496,44 @@ describe('CommandPaletteHost', () => {
       expect(restored.workspaces(root).map((workspace) => workspace.id)).toEqual([
         id,
         otherSelection.id,
+        'ws-ag-chat',
       ]);
       const workspace = restored.workspace(id);
       if (workspace === null) throw new Error('Expected to restore the original workspace');
-      expect(workspace.panes[split.focusedLeafId]?.tabs).toEqual([
-        originalSplitTab,
-        { id: placement.surface, content: agentContent('ag-chat') },
-      ]);
+      expect(workspace.panes[split.focusedLeafId]?.tabs).toEqual([originalSplitTab]);
       expect(surfaceById(workspace, 0)?.content).toEqual(agentContent('ag-terminal'));
     },
   );
+
+  it('uses local Home for New Agent when no workspace or environment is selected', async () => {
+    const app = new AppState({
+      client: {
+        send(request): Promise<Response> {
+          if (request.type === 'open_machine_home') {
+            return Promise.resolve({
+              type: 'machine_home',
+              scope: '/private/machine-home',
+              cwd: '/users/example',
+              available: true,
+            });
+          }
+          return Promise.resolve({ type: 'ok' });
+        },
+      },
+      startProject: () => {},
+      storage: null,
+    });
+    app.openProject('/fixture/project');
+    app.updateActiveProject(null);
+    render(<CommandPaletteHost />);
+
+    showNewAgentPalette(app);
+
+    await screen.findByText('This machine / Home · /users/example');
+    expect(screen.getByText('Terminal', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('Add Project…')).toBeInTheDocument();
+    expect(screen.queryByText('Worktree', { exact: true })).toBeNull();
+  });
 
   it('shows the presented palette, dismisses it on a click outside and after a choice', () => {
     const onSelect = vi.fn();

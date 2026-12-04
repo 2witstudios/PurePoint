@@ -1,5 +1,5 @@
 //! Port of `Services/ManifestWatcher.swift`: one refresh per write burst of a project's
-//! `.pu/manifest.json`.
+//! `.pu/manifest-v2.json`.
 //!
 //! The daemon writes the manifest with temp + rename, which replaces the file, so the
 //! Swift watcher re-opens the new file after each rename. Here the parent directory is

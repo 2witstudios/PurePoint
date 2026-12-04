@@ -21,6 +21,9 @@ async function until(fn) {
   }
   throw new Error("Timed out waiting for requirement");
 }
+const homeScope = "/private/paired-owner/home";
+const homeAgentId = "ag-home-terminal";
+
 async function fixture(t) {
   const home = await privateTemp("pt-");
   const sockets = new Set();
@@ -48,7 +51,16 @@ async function fixture(t) {
         requests.push(r);
         if (r.type === "health")
           send({ type: "health_report", protocol_version: version });
-        if (r.type === "inventory")
+        if (r.type === "open_machine_home")
+          send({ type: "machine_home", scope: homeScope, cwd: home, available: true });
+        if (r.type === "inventory" && r.project_root === homeScope) {
+          send({
+            type: "inventory",
+            complete: true,
+            project_root: homeScope,
+            agents: [{ id: homeAgentId, project_root: homeScope, mode: "terminal" }],
+          });
+        } else if (r.type === "inventory")
           send({
             type: "inventory",
             complete: true,
@@ -130,7 +142,8 @@ function client(f, { queueLimit, slow = false, now = Date.now } = {}) {
   const records = [],
     callbacks = [];
   let permission = "control",
-    management = false;
+    management = false,
+    homeGrants = {};
   const ws = {
     readyState: 1,
     bufferedAmount: 0,
@@ -145,6 +158,7 @@ function client(f, { queueLimit, slow = false, now = Date.now } = {}) {
     identity: { deviceId: "phone" },
     permission: () => permission,
     management: () => management,
+    homeGrants: () => homeGrants,
     send: (r) => records.push(r),
     daemons: f.daemons,
     queueLimit,
@@ -156,6 +170,10 @@ function client(f, { queueLimit, slow = false, now = Date.now } = {}) {
     ws,
     callbacks,
     request: connection.request,
+    grantHome(scope) {
+      homeGrants = scope ? { local: scope } : {};
+      connection.changed();
+    },
     changeWorkspace(value) {
       management = value;
       connection.changed();
@@ -206,6 +224,27 @@ test("Unix daemon inventory includes offline registered machines, actual idle va
     count,
     "off does not even inspect machine daemons",
   );
+});
+
+test("revoking a paired Home grant closes its terminal and leaves project terminals attached", async (t) => {
+  const f = await fixture(t), c = client(f);
+  t.after(c.connection.dispose);
+  f.version(19);
+  const open = (agentId) => c.request({ op: "terminal.open", machine: "local", agentId });
+  await assert.rejects(open(homeAgentId), /Home permission required/);
+  assert.equal(f.attached.length, 0);
+
+  const project = await open("ag-one");
+  c.grantHome(homeScope);
+  const home = await open(homeAgentId);
+  await until(() => f.attached.length === 2);
+  c.grantHome(null);
+
+  assert.ok(c.records.some((record) =>
+    record.type === "terminal.closed" && record.streamId === home.streamId));
+  assert.ok(!c.records.some((record) =>
+    record.type === "terminal.closed" && record.streamId === project.streamId));
+  await assert.rejects(open(homeAgentId), /Home permission required/);
 });
 
 test("prompts report confirmed, sent, blocked and failed without waiting on unsafe screen phases", async (t) => {

@@ -37,6 +37,7 @@ final class PhoneConversationTests: XCTestCase {
     }
 
     /// A bridge that records each request and answers from a queue of replies or errors.
+    @MainActor
     final class Bridge {
         private let lock = NSLock()
         private var recordedCalls: [(op: String, fields: [String: Any])] = []
@@ -241,7 +242,7 @@ final class PhoneConversationTests: XCTestCase {
         }
     }
 
-    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraft() async {
+    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraftAfterBootstrap() async throws {
         let bridge = Bridge()
         let chat = conversation(bridge, access: .read)
         let readOnly = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
@@ -249,17 +250,54 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertTrue(bridge.calls.isEmpty)
 
         chat.setAccess(.act)
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        await chat.pollOnce()
+        XCTAssertNil(chat.snapshot?.thread.nativeSessionId)
         bridge.fail("conversation_submit_steered", "Connection lost")
         let lost = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
         XCTAssertFalse(lost)
+        let bootstrapped = Self.snapshotFixture
+            .replacingOccurrences(of: #""driver":"claude""#, with: #""driver":"claude","native_session_id":"native-A""#)
+            .replacingOccurrences(of: #""revision":3"#, with: #""revision":4"#)
+        bridge.answer("conversation_poll", try Self.json(bootstrapped))
+        await chat.pollOnce()
+        XCTAssertEqual(chat.snapshot?.thread.nativeSessionId, "native-A")
         let retried = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "newer")
         XCTAssertTrue(retried)
         let attempts = bridge.calls.filter { $0.op == "conversation_submit_steered" }
         XCTAssertEqual(attempts.count, 2)
         XCTAssertNotNil(attempts.first?.fields["request_id"] as? String)
         XCTAssertEqual(attempts.first?.fields["request_id"] as? String, attempts.last?.fields["request_id"] as? String)
+        XCTAssertEqual(attempts.map { $0.fields["expected_session_id"] as? String }, ["", ""])
         XCTAssertEqual(attempts.last?.fields["expected_turn_id"] as? String, "active")
         XCTAssertEqual(chat.steeringFeedback, "Queued for next turn")
+    }
+
+    func testGivenPendingSteeringShouldClearComposerFeedbackOnJoinedDelivery() async throws {
+        let bridge = Bridge()
+        let chat = conversation(bridge)
+        let pending = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","state":"starting","steer_outcome":"pending"}"#
+        let joined = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","accepted_turn_id":"t1","state":"accepted","steer_outcome":"joined_running_turn"}"#
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        await chat.pollOnce()
+        bridge.answer("conversation_steer_tracked", try Self.json(
+            #"{"type":"conversation_receipt","agent_id":"ag-chat","delivery":\#(pending)}"#))
+        chat.sendNow(queuedId: "q1")
+        await settle()
+        XCTAssertEqual(chat.steeringFeedback, "Awaiting steering acknowledgement")
+
+        bridge.answer("conversation_poll", try Self.json(#"""
+        {"type":"conversation_updates","agent_id":"ag-chat","revision":4,"events":[
+          {"type":"item","item":{"id":"q1","turn_id":"t1","status":"completed","type":"user_message","text":"Follow up"}},
+          {"type":"delivery","delivery":\#(joined)}
+        ]}
+        """#))
+        await chat.pollOnce()
+        XCTAssertNil(chat.steeringFeedback)
+        XCTAssertEqual(chat.snapshot?.items.last?.id, "q1")
+        let delivery = try XCTUnwrap(chat.snapshot?.deliveries["req"])
+        XCTAssertNil(delivery.label)
+        XCTAssertEqual(delivery.effectiveTurnId, "t1")
     }
 
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
@@ -357,6 +395,7 @@ final class PhoneConversationTests: XCTestCase {
         let retried = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
         XCTAssertTrue(retried)
         let payloads = bridge.calls.filter { $0.op == "conversation_send" }.map(\.fields)
+        XCTAssertEqual(payloads.map { $0["expected_session_id"] as? String }, ["", ""])
         XCTAssertEqual(payloads.map { $0["attachments"] as? [[String: String]] }, [
             [["path": attachment.path, "mime": attachment.mime]], [["path": attachment.path, "mime": attachment.mime]],
         ])

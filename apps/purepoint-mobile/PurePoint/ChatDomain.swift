@@ -339,7 +339,7 @@ enum JSONValue: Codable, Sendable {
     var strings: [String] { if case .array(let x) = self { return x.compactMap(\.text) }; return [] }
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try JSONDecoder().decode(type, from: JSONEncoder().encode(self)) }
 }
-struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var workspace: JSONValue?; var chat: String? }
+struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var machineHomes: [String: String]?; var workspace: JSONValue?; var chat: String? }
 /// Point Guard chat access the host derives from this phone's grants: View or Control reads,
 /// Control with Workspace management sends. The bridge enforces it; the app mirrors it.
 enum ChatGrant: String, Sendable {
@@ -415,15 +415,16 @@ enum IncomingRecord: Sendable {
 // spend 5s on health, 5s on agents and 5s on parallel project/worktree reads.
 // Allow 30s beyond that 120s schedule for projection and transport. Prompt
 // delivery and workspace spawn independently permit360s dispatch plus overhead.
-// Other fixed workspace mutations allow up to80s bridge waits plus20s margin;
-// catalog/status and unrelated RPCs retain the generic deadline.
+// Scoped workspace preflight can spend up to 25s verifying the target and catalog.
+// Short mutations allow 65s at dispatch; read-only workspace calls retain 35s.
 enum MobileRPCTiming {
     static func timeoutNanoseconds(for operation: String) -> UInt64 {
         switch operation {
         case "agents": return 150_000_000_000
         case "agent.prompt": return 390_000_000_000
-        case "workspace.spawn": return 390_000_000_000
-        case "workspace.terminal": return 100_000_000_000
+        case "workspace.spawn": return 440_000_000_000
+        case "workspace.terminal": return 145_000_000_000
+        case "workspace.selectTab": return 50_000_000_000
         case "workspace.createWorktree": return 100_000_000_000
         case "workspace.rename": return 100_000_000_000
         case "workspace.stop": return 100_000_000_000

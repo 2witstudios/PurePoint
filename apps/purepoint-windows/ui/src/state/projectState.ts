@@ -22,11 +22,12 @@
 //   and saves through that daemon's `fs_*` requests, and its status and grid streams run on the
 //   machine's daemon (the subscriptions take its machine id).
 
+import { sendProjectRegistration } from './machineStateOpenProject';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { AgentStatusReport, Request, Response, WorktreeEntry } from '../protocol';
 import type { CommandPaletteResult } from '../model/commandPalette';
 import { lastPathComponent, projectKey, projectKeyId } from '../model/projectKey';
-import type { ProjectSnapshot, SidebarSelection } from '../model/sidebarItem';
+import type { ProjectSnapshot, SidebarSelection, WorktreeDestination } from '../model/sidebarItem';
 import {
   loadRemoteLayout,
   workspacesFromText,
@@ -38,7 +39,7 @@ import {
   type AgentModel,
   type WorktreeModel,
 } from '../model/workspaceModel';
-import { containerWorktreeId, isPointGuard, surfaceById } from '../model/workspace';
+import { containerWorktreeId, surfaceById } from '../model/workspace';
 import { daemonLayoutHostIO } from '../services/fs';
 import {
   DaemonClientError,
@@ -52,6 +53,7 @@ import {
 } from '../services/subscriptions';
 import { sendReleasingWatchers, unwatch, watchManifest, type WatchId } from '../services/watchers';
 import {
+  DaemonWorkspaceError,
   DaemonWorkspaceService,
   workspaceSnapshot,
   type WorkspaceService,
@@ -103,9 +105,10 @@ export const DEFAULT_PROJECT_ENVIRONMENT: ProjectEnvironment = {
 export interface ProjectStateOwner {
   showError(message: string): void;
   projectState(id: string): ProjectState | null;
+  closeProject?(root: string): boolean;
   setActiveProjectRoot(root: string | null): void;
   setPendingSelectAgentId(agentId: string | null): void;
-  setPendingSelectWorktreeId(worktreeId: string | null): void;
+  setPendingWorktreeDestination(destination: WorktreeDestination | null): void;
 }
 
 export interface ProjectStateFields {
@@ -123,7 +126,10 @@ export interface ProjectStateFields {
   readonly isUnavailable: boolean;
 }
 
+import { type MachineHome, spawnHomeRequest } from './machineHome.ts';
+
 export interface ProjectStateOptions {
+  readonly homeInfo?: MachineHome;
   readonly projectRoot: string;
   /** The machine that owns the project; null for this PC. */
   readonly machineId?: string | null;
@@ -140,7 +146,7 @@ export interface ProjectStateOptions {
   readonly channel?: ChannelState;
 }
 
-/** How long to keep retrying daemon start + init before giving up on the open attempt. */
+/** How long explicit registration can retry a daemon that returns BUSY. */
 export const DAEMON_CONNECT_BUDGET_MS = 20_000;
 /** The delayed resubscribe after a remote daemon was lost. */
 export const REMOTE_RESUBSCRIBE_DELAY_MS = 5_000;
@@ -179,6 +185,7 @@ export class ProjectState {
   /** Remote projects write their layout through their machine; quit and disconnect flush it. */
   readonly remoteLayoutSaver: RemoteLayoutSaver | null;
   readonly channel: ChannelState;
+  homeInfo: MachineHome | null;
 
   registry: WorkspaceRegistry | null;
   owner: ProjectStateOwner | null = null;
@@ -187,6 +194,7 @@ export class ProjectState {
    * was not suspended by this app's quit, so its benched agents stay benched.
    */
   keepsSuspendedAgentsOnNextOpen = false;
+  isRegistering = false;
 
   private readonly service: WorkspaceService;
   private readonly layout: CachedWorkspacePersistence | null;
@@ -210,6 +218,7 @@ export class ProjectState {
 
   constructor(options: ProjectStateOptions) {
     this.projectRoot = options.projectRoot;
+    this.homeInfo = options.homeInfo ?? null;
     this.machineId = options.machineId ?? null;
     this.projectId = projectKeyId(projectKey(this.projectRoot, this.machineId));
     this.client = options.client ?? localDaemonClient;
@@ -250,8 +259,12 @@ export class ProjectState {
     return this.machineId !== null;
   }
 
+  get isMachineHome(): boolean {
+    return this.homeInfo !== null;
+  }
+
   get projectName(): string {
-    return lastPathComponent(this.projectRoot);
+    return this.isMachineHome ? 'Home' : lastPathComponent(this.projectRoot);
   }
 
   get rootAgents(): readonly AgentModel[] {
@@ -296,7 +309,7 @@ export class ProjectState {
 
   // MARK: Lifecycle
 
-  startWatching(source?: 'picker'): void {
+  startWatching(source?: 'picker' | 'legacy'): void {
     if (this.isRemote) {
       this.startWatchingRemote();
       return;
@@ -307,6 +320,7 @@ export class ProjectState {
     this.keepsSuspendedAgentsOnNextOpen = false;
 
     const task: Token = {};
+    this.isRegistering = source !== undefined;
     this.openTask = task;
     this.cancelRefresh();
     this.stopManifestWatch();
@@ -318,39 +332,39 @@ export class ProjectState {
     const current = () => this.openTask === task;
 
     void (async () => {
-      // Retry with backoff: right after an update relaunch the previous daemon can still be
-      // draining its agents and holding the daemon lock, so the first attempt fails. Bounded by
-      // wall-clock time, not attempts.
-      const deadline = this.env.now() + DAEMON_CONNECT_BUDGET_MS;
-      let attempt = 0;
-      for (;;) {
+      if (source !== undefined) {
+        const deadline = this.env.now() + DAEMON_CONNECT_BUDGET_MS;
+        let attempt = 0;
         try {
-          // The backend ensures a daemon before every request.
-          const response = await this.client.send({ type: 'init', project_root: root });
-          if (!current()) return;
-          if (response.type === 'error') {
-            // At its connection limit: transient, so back off and retry.
-            if (response.code === 'BUSY') throw new DaemonClientError('busy');
-            if (source === 'picker') this.owner?.showError(response.message);
-            else this.env.log(`[Daemon] opening ${root}: ${response.message}`);
-            return;
+          for (;;) {
+            const response =
+              source === 'picker'
+                ? await sendProjectRegistration(this.client, root)
+                : await this.client.send({ type: 'init', project_root: root });
+            if (!current()) return;
+            if (response.type === 'init_result') break;
+            // BUSY explicitly refused the operation, so it is safe to retry.
+            if (
+              response.type === 'error' &&
+              response.code === 'BUSY' &&
+              this.env.now() < deadline
+            ) {
+              attempt += 1;
+              await this.env.sleep(Math.min(attempt, 4) * 1000);
+              if (!current()) return;
+              continue;
+            }
+            throw new Error(
+              response.type === 'error' ? response.message : 'Unexpected registration response',
+            );
           }
-          break;
+          this.isRegistering = false;
         } catch (error) {
           if (!current()) return;
-          attempt += 1;
-          if (this.env.now() >= deadline) {
-            this.logBackground(
-              error,
-              `opening ${root}, giving up after ${String(attempt)} attempts`,
-            );
-            return;
-          }
-          this.env.log(
-            `[Daemon] connect attempt ${String(attempt)} failed: ${errorMessage(error)}; retrying`,
-          );
-          await this.env.sleep(Math.min(attempt, 4) * 1000);
-          if (!current()) return;
+          this.isRegistering = false;
+          this.owner?.closeProject?.(root);
+          this.owner?.showError(`Could not open ${root}: ${errorMessage(error)}`);
+          return;
         }
       }
 
@@ -358,7 +372,7 @@ export class ProjectState {
         (id) => id,
         () => null,
       );
-      this.channel.startBackground();
+      if (!this.isMachineHome) this.channel.startBackground();
       this.startSubscriptions();
       // Resume from the snapshot taken after init, not after a fixed delay: a slow first load
       // would otherwise resume against the agents from before init and leave new ones paused.
@@ -370,10 +384,11 @@ export class ProjectState {
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (!current()) return;
+        this.reportMigrationRequired(error);
         this.logBackground(error, `loading ${root} after opening it`);
         return;
       }
-      if (!keepsSuspendedAgents) this.resumeSuspendedAgents();
+      if (!keepsSuspendedAgents && !this.isMachineHome) this.resumeSuspendedAgents();
     })();
   }
 
@@ -388,7 +403,7 @@ export class ProjectState {
     this.resubscribeTask = null;
     this.store.setState({ hasLoadedWorktrees: false });
     this.startRemoteLayoutRestore();
-    this.channel.startBackground();
+    if (!this.isMachineHome) this.channel.startBackground();
     // Status and grid stream from the machine's daemon, like a local project's.
     this.startSubscriptions();
     void (async () => {
@@ -399,6 +414,7 @@ export class ProjectState {
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (this.openTask !== task) return;
+        this.reportMigrationRequired(error);
         // The machine row reports reachability; the status stream retries on its own.
         this.env.log(`[Remote ${this.projectId}] status failed: ${errorMessage(error)}`);
       }
@@ -625,22 +641,6 @@ export class ProjectState {
     selection: SidebarSelection | null;
     command?: string | null;
   }): void {
-    const registry = this.registry;
-    if (
-      !options.isWorktree &&
-      options.selection?.kind === 'workspace' &&
-      registry !== null &&
-      registry.projectRoot(options.selection.id) === this.projectId
-    ) {
-      const workspace = registry.workspace(options.selection.id);
-      if (workspace !== null && !isPointGuard(workspace)) {
-        const surfaceId = registry.newTab(workspace.id, workspace.focusedLeafId);
-        if (surfaceId !== null) {
-          this.spawnAgentForSurface({ ...options, workspaceId: workspace.id, surfaceId });
-          return;
-        }
-      }
-    }
     const target = resolveSpawnTarget({
       isWorktree: options.isWorktree ?? false,
       selection: options.selection,
@@ -649,18 +649,24 @@ export class ProjectState {
         return workspace === null ? null : containerWorktreeId(workspace.container);
       },
     });
+    const request = {
+      type: 'spawn',
+      project_root: this.projectRoot,
+      prompt: options.prompt,
+      agent: options.agent,
+      name: options.name ?? null,
+      root: target.root,
+      worktree: target.worktree,
+      command: options.command ?? null,
+      mode: spawnMode(),
+    } as const;
     this.sendDaemonRequest(
-      {
-        type: 'spawn',
-        project_root: this.projectRoot,
-        prompt: options.prompt,
-        agent: options.agent,
-        name: options.name ?? null,
-        root: target.root,
-        worktree: target.worktree,
-        command: options.command ?? null,
-        mode: spawnMode(),
-      },
+      this.isMachineHome
+        ? this.scopedSpawn(request)
+        : this.withWorktreeParent(
+            request,
+            options.isWorktree ? this.worktreeParentForSelection(options.selection) : null,
+          ),
       (response) => {
         if (response.type !== 'spawn_result') return;
         if (this.owner?.projectState(this.projectId) != null) {
@@ -669,6 +675,18 @@ export class ProjectState {
         this.owner?.setPendingSelectAgentId(response.agent_id);
       },
     );
+  }
+
+  reopenHomeTerminal(agentId: string): void {
+    if (!this.isMachineHome) return;
+    this.sendDaemonRequest(
+      { type: 'resume', project_root: this.projectRoot, agent_id: agentId },
+      () => {},
+    );
+  }
+
+  private scopedSpawn(launch: Extract<Request, { type: 'spawn' }>): Request {
+    return this.isMachineHome ? spawnHomeRequest(this.projectRoot, launch) : launch;
   }
 
   /**
@@ -692,7 +710,7 @@ export class ProjectState {
     const spawnWorktree = containerWorktreeId(workspace.container);
 
     registry.reserveSurface(root, workspaceId, surfaceId);
-    const request: Request = {
+    const request = this.scopedSpawn({
       type: 'spawn',
       project_root: this.projectRoot,
       prompt: options.prompt,
@@ -703,7 +721,7 @@ export class ProjectState {
       command: options.command ?? null,
       placement: { workspace: workspaceId, surface: surfaceId },
       mode: spawnMode(),
-    };
+    });
 
     // Another app showing this project must see the new tab before the agent appears, or it has
     // nowhere to put it: write the layout first.
@@ -758,17 +776,41 @@ export class ProjectState {
     );
   }
 
-  createWorktree(name: string | null): void {
-    this.sendDaemonRequest(
-      { type: 'create_worktree', project_root: this.projectRoot, name },
-      (response) => {
-        if (response.type !== 'create_worktree_result') return;
-        if (this.owner?.projectState(this.projectId) != null) {
-          this.owner.setActiveProjectRoot(this.projectId);
-        }
-        this.owner?.setPendingSelectWorktreeId(response.worktree_id);
-      },
-    );
+  worktreeParentForSelection(selection: SidebarSelection | null): string | null {
+    if (selection?.kind === 'worktree') return selection.id;
+    if (selection?.kind !== 'workspace') return null;
+    const workspace = this.registry
+      ?.workspaces(this.projectId)
+      .find(({ id }) => id === selection.id);
+    return workspace === undefined ? null : containerWorktreeId(workspace.container);
+  }
+
+  private withWorktreeParent(
+    request: Extract<Request, { type: 'create_worktree' | 'spawn' }>,
+    parentWorktreeId: string | null,
+  ): Request {
+    return parentWorktreeId === null
+      ? request
+      : {
+          type: 'nested_worktree',
+          project_root: this.projectRoot,
+          parent_worktree_id: parentWorktreeId,
+          request,
+        };
+  }
+
+  createWorktree(name: string | null, parentWorktreeId: string | null = null): void {
+    const request = { type: 'create_worktree', project_root: this.projectRoot, name } as const;
+    this.sendDaemonRequest(this.withWorktreeParent(request, parentWorktreeId), (response) => {
+      if (response.type !== 'create_worktree_result') return;
+      if (this.owner?.projectState(this.projectId) != null) {
+        this.owner.setActiveProjectRoot(this.projectId);
+      }
+      this.owner?.setPendingWorktreeDestination({
+        projectId: this.projectId,
+        worktreeId: response.worktree_id,
+      });
+    });
   }
 
   /**
@@ -779,6 +821,7 @@ export class ProjectState {
     result: CommandPaletteResult,
     selection: SidebarSelection | null,
     runLocalSwarm?: (projectRoot: string, name: string) => Promise<void>,
+    parentWorktreeId = this.worktreeParentForSelection(selection),
   ): void {
     switch (result.kind) {
       case 'spawnBuiltIn':
@@ -813,9 +856,10 @@ export class ProjectState {
         }
         return;
       case 'createWorktree':
-        this.createWorktree(result.name);
+        this.createWorktree(result.name, parentWorktreeId);
         return;
       case 'openFilePane':
+      case 'addProject':
       case 'openBrowserPane':
         return; // Only offered by pane-targeted palettes, which handle it themselves.
     }
@@ -962,6 +1006,12 @@ export class ProjectState {
     if (!isCancellation(error)) this.env.log(`[Daemon] ${context}: ${errorMessage(error)}`);
   }
 
+  private reportMigrationRequired(error: unknown): void {
+    if (error instanceof DaemonWorkspaceError && error.code === 'MANIFEST_MIGRATION_REQUIRED') {
+      this.owner?.showError(error.message);
+    }
+  }
+
   private async sendRetryingOnce(request: Request): Promise<Response> {
     try {
       return await this.send(request);
@@ -1008,7 +1058,9 @@ export class ProjectState {
           this.owner?.showError(
             request.type === 'delete_worktree_local' && response.code === 'PARSE_ERROR'
               ? 'Update the daemon to remove worktrees locally only.'
-              : response.message,
+              : request.type === 'nested_worktree' && response.code === 'PARSE_ERROR'
+                ? 'Update the daemon to create child worktrees.'
+                : response.message,
           );
           onFailure?.();
         } else {

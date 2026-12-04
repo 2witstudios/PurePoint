@@ -45,6 +45,11 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
   const registry = app.registry;
 
   switch (selection.kind) {
+    case 'environment': {
+      const name = app.machines.find((machine) => machine.machine.id === selection.id)?.machine
+        .name;
+      return <ScreenPlaceholder icon="desktopcomputer" title={name ?? 'This machine'} />;
+    }
     // Every workspace renders as a grid; a one-pane workspace is a grid of one.
     case 'workspace': {
       if (registry === null) {
@@ -86,11 +91,15 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
       }
       break;
     case 'worktree': {
-      const project = app.projectStateForWorktree(selection.id);
+      const project = app.projectStateForWorktree(selection.id, selection.projectId);
       return project === null ? (
         <ScreenPlaceholder icon="arrow.triangle.branch" title="Worktree not found" />
       ) : (
-        <WorktreeRoute key={selection.id} project={project} worktreeId={selection.id} />
+        <WorktreeRoute
+          key={JSON.stringify([project.projectId, selection.id])}
+          project={project}
+          worktreeId={selection.id}
+        />
       );
     }
     case 'channel': {
@@ -109,8 +118,7 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
         <ProjectDetailView
           project={project}
           onSelectWorktree={(worktreeId) => {
-            // The shell selects it (ContentView follows `pendingSelectWorktreeId`).
-            app.setPendingSelectWorktreeId(worktreeId);
+            app.setPendingWorktreeDestination({ projectId: project.projectId, worktreeId });
           }}
         />
       );

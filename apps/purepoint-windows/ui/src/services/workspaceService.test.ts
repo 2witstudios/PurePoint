@@ -41,6 +41,15 @@ describe('DaemonWorkspaceServiceTests', () => {
     expect(response).toEqual({ type: 'unknown', responseType: 'parse_error' });
   });
 
+  it('preserves a child worktree parent from the daemon status wire', () => {
+    const entries = decodeWorktrees(
+      '[{"id":"wt-parent","name":"feature","path":"/tmp/feature","branch":"pu/feature","status":"active","agents":{},"createdAt":"t"},{"id":"wt-child","name":"part","path":"/tmp/part","branch":"pu/part","baseBranch":"pu/feature","parentWorktreeId":"wt-parent","status":"active","agents":{},"createdAt":"t"}]',
+    );
+    expect(
+      DaemonWorkspaceService.parseWorktrees(entries).map((entry) => entry.parentWorktreeId),
+    ).toEqual([null, 'wt-parent']);
+  });
+
   it('testParseWorktreesEmpty', () => {
     expect(DaemonWorkspaceService.parseWorktrees([])).toEqual([]);
   });
@@ -130,10 +139,10 @@ describe('DaemonWorkspaceService.loadWorkspace', () => {
   });
 
   it('names the manifest under .pu with the root separator', () => {
-    expect(manifestPath('C:\\work\\app')).toBe('C:\\work\\app\\.pu\\manifest.json');
-    expect(manifestPath('/home/u/app/')).toBe('/home/u/app/.pu/manifest.json');
+    expect(manifestPath('C:\\work\\app')).toBe('C:\\work\\app\\.pu\\manifest-v2.json');
+    expect(manifestPath('/home/u/app/')).toBe('/home/u/app/.pu/manifest-v2.json');
     expect(new DaemonWorkspaceService({ send: vi.fn() }).manifestPath('/a')).toBe(
-      '/a/.pu/manifest.json',
+      '/a/.pu/manifest-v2.json',
     );
   });
 });

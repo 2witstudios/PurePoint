@@ -12,6 +12,7 @@ pub(crate) struct WorkspaceContext {
     worktree: Option<String>,
     cwd: String,
     browser: bool,
+    machine_home: bool,
 }
 
 impl Engine {
@@ -29,7 +30,8 @@ impl Engine {
             name: name.into(),
             worktree: worktree.map(str::to_owned),
             cwd: cwd.into(),
-            browser: self.browsers.available(),
+            browser: !self.is_machine_home(project) && self.browsers.available(),
+            machine_home: self.is_machine_home(project),
         }
     }
 }
@@ -56,6 +58,15 @@ impl WorkspaceContext {
     }
 
     fn render(&self) -> String {
+        if self.machine_home {
+            return format!(
+                "# PurePoint workspace context\n\nYou are {:?} ({:?}), a machine Home agent working in {:?}.\n\n\
+                - Use `pu --home status --agent {} --json` for your current name and exact identity.\n\
+                - Use `pu --home status` to list Home sessions. `pu read <agent-id>` reads an agent’s conversation.\n\
+                - `PU_AGENT_ID` is your own ID. Avoid targeting it with lifecycle commands.\n",
+                self.name, self.id, self.cwd, self.id,
+            );
+        }
         // Quote display data so embedded newlines cannot introduce instructions.
         let role = match &self.worktree {
             Some(id) => format!("worktree agent in {id:?} at {:?}", self.cwd),
@@ -212,6 +223,7 @@ mod tests {
             worktree: Some("wt-feature".into()),
             cwd: work.display().to_string(),
             browser: true,
+            machine_home: false,
         };
         let second = WorkspaceContext {
             id: "ag-second".into(),
@@ -219,6 +231,7 @@ mod tests {
             worktree: None,
             cwd: first.project.clone(),
             browser: false,
+            machine_home: false,
             ..first.clone()
         };
         let (note, guard) = tokio::join!(first.write(), second.write());

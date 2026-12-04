@@ -59,6 +59,8 @@ import { ProjectState, type ProjectEnvironment, type ProjectStateOwner } from '.
 import type { RemoteLayoutSaver } from './remoteLayoutSaver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
 
+import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
+
 /** What a machine reaches in AppState (Swift's `weak var appState`). */
 export interface MachineStateOwner extends ProjectStateOwner {
   readonly registry: WorkspaceRegistry | null;
@@ -173,6 +175,7 @@ function setUserDisconnected(id: string, value: boolean, storage: AppStorage | n
 }
 
 export class LiveMachineState implements MachineState {
+  homeWorkspace: ProjectState | null = null;
   readonly store: StoreApi<MachineStateFields>;
   readonly client: DaemonRequester;
 
@@ -192,6 +195,7 @@ export class LiveMachineState implements MachineState {
   private isUserDisconnecting = false;
   /** Bumped by each local move, so a project list fetched before it can't undo it. */
   private orderRevision = 0;
+  private projectListRevision = 0;
   private readonly orderSaver: ProjectOrderSaver;
   private pendingDisconnect: Promise<void> = Promise.resolve();
 
@@ -307,6 +311,7 @@ export class LiveMachineState implements MachineState {
       hiddenCountRevision: s.hiddenCountRevision,
       hasLoadedProjects: s.hasLoadedProjects,
       projects: s.projects.map((project) => project.snapshot()),
+      home: this.homeWorkspace?.snapshot() ?? null,
     };
   }
 
@@ -421,6 +426,7 @@ export class LiveMachineState implements MachineState {
     this.stopRefreshing();
     const begin = () => {
       this.refreshStart = null;
+      void this.discoverHome().catch(() => undefined);
       void this.refreshProjects();
       this.refreshTimer = setInterval(() => {
         void this.refreshProjects();
@@ -432,6 +438,7 @@ export class LiveMachineState implements MachineState {
   }
 
   private stopRefreshing(): void {
+    this.projectListRevision += 1;
     if (this.refreshStart !== null) clearTimeout(this.refreshStart);
     this.refreshStart = null;
     if (this.refreshTimer !== null) clearInterval(this.refreshTimer);
@@ -440,34 +447,68 @@ export class LiveMachineState implements MachineState {
 
   /** Discover the daemon's registered projects (`inventory`, kind projects, all roots). */
   async refreshProjects(): Promise<void> {
-    const revision = this.orderRevision;
-    let response;
+    const order = this.orderRevision;
+    const revision = ++this.projectListRevision;
+    const current = () =>
+      isDaemonRunning(this.state) &&
+      revision === this.projectListRevision &&
+      order === this.orderRevision;
     try {
-      response = await this.client.send({ type: 'inventory', kind: 'projects' });
+      const response = await this.client.send({ type: 'inventory', kind: 'projects' });
+      if (!current()) return;
+      if (response.type === 'error') {
+        this.actionError = `Could not list projects on ${this.machine.name}: ${response.message}`;
+      } else if (response.type === 'inventory' && response.project_root === null) {
+        this.actionError = null;
+        const roots = response.projects.map((entry) => entry.project_root);
+        if (response.complete) {
+          this.setProjects(roots);
+          return;
+        }
+        // Registry membership is independent of whether a manifest was readable.
+        const health = await this.client.send({ type: 'health' }).catch(() => null);
+        if (!current()) return;
+        if (health?.type === 'health_report' && health.protocol_version >= 13) {
+          this.setProjects(health.projects);
+        } else {
+          // A failed membership check cannot remove any projects.
+          this.setProjects(roots, false);
+        }
+      }
     } catch (error) {
-      if (isDaemonRunning(this.state)) {
+      if (current()) {
         this.actionError = `Could not list projects on ${this.machine.name}: ${errorMessage(error)}`;
       }
-      return;
-    }
-    if (!isDaemonRunning(this.state)) return;
-    if (response.type === 'inventory') {
-      if (this.actionError !== null) this.actionError = null;
-      // Listed before a move this app made: the next refresh brings the saved order.
-      if (revision !== this.orderRevision) return;
-      this.setProjects(response.projects.map((entry) => entry.project_root));
-    } else if (response.type === 'error') {
-      this.actionError = `Could not list projects on ${this.machine.name}: ${response.message}`;
     }
   }
 
-  private setProjects(roots: readonly string[]): void {
+  applyRemovedProject(root: string): void {
+    this.projectListRevision += 1;
+    this.unhideProject(root);
+    const project = this.projects.find((entry) => entry.projectRoot === root);
+    if (project === undefined) return;
+    if (this.hasUnsavedTabs(project)) {
+      this.markUnavailable(project);
+    } else {
+      this.forget(project);
+      this.set({ projects: this.projects.filter((entry) => entry !== project) });
+    }
+  }
+
+  private setProjects(roots: readonly string[], complete = true): void {
     const current = this.projects;
     let visible = roots.filter((root) => !this.hiddenRoots.has(root));
     if (this.orderSaver.pending > 0) {
       // The list may predate a move still being saved: keep the order on screen.
       const order = current.map((project) => project.projectRoot);
       visible = sortedByProjectOrder(visible, order, (root) => root);
+    }
+    const observed = new Set(visible);
+    if (!complete) {
+      visible = [
+        ...current.map((project) => project.projectRoot),
+        ...visible.filter((root) => !current.some((project) => project.projectRoot === root)),
+      ];
     }
     const wanted = new Set(visible);
     const kept: ProjectState[] = [];
@@ -492,7 +533,7 @@ export class LiveMachineState implements MachineState {
     next.push(...kept);
     const added = next.filter((candidate) => !current.includes(candidate));
     const restored = next.filter(
-      (project) => project.isUnavailable && wanted.has(project.projectRoot),
+      (project) => project.isUnavailable && observed.has(project.projectRoot),
     );
     const changed =
       next.length !== current.length || next.some((project, index) => project !== current[index]);
@@ -524,10 +565,41 @@ export class LiveMachineState implements MachineState {
     );
   }
 
-  private makeProject(root: string): ProjectState {
+  async discoverHome(): Promise<ProjectState> {
+    if (!isDaemonRunning(this.state))
+      throw new Error(`Connect ${this.machine.name} to use Home sessions.`);
+    const generation = this.connectionGeneration;
+    const info = await readMachineHome(this.client);
+    if (generation !== this.connectionGeneration || !isDaemonRunning(this.state)) {
+      throw new Error('The machine connection changed. Open the launcher again.');
+    }
+    if (this.homeWorkspace?.projectRoot === info.scope) {
+      this.homeWorkspace.homeInfo = info;
+      if (this.homeWorkspace.isUnavailable) {
+        this.homeWorkspace.isUnavailable = false;
+        this.homeWorkspace.startWatching();
+      }
+      return this.homeWorkspace;
+    }
+    if (this.homeWorkspace !== null) this.forget(this.homeWorkspace);
+    const home = this.makeProject(info.scope, info);
+    this.homeWorkspace = home;
+    home.startWatching();
+    this.owner.machineChanged();
+    return home;
+  }
+
+  async addGitProject(root: string, scope: string): Promise<void> {
+    await addGitProject(this.client, scope, root);
+    this.unhideProject(root);
+    await this.refreshProjects();
+  }
+
+  private makeProject(root: string, homeInfo?: MachineHome): ProjectState {
     const project = new ProjectState({
       projectRoot: root,
       machineId: this.id,
+      ...(homeInfo === undefined ? {} : { homeInfo }),
       client: this.client,
       service: new DaemonWorkspaceService(this.client),
       registry: this.owner.registry,
@@ -581,6 +653,15 @@ export class LiveMachineState implements MachineState {
    */
   removeAllProjects(keepingUnsaved: boolean): RemoteLayoutSaver[] {
     const savers: RemoteLayoutSaver[] = [];
+    if (this.homeWorkspace !== null) {
+      if (keepingUnsaved) {
+        this.markUnavailable(this.homeWorkspace);
+      } else {
+        const saver = this.forget(this.homeWorkspace);
+        if (saver !== null) savers.push(saver);
+        this.homeWorkspace = null;
+      }
+    }
     const kept: ProjectState[] = [];
     for (const project of this.projects) {
       if (keepingUnsaved && this.hasUnsavedTabs(project)) {

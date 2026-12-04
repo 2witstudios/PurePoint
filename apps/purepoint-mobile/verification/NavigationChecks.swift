@@ -36,6 +36,17 @@ import Foundation
         precondition(location.storageKey != collisionLocation.storageKey)
         let workspaceJSON = #"{"machines":[{"id":"machine","name":"Mac","online":true,"screenMayBeInexact":false,"complete":true,"agents":[{"id":"agent","name":"Worker","agentType":"claude","state":"running","projectRoot":"/repo","worktreeId":"w","screenAware":false}],"projects":[{"id":"/repo","name":"Repo","available":true}],"worktrees":[{"projectId":"/repo","id":"w","name":"Task","path":"/repo/.pu/w","branch":"feature","status":"active","agentIds":["agent"]}]}]}"#
         let inventory = try JSONDecoder().decode(AgentInventory.self, from: Data(workspaceJSON.utf8))
+        let nested = try JSONDecoder().decode([WorkspaceWorktree].self, from: Data(#"""
+          [
+            {"projectId":"/repo","id":"part-2","name":"Part 2","path":"/repo/2","branch":"pu/part-2","status":"active","agentIds":[],"parentWorktreeId":"w"},
+            {"projectId":"/repo","id":"w","name":"Task","path":"/repo/w","branch":"pu/feature","status":"active","agentIds":[]},
+            {"projectId":"/repo","id":"deep","name":"Deep","path":"/repo/d","branch":"pu/deep","status":"active","agentIds":[],"parentWorktreeId":"part-2"},
+            {"projectId":"/repo","id":"part-1","name":"Part 1","path":"/repo/1","branch":"pu/part-1","status":"active","agentIds":[],"parentWorktreeId":"w"}
+          ]
+          """#.utf8))
+        let rows = WorkspaceWorktreeRow.hierarchy(nested)
+        precondition(rows.map(\.id) == ["w", "part-2", "deep", "part-1"])
+        precondition(rows.map(\.ancestors) == [[], ["w"], ["w", "part-2"], ["w"]])
         let agent = inventory.machines[0].agents[0]
         precondition(agent.sidebarStatus(available: true).label == "Running", "A live agent remains visible without a turn signal")
         precondition(agent.sidebarStatus(available: false).label == "Unavailable", "Cached rows must not claim live activity")
@@ -86,10 +97,12 @@ import Foundation
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "agents") >= UInt64(fleetBudgetSeconds + 30) * 1_000_000_000)
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "agent.prompt") == 390_000_000_000)
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.spawn") >= UInt64(360 + 15 + 15) * 1_000_000_000)
-        for operation in ["workspace.terminal", "workspace.createWorktree", "workspace.rename", "workspace.stop"] {
+        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.terminal") == 145_000_000_000)
+        precondition(MobileRPCTiming.timeoutNanoseconds(for: "workspace.selectTab") == 50_000_000_000)
+        for operation in ["workspace.createWorktree", "workspace.rename", "workspace.stop"] {
             precondition(MobileRPCTiming.timeoutNanoseconds(for: operation) == 100_000_000_000)
         }
-        for operation in ["workspace.catalog", "workspace.operation", "workspace.unrecognized"] {
+        for operation in ["workspace.catalog", "workspace.layout", "workspace.operation", "workspace.unrecognized"] {
             precondition(MobileRPCTiming.timeoutNanoseconds(for: operation) == 35_000_000_000)
         }
         precondition(MobileRPCTiming.timeoutNanoseconds(for: "permissions") == 35_000_000_000)

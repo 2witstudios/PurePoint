@@ -201,7 +201,7 @@ mod tests {
         let project = temp.path().join("repo");
         let worktree = project.join(".pu").join("worktrees").join("wt-1");
         std::fs::create_dir_all(&worktree).unwrap();
-        std::fs::write(project.join(".pu").join("manifest.json"), "{}").unwrap();
+        std::fs::write(pu_core::paths::manifest_path(&project), "{}").unwrap();
         let cwd = worktree.to_string_lossy().into_owned();
         let meta = json!({
             "timestamp": "2026-11-25T20:00:00.000Z",

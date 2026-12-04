@@ -42,6 +42,7 @@ pub async fn run(
             .filter(|id| !id.is_empty());
         let request = if steer {
             Request::ConversationSubmitSteered {
+                expected_session_id: None,
                 agent_id: agent_id.to_owned(),
                 request_id: request_id.clone(),
                 text: text.to_owned(),
@@ -53,6 +54,7 @@ pub async fn run(
             }
         } else {
             Request::ConversationSubmit {
+                expected_session_id: None,
                 follow_up: !queue,
                 follow_up_turn_id: None,
                 agent_id: agent_id.to_owned(),
@@ -241,6 +243,7 @@ fn input_request(
             "chat agents accept only --keys C-c; send a message as text".into(),
         )),
         (AgentMode::Chat, None, Some(text)) => Ok(Request::ConversationSend {
+            expected_session_id: None,
             agent_id,
             text: text.to_owned(),
             attachments: vec![],
@@ -307,7 +310,7 @@ mod tests {
         let request = input_request("ag-chat", AgentMode::Chat, Some("hello"), true, None);
         assert!(matches!(
             request.unwrap(),
-            Request::ConversationSend { agent_id, text, attachments, mentions }
+            Request::ConversationSend { agent_id, text, attachments, mentions, .. }
                 if agent_id == "ag-chat" && text == "hello"
                     && attachments.is_empty() && mentions.is_empty()
         ));

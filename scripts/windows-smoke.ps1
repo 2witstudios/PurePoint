@@ -339,6 +339,12 @@ function Invoke-Scenario {
         Assert (Test-Path -LiteralPath (Join-Path $Repo '.pu')) '.pu directory missing'
     }
 
+    Step 'pu migrate-worktrees (already migrated preview)' {
+        $r = Invoke-PuJson @('migrate-worktrees')
+        Assert ($r.alreadyMigrated -eq $true) 'a newly initialized manifest was not v2'
+        Assert ($r.applied -eq $false -and $null -eq $r.backup) 'preview unexpectedly wrote a backup'
+    }
+
     Step 'pu health' {
         $r = Invoke-PuJson @('health')
         Assert ($r.type -eq 'health_report') "type is $($r.type)"
@@ -410,6 +416,21 @@ function Invoke-Scenario {
         Assert ($r.worktree_id -like 'wt-*') "worktree_id is $($r.worktree_id)"
         $s.wtAgent = $r.agent_id
         $s.wtId = $r.worktree_id
+    }
+
+    Step 'pu worktree-base (nested spawn)' {
+        $r = Invoke-PuJson @('spawn', '--agent', 'terminal', '--name', 'smoke-wt-child', '--parent-worktree', $s.wtId)
+        Assert ($r.type -eq 'spawn_result' -and $r.worktree_id -like 'wt-*') 'nested spawn did not return a worktree'
+        $child = $r.worktree_id
+        try {
+            $base = Invoke-PuJson @('worktree-base', '--worktree', $child)
+            Assert ($base.branch -eq 'pu/smoke-wt-child') "nested branch was $($base.branch)"
+            Assert ($base.base_branch -eq 'pu/smoke-wt') "nested branch base was $($base.base_branch)"
+            Assert ($base.parent_worktree_id -eq $s.wtId) "nested branch parent was $($base.parent_worktree_id)"
+        } finally {
+            $removed = Invoke-PuJson @('clean', '--local-only', '--worktree', $child)
+            Assert ($removed.directory_removed -eq $true) 'nested smoke checkout was not removed'
+        }
     }
 
     if ($Agent -eq 'terminal') {

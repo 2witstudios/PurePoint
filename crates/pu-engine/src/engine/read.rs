@@ -148,7 +148,7 @@ impl Engine {
                 match manifest.find_agent(agent_id) {
                     Some(pu_core::types::AgentLocation::Root(agent)) => (
                         agent.agent_type.clone(),
-                        project_root.to_owned(),
+                        self.root_agent_cwd(project_root).to_owned(),
                         agent.session_id.clone(),
                         agent.command.is_some(),
                         agent.pid,

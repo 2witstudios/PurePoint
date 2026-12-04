@@ -19,7 +19,12 @@ import {
   buildItems,
   builtInItem,
 } from '../../model/commandPalette.ts';
-import { TERMINAL, allVariants, variantsWithWorktree } from '../../model/agentVariant.ts';
+import {
+  type AgentVariant,
+  TERMINAL,
+  allVariants,
+  variantsWithWorktree,
+} from '../../model/agentVariant.ts';
 import type { AgentDefinition, SwarmDefinition } from '../../model/agentsHubModels.ts';
 import { canOpenProjectBrowser } from '../../model/browser.ts';
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
@@ -101,9 +106,15 @@ function projectItems(
   hub: AgentsHubState,
   includeWorktree: boolean,
   includeSwarms: boolean,
+  worktreeDestination: string,
 ): CommandPaletteItem[] {
+  const variants = includeWorktree ? variantsWithWorktree(added(app)) : allVariants(added(app));
   return buildItems({
-    builtInVariants: includeWorktree ? variantsWithWorktree(added(app)) : allVariants(added(app)),
+    builtInVariants: variants.map((variant) =>
+      variant.kind === 'worktree'
+        ? { ...variant, subtitle: `Create under ${worktreeDestination}` }
+        : variant,
+    ),
     agents: hub.agents.map(agentDefInfo),
     swarms: includeSwarms ? hub.swarms.map(swarmDefInfo) : [],
     preferredOrder: palettePreferences().commandPaletteOrder,
@@ -133,6 +144,72 @@ async function listFiles(
   }
 }
 
+import { pickFolder } from '../../services/dialog.ts';
+import { useMachineSheets } from '../sidebar/machineSheets.ts';
+
+export function showMachinePalette(app: AppState, machineId: string): void {
+  const machine = app.machines.find((candidate) => candidate.machine.id === machineId);
+  if (machineId !== 'local' && machine?.discoverHome === undefined) return;
+  void requestPaletteOpen(async () => {
+    try {
+      const home =
+        machine === undefined ? await app.discoverLocalHome() : await machine.discoverHome?.();
+      const info = home?.homeInfo;
+      if (home === undefined || info == null) return;
+      const name = machine?.machine.name ?? 'This machine';
+      const catalog = await home.client.send({ type: 'get_config', project_root: info.scope });
+      const available =
+        catalog.type === 'config_report' ? catalog.agents.filter((agent) => agent.available) : [];
+      const variants = allVariants([]);
+      const choices = available.map<AgentVariant>(
+        (agent) =>
+          variants.find((variant) => variant.id === (agent.id ?? agent.name)) ?? {
+            id: agent.id ?? agent.name,
+            displayName: agent.name,
+            icon: 'cpu',
+            subtitle: 'Agent',
+            promptPlaceholder: 'Enter prompt…',
+            kind: 'agent' as const,
+          },
+      );
+      showPalette({
+        items: [
+          ...(info.available ? [TERMINAL, ...choices].map(builtInItem) : []),
+          { kind: 'addProject' },
+        ],
+        scopeLabel: info.available ? `${name} / Home · ${info.cwd}` : `${name} / Home unavailable`,
+        usePointGuardNames: palettePreferences().usePointGuardNames,
+        onSelect: (result) => {
+          if (result.kind === 'addProject') {
+            if (machine !== undefined) {
+              useMachineSheets.getState().openFolderPicker(machineId, info.scope);
+            } else {
+              void (async () => {
+                try {
+                  const path = await pickFolder({
+                    title: 'Choose a folder to add as a Git project',
+                  });
+                  if (path !== null) await app.addLocalGitProject(path, info.scope);
+                } catch (error) {
+                  app.showError(String(error));
+                }
+              })();
+            }
+          } else {
+            home.handlePaletteResult(
+              result,
+              { kind: 'environment', id: machineId },
+              async () => {},
+            );
+          }
+        },
+      });
+    } catch (error) {
+      app.showError(String(error));
+    }
+  });
+}
+
 // MARK: Entry points
 
 function showForProject(
@@ -143,40 +220,25 @@ function showForProject(
   includeSwarms: boolean,
 ): void {
   const hub = agentsHubStateFor(app);
+  const parent = project.worktreeParentForSelection(selection);
+  const destination =
+    parent === null
+      ? project.projectName
+      : (project.worktrees.find(({ id }) => id === parent)?.branch ?? parent);
   void requestPaletteOpen(async () => {
     await loadHub(hub, app.libraryProjectRoots);
     showPalette({
-      items: projectItems(app, hub, includeWorktree, includeSwarms),
+      items: projectItems(app, hub, includeWorktree, includeSwarms, destination),
       usePointGuardNames: palettePreferences().usePointGuardNames,
       onSelect: (result) => {
-        project.handlePaletteResult(result, selection, async (root, name) => {
-          await hub.runSwarm(root, name);
-        });
-      },
-    });
-  });
-}
-
-/**
- * The worktree add menu's New Terminal when Point Guard does not name agents (Swift
- * `onAddTerminal`): the palette with only Terminal, already chosen, so it asks for the name.
- */
-export function showAddTerminalPalette(
-  app: AppState,
-  project: ProjectState,
-  selection: SidebarSelection | null,
-): void {
-  const hub = agentsHubStateFor(app);
-  const terminal = builtInItem(TERMINAL);
-  void requestPaletteOpen(() => {
-    showPalette({
-      items: [terminal],
-      usePointGuardNames: false,
-      initialItem: terminal,
-      onSelect: (result) => {
-        project.handlePaletteResult(result, selection, async (root, name) => {
-          await hub.runSwarm(root, name);
-        });
+        project.handlePaletteResult(
+          result,
+          selection,
+          async (root, name) => {
+            await hub.runSwarm(root, name);
+          },
+          parent,
+        );
       },
     });
   });
@@ -186,14 +248,32 @@ export function showAddTerminalPalette(
 export function showNewAgentPalette(app: AppState): void {
   const workspace = app.registry?.activeWorkspace ?? null;
   const selection = app.activeSidebarSelection;
+  if (selection?.kind === 'environment') {
+    showMachinePalette(app, selection.id);
+    return;
+  }
+  const selectedProject =
+    selection?.kind === 'workspace' ? app.projectStateForWorkspace(selection.id) : null;
+  if (selectedProject?.isMachineHome === true) {
+    showMachinePalette(app, selectedProject.machineId ?? 'local');
+    return;
+  }
   const onDashboard = selection?.kind === 'nav' && selection.item === 'dashboard';
-  if ((workspace !== null && isPointGuard(workspace)) || onDashboard) {
+  if ((workspace !== null && isPointGuard(workspace)) || (onDashboard && app.projects.length > 0)) {
     app.newPointGuardTab();
     return;
   }
-  const active = app.activeProjectRoot;
-  const project = active === null ? (app.projects[0] ?? null) : app.projectState(active);
-  if (project === null) return;
+  if (selection === null && workspace === null) {
+    showMachinePalette(app, 'local');
+    return;
+  }
+  const projectId =
+    (selection?.kind === 'worktree' ? selection.projectId : undefined) ?? app.activeProjectRoot;
+  const project = projectId === null ? (app.projects[0] ?? null) : app.projectState(projectId);
+  if (project === null) {
+    showMachinePalette(app, 'local');
+    return;
+  }
   showForProject(app, project, selection, true, true);
 }
 
@@ -203,9 +283,21 @@ export function openCommandPalette(app: AppState, request: CommandPaletteRequest
     showNewAgentPalette(app);
     return;
   }
+  if (
+    request.selection?.kind === 'worktree' &&
+    request.selection.projectId !== undefined &&
+    request.selection.projectId !== request.projectId
+  )
+    return;
   const project = app.projectState(request.projectId);
   if (project === null) return;
-  showForProject(app, project, request.selection, request.includeWorktree, request.includeWorktree);
+  showForProject(
+    app,
+    project,
+    request.selection,
+    request.includeWorktree,
+    request.selection === null,
+  );
 }
 
 /** Shows the tab a palette choice filled, in a focused pane. */
@@ -250,6 +342,7 @@ export function fillSurface(
       });
       break;
     case 'runSwarm':
+    case 'addProject':
     case 'createWorktree':
       return;
     case 'openFilePane':
@@ -277,7 +370,7 @@ export function openEmptyTabPalette(app: AppState, workspaceId: string, surfaceI
         builtInVariants: allVariants(added(app)),
         agents: hub.agents.map(agentDefInfo),
         swarms: [],
-        includeFiles: true,
+        includeFiles: project?.isMachineHome !== true,
         includeBrowser: canOpenProjectBrowser(project),
         files,
         preferredOrder: palettePreferences().commandPaletteOrder,

@@ -5,8 +5,14 @@ import {
   projectMetadata,
 } from "./workspace.js";
 import { randomUUID } from "node:crypto";
+import { grantedHome, isHomeAgent, readHomeAgents } from "./machine-home.js";
 import { StringDecoder } from "node:string_decoder";
-import { createDaemons, connectDaemon, daemonRequest } from "./daemon.js";
+import {
+  createDaemons,
+  connectDaemon,
+  daemonRequest,
+  inventoryAgent,
+} from "./daemon.js";
 import { relayAttachmentChunk } from "./attachments.js";
 import {
   conversationAccess,
@@ -61,6 +67,7 @@ export function terminalConnection({
   identity,
   permission,
   management = () => false,
+  homeGrants = () => ({}),
   chat = () => "off",
   ledger = new Map(),
   send,
@@ -70,7 +77,7 @@ export function terminalConnection({
 }) {
   const streams = new Map();
   const closedStreams = new Set();
-  const pending = new Set();
+  const pending = new Map();
   let disposed = false;
   let terminalPermission = permission();
   const allowed = (control = false) => {
@@ -88,10 +95,15 @@ export function terminalConnection({
           : "Chat agents need Agents and terminals: View or Control on this device.",
       );
   };
+  const homeGrant = (id) => {
+    const scopes = homeGrants();
+    return Object.hasOwn(scopes, id) ? scopes[id] : null;
+  };
   const permissions = () => ({
     terminals: permission(),
     conversations: conversationAccess(permission()),
     workspaceManagement: management(),
+    ...(permission() !== "off" && Object.keys(homeGrants()).length ? { machineHomes: homeGrants() } : {}),
     chat: chat(),
     workspace: workspaceFeatures,
   });
@@ -99,9 +111,14 @@ export function terminalConnection({
     identity,
     permission,
     management,
+    homeGrant,
     ledger,
     daemons,
   });
+  const checkHome = (machineId, scope) => {
+    if (scope != null && homeGrant(machineId) !== scope)
+      throw new Error("Machine Home permission removed");
+  };
   const notify = () => send({ type: "permissions", ...permissions() });
   const stopAttach = (stream) => {
     const attach = stream.attach;
@@ -191,6 +208,7 @@ export function terminalConnection({
     if (!streams.has(stream.id)) return;
     try {
       allowed();
+      checkHome(stream.machine.id, stream.homeScope);
     } catch {
       return closeStream(stream, "Terminal permission removed");
     }
@@ -275,13 +293,19 @@ export function terminalConnection({
   const operation = async (control, fn, gate = allowed) => {
     gate(control);
     const abort = new AbortController();
-    pending.add(abort);
+    pending.set(abort, null);
     const check = () => {
       gate(control);
       if (abort.signal.aborted) throw new Error("Terminal permission changed");
+      const grant = pending.get(abort);
+      if (grant) checkHome(grant.machineId, grant.scope);
+    };
+    const trackHome = (machineId, scope) => {
+      pending.set(abort, { machineId, scope });
+      check();
     };
     try {
-      const result = await fn(abort.signal, check);
+      const result = await fn(abort.signal, check, trackHome);
       check();
       return result;
     } finally {
@@ -296,12 +320,24 @@ export function terminalConnection({
   const request = async (r) => {
     if (r.op === "permissions") return permissions();
     if (workspaceOperations.includes(r.op)) return workspace.request(r);
-    if (conversationOperation(r.op))
-      return operation(
-        conversationActs(r.op),
-        (signal, check) => relayConversation(r, { daemons, signal, check }),
-        conversationAllowed,
-      );
+    if (conversationOperation(r.op)) {
+      const agentId = r.op === "conversation_attach" ? r.agentId : r.agent_id;
+      return operation(conversationActs(r.op), async (signal, check, trackHome) => {
+        if (!isHomeAgent(agentId)) return relayConversation(r, { daemons, signal, check });
+        const scope = homeGrant(r.machine);
+        if (scope == null) throw new Error("Machine Home permission required");
+        trackHome(r.machine, scope);
+        const fenced = () => { check(); checkHome(r.machine, scope); };
+        const machine = await daemons.resolve(r.machine);
+        fenced();
+        const home = await grantedHome(machine, homeGrant, { signal }, fenced);
+        if (!home) throw new Error("Machine Home unavailable");
+        const agents = await readHomeAgents(machine, home, { signal }, fenced);
+        if (!agents.some((agent) => agent.id === agentId && agent.mode === "chat"))
+          throw new Error("Home chat agent not found");
+        return relayConversation(r, { daemons: { ...daemons, resolve: () => machine }, signal, check: fenced });
+      }, conversationAllowed);
+    }
     return operation(
       [
         "terminal.keys",
@@ -310,7 +346,7 @@ export function terminalConnection({
         "agent.prompt",
         "agent.attach",
       ].includes(r.op),
-      async (signal, check) => {
+      async (signal, check, trackHome) => {
         if (r.op === "agents") {
           const machines = await daemons.machines();
           if (machines.length > 32)
@@ -328,31 +364,37 @@ export function terminalConnection({
                         signal,
                       },
                     );
-                    const metadata = await projectMetadata(machine, { signal });
+                    const metadata = await projectMetadata(machine, {
+                      signal,
+                      agentsInventory: inventory,
+                    });
+                    const scope = homeGrant(machine.id);
+                    const fenced = () => { check(); checkHome(machine.id, scope); };
+                    let home = null;
+                    let homeAgents = [];
+                    if (scope != null) {
+                      try {
+                        home = await grantedHome(machine, homeGrant, { signal }, fenced);
+                        if (home) homeAgents = await readHomeAgents(machine, home, { signal }, fenced);
+                      } catch {
+                        home = null;
+                        homeAgents = [];
+                      }
+                    }
+                    fenced();
                     return {
                       id: machine.id,
                       name: machine.name,
                       ...metadata,
+                      ...(home ? { machineHome: { id: home.scope, name: "Home", available: home.available } } : {}),
                       online: true,
                       protocolVersion: version,
                       screenMayBeInexact: version < 10,
                       error: null,
                       complete: inventory.complete === true,
-                      agents: inventory.agents.map((a) => ({
-                        id: a.id,
-                        name: a.name,
-                        agentType: a.agent_type,
-                        state: a.state,
-                        idleSeconds: a.idle_seconds ?? null,
-                        startedAt: a.started_at,
-                        signal: a.signal ?? null,
-                        projectRoot: a.project_root ?? null,
-                        worktreeId: a.worktree_id ?? null,
-                        screenAware: version >= 10 && a.screen_aware === true,
-                        phase: version >= 10 ? (a.phase ?? null) : null,
-                        // Chat agents open as conversations, not terminals.
-                        mode: a.mode === "chat" ? "chat" : "terminal",
-                      })),
+                      agents: [...homeAgents, ...inventory.agents].map((a) =>
+                        inventoryAgent(a, version),
+                      ),
                     };
                   } catch (error) {
                     return {
@@ -413,7 +455,18 @@ export function terminalConnection({
               signal,
             });
             check();
-            const agent = inventory.agents.find((a) => a.id === r.agentId);
+            let agent = inventory.agents.find((a) => a.id === r.agentId);
+            let homeScope = null;
+            if (isHomeAgent(r.agentId)) {
+              homeScope = homeGrant(machine.id);
+              if (homeScope == null) throw new Error("Machine Home permission required");
+              trackHome(machine.id, homeScope);
+              const fenced = () => { check(); checkHome(machine.id, homeScope); };
+              const home = await grantedHome(machine, homeGrant, { signal }, fenced);
+              if (!home) throw new Error("Machine Home unavailable");
+              agent = (await readHomeAgents(machine, home, { signal }, fenced)).find((a) => a.id === r.agentId);
+              fenced();
+            }
             if (!agent) throw new Error("Agent not found");
             if (r.op === "agent.prompt") {
               const aware = version >= 10 && agent.screen_aware === true;
@@ -470,6 +523,7 @@ export function terminalConnection({
             const stream = {
               id: randomUUID(),
               machine,
+              homeScope,
               agentId: r.agentId,
               version,
               queue: [],
@@ -505,6 +559,7 @@ export function terminalConnection({
           return {};
         const stream = ownStream(r.streamId);
         check();
+        checkHome(stream.machine.id, stream.homeScope);
         if (r.op === "terminal.close") {
           closeStream(stream, "Closed by viewer");
           return {};
@@ -575,13 +630,20 @@ export function terminalConnection({
     notify,
     changed() {
       workspace.changed();
+      for (const [abort, grant] of pending) {
+        if (grant && homeGrant(grant.machineId) !== grant.scope) abort.abort();
+      }
+      for (const stream of streams.values()) {
+        if (stream.homeScope != null && homeGrant(stream.machine.id) !== stream.homeScope)
+          closeStream(stream, "Machine Home permission removed");
+      }
       const current = permission();
       if (current === terminalPermission) {
         notify();
         return;
       }
       terminalPermission = current;
-      for (const abort of pending) abort.abort();
+      for (const abort of pending.keys()) abort.abort();
       for (const stream of streams.values()) {
         // Close the write-capable transport before returning from a downgrade.
         stopAttach(stream);
@@ -606,7 +668,7 @@ export function terminalConnection({
     dispose() {
       workspace.dispose();
       disposed = true;
-      for (const abort of pending) abort.abort();
+      for (const abort of pending.keys()) abort.abort();
       for (const stream of streams.values())
         closeStream(stream, "Connection closed");
     },

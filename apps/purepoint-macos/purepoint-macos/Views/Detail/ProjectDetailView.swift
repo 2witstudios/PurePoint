@@ -29,6 +29,13 @@ struct ProjectDetailView: View {
                 .frame(width: 200)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
+            if let message = project.worktreeMigrationMessage {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                Divider()
+            }
             if selectedTab == .channel {
                 ProjectChannelView(project: project)
             } else if showRootFiles {
@@ -45,7 +52,7 @@ struct ProjectDetailView: View {
                             Button { showRootFiles = true } label: { row(name: "Root checkout", branch: project.projectName, agents: project.rootAgents, summary: summaries[project.projectRoot], root: true) }.buttonStyle(.plain)
                             Divider().padding(.horizontal, 18)
                             ForEach(project.worktrees) { worktree in
-                                Button { selection = .worktree(worktree.id) } label: { row(name: worktree.name, branch: worktree.branch, agents: worktree.agents, summary: summaries[worktree.path]) }.buttonStyle(.plain)
+                                Button { selection = .worktree(worktree.id, projectId: project.projectId) } label: { row(name: worktree.name, branch: worktree.branch, agents: worktree.agents, summary: summaries[worktree.path]) }.buttonStyle(.plain)
                                 Divider().padding(.horizontal, 18)
                             }
                         }

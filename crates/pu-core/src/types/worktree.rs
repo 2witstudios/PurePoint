@@ -24,6 +24,9 @@ pub struct WorktreeEntry {
     pub path: String,
     pub branch: String,
     pub base_branch: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub parent_worktree_id: Option<String>,
     pub status: WorktreeStatus,
     pub agents: IndexMap<String, AgentEntry>,
     pub created_at: DateTime<Utc>,
@@ -97,6 +100,7 @@ mod tests {
             path: "/tmp/wt".into(),
             branch: "pu/fix-auth".into(),
             base_branch: Some("main".into()),
+            parent_worktree_id: None,
             status: WorktreeStatus::Active,
             agents,
             created_at: chrono::Utc::now(),
@@ -119,6 +123,7 @@ mod tests {
             path: "/tmp/wt-failed".into(),
             branch: "pu/stuck".into(),
             base_branch: Some("main".into()),
+            parent_worktree_id: None,
             status: WorktreeStatus::Failed,
             agents: IndexMap::new(),
             created_at: chrono::Utc::now(),

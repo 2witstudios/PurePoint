@@ -22,6 +22,8 @@ struct PaneTabBar: View {
     @State private var paneWidth: CGFloat = .infinity
 
     static let height: CGFloat = 30
+    fileprivate static let controlForeground = Color(white: 0.75)
+    fileprivate static let tabForeground = Color(white: 0.92)
 
     private var workspace: Workspace? { registry.workspace(id: workspaceId) }
     private var pane: Pane? { workspace?.panes[leafId] }
@@ -82,7 +84,7 @@ struct PaneTabBar: View {
             paneWidth = $0
         }
         .background(isDropTargeted ? Color.accentColor.opacity(0.12) : Color(nsColor: Theme.tabBarBackground))
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { Divider().allowsHitTesting(false) }
         .environment(\.colorScheme, .dark)
     }
 
@@ -109,7 +111,9 @@ struct PaneTabBar: View {
     }
 
     private func paneButton(icon: String, help: String, action: @escaping () -> Void) -> TabBarButton {
-        TabBarButton(icon: icon, help: help, width: isCompact ? 18 : 24, action: action)
+        TabBarButton(
+            icon: icon, help: help, width: isCompact ? 18 : 24,
+            foreground: Self.controlForeground, action: action)
     }
 
     private func newTab() {
@@ -210,6 +214,7 @@ private struct PaneTab: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
         .accessibilityLabel(helpText)
+        .accessibilityIdentifier("pane-tab-\(surface.id)")
         .accessibilityAction(named: "Close Tab") { close() }
     }
 
@@ -278,8 +283,8 @@ private struct PaneTab: View {
     }
 
     private var textStyle: Color {
-        if isActive { return isFocusedPane ? .primary : .primary.opacity(0.8) }
-        return hasUnseenOutput ? .primary.opacity(0.9) : .secondary
+        if isActive || hasUnseenOutput { return PaneTabBar.tabForeground }
+        return PaneTabBar.controlForeground
     }
 
     private var helpText: String {
@@ -304,6 +309,7 @@ struct TabBarButton: View {
     let icon: String
     let help: String
     var width: CGFloat = 24
+    var foreground: Color = .secondary
     let action: () -> Void
 
     var body: some View {
@@ -314,9 +320,10 @@ struct TabBarButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(foreground)
         .help(help)
         .accessibilityLabel(help)
+        .accessibilityIdentifier("pane-action-\(help)")
     }
 }
 
