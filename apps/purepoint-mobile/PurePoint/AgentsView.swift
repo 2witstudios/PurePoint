@@ -1146,9 +1146,10 @@ struct AgentScreen: View {
             let requested = incoming.location(ofAgent: load.scope.agent).map {
                 AgentWorkspaceLayout.Selection(leafId: $0.pane.leafId, surfaceId: $0.tab.id)
             }
-            layoutTarget = load.targetId
-            layout = incoming
-            layoutAnchor = load.scope
+            // Leave open native menus alone when the polled layout has not changed.
+            if layoutTarget != load.targetId { layoutTarget = load.targetId }
+            if layout != incoming { layout = incoming }
+            if anchorChanged { layoutAnchor = load.scope }
             if !retained {
                 unsavedTab = nil
                 if let preferred = incoming.selection ?? requested { showTab(preferred) }
@@ -1352,67 +1353,65 @@ struct AgentScreen: View {
     private func compactOptions(
         target: WorkspaceTarget, context: String, tabs: [WorkspaceTab], snapshot: ConversationSnapshot?
     ) -> some View {
-        TimelineView(.periodic(from: .now, by: snapshot?.turn?.status == "running" ? 1 : 3600)) { timeline in
-            Menu {
-                Section {
-                    Text(context).accessibilityLabel(context)
-                    if let snapshot {
-                        let status = AgentChatStatus.derive(
-                            turn: snapshot.turn, pendingRequests: snapshot.requests.count,
-                            nowMs: Int64(timeline.date.timeIntervalSince1970 * 1000))
-                        Text(status.label)
-                        if let usage = AgentChatContextUsage(usage: snapshot.session.usage),
-                           snapshot.session.usage?.reportedContextUsed != nil {
-                            Text("Context used · \(usage.summary)")
-                        }
-                        Button("Usage", systemImage: "chart.pie") { usagePresented = true }
-                        if let plan = AgentChatPlanProgress(items: snapshot.items) {
-                            Button(plan.chipText, systemImage: "list.bullet") { planPresented = true }
-                        }
-                    } else if isDisplayingAgent, let status = model.destinationContext?.status {
-                        Text(status)
+        Menu {
+            Section {
+                Text(context).accessibilityLabel(context)
+                if let snapshot {
+                    let status = AgentChatStatus.derive(
+                        turn: snapshot.turn, pendingRequests: snapshot.requests.count,
+                        nowMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+                    Text(status.label)
+                    if let usage = AgentChatContextUsage(usage: snapshot.session.usage),
+                       snapshot.session.usage?.reportedContextUsed != nil {
+                        Text("Context used · \(usage.summary)")
                     }
-                } header: { Text("Workspace") }
-                if tabs.count > 4 {
-                    Menu("Workspace tabs", systemImage: "rectangle.on.rectangle") {
-                        workspaceTabActions(tabs)
+                    Button("Usage", systemImage: "chart.pie") { usagePresented = true }
+                    if let plan = AgentChatPlanProgress(items: snapshot.items) {
+                        Button(plan.chipText, systemImage: "list.bullet") { planPresented = true }
                     }
-                } else {
-                    Section { workspaceTabActions(tabs) } header: { Text("Workspace tabs") }
+                } else if isDisplayingAgent, let status = model.destinationContext?.status {
+                    Text(status)
                 }
-                if model.canManage {
-                    Section {
-                        Button("Split Below", systemImage: "rectangle.split.1x2") { place(.splitBelow, target: target) }
-                            .disabled(layoutInScope?.canSplit != true || selectedTab == nil || selecting)
-                        Button("New Agent", systemImage: "plus") { launchTarget = target }
-                    } header: { Text("Workspace actions") }
+            } header: { Text("Workspace") }
+            if tabs.count > 4 {
+                Menu("Workspace tabs", systemImage: "rectangle.on.rectangle") {
+                    workspaceTabActions(tabs)
                 }
+            } else {
+                Section { workspaceTabActions(tabs) } header: { Text("Workspace tabs") }
+            }
+            if model.canManage {
                 Section {
-                    if isDisplayingAgent, model.permission == .control, model.conversation == nil {
-                        let token = model.screenToken
-                        Toggle("Raw typing", systemImage: "keyboard", isOn: Binding(
-                            get: { model.rawTyping },
-                            set: { model.setRawTyping($0, screen: token) }))
-                        .disabled(!model.controlEnabled)
+                    Button("Split Below", systemImage: "rectangle.split.1x2") { place(.splitBelow, target: target) }
+                        .disabled(layoutInScope?.canSplit != true || selectedTab == nil || selecting)
+                    Button("New Agent", systemImage: "plus") { launchTarget = target }
+                } header: { Text("Workspace actions") }
+            }
+            Section {
+                if isDisplayingAgent, model.permission == .control, model.conversation == nil {
+                    let token = model.screenToken
+                    Toggle("Raw typing", systemImage: "keyboard", isOn: Binding(
+                        get: { model.rawTyping },
+                        set: { model.setRawTyping($0, screen: token) }))
+                    .disabled(!model.controlEnabled)
+                }
+                if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
+                    Button("Rename…", systemImage: "pencil") { renaming = entry }
+                }
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    Task {
+                        if isDisplayingAgent { model.conversation?.refresh() }
+                        await model.refresh()
+                        if let load = layoutLoad { await reloadLayout(load) }
                     }
-                    if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
-                        Button("Rename…", systemImage: "pencil") { renaming = entry }
-                    }
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        Task {
-                            if isDisplayingAgent { model.conversation?.refresh() }
-                            await model.refresh()
-                            if let load = layoutLoad { await reloadLayout(load) }
-                        }
-                    }
-                    if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
-                        Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }
-                    }
-                } header: { Text("Agent actions") }
-            } label: { headerGlyph("ellipsis") }
-            .menuOrder(.fixed)
-            .accessibilityLabel("More").accessibilityIdentifier("managed-chat-more")
-        }
+                }
+                if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
+                    Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }
+                }
+            } header: { Text("Agent actions") }
+        } label: { headerGlyph("ellipsis") }
+        .menuOrder(.fixed)
+        .accessibilityLabel("More").accessibilityIdentifier("managed-chat-more")
         .frame(width: 44, height: contextRowHeight)
     }
 

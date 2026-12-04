@@ -54,10 +54,10 @@ final class ManagedChatHeaderTests: XCTestCase {
         app.buttons["Workspace tabs"].tap()
         XCTAssertTrue(menuTab("Prepare regression evidence").exists, "More exposes full tab names.")
         XCTAssertFalse(menuTab("Separate agent").exists)
-        menuTab("Write the handoff").tap()
-        more.tap()
-        app.buttons["Split Below"].tap()
-        XCTAssertTrue(app.staticTexts["Split Below"].waitForExistence(timeout: 5))
+        menuTab("Reopen fixture").tap()
+        XCTAssertTrue(tab(1, 6).wait(for: \.isSelected, toEqual: true, timeout: 10))
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        openSplitDialog()
         app.buttons["Close"].tap()
         XCTAssertFalse(tab(2, 10).exists, "Cancel leaves the saved layout intact.")
 
@@ -67,8 +67,7 @@ final class ManagedChatHeaderTests: XCTestCase {
         let created = tab(1, 10)
         waitUntil { created.exists && created.isSelected }
 
-        more.tap()
-        app.buttons["Split Below"].tap()
+        openSplitDialog()
         app.buttons["Codex"].tap()
         let split = tab(2, 11)
         waitUntil { split.exists && split.isSelected }
@@ -128,7 +127,8 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertFalse(app.buttons["Stop agent…"].exists)
         app.buttons["Workspace tabs"].tap()
         menuTab("Notes").tap()
-        waitUntil { self.tab(0, 1).isSelected && !self.meter.exists }
+        XCTAssertTrue(tab(0, 1).wait(for: \.isSelected, toEqual: true, timeout: 10))
+        XCTAssertTrue(meter.waitForNonExistence(timeout: 10))
         back.tap()
         XCTAssertTrue(app.buttons["Open fixture workspace"].waitForExistence(timeout: 5))
         app.terminate()
@@ -176,6 +176,15 @@ final class ManagedChatHeaderTests: XCTestCase {
         XCTAssertLessThanOrEqual(add.frame.maxY - back.frame.minY, 72)
         XCTAssertLessThanOrEqual(back.frame.maxY, add.frame.minY + 1)
         XCTAssertFalse(app.staticTexts["Ready"].exists)
+    }
+
+    private func openSplitDialog() {
+        more.tap()
+        let split = app.buttons["Split Below"]
+        XCTAssertTrue(split.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(split.isEnabled)
+        split.tap()
+        XCTAssertTrue(app.staticTexts["Split Below"].waitForExistence(timeout: 10))
     }
 
     private func addNewAgentSeparately() {
