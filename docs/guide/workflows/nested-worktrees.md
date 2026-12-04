@@ -5,6 +5,49 @@ each change you want to review and test independently. Each child starts at its
 parent branch's latest committed tip. Uncommitted changes in the parent stay in
 that checkout.
 
+## Upgrade projects from before v0.14.0
+
+Projects with a version 1 manifest need a one-time conversion to use nested
+worktrees. Upgrade PurePoint, the CLI and the daemon on the machine that owns
+the checkouts first. Stop any older app or daemon that can still write the project
+manifests before applying the conversion.
+
+From that machine, preview the registered local projects and review the reports
+before applying the batch.
+
+```sh
+pu migrate-worktrees --all
+pu migrate-worktrees --all --apply
+```
+
+For one project, run `pu migrate-worktrees` from its root, or use
+`pu --project PATH migrate-worktrees` on the owning host. The preview proposes
+parents from recorded Git bases and lists unresolved bases. To correct a
+relationship, repeat `--parent CHILD=PARENT` with worktree IDs in the
+single-project command. Use `--parent CHILD=root` to keep a worktree at the
+project level. Once the preview looks right, repeat the command with `--apply`.
+The original v0.14.0 CLI supports these single-project commands.
+
+The command backs up the version 1 manifest at `.pu/manifest.v1.json.bak` and
+publishes `.pu/manifest-v2.json`. A guard link reserves the old filename so a
+previous release cannot reinitialize the project. Agent IDs, worktree paths and
+checkout contents stay intact. Repeat `--apply` to resume an interrupted migration
+from its backup.
+
+The command leaves the daemon's running state alone. A compatible daemon can read
+the converted worktrees immediately. If saved agents or held messages need
+startup recovery, **relaunch once after converting all affected projects on that
+host**. Quit and reopen the desktop app once, or run `pu daemon stop` followed
+by `pu daemon start` once on a standalone host. A preview leaves recovery
+unchanged. If a retry finds the project already converted and startup recovery
+is still pending, complete that same one-time relaunch after the batch. If
+recovery already ran, you're done.
+
+To roll back before doing any v2 work, stop all versions and move
+`.pu/manifest-v2.json` aside. Remove the guard link at `.pu/manifest.json`
+and restore the backup to that path before launching the older app. The backup
+contains pre-upgrade state.
+
 ## Create a child
 
 Choose **Worktree** from the **+** on the parent worktree or one of its agents,
@@ -37,25 +80,3 @@ that Git base. `--worktree <id>` joins an existing checkout.
 
 Removing a parent with registered children is refused. Remove finished
 descendants first. Bulk cleanup visits child checkouts before their parents.
-
-## Upgrade an existing project
-
-Quit all PurePoint apps and stop all PurePoint daemons that manage the project on
-its host before applying the migration. Run the updated CLI in the primary
-project checkout. Preview with
-`pu migrate-worktrees`. This reports candidates based on recorded Git bases
-and preserves unresolved bases. To correct an old relationship, repeat
-`--parent CHILD=PARENT` with worktree IDs. Use `--parent CHILD=root` to keep a
-worktree at the project level.
-
-When the preview looks right, run the same command with `--apply`. The command
-moves version 1 to `.pu/manifest.v1.json.bak` and publishes
-`.pu/manifest-v2.json`. A guard link reserves the old filename so a previous
-release cannot reinitialize the project. Agent IDs, worktree paths and checkout contents stay
-intact. Restart clients and the daemon on the same release. An interrupted
-migration can resume from the backup by repeating `--apply`.
-
-To roll back before doing any v2 work, stop all versions and move
-`.pu/manifest-v2.json` aside. Remove the guard link at `.pu/manifest.json`
-and restore the backup to that path before launching the older app. The backup
-contains pre-upgrade state.

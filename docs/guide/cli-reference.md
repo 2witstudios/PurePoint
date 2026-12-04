@@ -23,6 +23,7 @@
 | [`pu diff`](#diff) | Show git diffs across worktrees |
 | [`pu watch`](#watch) | Live dashboard |
 | [`pu clean`](#clean) | Remove worktrees and branches |
+| [`pu migrate-worktrees`](#migrate-worktrees) | Preview or apply the one-time v0.14.0 worktree manifest conversion |
 | [`pu prompt`](#prompt) | Manage saved prompt templates |
 | [`pu agent`](#agent) | Manage saved agent definitions |
 | [`pu swarm`](#swarm) | Manage and run swarm compositions |
@@ -41,6 +42,36 @@ Initialize a PurePoint workspace. Creates `.pu/` with manifest and config.
 ```sh
 pu init [--json]
 ```
+
+## migrate-worktrees
+
+Convert version 1 project manifests to the format introduced by PurePoint
+v0.14.0. Upgrade PurePoint, its CLI and its daemon on the owning host first.
+Stop any older app or daemon that can still write the manifests before applying.
+Run the preview, review its results, then add `--apply`.
+
+```sh
+pu migrate-worktrees --all
+pu migrate-worktrees --all --apply
+
+pu --project PATH migrate-worktrees
+pu --project PATH migrate-worktrees --apply
+```
+
+`--all` selects projects from the host's default local registry. Omit both `--all` and `--project` to
+select a single project from its root. The original v0.14.0 CLI supports the
+single-project commands. For one project, repeat `--parent CHILD=PARENT` to
+override inferred parents by worktree ID. Use `--parent CHILD=root` to keep one
+at the project level.
+
+The command leaves the daemon's running state alone. A compatible daemon can
+read converted worktrees immediately. If saved agents or held messages need
+startup recovery, quit and reopen the desktop app once after the entire batch,
+or run `pu daemon stop` followed by `pu daemon start` once on a standalone host.
+A preview leaves recovery unchanged. An already-converted result confirms the
+manifest format. If recovery from an earlier conversion is still pending, finish
+it with that same one-time relaunch after the batch. If it already ran, you're done.
+See [Nested worktrees and pull requests](workflows/nested-worktrees.md#upgrade-projects-from-before-v0140).
 
 ## spawn
 

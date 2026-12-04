@@ -29,10 +29,12 @@ jobs:
     name: Validate version
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       raw: ${{ steps.version.outputs.raw }}
       build_number: ${{ steps.version.outputs.build_number }}
+      upgrade_notes: ${{ steps.notes.outputs.upgrade_notes }}
     steps:
       - name: Extract version from tag
         id: version
@@ -59,6 +61,30 @@ jobs:
           echo "raw=${TAG}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Version: ${TAG} (build_number=${BUILD_NUMBER})"
+
+      - name: Checkout release notes
+        if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Keep the notice for upgrades that skip releases. Use the tagged
+      # changelog in every feed and in GitHub's generated release notes.
+      - name: Read worktree migration notice
+        if: github.event_name == 'push'
+        id: notes
+        run: |
+          NOTES="$(awk '
+            /^## Upgrading from before v0\.14\.0$/ { in_notice = 1; print; next }
+            in_notice && /^## / { exit }
+            in_notice { print }
+          ' CHANGELOG.md)"
+          if [[ "$NOTES" != *'pu migrate-worktrees --all --apply'* ]]; then
+            echo "::error::the changelog is missing the worktree migration notice"
+            exit 1
+          fi
+          DELIMITER="$(openssl rand -hex 16)"
+          printf 'upgrade_notes<<%s\n%s\n%s\n' "$DELIMITER" "$NOTES" "$DELIMITER" >> "$GITHUB_OUTPUT"
 
   # Compiles every third-party dependency (crates, Swift packages, npm runtime),
   # so it gets no secrets, no signing identity and no write token. Release
@@ -336,9 +362,11 @@ jobs:
       - name: Generate and sign appcast
         env:
           SPARKLE_ED25519_KEY: ${{ secrets.SPARKLE_ED25519_KEY }}
+          UPGRADE_NOTES: ${{ needs.version.outputs.upgrade_notes }}
         run: |
           DMG_URL="https://github.com/2witstudios/purepoint/releases/download/v${VERSION}/PurePoint-${VERSION}.dmg"
           PUB_DATE="$(date -u '+%a, %d %b %Y %H:%M:%S %z')"
+          DESCRIPTION="$(python3 -c 'import os; from xml.sax.saxutils import escape; print(escape(os.environ["UPGRADE_NOTES"]))')"
 
           mkdir -p build/appcast
           cat > build/appcast/appcast.xml << APPCAST_EOF
@@ -351,6 +379,7 @@ jobs:
                 <pubDate>${PUB_DATE}</pubDate>
                 <sparkle:version>${BUILD_NUMBER}</sparkle:version>
                 <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
+                <description sparkle:format="markdown">${DESCRIPTION}</description>
                 <enclosure url="${DMG_URL}" sparkle:edSignature="${ED_SIGNATURE}" length="${LENGTH}" type="application/octet-stream" />
               </item>
             </channel>
@@ -915,7 +944,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
-          PUREPOINT_RELEASE_NOTES: See https://github.com/2witstudios/PurePoint/releases/tag/v${{ needs.version.outputs.raw }}
+          PUREPOINT_RELEASE_NOTES: |-
+            ${{ needs.version.outputs.upgrade_notes }}
+
+            See https://github.com/2witstudios/PurePoint/releases/tag/v${{ needs.version.outputs.raw }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD; fi
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
@@ -1101,12 +1133,14 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          UPGRADE_NOTES: ${{ needs.version.outputs.upgrade_notes }}
         run: |
           TAG="v${VERSION}"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" dist/* \
               --verify-tag \
               --title "PurePoint $TAG" \
+              --notes "$UPGRADE_NOTES" \
               --generate-notes
             exit 0
           fi

@@ -2,11 +2,37 @@
 
 All notable changes to PurePoint are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Upgrading from before v0.14.0
+
+**Action required for existing projects with a version 1 manifest.** PurePoint
+v0.14.0 introduced a new project manifest for nested worktrees. Each affected
+project needs a one-time conversion that keeps its checkouts and saved agents.
+
+1. On each machine that owns affected projects, upgrade PurePoint, its CLI and
+   its daemon before converting any projects. Make sure any older app or daemon
+   that can write those manifests has stopped.
+2. With the updated CLI, run `pu migrate-worktrees --all` to preview registered
+   local projects. Review the report, then run
+   `pu migrate-worktrees --all --apply` to convert them.
+3. For a single project, run `pu migrate-worktrees` to preview and
+   `pu migrate-worktrees --apply` to convert it. Run from the project root or
+   pass `pu --project PATH migrate-worktrees` with the same flags. The original
+   v0.14.0 CLI supports the single-project commands.
+
+The migration command leaves the daemon's running state alone. A compatible daemon can read
+converted worktrees immediately. If saved agents or held messages need startup
+recovery, **relaunch once after the entire batch on that host**. Quit and reopen
+the desktop app once, or for a standalone host run
+`pu daemon stop` followed by `pu daemon start` once. A preview leaves recovery
+unchanged. If a retry reports that a project was already converted, complete
+any pending recovery from the earlier conversion with that same one-time
+relaunch. If recovery already ran, you're done.
+
 ## [Unreleased]
 
 ### Added
 - Start agents and terminals in your Home folder on this computer or a connected machine, with no Git project required. Find them under their machine in **Environments**, use the machine’s **+** to launch a session or add a Git project, or run `pu --home spawn` from the CLI. Paired iPhone and iPad devices can access Home when the owner grants it for that machine.
-- Create nested worktrees from Cmd+N or the sidebar plus. Child worktrees start at their parent branch and appear below it on connected clients. Use `pu worktree-base` for the child PR target. Existing projects need the one-time `pu migrate-worktrees` conversion.
+- Create nested worktrees from Cmd+N or the sidebar plus. Child worktrees start at their parent branch and appear below it on connected clients. Use `pu worktree-base` for the child PR target.
 - Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.
 - Use `pu send --steer` or the chat composer's send options to steer Codex or ask Claude to interrupt and send next. The receipt reports whether the message joined the turn, went into the queue, or has an uncertain outcome.
 - Point Guard can use Pi, Claude Code or another Agent Client Protocol adapter. Select the backend in Settings › Point Guard. ACP uses the rich agent chat in desktop panes and on paired phones, preserves separate history per backend, and follows the device's existing Point Guard access. The bundled Pi setup and its conversations are still available.
@@ -43,7 +69,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - Tool calls now appear as quiet, expandable lines in the chat. Related thoughts and tool calls group together, and diffs keep their syntax highlighting and colored changes.
 - The Windows project sidebar now matches the Mac and iPad design. Workspace glyphs show agent status, and a collapsed row shows **Needs you** when an agent inside is waiting for permission, has a question, or reported an error. Branch names omit `pu/` on screen and retain the full name in tooltips and actions.
 - The Mac and iPad project sidebar uses smaller status glyphs and shows **Needs you** on a collapsed row when an agent inside is waiting for permission, has a question, or reported an error. On Mac, disclosure appears on hover and Add appears on hover or selection. On iPad, both controls stay visible for touch.
-- The daemon protocol is now version 17. Conversations report session details and usage, message queues, item timing, subagents and diff hunks. Clients can send attachments and file mentions, change models and modes, steer or remove queued messages, compact context and retry failed turns when supported. This release also adds the browser, project reordering and file attachment requests and changes the launch args request and response shapes. Update PurePoint on every machine and restart its daemon. `pu` and the macOS app show update guidance when they encounter an older daemon.
+- PurePoint v0.14.0 ships daemon wire protocol 19. Conversations report session details and usage, message queues, item timing, subagents and diff hunks. Clients can send attachments and file mentions, change models and modes, steer or remove queued messages, compact context and retry failed turns when supported. This release also adds the browser, project reordering and file attachment requests and changes the launch args request and response shapes. `pu` and the macOS app show update guidance when they encounter an older daemon.
 - The chat header drops the logo and More options menu. The title starts at the left edge of the header padding, and Compact now stays in Usage. The PurePoint logo marks live agent tabs on macOS, iPad and Windows, and the Windows sidebar's Point Guard button uses the same logo.
 - Point Guard now runs on its bundled Node.js 26 LTS (26.13.0), up from Node 22, on macOS and on Linux phone hosts. Nothing to install: the runtime ships inside PurePoint. Linux phone hosts still need glibc 2.28 or newer, and now also `libatomic` (`libatomic1` on Debian/Ubuntu, `libatomic` on Fedora/RHEL), which Node 26's Linux builds link; the installer names it if it's missing.
 - Phones and iPads now pair with full access (agents, terminals, workspace management and Point Guard chat). Point Guard setup shows each device on one line with a single Access menu (Full access, Terminals only, View only, No access) and a Revoke button. Revoked devices are removed instead of lingering as "Revoked", and the redundant "Require re-pair" button is gone. Devices that are already paired keep their current access.
