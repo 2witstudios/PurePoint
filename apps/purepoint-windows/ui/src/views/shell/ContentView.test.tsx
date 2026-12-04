@@ -10,6 +10,9 @@ import {
   SIDEBAR_MIN_WIDTH,
   SIDEBAR_WIDTH_KEY,
   createSidebarWidthStore,
+  sidebarCapacity,
+  useSidebarWidthStore,
+  visibleSidebarWidth,
 } from './sidebarWidth.ts';
 import { makeTestApp, memoryStorage } from './testApp.ts';
 
@@ -24,7 +27,8 @@ describe('SidebarResizer', () => {
     fireEvent.pointerDown(handle, { button: 0, clientX: 240, pointerId: 1 });
     fireEvent.pointerMove(handle, { clientX: 270, pointerId: 1 });
     // A drag in progress resizes live but saves nothing yet.
-    expect(store.getState().width).toBe(270);
+    expect(store.getState().previewWidth).toBe(270);
+    expect(store.getState().width).toBe(240);
     expect(storage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
     fireEvent.pointerUp(handle, { clientX: 290, pointerId: 1 });
     expect(store.getState().width).toBe(290);
@@ -32,6 +36,42 @@ describe('SidebarResizer', () => {
 
     // The next launch reads it back.
     expect(createSidebarWidthStore(storage).getState().width).toBe(290);
+  });
+
+  it('cancels a live drag when the sidebar is hidden and reopened', () => {
+    const storage = memoryStorage();
+    const store = createSidebarWidthStore(storage);
+    const view = render(<SidebarResizer store={store} />);
+    const divider = screen.getByRole('separator');
+    fireEvent.pointerDown(divider, { button: 0, clientX: 240, pointerId: 1 });
+    fireEvent.pointerMove(divider, { clientX: 96, pointerId: 1 });
+    expect(store.getState().previewWidth).toBe(96);
+    view.unmount();
+    expect(store.getState().previewWidth).toBeNull();
+    render(<SidebarResizer store={store} />);
+    expect(screen.getByRole('separator')).toHaveAttribute('aria-valuenow', '240');
+    expect(storage.getItem(SIDEBAR_WIDTH_KEY)).toBeNull();
+  });
+
+  it('testWindowConstraintDoesNotRequireThePreferenceToBeOverwritten', () => {
+    expect(sidebarCapacity(501)).toBe(200);
+    expect(visibleSidebarWidth(320, 200)).toBe(200);
+    expect(visibleSidebarWidth(320, 100)).toBe(52);
+    expect(visibleSidebarWidth(320, 360)).toBe(320);
+  });
+
+  it('testDragTracksThePointerBeforeSettling', () => {
+    const store = createSidebarWidthStore(memoryStorage());
+    render(<SidebarResizer store={store} />);
+    const divider = screen.getByRole('separator');
+    fireEvent.pointerDown(divider, { button: 0, clientX: 240, pointerId: 1 });
+    fireEvent.pointerMove(divider, { clientX: 93, pointerId: 1 });
+    expect(store.getState().previewWidth).toBe(93);
+    fireEvent.pointerUp(divider, { clientX: 93, pointerId: 1 });
+    expect(store.getState().width).toBe(52);
+    fireEvent.pointerDown(divider, { button: 0, clientX: 52, pointerId: 1 });
+    fireEvent.pointerUp(divider, { clientX: 115, pointerId: 1 });
+    expect(store.getState().width).toBe(120);
   });
 
   it('clamps to the theme widths', () => {
@@ -49,7 +89,7 @@ describe('SidebarResizer', () => {
     expect(createSidebarWidthStore(storage).getState().width).toBe(SIDEBAR_IDEAL_WIDTH);
   });
 
-  it('resizes from the keyboard and resets on double-click', () => {
+  it('restores the previous expanded width when toggled from the rail', () => {
     const storage = memoryStorage();
     const store = createSidebarWidthStore(storage);
     render(<SidebarResizer store={store} />);
@@ -60,7 +100,10 @@ describe('SidebarResizer', () => {
     fireEvent.keyDown(handle, { key: 'Home' });
     expect(store.getState().width).toBe(SIDEBAR_MIN_WIDTH);
     fireEvent.doubleClick(handle);
-    expect(store.getState().width).toBe(SIDEBAR_IDEAL_WIDTH);
+    expect(store.getState().width).toBe(SIDEBAR_IDEAL_WIDTH + 10);
+    fireEvent.doubleClick(handle);
+    expect(store.getState().width).toBe(52);
+    expect(createSidebarWidthStore(storage).getState().width).toBe(52);
   });
 });
 
@@ -74,6 +117,7 @@ describe('ContentView', () => {
   });
 
   afterEach(() => {
+    useSidebarWidthStore.getState().commit(SIDEBAR_IDEAL_WIDTH);
     localStorage.clear();
   });
 
@@ -99,6 +143,24 @@ describe('ContentView', () => {
     expect(screen.getByRole('separator', { name: 'Resize sidebar' })).toBeInTheDocument();
     expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hide Sidebar' })).toBeInTheDocument();
+  });
+
+  it('keeps the rail when the title-bar control hides and shows the sidebar', () => {
+    renderShell();
+    fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize sidebar' }), { key: 'Home' });
+    expect(screen.getByRole('button', { name: 'Open Projects' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Sidebar' }));
+    expect(screen.queryByRole('navigation', { name: 'Sidebar' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show Sidebar' }));
+    expect(screen.getByRole('separator', { name: 'Resize sidebar' })).toHaveAttribute(
+      'aria-valuenow',
+      '52',
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open Projects' }));
+    expect(screen.getByRole('separator', { name: 'Resize sidebar' })).toHaveAttribute(
+      'aria-valuenow',
+      '240',
+    );
   });
 
   it('routes nav selections to their screens', () => {

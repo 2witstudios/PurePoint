@@ -40,22 +40,32 @@ export interface SidebarViewProps {
     selection: SidebarSelection | null,
     options?: SidebarSelectOptions,
   ) => void;
+  readonly rail?: boolean;
+  readonly onOpenProjects?: () => void;
   readonly expansionStore?: SidebarExpansionStoreApi;
 }
 
-export function SidebarView({ selection, onSelectionChange, expansionStore }: SidebarViewProps) {
+export function SidebarView({
+  selection,
+  onSelectionChange,
+  expansionStore,
+  rail = false,
+  onOpenProjects,
+}: SidebarViewProps) {
   const app = useAppState();
   const hasProjects = useStore(app.store, (state) => state.projects.length > 0);
   const hasMachines = useStore(app.store, (state) => state.machines.length > 0);
   const dashboard = sidebarSelection.nav('dashboard');
 
   return (
-    <nav className="sidebar-view" aria-label="Sidebar">
+    <nav className="sidebar-view" aria-label="Sidebar" data-rail={rail}>
       {/* App branding — doubles as the Dashboard button. */}
       <button
         type="button"
         className="sidebar-brand"
         data-testid="sidebar-nav-dashboard"
+        aria-label="Point Guard"
+        title="Point Guard"
         aria-current={selectionsEqual(selection, dashboard) ? 'page' : undefined}
         onClick={() => {
           onSelectionChange(dashboard);
@@ -75,6 +85,8 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
               key={item}
               className="sidebar-nav-button"
               data-testid={`sidebar-nav-${item}`}
+              aria-label={navItemTitle(item)}
+              title={navItemTitle(item)}
               aria-current={selectionsEqual(selection, row) ? 'page' : undefined}
               onClick={() => {
                 onSelectionChange(row);
@@ -87,7 +99,18 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
         })}
       </div>
 
-      {hasProjects || hasMachines ? (
+      {rail ? (
+        <button
+          className="sidebar-nav-button sidebar-projects-button"
+          type="button"
+          title="Open Projects"
+          aria-label="Open Projects"
+          data-current={selection !== null && selection.kind !== 'nav'}
+          onClick={onOpenProjects}
+        >
+          <Icon name="folder" size={16} />
+        </button>
+      ) : hasProjects || hasMachines ? (
         <>
           <h2 className="sidebar-heading">Projects</h2>
           <SidebarOutlineView

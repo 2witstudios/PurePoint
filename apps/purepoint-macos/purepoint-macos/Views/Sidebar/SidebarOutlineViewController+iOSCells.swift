@@ -7,6 +7,7 @@ final class SidebarRowCell: UICollectionViewCell {
     let disclosureButton = UIButton(type: .custom)
     let chevron = SidebarRowContent.icon("chevron.right", size: 9, color: Theme.sidebarIcon)
     private let stack = UIStackView()
+    private let guide = UIView()
     private var indentConstraint: NSLayoutConstraint!
     private let toolTipInteraction = UIToolTipInteraction()
 
@@ -49,6 +50,10 @@ final class SidebarRowCell: UICollectionViewCell {
         stack.spacing = SidebarRowLayout.spacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         rowView.addSubview(stack)
+        guide.backgroundColor = .separator
+        guide.isUserInteractionEnabled = false
+        guide.translatesAutoresizingMaskIntoConstraints = false
+        rowView.insertSubview(guide, belowSubview: stack)
         indentConstraint = stack.leadingAnchor.constraint(equalTo: rowView.leadingAnchor)
         NSLayoutConstraint.activate([
             rowView.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -58,6 +63,10 @@ final class SidebarRowCell: UICollectionViewCell {
             indentConstraint,
             stack.trailingAnchor.constraint(equalTo: rowView.trailingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: rowView.centerYAnchor),
+            guide.widthAnchor.constraint(equalToConstant: 1),
+            guide.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: -4),
+            guide.topAnchor.constraint(equalTo: rowView.topAnchor),
+            guide.bottomAnchor.constraint(equalTo: rowView.bottomAnchor),
         ])
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: SidebarRowCell, _) in
             cell.updateSelectionBackground()
@@ -84,7 +93,7 @@ final class SidebarRowCell: UICollectionViewCell {
 
     func configure(
         _ row: SidebarRowPresentation, key: String, level: Int, canDisclose: Bool, expanded: Bool,
-        machineColor: UIColor?, addButton: UIButton?, actions: [UIAccessibilityCustomAction], isWorkspace: Bool
+        machineColor: UIColor?, addButton: UIButton?, actions: [UIAccessibilityCustomAction], isWorkspace: Bool, compact: Bool = false
     ) {
         // A row being renamed keeps its editor during changes in selection or focus.
         guard !isRenaming else { return }
@@ -92,7 +101,8 @@ final class SidebarRowCell: UICollectionViewCell {
         self.key = key
         self.expanded = expanded
         self.canDisclose = canDisclose
-        indentConstraint.constant = CGFloat(level) * SidebarRowLayout.indent
+        guide.isHidden = !compact || level == 0
+        indentConstraint.constant = CGFloat(level) * (compact ? 7 : SidebarRowLayout.indent)
         disclosureButton.isHidden = !canDisclose
         disclosureButton.accessibilityLabel = expanded ? "Collapse" : "Expand"
         accessibilityValue = canDisclose ? (expanded ? "Expanded" : "Collapsed") : nil
@@ -122,17 +132,17 @@ final class SidebarRowCell: UICollectionViewCell {
             icon.accessibilityLabel = warning
             stack.addArrangedSubview(icon)
         }
-        for count in row.counts {
+        for count in compact ? [] : row.counts {
             stack.addArrangedSubview(SidebarRowContent.countIcon(count))
         }
-        for note in row.notes {
+        for note in compact ? [] : row.notes {
             let label = SidebarRowContent.note(note)
             if machineColor != nil && note.tone == .quiet {
                 label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             }
             stack.addArrangedSubview(label)
         }
-        if row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
+        if !compact && row.unreadCount > 0 { stack.addArrangedSubview(SidebarRowContent.badge(count: row.unreadCount)) }
         if let addButton { stack.addArrangedSubview(addButton) }
 
         let transform = expanded ? CGAffineTransform(rotationAngle: .pi / 2) : .identity

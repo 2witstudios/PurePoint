@@ -890,6 +890,17 @@ export function SidebarOutlineViewController({
     const tabIndex = isVisible ? 0 : -1;
     const disclosure = hasDisclosure(node);
     const cell = sidebarRowPresentation(node, disclosure && row.isExpanded);
+    const path = [node.kind === 'worktree' ? node.worktree.branch : cell.title];
+    for (let parent = row.parent; parent !== null;) {
+      const ancestor = rows[parent];
+      if (ancestor === undefined) break;
+      path.unshift(sidebarRowPresentation(ancestor.node, ancestor.isExpanded).title);
+      parent = ancestor.parent;
+    }
+    const tooltip =
+      cell.tooltip && cell.tooltip !== path.at(-1)
+        ? `${path.join(' › ')} · ${cell.tooltip}`
+        : path.join(' › ');
     const isRenaming = node.kind === 'workspace' && renaming?.workspaceId === node.workspace.id;
     const selected = node.rowKey === selectedKey;
     return (
@@ -908,7 +919,7 @@ export function SidebarOutlineViewController({
         aria-selected={isSelectable(node) ? selected : undefined}
         aria-expanded={disclosure ? row.isExpanded : undefined}
         aria-label={cell.accessibilityLabel}
-        title={cell.tooltip}
+        title={tooltip}
         style={
           { top: rowY, height: SIDEBAR_ROW_HEIGHT, '--sidebar-depth': row.depth } as CSSProperties
         }

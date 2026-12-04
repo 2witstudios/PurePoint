@@ -13,6 +13,7 @@ class SidebarOutlineViewController: UIViewController {
     let outlineView: SidebarKeyOutlineView
 
     var projectNodes: [SidebarNode] = []
+    private var compact = false
     private var lastRenderState: SidebarRenderState?
     private var pointerLocationInWindow: CGPoint?
 
@@ -400,6 +401,16 @@ class SidebarOutlineViewController: UIViewController {
         }
     }
 
+    func setCompact(_ compact: Bool) {
+        guard self.compact != compact else { return }
+        self.compact = compact
+        for path in outlineView.indexPathsForVisibleItems {
+            guard let key = dataSource.itemIdentifier(for: path),
+                  let cell = outlineView.cellForItem(at: path) as? SidebarRowCell else { continue }
+            configure(cell, key: key)
+        }
+    }
+
     // MARK: - Cells
 
     private func configure(_ cell: SidebarRowCell, key: String) {
@@ -446,10 +457,22 @@ class SidebarOutlineViewController: UIViewController {
             })
         }
 
+        var row = node.presentation(isExpanded: expanded)
+        if compact {
+            var path = [row.title]
+            var ancestor = section.parent(of: key)
+            while let parent = ancestor {
+                if let item = nodesByKey[parent] {
+                    path.insert(item.presentation(isExpanded: true).title, at: 0)
+                }
+                ancestor = section.parent(of: parent)
+            }
+            row.includePath(path)
+        }
         cell.configure(
-            node.presentation(isExpanded: expanded), key: key, level: section.contains(key) ? section.level(of: key) : 0,
+            row, key: key, level: section.contains(key) ? section.level(of: key) : 0,
             canDisclose: node.hasDisclosure, expanded: expanded, machineColor: machineColor,
-            addButton: addButton, actions: actions, isWorkspace: node.workspaceState != nil)
+            addButton: addButton, actions: actions, isWorkspace: node.workspaceState != nil, compact: compact)
     }
 
 }
