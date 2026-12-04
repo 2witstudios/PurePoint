@@ -413,6 +413,12 @@ final class AgentChatComposerMenuTests: XCTestCase {
         XCTAssertTrue(AgentChatMenu.slashGroups(query: "zzz", commands: commands, savedPrompts: prompts).isEmpty)
     }
 
+    func testInlineSlashMenuOnlyOffersSkills() {
+        let groups = AgentChatMenu.slashGroups(query: "", commands: commands, savedPrompts: prompts, skillsOnly: true)
+        XCTAssertEqual(groups.map(\.title), ["Skills"])
+        XCTAssertEqual(AgentChatMenu.rows(groups).map(\.title), ["/rust-skills"])
+    }
+
     func testSlashMenuShowsAtMostEightPerGroup() {
         let many = (0..<20).map { command("cmd\($0)", kind: "command") }
         XCTAssertEqual(AgentChatMenu.slashGroups(query: "cmd", commands: many, savedPrompts: []).first?.rows.count, 8)
@@ -478,7 +484,7 @@ final class AgentChatComposerMenuTests: XCTestCase {
 final class AgentChatComposerRuleTests: XCTestCase {
     func testTriggersSlashAtStartAndAtAfterWhitespace() {
         XCTAssertEqual(ChatComposerTrigger.find(in: "/rev", cursor: 4)?.kind, .command)
-        XCTAssertNil(ChatComposerTrigger.find(in: "x /rev", cursor: 6))
+        XCTAssertEqual(ChatComposerTrigger.find(in: "x /rev", cursor: 6)?.kind, .skill)
         XCTAssertEqual(ChatComposerTrigger.find(in: "see @src", cursor: 8)?.kind, .mention)
         XCTAssertNil(ChatComposerTrigger.find(in: "a@b", cursor: 3))
     }
