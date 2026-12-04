@@ -45,10 +45,12 @@ struct SidebarFooter: View {
         .frame(minHeight: PurePointTheme.footerHeight)
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(Color(nsColor: .separatorColor))
+                .fill(Color(nsColor: NSColor.separatorColor))
                 .frame(height: 1)
                 .allowsHitTesting(false)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sidebar-footer")
         .sheet(isPresented: $showAddMachine) {
             #if os(iOS) && DEBUG
             AddMachineSheet(flow: debugAddMachine.flow)
