@@ -2,9 +2,12 @@
 
 The manifest at `.pu/manifest-v2.json` is the source of truth for workspace state. The daemon manages it.
 
-All fields use camelCase JSON serialization. The daemon requires version 2. Run
-`pu migrate-worktrees` to preview and `pu migrate-worktrees --apply` to convert
-from version 1. Stop the project's writers before applying. Migration moves
+All fields use camelCase JSON serialization. The daemon requires version 2.
+Follow the [worktree upgrade guide](../guide/workflows/nested-worktrees.md#upgrade-projects-from-before-v0140)
+to upgrade the owning host, retire older writers, and preview and apply the
+conversion from version 1. The command leaves the daemon's running state alone.
+An already-converted result confirms the manifest format. If startup recovery is
+still pending, complete the one-time relaunch after the entire batch. Migration moves
 `.pu/manifest.json` to `.pu/manifest.v1.json.bak` before publishing the new file.
 Both fresh initialization and migration reserve the legacy pathname with an
 inactive link. It resolves to no file, so v1 create and spawn requests refuse

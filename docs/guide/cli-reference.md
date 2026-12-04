@@ -58,7 +58,7 @@ pu --project PATH migrate-worktrees
 pu --project PATH migrate-worktrees --apply
 ```
 
-`--all` selects registered local projects. Omit both `--all` and `--project` to
+`--all` selects projects from the host's default local registry. Omit both `--all` and `--project` to
 select a single project from its root. The original v0.14.0 CLI supports the
 single-project commands. For one project, repeat `--parent CHILD=PARENT` to
 override inferred parents by worktree ID. Use `--parent CHILD=root` to keep one
@@ -68,7 +68,9 @@ The command leaves the daemon's running state alone. A compatible daemon can
 read converted worktrees immediately. If saved agents or held messages need
 startup recovery, quit and reopen the desktop app once after the entire batch,
 or run `pu daemon stop` followed by `pu daemon start` once on a standalone host.
-Previews and retries of already-converted projects require no restart.
+A preview leaves recovery unchanged. An already-converted result confirms the
+manifest format. If recovery from an earlier conversion is still pending, finish
+it with that same one-time relaunch after the batch. If it already ran, you're done.
 See [Nested worktrees and pull requests](workflows/nested-worktrees.md#upgrade-projects-from-before-v0140).
 
 ## spawn

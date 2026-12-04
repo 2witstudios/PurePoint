@@ -152,14 +152,18 @@ Protocol 18 uses `reopen_project` for explicit registration. A legacy `init` aim
 
 `pu migrate-worktrees` previews one project on its owning host. Select the project
 with the global `--project ROOT` flag or run from the project root. With
-`--all`, preview the host's registered local projects. Supply `--apply` to
-write the conversion after reviewing the preview and upgrading the host so that
-all remaining writers are compatible. Parent overrides apply to one project.
+`--all`, preview projects in the host's default local registry. Supply
+`--apply` to write the conversion after reviewing the preview and upgrading the
+host so that all remaining writers are compatible. Parent overrides apply to
+one project.
 
 The migration leaves daemon lifecycle to the operator. A compatible daemon can
-read the converted worktrees immediately. If startup recovery of saved agents or
-held messages is needed, advise one relaunch after the full host batch. Omit
-restart guidance for previews and already-converted retries. See
+read the converted worktrees immediately. After an apply that converts any
+project, print one advisory to relaunch after the full host batch if saved agents
+or held messages need startup recovery. Previews and retries that convert no
+projects are silent about restart. An already-converted result confirms the
+manifest format. Any startup recovery still pending from an earlier conversion
+remains a one-time operator step after the batch. See
 [WT-003 and REQ-WT-004](worktree-management.md#wt-003-nested-worktrees-and-child-prs).
 
 ## Chat delivery receipts

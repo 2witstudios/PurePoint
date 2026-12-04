@@ -297,6 +297,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("`pu migrate-worktrees --all`", notice)
         self.assertIn("`pu migrate-worktrees --all --apply`", notice)
         self.assertIn("once after the entire", notice)
+        self.assertIn("any pending recovery from the earlier conversion", notice)
         self.assertNotIn("## [Unreleased]", notice)
 
     def test_all_release_surfaces_receive_the_same_upgrade_notice(self):

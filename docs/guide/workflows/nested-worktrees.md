@@ -38,8 +38,10 @@ The command leaves the daemon's running state alone. A compatible daemon can rea
 the converted worktrees immediately. If saved agents or held messages need
 startup recovery, **relaunch once after converting all affected projects on that
 host**. Quit and reopen the desktop app once, or run `pu daemon stop` followed
-by `pu daemon start` once on a standalone host. Skip the recovery restart for
-previews and already-converted retries.
+by `pu daemon start` once on a standalone host. A preview leaves recovery
+unchanged. If a retry finds the project already converted and startup recovery
+is still pending, complete that same one-time relaunch after the batch. If
+recovery already ran, you're done.
 
 To roll back before doing any v2 work, stop all versions and move
 `.pu/manifest-v2.json` aside. Remove the guard link at `.pu/manifest.json`

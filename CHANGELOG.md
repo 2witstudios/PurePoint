@@ -19,12 +19,14 @@ project needs a one-time conversion that keeps its checkouts and saved agents.
    pass `pu --project PATH migrate-worktrees` with the same flags. The original
    v0.14.0 CLI supports the single-project commands.
 
-The migration runs independently of the daemon. A compatible daemon can read
+The migration command leaves the daemon's running state alone. A compatible daemon can read
 converted worktrees immediately. If saved agents or held messages need startup
 recovery, **relaunch once after the entire batch on that host**. Quit and reopen
 the desktop app once, or for a standalone host run
-`pu daemon stop` followed by `pu daemon start` once. Previews and retries of
-already-converted projects need no restart.
+`pu daemon stop` followed by `pu daemon start` once. A preview leaves recovery
+unchanged. If a retry reports that a project was already converted, complete
+any pending recovery from the earlier conversion with that same one-time
+relaunch. If recovery already ran, you're done.
 
 ## [Unreleased]
 
