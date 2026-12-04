@@ -67,6 +67,20 @@
   text-overflow: ellipsis;
 }
 
+.project-migration {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--detail-divider);
+}
+
+.project-migration p,
+.project-migration ol {
+  margin: 6px 0;
+}
+
+.project-migration ol {
+  padding-inline-start: 20px;
+}
+
 .project-header .detail-title {
   font-size: 15px;
 }

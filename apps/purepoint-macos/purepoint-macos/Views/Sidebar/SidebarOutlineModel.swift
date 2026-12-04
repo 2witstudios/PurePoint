@@ -501,9 +501,10 @@ extension SidebarNode {
                 row.tooltip = "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back."
                 row.accessibilityLabel += ", unavailable"
             } else if let message = project.worktreeMigrationMessage {
-                row.warning = "Worktree migration required"
-                row.tooltip = message
-                row.accessibilityLabel += ", \(message)"
+                let warning = "Worktree migration required"
+                row.warning = warning
+                row.tooltip = message + " Select this project for upgrade instructions."
+                row.accessibilityLabel += ", \(warning)"
             } else if project.isRemote, let error = project.registry?.layoutErrorsByProject[project.projectId] {
                 row.warning = "Layout error"
                 row.tooltip = error + " Retrying; choose Retry Layout to try now."

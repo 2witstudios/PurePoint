@@ -26,11 +26,13 @@ pub enum PuError {
     #[error("manifest locked — another process is writing")]
     ManifestLocked,
 
-    #[error("manifest version 1 requires migration — run `pu migrate-worktrees` to preview")]
+    #[error(
+        "Worktree migration required. On the project host, use PurePoint v0.14 or newer and the current CLI. In the primary checkout, run `pu migrate-worktrees` to preview, then `pu migrate-worktrees --apply`."
+    )]
     ManifestMigrationRequired,
 
     #[error(
-        "legacy and current manifests both exist — stop the older daemon and resolve .pu/manifest.json before continuing"
+        "legacy and current manifests both exist — update any pre-v0.14 daemon on the project host and resolve .pu/manifest.json before continuing"
     )]
     ManifestLegacyConflict,
 

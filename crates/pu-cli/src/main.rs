@@ -113,8 +113,18 @@ enum Commands {
         json: bool,
     },
     /// Preview or apply the one-time worktree manifest migration on this host
+    #[command(
+        after_help = "On the project host, update any pre-v0.14 daemon before migrating. Use the current CLI.
+\
+        In the primary checkout, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`.
+\
+        For all registered projects on this host, run `pu migrate-worktrees --all`, then `pu migrate-worktrees --all --apply`."
+    )]
     MigrateWorktrees {
-        /// Back up and replace the manifest. Stop the daemon before applying
+        /// Use this host's default local registry to migrate all registered projects
+        #[arg(long, conflicts_with_all = ["project", "parent"])]
+        all: bool,
+        /// Back up and replace v1 metadata while a v0.14+ daemon can stay running
         #[arg(long)]
         apply: bool,
         /// Override a child's parent by ID. Use CHILD=root for a top-level worktree
@@ -971,6 +981,7 @@ async fn async_main() {
         commands::set_project_override(root.clone());
     }
     if let Commands::MigrateWorktrees {
+        all,
         apply,
         parent,
         json,
@@ -978,10 +989,18 @@ async fn async_main() {
     {
         let result = if cli.machine.is_some() || cli.socket.is_some() {
             Err(error::CliError::Other(
-                "run migrate-worktrees locally on the project host".into(),
+                "on the project host, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`".into(),
+            ))
+        } else if cli.home {
+            Err(error::CliError::Other(
+                "worktree migration applies to Git projects on the project host".into(),
+            ))
+        } else if all && cli.project.is_some() {
+            Err(error::CliError::Other(
+                "run migrate-worktrees with either --project or --all".into(),
             ))
         } else {
-            commands::worktrees::migrate(apply, parent, json)
+            commands::worktrees::migrate(all, apply, parent, json)
         };
         if let Err(error) = result {
             eprintln!("error: {error}");

@@ -440,6 +440,12 @@ final class ProjectState: Identifiable {
             do {
                 let snapshot = try await svc.loadWorkspace(projectRoot: root)
                 guard let self, !Task.isCancelled else { return }
+                #if os(macOS)
+                if self.registrationRequest != nil {
+                    self.startWatching()
+                    return
+                }
+                #endif
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
             } catch {

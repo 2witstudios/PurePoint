@@ -119,6 +119,7 @@ export interface ProjectStateFields {
    * empty both before that and for a project that genuinely has none.
    */
   readonly hasLoadedWorktrees: boolean;
+  readonly worktreeMigrationRequired: boolean;
   /**
    * A remote project kept in the sidebar while its machine is unreachable, because it has file
    * tabs with unsaved edits. Nothing is watched until the daemon is back.
@@ -195,6 +196,7 @@ export class ProjectState {
    */
   keepsSuspendedAgentsOnNextOpen = false;
   isRegistering = false;
+  private pendingMigrationRegistration: 'picker' | 'legacy' | undefined;
 
   private readonly service: WorkspaceService;
   private readonly layout: CachedWorkspacePersistence | null;
@@ -245,6 +247,7 @@ export class ProjectState {
       rootAgents: [],
       worktrees: [],
       hasLoadedWorktrees: false,
+      worktreeMigrationRequired: false,
       isUnavailable: false,
     }));
   }
@@ -301,6 +304,7 @@ export class ProjectState {
       rootAgents: s.rootAgents,
       worktrees: s.worktrees,
       hasLoadedWorktrees: s.hasLoadedWorktrees,
+      worktreeMigrationRequired: s.worktreeMigrationRequired,
       isUnavailable: s.isUnavailable,
       channelUnread: this.channel.unreadCount,
       layoutError: this.registry?.layoutErrorsByProject[this.projectId] ?? null,
@@ -309,7 +313,7 @@ export class ProjectState {
 
   // MARK: Lifecycle
 
-  startWatching(source?: 'picker' | 'legacy'): void {
+  startWatching(source = this.pendingMigrationRegistration): void {
     if (this.isRemote) {
       this.startWatchingRemote();
       return;
@@ -342,7 +346,15 @@ export class ProjectState {
                 ? await sendProjectRegistration(this.client, root)
                 : await this.client.send({ type: 'init', project_root: root });
             if (!current()) return;
-            if (response.type === 'init_result') break;
+            if (response.type === 'init_result') {
+              this.pendingMigrationRegistration = undefined;
+              break;
+            }
+            if (response.type === 'error' && response.code === 'MANIFEST_MIGRATION_REQUIRED') {
+              this.pendingMigrationRegistration = source;
+              this.store.setState({ worktreeMigrationRequired: true });
+              break;
+            }
             // BUSY explicitly refused the operation, so it is safe to retry.
             if (
               response.type === 'error' &&
@@ -358,7 +370,7 @@ export class ProjectState {
               response.type === 'error' ? response.message : 'Unexpected registration response',
             );
           }
-          this.isRegistering = false;
+          this.isRegistering = this.pendingMigrationRegistration !== undefined;
         } catch (error) {
           if (!current()) return;
           this.isRegistering = false;
@@ -380,11 +392,16 @@ export class ProjectState {
         const snapshot = await this.service.loadWorkspace(root);
         await this.layoutReady;
         if (!current()) return;
+        if (this.pendingMigrationRegistration !== undefined) {
+          // Migration may have completed before the manifest watch started.
+          this.startWatching();
+          return;
+        }
         this.apply(snapshot);
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (!current()) return;
-        this.reportMigrationRequired(error);
+        this.captureWorktreeMigration(error);
         this.logBackground(error, `loading ${root} after opening it`);
         return;
       }
@@ -414,7 +431,7 @@ export class ProjectState {
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
         if (this.openTask !== task) return;
-        this.reportMigrationRequired(error);
+        this.captureWorktreeMigration(error);
         // The machine row reports reachability; the status stream retries on its own.
         this.env.log(`[Remote ${this.projectId}] status failed: ${errorMessage(error)}`);
       }
@@ -526,7 +543,11 @@ export class ProjectState {
     const snapshot = workspaceSnapshot(worktrees, agents);
     const task = this.openTask;
     void this.layoutReady.then(() => {
-      if (task !== null && this.openTask !== task) return;
+      if (
+        (task !== null && this.openTask !== task) ||
+        this.pendingMigrationRegistration !== undefined
+      )
+        return;
       this.apply(snapshot);
     });
   }
@@ -597,10 +618,17 @@ export class ProjectState {
         const snapshot = await this.service.loadWorkspace(root);
         await this.layoutReady;
         if (this.refreshTask !== task) return;
+        if (this.pendingMigrationRegistration !== undefined) {
+          this.startWatching();
+          return;
+        }
         this.apply(snapshot);
         this.store.setState({ hasLoadedWorktrees: true });
       } catch (error) {
-        if (this.refreshTask === task) this.logBackground(error, `refreshing ${root}`);
+        if (this.refreshTask === task) {
+          this.captureWorktreeMigration(error);
+          this.logBackground(error, `refreshing ${root}`);
+        }
       } finally {
         if (this.refreshTask === task) {
           this.refreshTask = null;
@@ -984,6 +1012,7 @@ export class ProjectState {
   private merge(rootAgents: readonly AgentModel[], worktrees: readonly WorktreeModel[]): void {
     const s = this.store.getState();
     const next: { -readonly [K in keyof ProjectStateFields]?: ProjectStateFields[K] } = {};
+    if (s.worktreeMigrationRequired) next.worktreeMigrationRequired = false;
     if (!structurallyEqual(s.worktrees, worktrees)) next.worktrees = worktrees;
     if (!structurallyEqual(s.rootAgents, rootAgents)) next.rootAgents = rootAgents;
     if (Object.keys(next).length > 0) this.store.setState(next);
@@ -1006,9 +1035,9 @@ export class ProjectState {
     if (!isCancellation(error)) this.env.log(`[Daemon] ${context}: ${errorMessage(error)}`);
   }
 
-  private reportMigrationRequired(error: unknown): void {
+  private captureWorktreeMigration(error: unknown): void {
     if (error instanceof DaemonWorkspaceError && error.code === 'MANIFEST_MIGRATION_REQUIRED') {
-      this.owner?.showError(error.message);
+      this.store.setState({ worktreeMigrationRequired: true });
     }
   }
 
