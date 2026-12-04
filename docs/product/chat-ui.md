@@ -105,6 +105,7 @@ Snapshot (conversation.md)          Client
 - REQ-CHATUI-039: Given an attached image, should upload it with `attach_file` as soon as it is added and send the message with the returned path; while an upload runs, the send button waits for it.
 - REQ-CHATUI-040: Given the `set_mode` capability and `modes`, should show the mode chip (shield icon, the current mode's label, chevron) that lists the agent's modes and sends `conversation_set_mode`; the chip shows the confirmed mode or the staged Codex selection.
 - REQ-CHATUI-041: Given the `set_model` capability and `models`, should show the model chip (model label, chevron) that lists the agent's models and sends `conversation_set_model`. Show the confirmed model or the staged Codex selection. With options available and no current model, label the chip “Model” and leave every option unselected.
+- REQ-CHATUI-061: Given the `set_effort` capability and a non-empty `efforts`, should show an effort chip beside the model and mode chips (the current effort's label, chevron) that lists the agent's efforts and sends `conversation_set_effort`; the chip shows the confirmed effort or the staged Codex selection. Hidden when the capability is absent or the agent lists no efforts, including after a model change that removes them.
 - REQ-CHATUI-042: Given "/" typed at the start of the message, should open the `/` menu above the composer with groups "Commands" (kind `command`), "Skills" (kind `skill`) and "Saved prompts" (`list_templates`), each row the name and its description (a saved prompt's detail is "PurePoint · {file}"), filtered as the person types, the first row highlighted; ↑/↓ move, Enter or Tab choose, Esc closes. Empty groups are not shown.
 - REQ-CHATUI-043: Given a command or skill chosen from the `/` menu, should insert "/{name} " into the message; given a saved prompt, should insert its text. At the start of a word later in the draft, `/` opens the same picker with the Skills group. Each selection replaces the skill being typed at the caret, preserving the surrounding draft and allowing multiple skill selections in one message. Given punctuation immediately after the skill being completed, should keep the punctuation and the prose after it, including when there is no intervening space. Tokens with another slash or backslash are treated as paths.
 - REQ-CHATUI-044: Given "@" typed after a space or at the start, should open the file menu listing project files from the file index that match the text after "@" (name, then its folder dimmed); choosing one inserts the path as an accent-coloured mention and sends it in `mentions`.
@@ -174,6 +175,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Status pill | "Ready" · "Working · 0:48" |
 | Composer | placeholder "Message {Agent}" · labels "Attach files or images", "Send message", "Stop {Agent}", "Remove {file}" |
 | Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" |
+| Effort chip | the agent's effort labels ("Low", "High", "Max", …) |
 | Queue | "Queued · N" · sender (including "You" and "Unattributed") · one-line preview · "Queued" / "Awaiting agent" · "Send now" · "Showing M of N" (phone preview) · label "Remove queued message" |
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought 8s, read 4 files, searched 2" · "Edited agentChat.css +2" · "Edited 3 files +214 −31, ran 2, 1 failed" · "Created", "Deleted" · "Ran npm test" · "Running cargo test 0:14" · "Explore agent, map the browser code, 2m 14s" · "Open" · "N more lines" · "Copy" · "Earlier messages summarized" |
@@ -190,6 +192,7 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Attach button, paste and drop of images | `capabilities.attachments` (Codex: and the current model's input takes images) |
 | Mode chip | `capabilities.set_mode` and `session_info.modes` |
 | Model chip | `capabilities.set_model` and `session_info.models` |
+| Effort chip | `capabilities.set_effort` and a non-empty `session_info.efforts` |
 | `/` menu groups | Commands / Skills: `session_info.commands` of that kind; Saved prompts: templates exist |
 | `@` menu | always (mentions are text for any agent; drivers pass them in their own form) |
 | Send now | `capabilities.steer` |

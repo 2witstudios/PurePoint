@@ -81,6 +81,7 @@ Sender attribution comes from the receiving project's channel author lookup for 
 - ! [CONV-014] Point Guard uses the app-owned bridge for pairing, live grants, and bundled Pi RPC. When the owner selects an ACP adapter, the local daemon hosts its normalized conversation. A separate local request and store keep Point Guard outside ordinary agents and the agent inventory. The bridge supplies the selected backend, working folder and session from owner state. The phone cannot supply routing or launch configuration. The same project and pane layout hosts the ACP renderer.
 - ! [CONV-033] The iPhone reaches conversations only through the Point Guard bridge, under the device's grant: View only may read (`conversation_get`, `conversation_poll`, and `conversation_attachment_read`); Terminals only and Full may read and act (send, respond, interrupt, set model, set mode, steer, unqueue, compact, retry, and attachment upload) — the same split the bridge already applies to terminals (PGSET).
 - ! [CONV-034] Saved prompts from `list_templates` join the agent's commands in the composer's `/` menu, sent as message text — they are PurePoint's own and work with every agent.
+- ! [CONV-054] Reasoning effort is the agent's own choice list for the current model, reported in session info and changed only through the agent's own control — never estimated or invented (CONV-005, CONV-030). ACP lists the effort options from the agent's `thought_level` config option and changes them with `session/set_config_option`; Codex stages the effort with the next `turn/start` like a model selection (CONV-029). The list and the current value always come from the agent's last report: when a model change removes the list, the current effort is cleared and the control hides.
 - ! [CONV-023] One event stream (`crates/pu-core/tests/fixtures/conversation/shared-stream.json`, built from the recordings by the daemon's tests) is replayed by the Rust reducer, the Swift model and the TypeScript model, and each must reach the same final snapshot — three folds of one model cannot be allowed to drift.
 
 ## Open Questions
@@ -129,6 +130,7 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `conversation_send {agent_id, text, attachments?, mentions?}` (17) | `conversation_sent {agent_id, turn_id}`; queued (`snapshot.queued`) when a turn is running. `attachments` are `[{path, mime}]` with `path` from `attach_file` (or a file in the project; missing files and paths outside those roots are refused with `INVALID_STATE`); refused with `NOT_SUPPORTED` when the driver does not report `attachments`. `mentions` are `[{path}]` normally relative to the agent's working directory. The agent decides whether to read the named file. |
 | `conversation_set_model {agent_id, model}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); the snapshot's `current_model` changes on confirmation, or immediately for a staged Codex choice (CONV-029); `NOT_SUPPORTED` without `set_model`; `INVALID_STATE` for a model the agent did not list. |
 | `conversation_set_mode {agent_id, mode}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_mode` changes only when the agent confirms; `NOT_SUPPORTED` without `set_mode`; `INVALID_STATE` for a mode the agent did not list. |
+| `conversation_set_effort {agent_id, effort}` | `ok` once the change is handed to the agent's control (Codex: held for the next turn); `current_effort` changes only when the agent confirms, or immediately for a staged Codex choice; `NOT_SUPPORTED` without `set_effort`; `INVALID_STATE` for an effort the agent did not list. |
 | `conversation_submit {agent_id, request_id, text, attachments?, mentions?, follow_up?, follow_up_turn_id?}` | Creates or looks up one durable `conversation_receipt`. A client can request non-interrupting follow-up and bind the observed turn when available. |
 | `conversation_submit_steered {agent_id, request_id, text, attachments?, mentions?, expected_turn_id?}` | Uses the same receipt and queue rules with explicit steering. |
 | `conversation_delivery {agent_id, request_id?, turn_id?}` | Looks up the receipt by request ID or reserved turn ID. |
@@ -161,12 +163,13 @@ SessionInfo {
   commands?: [Command { name, description?, argument_hint?, kind: "command" | "skill" | "agent" }]
   models?: [Choice { id, label, description? }]      current_model?: string
   modes?: [Choice { id, label, description? }]       current_mode?: string
+  efforts?: [Choice { id, label, description? }]     current_effort?: string
   usage?: Usage { input, output, cache_read, cache_write, context_used?, context_window?, cost_usd? }
   rate_limit?: RateLimit { status: "allowed" | "warning" | "rejected", used_percent?, resets_at_ms? }
   mcp_servers?: [McpServer { name, status: "connected" | "pending" | "needs_auth" | "failed" | "disabled" }]
   account?: Account { label, plan? }                  // never an email
 }
-Capabilities += { set_model, set_mode, attachments, steer, native_follow_up, compact, cost }   // bool, default false
+Capabilities += { set_model, set_mode, set_effort, attachments, steer, native_follow_up, compact, cost }   // bool, default false
 Item += { started_at_ms?, ended_at_ms?, parent_item_id? }
 ItemBody += web_search { query, results? }
           | compaction { pre_tokens?, post_tokens? }
@@ -192,6 +195,8 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `account` | `initialize.account.subscriptionType` | `account/read.account.planType` | — |
 | set model | `control_request set_model` | `model` on the next `turn/start` | `session/set_config_option {configId: model}` |
 | set mode | `control_request set_permission_mode` | `approvalPolicy` + `sandboxPolicy` on the next `turn/start` | `session/set_config_option {configId: mode}` |
+| efforts, current_effort | — | `model/list.supportedReasoningEfforts`; per-turn `effort` on `turn/start` | `configOptions` entry `thought_level` |
+| set effort | — | staged `effort` on the next `turn/start` | `session/set_config_option {configId: effort}` |
 | attachments | `image` content blocks (base64 of the uploaded file) | `localImage {path}` input items | `image` prompt parts, when `promptCapabilities.image` |
 | mentions | `@path` in the message text | `mention {name, path}` input items | `resource_link {uri, name}` prompt parts |
 | steer | the queued message with `priority: "now"` | `turn/steer {expectedTurnId}` | — |
@@ -297,12 +302,16 @@ Chat redesign (protocol 17):
 - REQ-CONV-051: Given a chat that has never run a turn, should stop it after 15 idle minutes even when the agent cannot reload sessions. Saved controls remain available and changing a model or mode can reopen the agent. When an ACP agent offers deletion, discard an unused native session on idle stop or chat deletion.
 - REQ-CONV-052: Given multiple eligible follow-ups, should offer them in order behind any pending human response and earlier queue entries. On verified Claude stream-json, a native `queued` receipt permits the next offer. A `started` receipt or request marker associates the input UUID with the receiving turn. A matching cancellation removes only that submission.
 - REQ-CONV-053: Given an advertised steering extension on an eligible OpenCode or Pi ACP adapter, should send `_session/steering` for the active session without creating another prompt. Given `injected`, should settle delivery as `accepted` with `native_inbox_accepted: true` with the same message and reserved turn IDs, including across restart. Given `promptRequired/noRunningTurn`, should release the original FIFO entry on the next turn. An unresolved or ambiguous reply should never cause replay.
+- REQ-CONV-054: Given an agent that reports its reasoning-effort choices (ACP `thought_level` config option, Codex `supportedReasoningEfforts`), should hold the effort list and the agent's confirmed current effort in session info, replacing them on every agent update; given a model change that removes the list, should clear the current effort.
+- REQ-CONV-055: Given a `conversation_set_effort`, should send it through the agent's own control (ACP `session/set_config_option {configId: effort}`; Codex staged for the next `turn/start` and shown immediately, CONV-029), refuse it with `NOT_SUPPORTED` when the driver does not report `set_effort`, and refuse an effort the agent did not list with `INVALID_STATE`.
+- REQ-CONV-056: Given an iPhone with Terminals only or Full, should relay `conversation_set_effort` under the same grant rules as set model (REQ-CONV-042).
 
 ## Edge Cases
 
 | Case | Behaviour |
 |---|---|
 | A model or mode change while a turn runs | Claude and ACP apply it to the next model call as the agent decides; Codex holds it for the next `turn/start`. The chip shows the confirmed value for Claude and ACP and the staged selection for Codex. |
+| A model change on OpenCode (ACP) | The agent re-reports its `configOptions`; the effort list and current effort are replaced by what it reports — a model without variants clears them and hides the chip. |
 | The agent refuses a model change, or the model's provider is not signed in | The change is reported as an error notice and the confirmed model is shown. A model that is listed but not signed in (OpenCode) fails the next turn as `auth`. |
 | The configured `model` is not one the agent offers | ACP: the agent refuses the change, the conversation shows a warning notice, and the agent keeps its own model. Codex: the thread fails to open and the conversation reports the error without retrying. Claude: the agent's own program rejects the model and reports it. Changing `model` affects new conversations only. |
 | An agent advertises images but the chosen model cannot read them (OpenCode) | The image is sent; the agent's own reply says so. The attachment control follows the driver capability, and Codex hides it for a model whose `inputModalities` has no `image`. |
@@ -317,7 +326,7 @@ Chat redesign (protocol 17):
 | Compaction during a running turn (automatic) | The `compaction` item is added where it happens; the turn continues. |
 | No title from the agent | Clients show the agent's name. |
 | The agent reports no context window (Codex `modelContextWindow: null`) | `context_window` is absent: clients show the token count with no ring. |
-| `steer`, `compact`, `set_model` or `set_mode` sent to a driver without the capability (an older client, the CLI) | Refused with `NOT_SUPPORTED`; clients never show the control. |
+| `steer`, `compact`, `set_model`, `set_mode` or `set_effort` sent to a driver without the capability (an older client, the CLI) | Refused with `NOT_SUPPORTED`; clients never show the control. |
 | Many commands or skills (hundreds from plugins) | All are held; clients filter as the person types. |
 
 ## Verification Status
