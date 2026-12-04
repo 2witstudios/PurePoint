@@ -1,6 +1,6 @@
 //! Windows process assertions for the real browser integration suite.
 
-use super::{BrowserOp, Client, Request, Response, TempDir, browser, have_browser, serve};
+use super::{BrowserOp, Client, Request, Response, TempDir, browser, browser_test_permit, serve};
 use std::collections::HashMap;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
@@ -222,10 +222,10 @@ async fn daemon(home: &Path, socket: &Path) -> (tokio::process::Child, Client) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_killed_daemon_should_end_the_browser_tree_and_reopen_the_same_private_profile() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser (set PU_BROWSER)");
         return;
-    }
+    };
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("Windows home 測試");
     let project = home.join("project");

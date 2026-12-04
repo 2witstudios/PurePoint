@@ -109,6 +109,23 @@ afterEach(() => {
 });
 
 describe('ProjectDetailView', () => {
+  it('shows preview and apply commands and lets the user recheck migration', () => {
+    const affectedProject = project();
+    affectedProject.store.setState({ worktreeMigrationRequired: true });
+    const refresh = vi.spyOn(affectedProject, 'refresh');
+    render(
+      <ProjectDetailView
+        project={affectedProject}
+        onSelectWorktree={() => undefined}
+        reviewSummary={() => new Promise(() => undefined)}
+      />,
+    );
+    expect(screen.getByText('pu migrate-worktrees', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('pu migrate-worktrees --apply', { exact: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check Again' }));
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it('lists the root checkout and worktrees with their review summaries', async () => {
     const summaries: Record<string, GitReviewSummary> = {
       [ROOT]: { commitCount: 0, localFileCount: 2, error: null },

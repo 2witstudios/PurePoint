@@ -15,7 +15,9 @@ final class ProjectState: Identifiable {
     nonisolated var id: String { key.id }
     nonisolated var projectId: String { key.id }
     var isRemote: Bool { key.isRemote }
-    var projectName: String { URL(fileURLWithPath: projectRoot).lastPathComponent }
+    var homeInfo: MachineHomeInfo?
+    var isMachineHome: Bool { homeInfo != nil }
+    var projectName: String { isMachineHome ? "Home" : URL(fileURLWithPath: projectRoot).lastPathComponent }
 
     /// The daemon this project belongs to; remote projects reach theirs over an SSH forward.
     @ObservationIgnored let endpoint: DaemonEndpoint
@@ -31,6 +33,8 @@ final class ProjectState: Identifiable {
     /// Leaves suspended agents paused on the next open: a project another device or the CLI
     /// added was not suspended by this app's quit, so its benched agents stay benched.
     @ObservationIgnored var keepsSuspendedAgentsOnNextOpen = false
+    @ObservationIgnored var registrationRequest: DaemonRequest?
+    @ObservationIgnored var isRegistering = false
 
     let channel: ChannelState
 
@@ -42,6 +46,7 @@ final class ProjectState: Identifiable {
     /// caller that has to tell the two apart — the sidebar replaying which rows are closed —
     /// reads this instead.
     private(set) var hasLoadedWorktrees = false
+    private(set) var worktreeMigrationMessage: String?
 
     /// Marks the snapshot as applied. Production sets it where the snapshot is read; tests
     /// use this to stand in for the daemon, which unit tests cannot run.
@@ -130,6 +135,10 @@ final class ProjectState: Identifiable {
     // MARK: - Lifecycle
 
     func startWatching() {
+        if isMachineHome {
+            startWatchingRemote()
+            return
+        }
         #if os(macOS)
         guard endpoint.isLocal else {
             startWatchingRemote()
@@ -138,10 +147,13 @@ final class ProjectState: Identifiable {
         let root = projectRoot
         let svc = service
         let client = self.client
-        // One open only, whether or not it succeeds.
+        // A registration is retried only when the user migrates the manifest.
         let keepsSuspendedAgents = keepsSuspendedAgentsOnNextOpen
         keepsSuspendedAgentsOnNextOpen = false
 
+        let registration = registrationRequest
+        registrationRequest = nil
+        isRegistering = registration != nil
         openTask?.cancel()
         cancelRefresh()
         manifestWatcher?.stop()
@@ -162,14 +174,6 @@ final class ProjectState: Identifiable {
             while true {
                 do {
                     try await DaemonLifecycle.ensureDaemon()
-                    let response = try await client.send(.initProject(projectRoot: root))
-                    if case .error(let code, let message) = response {
-                        // At its connection limit: transient, so back off and retry.
-                        if code == "BUSY" { throw DaemonClientError.busy }
-                        // The project stays listed; the next open (a daemon restart) tries again.
-                        DaemonLog.background(message, context: "opening \(root)")
-                        return
-                    }
                     break
                 } catch is CancellationError {
                     return
@@ -191,9 +195,36 @@ final class ProjectState: Identifiable {
 
             guard let self, !Task.isCancelled else { return }
 
+            if let registration {
+                do {
+                    let reply = try await client.sendProjectRegistration(registration)
+                    guard !Task.isCancelled else { return }
+                    if case .error("MANIFEST_MIGRATION_REQUIRED", let message) = reply {
+                        self.worktreeMigrationMessage = message
+                        self.registrationRequest = registration
+                    } else if case .initResult = reply {
+                        self.worktreeMigrationMessage = nil
+                    } else {
+                        if case .error(_, let message) = reply { throw MachineOpenProjectError(message: message) }
+                        throw MachineOpenProjectError(message: "The daemon did not open \(root).")
+                    }
+                    self.isRegistering = self.registrationRequest != nil
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.isRegistering = false
+                    self.appState?.closeProject(root)
+                    self.appState?.showError("Could not open \(root): \(error.localizedDescription)")
+                    return
+                }
+            }
             let manifestPath = svc.manifestPath(projectRoot: root)
             self.manifestWatcher = ManifestWatcher(path: manifestPath) { [weak self] in
-                self?.refresh()
+                guard let self else { return }
+                if self.registrationRequest != nil {
+                    self.startWatching()
+                } else {
+                    self.refresh()
+                }
             }
             let projectId = self.projectId
             self.layoutWatcher = ManifestWatcher(
@@ -211,9 +242,15 @@ final class ProjectState: Identifiable {
             do {
                 let snapshot = try await svc.loadWorkspace(projectRoot: root)
                 guard !Task.isCancelled else { return }
+                if self.registrationRequest != nil {
+                    // Migration may have completed before the watcher was installed.
+                    self.startWatching()
+                    return
+                }
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
             } catch {
+                self.captureWorktreeMigration(error)
                 // The manifest watcher and the status stream load it again.
                 DaemonLog.background(error, context: "loading \(root) after opening it")
                 return
@@ -247,7 +284,7 @@ final class ProjectState: Identifiable {
 
         openTask = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            self.channel.startBackground()
+            if !self.isMachineHome { self.channel.startBackground() }
             self.startGridSubscription()
             self.startStatusSubscription()
             do {
@@ -256,6 +293,7 @@ final class ProjectState: Identifiable {
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
             } catch {
+                self.captureWorktreeMigration(error)
                 // The machine row reports reachability; the status stream retries on its own.
                 DaemonLog.background(error, context: "loading remote project \(projectId)")
             }
@@ -327,6 +365,7 @@ final class ProjectState: Identifiable {
         invalidateSignals()
         channel.shutdown()
         openTask?.cancel()
+        isRegistering = false
         remoteLayoutTask?.cancel()
         remoteLayoutTask = nil
         resubscribeTask?.cancel()
@@ -401,9 +440,16 @@ final class ProjectState: Identifiable {
             do {
                 let snapshot = try await svc.loadWorkspace(projectRoot: root)
                 guard let self, !Task.isCancelled else { return }
+                #if os(macOS)
+                if self.registrationRequest != nil {
+                    self.startWatching()
+                    return
+                }
+                #endif
                 self.apply(rootAgents: snapshot.rootAgents, worktrees: snapshot.worktrees)
                 self.hasLoadedWorktrees = true
             } catch {
+                if !Task.isCancelled { self?.captureWorktreeMigration(error) }
                 // The next manifest write or status event loads it again.
                 DaemonLog.background(error, context: "refreshing \(root)")
             }
@@ -419,6 +465,12 @@ final class ProjectState: Identifiable {
         refreshTask?.cancel()
         refreshTask = nil
         refreshPending = false
+    }
+
+    private func captureWorktreeMigration(_ error: Error) {
+        if case .manifestMigrationRequired(let message)? = error as? DaemonWorkspaceError {
+            worktreeMigrationMessage = message
+        }
     }
 
     // MARK: - Queries
@@ -447,16 +499,6 @@ final class ProjectState: Identifiable {
         agent: String, prompt: String, name: String? = nil, isWorktree: Bool = false, selection: SidebarSelection?,
         command: String? = nil
     ) {
-        if !isWorktree, case .workspace(let workspaceId) = selection, let registry,
-            registry.projectRoot(forWorkspace: workspaceId) == projectId,
-            let workspace = registry.workspace(id: workspaceId), !workspace.isPointGuard,
-            let surfaceId = registry.newTab(workspaceId: workspaceId, leafId: workspace.focusedLeafId)
-        {
-            spawnAgentForSurface(
-                agent: agent, prompt: prompt, workspaceId: workspaceId, surfaceId: surfaceId, name: name,
-                command: command)
-            return
-        }
         let root = projectRoot
         let target = SpawnTargetResolver.resolve(
             isWorktree: isWorktree,
@@ -464,14 +506,11 @@ final class ProjectState: Identifiable {
             worktreeIdForWorkspace: { self.registry?.workspace(id: $0)?.container.worktreeId }
         )
 
-        sendDaemonRequest(
-            .spawn(
-                projectRoot: root, prompt: prompt, agent: agent,
-                name: name, root: target.root, worktree: target.worktree,
-                command: command,
-                mode: AgentChatPreference.spawnMode()
-            )
-        ) { response in
+        let spawn = DaemonRequest.spawn(
+            projectRoot: isMachineHome ? "" : root, prompt: prompt, agent: agent,
+            name: name, root: target.root, worktree: target.worktree,
+            command: command, mode: AgentChatPreference.spawnMode())
+        sendDaemonRequest(isMachineHome ? spawnRequest(spawn) : worktreeCreationRequest(spawn, under: target.parentWorktreeId)) { response in
             if case .spawnResult(_, let agentId, _) = response {
                 if self.appState?.projectState(forId: self.projectId) != nil {
                     self.appState?.activeProjectRoot = self.projectId
@@ -479,6 +518,11 @@ final class ProjectState: Identifiable {
                 self.appState?.pendingSelectAgentId = agentId
             }
         }
+    }
+
+    private func spawnRequest(_ request: DaemonRequest) -> DaemonRequest {
+        guard isMachineHome else { return request }
+        return .spawnMachineHome(scope: projectRoot, requestId: UUID(), launch: request)
     }
 
     /// Spawn an agent into a specific tab.
@@ -497,7 +541,7 @@ final class ProjectState: Identifiable {
 
         registry.reserveSurface(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
         let request = DaemonRequest.spawn(
-            projectRoot: projectRoot, prompt: prompt, agent: agent,
+            projectRoot: isMachineHome ? "" : projectRoot, prompt: prompt, agent: agent,
             name: name, root: spawnWorktree == nil, worktree: spawnWorktree, command: command,
             placement: SpawnPlacement(workspace: workspaceId, surface: surfaceId),
             mode: AgentChatPreference.spawnMode()
@@ -507,7 +551,7 @@ final class ProjectState: Identifiable {
         // it has nowhere to put it: write the layout first.
         registry.saveNow(projectRoot: root)
         guard let saver = remoteLayoutSaver else {
-            sendSurfaceSpawn(request, workspaceId: workspaceId, surfaceId: surfaceId)
+            sendSurfaceSpawn(spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
             return
         }
         Task {
@@ -523,7 +567,7 @@ final class ProjectState: Identifiable {
                 registry.releaseReservation(projectRoot: root, workspaceId: workspaceId, surfaceId: surfaceId)
                 return
             }
-            self.sendSurfaceSpawn(request, workspaceId: workspaceId, surfaceId: surfaceId)
+            self.sendSurfaceSpawn(self.spawnRequest(request), workspaceId: workspaceId, surfaceId: surfaceId)
         }
     }
 
@@ -545,22 +589,48 @@ final class ProjectState: Identifiable {
         }
     }
 
-    func createWorktree(name: String?) {
-        sendDaemonRequest(.createWorktree(projectRoot: projectRoot, name: name)) { response in
+    func createWorktree(name: String?, parentWorktreeId: String? = nil) {
+        let create = DaemonRequest.createWorktree(projectRoot: projectRoot, name: name)
+        sendDaemonRequest(worktreeCreationRequest(create, under: parentWorktreeId)) { response in
             if case .createWorktreeResult(let worktreeId) = response {
                 if self.appState?.projectState(forId: self.projectId) != nil {
                     self.appState?.activeProjectRoot = self.projectId
                 }
-                self.appState?.pendingSelectWorktreeId = worktreeId
+                self.appState?.pendingSelectWorktree = .worktree(worktreeId, projectId: self.projectId)
             }
         }
     }
 
-    func handlePaletteResult(_ result: CommandPaletteResult, selection: SidebarSelection?, hub: AgentsHubState) {
+    private func worktreeCreationRequest(_ request: DaemonRequest, under parentWorktreeId: String?) -> DaemonRequest {
+        guard let parentWorktreeId else { return request }
+        return .nestedWorktree(projectRoot: projectRoot, parentWorktreeId: parentWorktreeId, request: request)
+    }
+
+    /// Where the palette's worktree actions create, from the selection it opened with.
+    ///
+    /// **Worktree** (`subtitle`) always creates at the project level, so creating several in a row
+    /// leaves them siblings however the selection moves between them. **Child Worktree** creates
+    /// under the selected worktree (`parentId`); with none selected there is no child to offer.
+    func worktreePaletteDestination(
+        selection: SidebarSelection?
+    ) -> (parentId: String?, subtitle: String, childSubtitle: String?) {
+        let parentId = SpawnTargetResolver.worktreeId(for: selection) { workspaceId in
+            guard registry?.projectRoot(forWorkspace: workspaceId) == projectId else { return nil }
+            return registry?.workspace(id: workspaceId)?.container.worktreeId
+        }
+        let subtitle = "Create in \(projectName)"
+        guard let parentId else { return (nil, subtitle, nil) }
+        let branch = worktrees.first(where: { $0.id == parentId })?.branch ?? parentId
+        return (parentId, subtitle, "Create under \(branch)")
+    }
+
+    func handlePaletteResult(
+        _ result: CommandPaletteResult, selection: SidebarSelection?, parentWorktreeId: String?, hub: AgentsHubState
+    ) {
         switch result {
         case .spawnBuiltIn(let variant, let prompt, let name):
             createAgent(
-                agent: variant.id, prompt: prompt ?? "", name: name, isWorktree: variant.kind == .worktree,
+                agent: variant.id, prompt: prompt ?? "", name: name, isWorktree: variant.createsWorktree,
                 selection: selection)
         case .spawnAgentDef(let def, let prompt, let name):
             createAgent(
@@ -574,9 +644,12 @@ final class ProjectState: Identifiable {
             } else {
                 Task { await hub.runSwarm(projectRoot: root, name: def.name) }
             }
-        case .createWorktree(let name):
-            createWorktree(name: name)
-        case .openFilePane, .openBrowserPane:
+        case .createWorktree(let name, let nested):
+            // Only Child Worktree creates under the selection. Worktree creates at the project
+            // level even while a worktree is selected, which is where the selection is left after
+            // creating one or spawning into it.
+            createWorktree(name: name, parentWorktreeId: nested ? parentWorktreeId : nil)
+        case .openFilePane, .openBrowserPane, .addProject:
             break  // Pane-targeted palettes handle these actions.
         }
     }
@@ -628,6 +701,11 @@ final class ProjectState: Identifiable {
 
     // MARK: - Resume
 
+    func reopenHomeTerminal(_ agentId: String) {
+        guard isMachineHome else { return }
+        sendDaemonCommand(.resume(projectRoot: projectRoot, agentId: agentId))
+    }
+
     private func resumeSuspendedAgents() {
         for agent in allAgents where agent.suspended {
             let name = agent.displayName
@@ -651,6 +729,7 @@ final class ProjectState: Identifiable {
     /// Reconciling on the same edge that delivers the agents is what keeps panes and rows
     /// in step: there is no window in which an agent exists but its workspace does not.
     private func apply(rootAgents incoming: [AgentModel], worktrees incomingWorktrees: [WorktreeModel]) {
+        worktreeMigrationMessage = nil
         var filteredRoot = incoming
         var filteredWorktrees = incomingWorktrees
 
@@ -722,6 +801,8 @@ final class ProjectState: Identifiable {
                 if case .error(let code, let message) = response {
                     if code == "PARSE_ERROR", case .deleteWorktree(_, _, true) = request {
                         self.appState?.showError("Update the daemon to remove worktrees locally only.")
+                    } else if code == "PARSE_ERROR", case .nestedWorktree = request {
+                        self.appState?.showError("Update the daemon to create nested worktrees.")
                     } else {
                         self.appState?.showError(message)
                     }
@@ -733,8 +814,12 @@ final class ProjectState: Identifiable {
                 return
             } catch {
                 DaemonLog.background(error, context: "\(request.logName) request")
-                if case .deleteWorktree(_, _, true) = request {
+                switch request {
+                case .deleteWorktree(_, _, true):
                     self.appState?.showError("The daemon did not confirm removal. Refresh the project before retrying.")
+                case .spawnMachineHome:
+                    self.appState?.showError("The daemon did not confirm the launch. Check Home sessions before trying again.")
+                default: break
                 }
                 onFailure?()
             }

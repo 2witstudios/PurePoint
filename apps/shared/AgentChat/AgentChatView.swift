@@ -52,6 +52,7 @@ struct AgentChatWelcome<Composer: View>: View {
                             .tracking(-0.6)
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("agent-chat-welcome-title")
                     }
                     composer()
                 }

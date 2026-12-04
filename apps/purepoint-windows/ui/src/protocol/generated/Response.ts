@@ -56,6 +56,7 @@ export type Response =
       projects: Array<string>;
       agent_count: number;
     }
+  | { type: 'machine_home'; scope: string; cwd: string; available: boolean }
   | { type: 'init_result'; created: boolean }
   | {
       type: 'project_removed';
@@ -274,6 +275,7 @@ export type Response =
       is_dir: boolean;
       size: number;
       modified_ms: number;
+      supports_exclusive_create?: boolean;
     }
   | {
       type: 'fs_read_result';

@@ -7,10 +7,14 @@ import UserNotifications
 @MainActor final class AgentControlModel: ObservableObject {
     typealias Request = @MainActor (String, [String: Any]) async throws -> JSONValue
     @Published private(set) var workspaceManagement = false
+    private var homeGrants: [String: String] = [:]
     @Published private(set) var workspaceSupported = false
+    @Published private(set) var workspaceLayoutSupported = false
+    @Published private(set) var workspaceLayoutSelectionSupported = false
     /// Whether the bridge can save a machine's project order.
     @Published private(set) var projectOrderSupported = false
     @Published private(set) var localWorktreeRemovalSupported = false
+    @Published private(set) var scopedWorkspaceInventorySupported = false
     @Published private(set) var permission: AgentTerminalPermission = .off
     @Published private(set) var machines: [AgentMachine] = []
     @Published private(set) var connected = false
@@ -44,11 +48,14 @@ import UserNotifications
     private var refreshRevision = 0
     /// Bumped by each project reorder; an inventory fetched across one keeps the order on screen.
     private var projectOrderRevision = 0
+    private var projectsRemovedDuringRefresh: [String: Set<String>] = [:]
     /// Project reorders sent but not yet answered.
     private var projectOrdersPending = 0
     private var pendingOpen: AgentPendingOpen?
-    // The agent a transport drop closed, reopened once the same host reconnects.
+    // Legacy bridge agents may lack a registered project association.
     private var resumeScope: AgentScope?
+    private var workspaceSelection: WorkspaceAgentDestination?
+    private static let workspaceSelectionKey = "pi.workspaceAgentSelection.v1"
     private var refreshTask: Task<Void, Never>?
     private var discovering = false
     private var inventoryInFlight = false
@@ -72,6 +79,9 @@ import UserNotifications
     init(defaults: UserDefaults = .standard, inventoryRefreshNanoseconds: UInt64 = 5_000_000_000) {
         self.inventoryRefreshNanoseconds = inventoryRefreshNanoseconds
         self.defaults = defaults
+        if let data = defaults.data(forKey: Self.workspaceSelectionKey) {
+            workspaceSelection = try? JSONDecoder().decode(WorkspaceAgentDestination.self, from: data)
+        }
         if let data = defaults.data(forKey: "pi.agentNavigation.v1"), let saved = try? JSONDecoder().decode(AgentNavigationPreferences.self, from: data) { navigation = saved }
         drafts = defaults.dictionary(forKey: "pi.agentDrafts.v1") as? [String: String] ?? [:]
         if let data = defaults.data(forKey: "pi.agentRecovery.v1") {
@@ -124,8 +134,11 @@ import UserNotifications
     }
 
     var agent: ControlledAgent? {
-        guard let selected else { return nil }
-        return machines.first { $0.id == selected.machine }?.agents.first { $0.id == selected.agent }
+        guard let selected, let machine = machines.first(where: { $0.id == selected.machine }) else { return nil }
+        if let destination = workspaceSelection, destination.scope == selected {
+            return destination.matchingAgent(in: machine)
+        }
+        return machine.agents.first { $0.id == selected.agent }
     }
     var destinationContext: AgentDestinationContext? {
         selected.map { AgentDestinationContext.resolve(scope: $0, machines: machines, connected: connected) }
@@ -225,12 +238,14 @@ import UserNotifications
                 reason: "Connection changed. Delivery may be uncertain. Inspect the terminal before sending again.")
         }
         // Close through the originating transport before adopting another host.
-        let resume = selected ?? resumeScope
-        closeScreen()
+        let resume = (selected == workspaceSelection?.scope ? nil : selected) ?? resumeScope
+        closeCurrentScreen()
         let sameHost = self.host == host
         resumeScope = sameHost ? resume : nil
         self.request = request; self.connected = connected
-        self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; permissionRevision += 1; terminalPermissionRevision += 1
+        self.host = host; if !sameHost { machines = []; permission = .off }; workspaceManagement = false; workspaceSupported = false; projectOrderSupported = false; localWorktreeRemovalSupported = false; scopedWorkspaceInventorySupported = false; permissionRevision += 1; terminalPermissionRevision += 1
+        workspaceLayoutSupported = false
+        workspaceLayoutSelectionSupported = false
         loading = false; error = nil; discovering = connected
         guard connected else { return }
         let token = generation
@@ -253,9 +268,13 @@ import UserNotifications
     func receive(_ envelope: WireEnvelope) {
         if envelope.type == "permissions" {
             workspaceManagement = envelope.workspaceManagement ?? false
+            applyHomeGrants(envelope.machineHomes ?? [:])
             workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
+            workspaceLayoutSupported = (try? envelope.workspace?["layout"].decode(Bool.self)) ?? false
+            workspaceLayoutSelectionSupported = (try? envelope.workspace?["layoutSelection"].decode(Bool.self)) ?? false
             projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
             localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
+            scopedWorkspaceInventorySupported = (try? envelope.workspace?["scopedInventory"].decode(Bool.self)) ?? false
             applyPermission(AgentTerminalPermission(rawValue: envelope.terminals ?? "") ?? .off)
             return
         }
@@ -268,10 +287,29 @@ import UserNotifications
 
     private func applyWorkspacePermission(_ data: JSONValue) {
         workspaceManagement = (try? data["workspaceManagement"].decode(Bool.self)) ?? false
+        applyHomeGrants((try? data["machineHomes"].decode([String: String].self)) ?? [:])
         workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
+        workspaceLayoutSupported = (try? data["workspace"]["layout"].decode(Bool.self)) ?? false
+        workspaceLayoutSelectionSupported = (try? data["workspace"]["layoutSelection"].decode(Bool.self)) ?? false
         projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
         localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
+        scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
     }
+    private func applyHomeGrants(_ grants: [String: String]) {
+        guard grants != homeGrants else { return }
+        homeGrants = grants
+        machines = machines.map { filterHome($0) }
+        storeInventoryCache()
+    }
+
+    private func filterHome(_ machine: AgentMachine) -> AgentMachine {
+        var result = machine
+        let scope = homeGrants[machine.id]
+        result.agents.removeAll { $0.id.hasPrefix("ag-home-") && ($0.projectRoot == nil || $0.projectRoot != scope) }
+        if result.machineHome?.id != scope { result.machineHome = nil }
+        return result
+    }
+
     var canManage: Bool { connected && permission == .control && workspaceManagement && workspaceSupported }
     var bridgeIdentity: String { host }
     func catalog(machine: String, project: String) async throws -> WorkspaceCatalog {
@@ -280,15 +318,81 @@ import UserNotifications
         let value = try await request("workspace.catalog", ["machine": machine, "projectId": project]).decode(WorkspaceCatalog.self)
         guard token == generation, revision == permissionRevision, permission != .off else { throw AgentControlFailure(message: "Connection or read permission changed. Reload launch options.") }; return value
     }
+    func workspaceLayout(machine: String, project: String, agentId: String) async throws -> AgentWorkspaceLayout {
+        guard connected, workspaceLayoutSupported, permission != .off, let request else {
+            throw AgentControlFailure(message: "Connect to a bridge with workspace layouts to load panes and tabs.")
+        }
+        let token = generation, revision = permissionRevision
+        let value = try await request("workspace.layout", ["machine": machine, "projectId": project, "agentId": agentId])
+            .decode(AgentWorkspaceLayout.self)
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Reload workspace tabs.")
+        }
+        return value
+    }
     func workspaceRequest(_ operation: String, fields: [String: Any]) async throws -> WorkspaceOperation {
         guard canManage, let request else { throw AgentControlFailure(message: "Workspace management requires control and the separate workspace management grant in Connect Phone.") }
         let token = generation, revision = permissionRevision
         let value = try await request(operation, fields).decode(WorkspaceOperation.self)
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed. Outcome uncertain; inspect Projects before launching again.") }
+        if operation == "workspace.removeProject", value.state == "succeeded",
+           let machine = fields["machine"] as? String, let project = fields["projectId"] as? String {
+            applyProjectRemoval(machine: machine, project: project)
+        }
         await refresh()
         guard token == generation, revision == permissionRevision, canManage else { throw AgentControlFailure(message: "Connection or permission changed while refreshing. Operation may already have committed; check status.") }
         return value
     }
+
+    func selectWorkspaceTab(
+        scope: AgentScope, project: String, workspace: String, selection: AgentWorkspaceLayout.Selection
+    ) async throws {
+        guard canManage, workspaceLayoutSelectionSupported, scope.host == host, let request else {
+            throw AgentControlFailure(message: "Saving workspace selection needs Full access and an updated bridge.")
+        }
+        let token = generation, revision = permissionRevision
+        let result = try await request("workspace.selectTab", [
+            "machine": scope.machine, "projectId": project, "anchorAgentId": scope.agent,
+            "workspaceId": workspace, "leafId": selection.leafId, "surfaceId": selection.surfaceId,
+        ])
+        guard token == generation, revision == permissionRevision, canManage,
+              (try? result["selected"].decode(Bool.self)) == true
+        else { throw AgentControlFailure(message: "Workspace selection could not be confirmed.") }
+    }
+
+    private func applyProjectRemoval(machine: String, project: String) {
+        projectsRemovedDuringRefresh[machine, default: []].insert(project)
+        if let destination = workspaceSelection, destination.host == host,
+           destination.machine == machine && destination.project == project {
+            rememberWorkspaceSelection(nil)
+        }
+        guard let index = machines.firstIndex(where: { $0.id == machine }) else { return }
+        if let selected, selected.machine == machine,
+           machines[index].agents.contains(where: { $0.id == selected.agent && $0.projectRoot == project }) {
+            closeScreen()
+        }
+        if let scope = resumeScope, scope.machine == machine,
+           machines[index].agents.contains(where: { $0.id == scope.agent && $0.projectRoot == project }) {
+            resumeScope = nil
+        }
+        machines[index] = Self.withoutProjects([project], in: machines[index])
+        storeInventoryCache()
+    }
+
+    private static func withoutProjects(_ projects: Set<String>, in machine: AgentMachine) -> AgentMachine {
+        var result = machine
+        result.registeredProjects?.removeAll { projects.contains($0.id) }
+        result.worktrees?.removeAll { projects.contains($0.projectId) }
+        result.agents.removeAll { $0.projectRoot.map { projects.contains($0) } ?? false }
+        return result
+    }
+
+    private func storeInventoryCache() {
+        if let data = try? JSONEncoder().encode(AgentInventory(machines: machines)) {
+            defaults.set(data, forKey: inventoryCacheKey)
+        }
+    }
+
     var canReorderProjects: Bool { canManage && projectOrderSupported }
     /// Saves a machine's project order on that machine, so every device lists it the same way.
     func reorderProjects(machine: String, projectIds: [String]) async throws {
@@ -320,16 +424,51 @@ import UserNotifications
     }
     func refreshWorkspaceForReview(machine: String, project: String) async -> Bool {
         let token = generation, revision = permissionRevision
-        guard canManage, await refresh(), token == generation, revision == permissionRevision, canManage,
-              let current = machines.first(where: { $0.id == machine }), current.online, current.complete,
-              current.metadataStatus == "complete", current.registeredProjects?.contains(where: { $0.id == project && $0.available }) == true else { return false }
+        guard canManage, let request, await refresh(), token == generation, revision == permissionRevision, canManage,
+              let index = machines.firstIndex(where: { $0.id == machine }),
+              machines[index].online,
+              let projects = machines[index].registeredProjects,
+              (machines[index].machineHome?.id == project && machines[index].machineHome?.available == true
+                || projects.contains(where: { $0.id == project && $0.available })) else { return false }
+        let status = machines[index].metadataStatus
+        if machines[index].machineHome?.id == project { return true }
+        if machines[index].complete, status == "complete" { return true }
+        guard scopedWorkspaceInventorySupported, status == "partial" || status == "complete",
+              !inventoryInFlight else { return false }
+
+        inventoryInFlight = true
+        defer { if token == generation { inventoryInFlight = false } }
+        guard let scoped = try? await request("workspace.inventory", ["machine": machine, "projectId": project]).decode(WorkspaceInventory.self),
+              token == generation, revision == permissionRevision, canManage,
+              scoped.machine == machine, scoped.project.id == project, scoped.project.available,
+              scoped.agents.allSatisfy({ $0.projectRoot == project }),
+              scoped.worktrees.allSatisfy({ $0.projectId == project }) else { return false }
+
+        // Preserve the fleet's partial status and merge only the reviewed project.
+        // Resolve its position again in case a reorder finished during the scoped read.
+        var current = machines[index]
+        guard let currentProjectIndex = current.registeredProjects?.firstIndex(where: { $0.id == project }) else { return false }
+        current.registeredProjects?[currentProjectIndex] = scoped.project
+        let scopedAgentIds = Set(scoped.agents.map(\.id))
+        current.agents.removeAll { $0.projectRoot == project || scopedAgentIds.contains($0.id) }
+        current.agents.append(contentsOf: scoped.agents)
+        current.worktrees = (current.worktrees ?? []).filter { $0.projectId != project } + scoped.worktrees
+        machines[index] = current
         return true
     }
-    func operationStatus(_ id: String) async throws -> WorkspaceOperation {
+    func operationStatus(
+        _ id: String, projectRemoval: (machine: String, project: String)? = nil
+    ) async throws -> WorkspaceOperation {
         guard connected, permission != .off, let request else { throw AgentControlFailure(message: "Reconnect with terminal access to check status.") }
         let token = generation, revision = permissionRevision
         let value = try await request("workspace.operation", ["operationId": id]).decode(WorkspaceOperation.self)
-        guard token == generation, revision == permissionRevision, permission != .off else { throw AgentControlFailure(message: "Connection or read permission changed. Check status again.") }; return value
+        guard token == generation, revision == permissionRevision, permission != .off else {
+            throw AgentControlFailure(message: "Connection or read permission changed. Check status again.")
+        }
+        if let projectRemoval, value.operationId == id, value.state == "succeeded" {
+            applyProjectRemoval(machine: projectRemoval.machine, project: projectRemoval.project)
+        }
+        return value
     }
     private var inventoryCacheKey: String { "pi.workspaceInventory.v1." + Data(host.utf8).base64EncodedString() }
 
@@ -342,7 +481,10 @@ import UserNotifications
         restartVisibleInventory()
         if value != .control { rawTyping = false; rawText = "" }
         if value == .off {
-            machines = []; defaults.removeObject(forKey: inventoryCacheKey); refreshRevision += 1; closeScreen()
+            machines = []; defaults.removeObject(forKey: inventoryCacheKey); refreshRevision += 1
+            if workspaceSelection?.host == host { rememberWorkspaceSelection(nil) }
+            resumeScope = nil
+            closeCurrentScreen()
         } else if previous != value, pendingOpen != nil {
             // An open begun under a different permission is never adopted.
             closeScreen()
@@ -364,6 +506,7 @@ import UserNotifications
         defer { if generation == owningGeneration { inventoryInFlight = false } }
         refreshRevision += 1; let revision = refreshRevision; let token = generation
         let orderRevision = projectOrderRevision
+        projectsRemovedDuringRefresh = [:]
         loading = true
         do {
             let data = try await request("agents", [:])
@@ -371,9 +514,34 @@ import UserNotifications
             guard token == generation, revision == refreshRevision, permission != .off else { return false }
             let prior = machines
             machines = inventory.machines.map { machine in
-                guard (!machine.online || machine.metadataStatus == "error"), let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
-                return AgentMachine(id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion, screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false, agents: cached.agents, registeredProjects: cached.registeredProjects, worktrees: cached.worktrees, metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
+                guard let cached = prior.first(where: { $0.id == machine.id }) else { return machine }
+                if !machine.online || machine.metadataStatus == "error" {
+                    return AgentMachine(
+                        id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion,
+                        screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false,
+                        agents: cached.agents, registeredProjects: cached.registeredProjects, machineHome: cached.machineHome, worktrees: cached.worktrees,
+                        metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
+
+                }
+                var result = machine
+                let registered = Set(result.registeredProjects?.map(\.id) ?? [])
+                if machine.projectListAuthoritative ?? (machine.metadataStatus == "complete") {
+                    let disappeared = Set(cached.registeredProjects?.map(\.id) ?? []).subtracting(registered)
+                    result = Self.withoutProjects(disappeared, in: result)
+                } else if machine.metadataStatus == "partial", let projects = cached.registeredProjects {
+                    // Partial metadata can update known rows but cannot prove that a project left.
+                    result.registeredProjects = (result.registeredProjects ?? []) + projects.filter { !registered.contains($0.id) }
+                }
+                if machine.metadataStatus == "partial", let worktrees = cached.worktrees {
+                    let retainedRoots = Set(result.registeredProjects?.map(\.id) ?? [])
+                    let observed = Set(result.worktrees?.map { WorkspaceLocation.key([$0.projectId, $0.id]) } ?? [])
+                    result.worktrees = (result.worktrees ?? []) + worktrees.filter {
+                        retainedRoots.contains($0.projectId) && !observed.contains(WorkspaceLocation.key([$0.projectId, $0.id]))
+                    }
+                }
+                return result
             }.map { machine in
+                let machine = filterHome(Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine))
                 // Fetched across a reorder: its project order may predate it, so keep the one on screen.
                 guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
                       let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),
@@ -386,9 +554,9 @@ import UserNotifications
                     right = $1.agents.contains { $0.phase == "dialog" }
                 return left != right ? left : $0.name.localizedStandardCompare($1.name) == .orderedAscending
             }
-            if let data = try? JSONEncoder().encode(AgentInventory(machines: machines)) { defaults.set(data, forKey: inventoryCacheKey) }
+            storeInventoryCache()
             loading = false
-            resumeAfterReconnect()
+            resumeAfterReconnect(in: inventory)
             return true
         } catch {
             guard token == generation, revision == refreshRevision else { return false }
@@ -402,13 +570,22 @@ import UserNotifications
 
     func open(machine: AgentMachine, agent: ControlledAgent, context token: Int, interactive: Bool = true) {
         guard token == generation, connected, permission != .off, machine.online, machine.metadataStatus != "error", let request else { return }
-        closeScreen()
+        resumeScope = nil
         let scope = AgentScope(host: host, machine: machine.id, agent: agent.id)
+        // Replacing a chat can happen during restoration while its destination is appearing.
+        // Publish a single selection change so the screen never interprets a tab switch as closing.
+        closeCurrentScreen(nextSelection: scope)
         // A lifecycle reopen is not a navigation choice, so it never touches Recents or hidden entries.
-        if interactive { recordInteraction(scope) }
+        if interactive {
+            recordInteraction(scope)
+            let project = machine.registeredProjects?.first { $0.id == agent.projectRoot && $0.available }
+            rememberWorkspaceSelection(project.map {
+                WorkspaceAgentDestination(host: host, machine: machine.id, project: $0.id, worktree: agent.worktreeId, agent: agent.id)
+            })
+        }
         if agent.isChat {
             // Chat agents open as conversations over the bridge relay, under the same grant.
-            selected = scope; error = nil
+            error = nil
             let conversation = PhoneConversation(
                 scope: scope, access: PhoneConversationAccess(permission), draft: drafts[scope.storageKey] ?? "",
                 request: request,
@@ -418,7 +595,7 @@ import UserNotifications
             conversation.start()
             return
         }
-        selected = scope; composer = composers[scope] ?? AgentComposer(text: drafts[scope.storageKey] ?? "")
+        composer = composers[scope] ?? AgentComposer(text: drafts[scope.storageKey] ?? "")
         recoveries = savedRecoveries[scope.storageKey] ?? []
         screenMayBeInexact = machine.screenMayBeInexact
         let token = generation, visible = screen
@@ -468,18 +645,43 @@ import UserNotifications
         }
     }
 
-    private func resumeAfterReconnect() {
+    private func resumeAfterReconnect(in inventory: AgentInventory) {
+        guard selected == nil else { return }
+        if let destination = workspaceSelection {
+            guard projectsRemovedDuringRefresh[destination.machine]?.contains(destination.project) != true,
+                  let (machine, agent) = destination.resolve(host: host, machines: inventory.machines) else { return }
+            open(machine: machine, agent: agent, context: generation, interactive: false)
+            return
+        }
         guard let scope = resumeScope else { return }
         resumeScope = nil
-        guard selected == nil, scope.host == host,
+        guard scope.host == host,
             let machine = machines.first(where: { $0.id == scope.machine && $0.online && $0.metadataStatus != "error" }),
             let agent = machine.agents.first(where: { $0.id == scope.agent })
         else { return }
         open(machine: machine, agent: agent, context: generation, interactive: false)
     }
 
-    func closeScreen() {
+    private func rememberWorkspaceSelection(_ destination: WorkspaceAgentDestination?) {
+        workspaceSelection = destination
+        if let destination, let data = try? JSONEncoder().encode(destination) {
+            defaults.set(data, forKey: Self.workspaceSelectionKey)
+        } else {
+            defaults.removeObject(forKey: Self.workspaceSelectionKey)
+        }
+    }
+
+    func cancelPendingAgentRestore() {
         resumeScope = nil
+        rememberWorkspaceSelection(nil)
+    }
+
+    func closeScreen() {
+        cancelPendingAgentRestore()
+        closeCurrentScreen()
+    }
+
+    private func closeCurrentScreen(nextSelection: AgentScope? = nil) {
         if let submission = composer.pending {
             if let selected {
                 settleRecovery(
@@ -493,9 +695,10 @@ import UserNotifications
         saveComposer(); screen += 1; pendingOpen = nil
         conversation?.stop(); conversation = nil
         if let id = streamId, let request { Task { _ = try? await request("terminal.close", ["streamId": id]) } }
-        selected = nil; streamId = nil; claimedSize = nil; rawTyping = false; rawText = ""; composer = AgentComposer(); recoveries = []
+        streamId = nil; claimedSize = nil; rawTyping = false; rawText = ""; composer = AgentComposer(); recoveries = []
         attachUpload = nil; attachState = .idle
         cols = 80; rows = 24; hasSize = false; resetTerminal()
+        selected = nextSelection
     }
 
     private func saveConversationDraft(_ text: String, scope: AgentScope) {

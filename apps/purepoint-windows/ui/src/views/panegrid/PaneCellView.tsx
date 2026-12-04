@@ -10,7 +10,7 @@
 // - Point Guard's chat surface is WIN-9.x; its tab shows a placeholder naming that view.
 // - A browser tab is BrowserPaneView, on the project's daemon (a remote project's machine runs
 //   its browser, reached through the same relay as its terminals).
-// - The empty tab's New Agent button, and the tab a split or New Tab creates, open the command
+// - The empty tab's Open in Tab button, and the tab a split or New Tab creates, open the command
 //   palette (views/palette/openPalette.ts `openEmptyTabPalette`).
 // - While a tab is dragged, the content is covered by a drop overlay: the centre appends the tab
 //   to this pane, an edge splits it off on that side (tabDrag.ts).
@@ -111,8 +111,30 @@ function PaneContent({
     app.store,
     () => content.kind === 'agent' && (app.agent(content.agentId)?.isChat ?? false),
   );
+  const endedTerminal = useStore(app.store, () => {
+    if (content.kind !== 'agent') return false;
+    const agent = app.agent(content.agentId);
+    return agent?.agentType === 'terminal' && agent.status === 'broken';
+  });
   switch (content.kind) {
-    case 'agent':
+    case 'agent': {
+      const project = app.projectStateForWorkspace(workspaceId);
+      if (endedTerminal && project?.isMachineHome === true) {
+        return (
+          <div className="pane-terminal-pending">
+            <p>Terminal ended</p>
+            <button
+              type="button"
+              disabled={project.isUnavailable || project.homeInfo?.available !== true}
+              onClick={() => {
+                project.reopenHomeTerminal(content.agentId);
+              }}
+            >
+              Reopen Terminal
+            </button>
+          </div>
+        );
+      }
       return known ? (
         isChat ? (
           <AgentChatPane
@@ -130,6 +152,7 @@ function PaneContent({
       ) : (
         <div className="pane-terminal-pending" data-testid="pane-terminal-pending" />
       );
+    }
     case 'pointGuard':
       return <PointGuardChatSurfaceView isFocused={isFocused} />;
     case 'file':
@@ -296,7 +319,7 @@ function EmptyTabView({
             openEmptyTabPalette(app, workspaceId, surfaceId);
           }}
         >
-          New Agent{'…'}
+          Open in Tab{'…'}
         </button>
         {supportsBrowser && (
           <button

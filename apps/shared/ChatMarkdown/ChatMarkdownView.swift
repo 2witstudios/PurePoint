@@ -24,8 +24,16 @@ struct ChatMarkdownView: View, Equatable {
     }
     var body: some View {
         Group {
-            if let scopedDocument { blocksView(scopedDocument.blocks) }
-            else { selectable(text) }
+            if let scopedDocument {
+                blocksView(scopedDocument.blocks)
+                #if DEBUG
+                    .preference(key: ChatMarkdownRenderedDocumentKey.self,
+                                value: [ChatMarkdownRenderedDocument(blocks: scopedDocument.blocks,
+                                                                     inlineContent: scopedDocument.inlineContent)])
+                #endif
+            } else {
+                selectable(text)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: Input(text: text, agentNames: agentNames)) {
@@ -164,6 +172,22 @@ struct ChatMarkdownView: View, Equatable {
         return result
     }
 }
+
+#if DEBUG
+// Hosted captures observe the prepared hierarchy once it replaces the raw-text fallback.
+nonisolated struct ChatMarkdownRenderedDocument: Equatable {
+    let blocks: [ChatMarkdownBlock]
+    let inlineContent: [String: AttributedString]
+}
+
+nonisolated struct ChatMarkdownRenderedDocumentKey: PreferenceKey {
+    static var defaultValue: [ChatMarkdownRenderedDocument] { [] }
+
+    static func reduce(value: inout [ChatMarkdownRenderedDocument], nextValue: () -> [ChatMarkdownRenderedDocument]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+#endif
 
 private struct ChatMarkdownTableCellLayout: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

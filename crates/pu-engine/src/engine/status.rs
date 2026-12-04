@@ -12,6 +12,17 @@ use super::Engine;
 /// Reported for a manifest worktree path the daemon would not have created.
 const UNTRUSTED_WORKTREE: &str = "worktree path is outside the project's .pu/worktrees; not diffed";
 
+fn diff_base(worktree: &WorktreeEntry) -> Option<std::borrow::Cow<'_, str>> {
+    let base = worktree.base_branch.as_deref()?;
+    Some(
+        if worktree.parent_worktree_id.is_some() && !base.starts_with("refs/") {
+            format!("refs/heads/{base}").into()
+        } else {
+            base.into()
+        },
+    )
+}
+
 impl Engine {
     pub(super) async fn handle_status(
         &self,
@@ -199,8 +210,8 @@ impl Engine {
             let (files_changed, insertions, deletions, diff_error) = if untrusted {
                 (0, 0, 0, Some(UNTRUSTED_WORKTREE.to_string()))
             } else if wt_path.exists() {
-                let base = wt.base_branch.as_deref();
-                match git::diff_worktree(&wt_path, base, true).await {
+                let base = diff_base(wt);
+                match git::diff_worktree(&wt_path, base.as_deref(), true).await {
                     Ok(output) => (
                         output.files_changed,
                         output.insertions,
@@ -217,6 +228,7 @@ impl Engine {
                 worktree_id: wt.id.clone(),
                 worktree_name: wt.name.clone(),
                 branch: wt.branch.clone(),
+                parent_worktree_id: wt.parent_worktree_id.clone(),
                 elapsed_seconds: elapsed,
                 agents,
                 files_changed,
@@ -305,8 +317,8 @@ impl Engine {
                 // Bulk query: skip missing dirs (best-effort)
                 continue;
             }
-            let base = wt.base_branch.as_deref();
-            match git::diff_worktree(&wt_path, base, stat).await {
+            let base = diff_base(wt);
+            match git::diff_worktree(&wt_path, base.as_deref(), stat).await {
                 Ok(output) => {
                     diffs.push(pu_core::protocol::WorktreeDiffEntry {
                         worktree_id: wt.id.clone(),

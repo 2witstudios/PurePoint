@@ -7,7 +7,7 @@
   --pane-accent: #4cc2ff; /* controlAccentColor on the dark strip (Windows accent, dark variant) */
   --pane-separator: rgba(255, 255, 255, 0.1); /* NSColor.separatorColor, dark */
   --pane-tab-text: rgba(255, 255, 255, 0.85);
-  --pane-tab-secondary: rgba(255, 255, 255, 0.55);
+  --pane-tab-secondary: #bfbfbf;
   --pane-tab-hover: rgba(255, 255, 255, 0.08);
   --pane-red: #ff453a; /* systemRed, dark */
 }
@@ -96,6 +96,8 @@
 /* MARK: Tab strip */
 
 .pane-tab-bar {
+  position: relative;
+  z-index: 1;
   container: pane-tab-bar / inline-size;
   flex: none;
   display: flex;
@@ -261,6 +263,7 @@
   border-radius: 4px;
   background: transparent;
   color: var(--pane-tab-secondary);
+  cursor: pointer;
 }
 
 .pane-tab-bar-actions .pane-tab-bar-button {

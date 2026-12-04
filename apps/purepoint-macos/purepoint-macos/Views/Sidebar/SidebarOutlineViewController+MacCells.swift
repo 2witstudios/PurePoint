@@ -34,6 +34,7 @@ final class SidebarMacRowView: NSTableRowView {
 
 final class SidebarMacCell: NSTableCellView {
     private let stack = NSStackView()
+    private let guide = NSBox()
     private var kindIcon: NSView?
     private var disclosure: NSButton?
     private var chevron: NSImageView?
@@ -42,7 +43,7 @@ final class SidebarMacCell: NSTableCellView {
     private var isRowHovered = false
     var isRowSelected = false { didSet { updateControls() } }
     var onToggle: (() -> Void)?
-    var onAdd: ((NSView) -> Void)?
+    var onAdd: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -53,10 +54,19 @@ final class SidebarMacCell: NSTableCellView {
         stack.alignment = .centerY
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        guide.boxType = .custom
+        guide.borderWidth = 0
+        guide.fillColor = .separatorColor
+        guide.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(guide, positioned: .below, relativeTo: stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            guide.widthAnchor.constraint(equalToConstant: 1),
+            guide.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -3),
+            guide.topAnchor.constraint(equalTo: topAnchor),
+            guide.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -72,8 +82,10 @@ final class SidebarMacCell: NSTableCellView {
 
     func configure(
         _ row: SidebarRowPresentation, canDisclose: Bool, expanded: Bool, animateDisclosure: Bool,
-        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool
+        machineColor: NSColor?, additionalActions: [NSAccessibilityCustomAction], isWorkspace: Bool,
+        compact: Bool = false, showGuide: Bool = false
     ) {
+        guide.isHidden = !showGuide
         let oldChevronTransform = chevron?.layer?.affineTransform()
         // The stack retains Add even when it detaches the hidden button.
         if let addButton { stack.removeView(addButton) }
@@ -131,27 +143,27 @@ final class SidebarMacCell: NSTableCellView {
             let icon = makeIcon("exclamationmark.triangle.fill", description: warning, size: 10, color: .systemOrange)
             stack.addArrangedSubview(icon)
         }
-        for count in row.counts {
+        for count in compact ? [] : row.counts {
             let icon = makeIcon(count.symbol, description: count.label, size: 9, color: Theme.sidebarIcon)
             let group = NSStackView(views: [icon, makeNote(.init(text: String(count.value), tone: .quiet))])
             group.spacing = 2
             stack.addArrangedSubview(group)
         }
-        for note in row.notes {
+        for note in compact ? [] : row.notes {
             let label = makeNote(note)
             if machineColor != nil && note.tone == .quiet {
                 label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             }
             stack.addArrangedSubview(label)
         }
-        if row.unreadCount > 0 {
+        if !compact && row.unreadCount > 0 {
             let badge = SidebarMacBadge(count: row.unreadCount)
             stack.addArrangedSubview(badge)
         }
         if onAdd != nil {
             let button = makeButton("plus", description: "Add", size: 11)
             button.target = self
-            button.action = #selector(add(_:))
+            button.action = #selector(add)
             button.widthAnchor.constraint(equalToConstant: 20).isActive = true
             button.heightAnchor.constraint(equalToConstant: 20).isActive = true
             stack.addArrangedSubview(button)
@@ -167,11 +179,12 @@ final class SidebarMacCell: NSTableCellView {
             })
         }
         if onAdd != nil {
-            actions.append(NSAccessibilityCustomAction(name: "Add") { [weak self] in
-                guard let self, let onAdd else { return false }
-                onAdd(self)
-                return true
-            })
+            actions.append(
+                NSAccessibilityCustomAction(name: "Add") { [weak self] in
+                    guard let onAdd = self?.onAdd else { return false }
+                    onAdd()
+                    return true
+                })
         }
         toolTip = row.tooltip
         setAccessibilityLabel(row.accessibilityLabel)
@@ -187,7 +200,7 @@ final class SidebarMacCell: NSTableCellView {
     }
 
     @objc private func toggle() { onToggle?() }
-    @objc private func add(_ sender: NSButton) { onAdd?(sender) }
+    @objc private func add() { onAdd?() }
 
     private func makeSlot(_ glyph: SidebarGlyph, machineColor: NSColor?) -> NSView {
         let slot = NSView()

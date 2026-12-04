@@ -13,7 +13,7 @@ private struct PointGuardRoutingService: WorkspaceService {
     private func withState(_ body: (AppState, WorkspaceRegistry, String) throws -> Void) rethrows {
         let root = NSTemporaryDirectory() + "point-guard-routing-" + UUID().uuidString
         let defaults = UserDefaults.standard
-        let keys = ["PurePointPointGuardFolders", "PurePointOpenProjects", "PurePointShownPointGuardFolders"]
+        let keys = ["PurePointPointGuardFolders", "PurePointOpenProjects"]
         let saved = keys.map { defaults.object(forKey: $0) }
         let registry = WorkspaceRegistry()
         let state = AppState(service: PointGuardRoutingService(), startProject: { _ in }, followsLocalDaemon: false)
@@ -121,6 +121,61 @@ private struct PointGuardRoutingService: WorkspaceService {
             #expect(state.activeProjectRoot == root + "-project")
             #expect(registry.projectRoot(forWorkspace: id) == root)
         }
+    }
+
+    @Test func givenASavedWorktreeShouldWaitForItsExactAvailableProject() throws {
+        let suite = "worktree-restore-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = PointGuardRoutingService()
+        let selected = AppState(service: service)
+        let scope = SidebarSelection.worktree("wt-shared", projectId: "/expected")
+        selected.updateActiveProject(for: scope)
+        selected.persistSidebarSelection(defaults: defaults)
+
+        let restored = AppState(service: service)
+        let other = ProjectState(projectRoot: "/other", service: service, registry: nil)
+        let target = ProjectState(projectRoot: "/expected", service: service, registry: nil)
+        let worktree = WorktreeModel(
+            id: "wt-shared", name: "slice", path: "/tmp/slice", branch: "pu/slice", status: "active", agents: [])
+        other.worktrees = [worktree]
+        restored.projects = [other]
+        restored.restoreSidebarSelection(defaults: defaults)
+        #expect(restored.worktreeSelectionToRestore == nil)
+
+        target.worktrees = [worktree]
+        target.isUnavailable = true
+        restored.projects.append(target)
+        #expect(restored.worktreeSelectionToRestore == nil)
+        target.isUnavailable = false
+        #expect(restored.worktreeSelectionToRestore == scope)
+
+        restored.updateActiveProject(for: scope)
+        #expect(restored.activeProjectRoot == target.projectId)
+        #expect(restored.worktreeSelectionToRestore == nil)
+    }
+
+    @Test func givenNavigationWhileWaitingShouldNotRestoreTheWorktreeLater() throws {
+        let suite = "worktree-restore-navigation-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = PointGuardRoutingService()
+        let selected = AppState(service: service)
+        selected.updateActiveProject(for: .worktree("wt-slice", projectId: "/expected"))
+        selected.persistSidebarSelection(defaults: defaults)
+
+        let restored = AppState(service: service)
+        restored.restoreSidebarSelection(defaults: defaults)
+        restored.updateActiveProject(for: .project("/other"))
+        let target = ProjectState(projectRoot: "/expected", service: service, registry: nil)
+        target.worktrees = [
+            WorktreeModel(
+                id: "wt-slice", name: "slice", path: "/tmp/slice", branch: "pu/slice", status: "active", agents: [])
+        ]
+        restored.projects = [target]
+
+        #expect(restored.worktreeSelectionToRestore == nil)
+        #expect(restored.activeProjectRoot == "/other")
     }
 
     @Test func splitsUsePiFolderDespiteSelectedProject() throws {
@@ -256,18 +311,23 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
-    @Test func pointGuardFolderStaysOutOfTheSidebarUnlessOpened() throws {
+    @Test func pointGuardFolderStaysOutOfTheSidebarUntilItAppearsInTheRegistry() throws {
         try withState { state, _, root in
             try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
             UserDefaults.standard.removeObject(forKey: "PurePointOpenProjects")
             UserDefaults.standard.set([root], forKey: "PurePointPointGuardFolders")
-            UserDefaults.standard.removeObject(forKey: "PurePointShownPointGuardFolders")
             state.restoreProjects()
-            state.applyLocalProjects([AppState.canonicalPath(root)])
+            let owner = try #require(state.projectState(forRoot: root))
+
+            state.applyLocalProjects([])
             #expect(state.projects.isEmpty)
-            #expect(state.projectState(forRoot: root) != nil)
-            state.openProject(root)
-            #expect(UserDefaults.standard.stringArray(forKey: "PurePointShownPointGuardFolders") == [root])
+            #expect(owner.registrationRequest == nil)
+
+            // An explicit reopen from another client promotes the same folder
+            // owner without sending another registration request.
+            state.applyLocalProjects([AppState.canonicalPath(root)])
+            #expect(state.projects.first === owner)
+            #expect(owner.registrationRequest == nil)
         }
     }
 
@@ -310,16 +370,14 @@ private struct PointGuardRoutingService: WorkspaceService {
         }
     }
 
-    @Test func pointGuardFolderRemovedElsewhereIsRegisteredAgain() throws {
+    @Test func pointGuardFolderRemovedElsewhereStaysRemovedUntilExplicitlyReopened() throws {
         var started: [String] = []
         let root = NSTemporaryDirectory() + "point-guard-reregister-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: root) }
         let saved = UserDefaults.standard.object(forKey: "PurePointPointGuardFolders")
-        let savedShown = UserDefaults.standard.object(forKey: "PurePointShownPointGuardFolders")
         defer {
             UserDefaults.standard.set(saved, forKey: "PurePointPointGuardFolders")
-            UserDefaults.standard.set(savedShown, forKey: "PurePointShownPointGuardFolders")
         }
         let state = AppState(
             service: PointGuardRoutingService(), startProject: { started.append($0.projectRoot) },
@@ -330,9 +388,11 @@ private struct PointGuardRoutingService: WorkspaceService {
         state.applyLocalProjects([canonical])
         started.removeAll()
         state.applyLocalProjects([])
-        #expect(started == [root])
+        #expect(started.isEmpty)
+        #expect(state.projects.isEmpty)
+        #expect(state.pointGuardRoot == root)
+        #expect(state.projectState(forRoot: root) != nil)
+        state.applyLocalProjects([canonical])
         #expect(state.projects.map(\.projectRoot) == [root])
-        // The agents the removal suspended stay paused.
-        #expect(state.projectState(forRoot: root)?.keepsSuspendedAgentsOnNextOpen == true)
     }
 }

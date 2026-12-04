@@ -9,6 +9,7 @@ struct SidebarOutlineView: UIViewControllerRepresentable {
     var appState: AppState
     var registry: WorkspaceRegistry
     var viewCache: TerminalViewCache
+    var compact = false
     var onOutlineViewReady: ((UIView) -> Void)?
 
     func makeUIViewController(context: Context) -> SidebarOutlineViewController {
@@ -31,6 +32,7 @@ struct SidebarOutlineView: UIViewControllerRepresentable {
         vc.rebuildNodes(projects: appState.projects, machines: appState.machines)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
+        vc.setCompact(compact)
         vc.selectNode(for: selection)
     }
 }

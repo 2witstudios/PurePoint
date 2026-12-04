@@ -278,7 +278,10 @@ pub async fn probe_daemon_health_with_retries(socket: &Path) -> HealthProbe {
 /// A machine's daemon is never auto-started (MACH-003): only check it.
 pub async fn ensure_remote_daemon(socket: &Path, machine: &str) -> Result<(), CliError> {
     match probe_daemon_health_with_retries(socket).await {
-        HealthProbe::Healthy => Ok(()),
+        HealthProbe::Healthy
+        | HealthProbe::Incompatible {
+            protocol_version: 18,
+        } => Ok(()),
         HealthProbe::NotAnswering => Err(CliError::Other(format!(
             "daemon not running on {machine}; start it with `pu machine start {machine}`"
         ))),

@@ -8,7 +8,7 @@
 //! `LocalProjectHost`). Remote projects never come here: they go through their daemon's `fs_*`
 //! requests.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -151,14 +151,17 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()))
 }
 
-/// The file a save writes: a symbolic link's target (so saving through a link updates the
-/// file it names and keeps the link), otherwise `path` itself.
+/// The canonical file a save replaces, including when the caller uses a link or short name.
 fn save_target(path: &Path) -> Result<PathBuf, FsError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            pu_core::canon::canonicalize(path).map_err(|e| FsError::io(path, &e))
+    match pu_core::canon::canonicalize(path) {
+        Ok(target) => Ok(target),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(path).is_err() =>
+        {
+            Ok(path.to_path_buf())
         }
-        _ => Ok(path.to_path_buf()),
+        Err(error) => Err(FsError::io(path, &error)),
     }
 }
 
@@ -211,8 +214,23 @@ pub fn write_if_unmodified(
     text: &str,
     expected_modified_ms: Option<u64>,
 ) -> Result<u64, FsError> {
+    pu_core::private_fs::validate_workspace_layout_destination(path)
+        .map_err(|e| FsError::io(path, &e))?;
     let target = save_target(path)?;
+    if pu_core::private_fs::is_workspace_layout_lock(path)
+        || pu_core::private_fs::is_workspace_layout_lock(&target)
+    {
+        return Err(FsError::Io("The workspace lock is reserved.".into()));
+    }
     let path = target.as_path();
+    let is_layout = pu_core::private_fs::is_workspace_layout(path);
+    if is_layout && let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| FsError::io(parent, &e))?;
+    }
+    let _layout_lock =
+        pu_core::private_fs::lock_workspace_layout(path).map_err(|e| FsError::io(path, &e))?;
+    pu_core::private_fs::validate_workspace_layout_destination(path)
+        .map_err(|e| FsError::io(path, &e))?;
     let current = stat(path)?;
     if current != expected_modified_ms {
         return Err(FsError::Conflict(format!(
@@ -220,11 +238,19 @@ pub fn write_if_unmodified(
             path.display()
         )));
     }
-    if let Some(parent) = path.parent() {
+    if !is_layout && let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| FsError::io(parent, &e))?;
     }
     let temp = temp_path(path);
-    if let Err(e) = std::fs::write(&temp, text.as_bytes()) {
+    let mut file = std::fs::File::create_new(&temp).map_err(|e| FsError::io(&temp, &e))?;
+    let written = file.write_all(text.as_bytes()).and_then(|()| {
+        if is_layout {
+            pu_core::private_fs::advance_workspace_modified(&file, current.unwrap_or(0))?;
+        }
+        Ok(())
+    });
+    drop(file);
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(FsError::io(&temp, &e));
     }
@@ -321,11 +347,18 @@ mod tests {
         let first = write_if_unmodified(&path, "one", None).unwrap();
         write_if_unmodified(&path, "two", Some(first)).unwrap();
         assert_eq!(read(&path, 100).unwrap().unwrap().text, "two");
-        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        let mut names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("workspaces.json")]);
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                pu_core::private_fs::WORKSPACE_LAYOUT_LOCK,
+                "workspaces.json"
+            ]
+        );
     }
 
     #[test]
@@ -407,6 +440,26 @@ mod tests {
                 .is_symlink()
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
+    }
+
+    #[test]
+    fn given_a_linked_workspace_destination_should_preserve_its_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = layout(&dir);
+        let target = path.with_file_name("saved-layout.json");
+        let revision = write_if_unmodified(&target, "saved", None).unwrap();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &path);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, &path);
+        if made.is_err() {
+            return;
+        }
+        assert!(matches!(
+            write_if_unmodified(&path, "new", Some(revision)),
+            Err(FsError::Io(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "saved");
     }
 
     #[test]

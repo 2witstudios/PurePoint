@@ -14,6 +14,7 @@ import {
 } from '../../model/commandPalette.ts';
 import { agentDef, swarmDef } from '../../model/commandPaletteFixtures.ts';
 import { CLAUDE, TERMINAL, WORKTREE, variantsWithWorktree } from '../../model/agentVariant.ts';
+import { selection as sidebarSelection } from '../../model/sidebarItem.ts';
 import {
   PROJECT_ROOT,
   adoptingWorkspace,
@@ -22,6 +23,7 @@ import {
   focusedSurface,
   surfaceById,
 } from '../../model/workspace.ts';
+import { makeWorktreeModel } from '../../model/workspaceModel.ts';
 import type { AgentStatusReport, Request, Response } from '../../protocol';
 import { AppState } from '../../state/appState.ts';
 import { ProjectState } from '../../state/projectState.ts';
@@ -30,6 +32,7 @@ import {
   ManualScheduler,
   MemoryWorkspacePersistence,
 } from '../../state/workspaceRegistry.fixtures.ts';
+import { makeTestApp } from '../shell/testApp.ts';
 import { CommandPaletteHost, CommandPalettePanel, PROMPT_HINT } from './CommandPalettePanel.tsx';
 import { fillSurface, openCommandPalette, showNewAgentPalette } from './openPalette.ts';
 import { MAX_FILE_RESULTS, filterPaletteItems, isSubsequence } from './paletteFilter.ts';
@@ -388,7 +391,67 @@ describe('CommandPalettePanel naming', () => {
     fireEvent.change(name, { target: { value: 'Fix Auth_Bug' } });
     expect(screen.getByTestId('palette-name-note')).toHaveTextContent('pu/fix-auth-bug');
     key(name, 'Enter');
-    expect(onSelect).toHaveBeenCalledWith({ kind: 'createWorktree', name: 'Fix Auth_Bug' });
+    expect(onSelect).toHaveBeenCalledWith({
+      kind: 'createWorktree',
+      name: 'Fix Auth_Bug',
+      nested: false,
+    });
+  });
+
+  /** The project palette with a worktree selected; without one there is no child to offer. */
+  function projectPalette(childWorktreeSubtitle: string | null): CommandPaletteItem[] {
+    return buildItems({
+      builtInVariants: variantsWithWorktree(),
+      agents: [],
+      swarms: [],
+      worktreeSubtitle: 'Create in PurePoint',
+      childWorktreeSubtitle,
+    });
+  }
+
+  it('typing worktree inside a worktree takes the top-level action first', () => {
+    const { onSelect } = setup({ items: projectPalette('Create under pu/integration') });
+    fireEvent.change(search(), { target: { value: 'worktree' } });
+    // Both worktree actions match. Enter takes Worktree, which creates at the project level
+    // wherever the selection is, so creating several in a row never nests them.
+    expect(rowNames()).toEqual(['Worktree', 'Child Worktree']);
+    expect(highlighted()).toBe('Worktree');
+    key(search(), 'Enter');
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    expect(name).toHaveFocus();
+    fireEvent.change(name, { target: { value: 'slice' } });
+    key(name, 'Enter');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      kind: 'createWorktree',
+      name: 'slice',
+      nested: false,
+    });
+  });
+
+  it('a child worktree takes a name and says which branch it creates under', () => {
+    const { onSelect } = setup({ items: projectPalette('Create under pu/integration') });
+    fireEvent.change(search(), { target: { value: 'child' } });
+    expect(rowNames()).toEqual(['Child Worktree']);
+    expect(screen.getAllByTestId('palette-row')[0]).toHaveTextContent(
+      'Create under pu/integration',
+    );
+    key(search(), 'Enter');
+    const name = screen.getByRole('textbox', { name: 'Name' });
+    expect(name).toHaveFocus();
+    expect(screen.queryByRole('textbox', { name: 'Prompt' })).toBeNull();
+    fireEvent.change(name, { target: { value: 'Part 2' } });
+    expect(screen.getByTestId('palette-name-note')).toHaveTextContent('pu/part-2');
+    key(name, 'Enter');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      kind: 'createWorktree',
+      name: 'Part 2',
+      nested: true,
+    });
+  });
+
+  it('the palette offers no child worktree while nothing in a worktree is selected', () => {
+    setup({ items: projectPalette(null) });
+    expect(rowNames()).toEqual(['Claude', 'Codex', 'OpenCode', 'Terminal', 'Worktree']);
   });
 
   it('an initial item goes straight to its step', () => {
@@ -414,7 +477,7 @@ describe('CommandPalettePanel naming', () => {
 
 describe('CommandPaletteHost', () => {
   it.each(['New Agent', 'sidebar New'])(
-    '%s keeps a spawned chat in the workspace that opened the palette',
+    '%s launches separately from the workspace that opened the palette',
     async (entryPoint) => {
       const root = '/fixture/project';
       const persistence = new MemoryWorkspacePersistence();
@@ -460,7 +523,6 @@ describe('CommandPaletteHost', () => {
       const split = registry.workspace(id);
       const originalSplitTab = split === null ? null : focusedSurface(split);
       if (split === null || originalSplitTab === null) throw new Error('Expected an empty split');
-      const placement = { workspace: id, surface: split.nextSurfaceId };
       const selection = { kind: 'workspace', id } as const;
       const otherSelection = { kind: 'workspace', id: 'ws-ag-other' } as const;
       app.updateActiveProject(selection);
@@ -475,19 +537,19 @@ describe('CommandPaletteHost', () => {
       key(screen.getByRole('textbox', { name: 'Prompt' }), 'Enter');
 
       await waitFor(() => {
-        expect(spawned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ placement }));
+        expect(spawned).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ root: true }));
+        expect(spawned.mock.calls[0]?.[0]).not.toHaveProperty('placement');
       });
       const chat = {
         ...terminal,
         id: 'ag-chat',
         agent_type: 'claude',
         mode: 'chat',
-        placement,
       } as const;
       project.applyStatusEvent([], [terminal, otherTerminal, chat]);
       await waitFor(() => {
         expect(project.agent('ag-chat')?.isChat).toBe(true);
-        expect(registry.workspaceIdForAgent('ag-chat')).toBe(id);
+        expect(registry.workspaceIdForAgent('ag-chat')).toBe('ws-ag-chat');
       });
       expect(registry.activeWorkspaceId).toBe(otherSelection.id);
       registry.activate(id);
@@ -497,16 +559,86 @@ describe('CommandPaletteHost', () => {
       expect(restored.workspaces(root).map((workspace) => workspace.id)).toEqual([
         id,
         otherSelection.id,
+        'ws-ag-chat',
       ]);
       const workspace = restored.workspace(id);
       if (workspace === null) throw new Error('Expected to restore the original workspace');
-      expect(workspace.panes[split.focusedLeafId]?.tabs).toEqual([
-        originalSplitTab,
-        { id: placement.surface, content: agentContent('ag-chat') },
-      ]);
+      expect(workspace.panes[split.focusedLeafId]?.tabs).toEqual([originalSplitTab]);
       expect(surfaceById(workspace, 0)?.content).toEqual(agentContent('ag-terminal'));
     },
   );
+
+  it('uses local Home for New Agent when no workspace or environment is selected', async () => {
+    const app = new AppState({
+      client: {
+        send(request): Promise<Response> {
+          if (request.type === 'open_machine_home') {
+            return Promise.resolve({
+              type: 'machine_home',
+              scope: '/private/machine-home',
+              cwd: '/users/example',
+              available: true,
+            });
+          }
+          return Promise.resolve({ type: 'ok' });
+        },
+      },
+      startProject: () => {},
+      storage: null,
+    });
+    app.openProject('/fixture/project');
+    app.updateActiveProject(null);
+    render(<CommandPaletteHost />);
+
+    showNewAgentPalette(app);
+
+    await screen.findByText('This machine / Home · /users/example');
+    expect(screen.getByText('Terminal', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('Add Project…')).toBeInTheDocument();
+    expect(screen.queryByText('Worktree', { exact: true })).toBeNull();
+  });
+
+  it('says where each worktree action creates, from the selection it opened with', async () => {
+    const root = 'C:\\work\\purepoint';
+    const app = makeTestApp();
+    app.openProject(root);
+    const project = app.projectState(root);
+    if (project === null) throw new Error('Expected an open project');
+    project.store.setState({
+      worktrees: [
+        makeWorktreeModel({
+          id: 'wt-1',
+          name: 'integration',
+          path: `${root}\\.pu\\worktrees\\wt-1`,
+          branch: 'pu/integration',
+          status: 'active',
+          agents: [],
+        }),
+      ],
+    });
+    render(<CommandPaletteHost />);
+    const subtitleOf = (name: string): string | undefined =>
+      screen
+        .getAllByTestId('palette-row')
+        .find((row) => row.querySelector('.palette-row-name')?.textContent === name)
+        ?.querySelector('.palette-row-subtitle')?.textContent;
+
+    app.updateActiveProject(sidebarSelection.worktree('wt-1', root));
+    showNewAgentPalette(app);
+    await screen.findByRole('combobox', { name: 'Filter' });
+    // Worktree stays a top-level action; Child Worktree names the branch it creates under.
+    expect(subtitleOf('Worktree')).toBe('Create in purepoint');
+    expect(subtitleOf('Child Worktree')).toBe('Create under pu/integration');
+    act(() => {
+      dismissPalette();
+    });
+
+    app.updateActiveProject(sidebarSelection.project(root));
+    showNewAgentPalette(app);
+    await screen.findByRole('combobox', { name: 'Filter' });
+    expect(subtitleOf('Worktree')).toBe('Create in purepoint');
+    expect(screen.queryByText('Child Worktree')).toBeNull();
+  });
 
   it('shows the presented palette, dismisses it on a click outside and after a choice', () => {
     const onSelect = vi.fn();
@@ -524,7 +656,7 @@ describe('CommandPaletteHost', () => {
     });
     key(search(), 'Enter');
     key(screen.getByRole('textbox', { name: 'Name' }), 'Enter');
-    expect(onSelect).toHaveBeenCalledWith({ kind: 'createWorktree', name: null });
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'createWorktree', name: null, nested: false });
     expect(isPaletteVisible()).toBe(false);
     expect(screen.queryByTestId('command-palette')).toBeNull();
   });

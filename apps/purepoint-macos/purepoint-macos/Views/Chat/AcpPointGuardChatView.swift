@@ -15,13 +15,19 @@ struct AcpPointGuardChatView: View {
     @State private var history: String?
     @State private var changing = false
 
+    private var dropHost: String? {
+        guard let host = PiConnectionAddress.url(model.endpoint)?.host?.lowercased(),
+              ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) else { return nil }
+        return "local"
+    }
+
     private var label: String { selection.label ?? "Point Guard" }
     private var target: String { history ?? session }
-    private var canAct: Bool { history == nil && model.canActOnPointGuardAcp }
+    private var canAct: Bool { history == nil && model.canSendPointGuardChat }
 
     var body: some View {
         PointGuardConversationLayout(isExpanded: $showSidebar, compact: compact, tabBar: tabBar) {
-            if model.canActOnPointGuardAcp {
+            if model.canSendPointGuardChat {
                 Button("New Chat", systemImage: "square.and.pencil") { change(to: nil) }
                     .disabled(changing || conversation.snapshot?.isRunning == true)
             }
@@ -47,7 +53,7 @@ struct AcpPointGuardChatView: View {
                     HStack {
                         Button("Back to current") { self.history = nil }
                         Spacer()
-                        if model.canActOnPointGuardAcp {
+                        if model.canSendPointGuardChat {
                             Button("Resume conversation") { change(to: history) }.disabled(changing)
                         }
                     }
@@ -60,7 +66,7 @@ struct AcpPointGuardChatView: View {
                     answering: conversation.answering,
                     canAct: canAct, actions: conversation.actions,
                     agentName: label, codeHighlighter: .treeSitter, isFocused: isFocused,
-                    fallbackTitle: "Point Guard"
+                    fallbackTitle: "Point Guard", dropHost: dropHost
                 ) {
                     AgentChatTranscript(
                         followKey: conversation.snapshot?.revision ?? 0,

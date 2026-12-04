@@ -62,7 +62,15 @@ def components(paths, full=False):
     # The Linux phone access payload: everything it stages, the installer
     # that unpacks it, and the pu CLI (`pu phone`) that runs it.
     linux_phone = packaging or any(
-        path == "scripts/install.sh" or path.startswith("crates/pu-cli/") or path in RUST_ROOT
+        path == "scripts/install.sh"
+        or path.startswith(("crates/pu-cli/", "crates/pu-engine/src/engine/fs_ops/"))
+        or path in {
+            "crates/pu-core/src/private_fs.rs",
+            "crates/pu-core/src/protocol/mod.rs",
+            "crates/pu-engine/src/engine/fs_ops.rs",
+        }
+        or path == MOBILE + "verification/check-workspace-placement.js"
+        or path in RUST_ROOT
         for path in paths
     )
     return {

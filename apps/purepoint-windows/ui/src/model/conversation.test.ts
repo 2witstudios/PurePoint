@@ -46,6 +46,24 @@ const pending: RuntimeRequest = {
 };
 
 describe('applyConversationEvent', () => {
+  it('keeps the provider goal across unrelated updates and clears it when confirmed', () => {
+    const active = applyConversationEvent(base, {
+      type: 'session_info',
+      session: { goal: { current: { objective: 'Verify history', status: 'active' } } },
+    });
+    const renamed = applyConversationEvent(active, {
+      type: 'session_info',
+      session: { title: 'Native session' },
+    });
+    expect(renamed.session?.goal?.current?.objective).toBe('Verify history');
+    const cleared = applyConversationEvent(renamed, {
+      type: 'session_info',
+      session: { goal: {} },
+    });
+    expect(cleared.session?.goal).toEqual({});
+    expect(cleared.session?.title).toBe('Native session');
+  });
+
   it('given every update of the shared stream should arrive at the snapshot the daemon holds', () => {
     let snapshot = recorded.initial;
     for (const update of recorded.updates) {

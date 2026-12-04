@@ -12,7 +12,7 @@ import Testing
 private final class GatedWorkspaceService: WorkspaceService, @unchecked Sendable {
     private let lock = NSLock()
     private var started = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [CheckedContinuation<Void, Error>] = []
 
     /// Loads started so far.
     var loads: Int { lock.withLock { started } }
@@ -20,7 +20,7 @@ private final class GatedWorkspaceService: WorkspaceService, @unchecked Sendable
     var waiting: Int { lock.withLock { waiters.count } }
 
     func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot {
-        await withCheckedContinuation { cont in
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             lock.withLock {
                 started += 1
                 waiters.append(cont)
@@ -32,13 +32,19 @@ private final class GatedWorkspaceService: WorkspaceService, @unchecked Sendable
     func manifestPath(projectRoot: String) -> String { "/dev/null" }
 
     /// Let every waiting load finish.
-    func releaseAll() {
+    func releaseAll(throwing error: Error? = nil) {
         let released = lock.withLock {
             let released = waiters
             waiters.removeAll()
             return released
         }
-        for waiter in released { waiter.resume() }
+        for waiter in released {
+            if let error {
+                waiter.resume(throwing: error)
+            } else {
+                waiter.resume()
+            }
+        }
     }
 }
 
@@ -108,6 +114,29 @@ struct ProjectRefreshTests {
         await waitUntil { !project.isRefreshing }
 
         #expect(service.loads == 2)
+    }
+
+    @Test func givenVersionOneProjectRefreshShowsMigrationUntilStatusSucceeds() async {
+        let service = GatedWorkspaceService()
+        let app = AppState(service: service, followsLocalDaemon: false)
+        let project = makeProject(service: service, app: app)
+        #expect(project.worktreeMigrationMessage == nil)
+
+        project.refresh()
+        await waitUntil { service.waiting == 1 }
+        service.releaseAll(throwing: DaemonWorkspaceError.manifestMigrationRequired("version 1"))
+        await waitUntil { !project.isRefreshing }
+        #expect(project.worktreeMigrationMessage == "version 1")
+        let row = SidebarNode(kind: .project(project), rowKey: project.projectId)
+        #expect(row.presentation(isExpanded: false).warning == "Worktree migration required")
+
+        project.refresh()
+        await waitUntil { service.waiting == 1 }
+        service.releaseAll()
+        await waitUntil { !project.isRefreshing }
+        #expect(project.hasLoadedWorktrees)
+        #expect(project.worktreeMigrationMessage == nil)
+        #expect(row.presentation(isExpanded: false).warning == nil)
     }
 
     @Test func stoppingDropsTheQueuedRefresh() async {

@@ -772,7 +772,7 @@ actor MachineConnection {
     nonisolated static func classify(_ response: DaemonResponse?) -> HealthProbe {
         switch response {
         case .healthReport(_, _, let version, _)?:
-            version == DaemonProtocol.version ? .running : .incompatible(version)
+            DaemonProtocol.supportsRemote(version) ? .running : .incompatible(version)
         case .error(let code, _)? where code == "BUSY":
             .busy
         default:

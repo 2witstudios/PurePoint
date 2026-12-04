@@ -138,6 +138,7 @@ describe('useAgentConversation controls', () => {
         agent_id: 'ag-1',
         text: 'hello',
         ui: true,
+        expected_session_id: '',
         request_id: expect.any(String) as unknown,
       },
     ]);
@@ -159,6 +160,7 @@ describe('useAgentConversation controls', () => {
       {
         type: 'conversation_submit',
         ui: true,
+        expected_session_id: '',
         request_id: expect.any(String) as unknown,
         agent_id: 'ag-1',
         text: 'see this',
@@ -170,7 +172,21 @@ describe('useAgentConversation controls', () => {
 
   it('given a lost receipt should use the original request ID when retrying the same draft', async () => {
     let first = true;
+    let knownSession = false;
     const { client, actions } = daemon((request) => {
+      if (
+        (request.type === 'conversation_get' || request.type === 'conversation_poll') &&
+        knownSession
+      ) {
+        return {
+          type: 'conversation',
+          snapshot: {
+            ...snapshot,
+            revision: 2,
+            thread: { ...snapshot.thread, native_session_id: 'native-1' },
+          },
+        };
+      }
       if (request.type === 'conversation_submit' && first) {
         first = false;
         return Promise.reject(new Error('Connection lost'));
@@ -181,12 +197,20 @@ describe('useAgentConversation controls', () => {
 
     await act(async () => {
       expect(await hook.result.current.send('same draft')).toBe(false);
+      knownSession = true;
+      await hook.result.current.retry();
+    });
+    await waitFor(() => {
+      expect(hook.result.current.snapshot?.thread.native_session_id).toBe('native-1');
+    });
+    await act(async () => {
       expect(await hook.result.current.send('same draft')).toBe(true);
     });
 
     const submissions = actions().filter((request) => request.type === 'conversation_submit');
     expect(submissions).toHaveLength(2);
     expect(submissions[0]?.request_id).toBe(submissions[1]?.request_id);
+    expect(submissions.map((request) => request.expected_session_id)).toEqual(['', '']);
   });
 
   it('given a control the agent does not support, should resolve false and show why', async () => {

@@ -10,6 +10,7 @@ nonisolated struct WorktreeModel: Identifiable, Equatable, Sendable {
     let status: String
     var agents: [AgentModel]
     var baseBranch: String? = nil
+    var parentWorktreeId: String? = nil
 }
 
 // Synthesized equality includes the name even when the agent's status is unchanged.

@@ -27,6 +27,7 @@ struct AgentChatTranscriptContext {
     /// Opens a file in the app's editor ("Open" on diff cards); nil hides "Open" (iPhone, iPad).
     var onOpenFile: ((String) -> Void)? = nil
     var agentNames: [String: String] = [:]
+    var onToolDisclosureChange: (() -> Void)? = nil
 }
 
 // MARK: - Transcript
@@ -564,7 +565,10 @@ struct AgentChatAgentSection: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.agentChatToolDisclosure, $disclosure)
+        .environment(\.agentChatToolDisclosure, Binding(get: { disclosure }, set: { updated in
+            context.onToolDisclosureChange?()
+            disclosure = updated
+        }))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(verbatim: context.agentName))
     }

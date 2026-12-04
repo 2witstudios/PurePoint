@@ -9,6 +9,7 @@ mod definitions;
 mod fs_ops;
 mod helpers;
 mod inventory;
+mod machine_home;
 mod point_guard;
 mod pty_operations;
 pub(crate) mod workspace_context;
@@ -26,7 +27,6 @@ mod worktree_ops;
 use session_repair::repair_session_file;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -34,7 +34,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 use pu_core::config;
-use pu_core::paths;
 use pu_core::protocol::{AgentConfigInfo, GridCommand, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
@@ -52,6 +51,7 @@ pub(super) struct SpawnParams {
     agent_type: String,
     name: Option<String>,
     base: Option<String>,
+    parent_worktree_id: Option<String>,
     root: bool,
     worktree: Option<String>,
     terminal_command: Option<String>,
@@ -84,6 +84,12 @@ pub(super) struct SaveTriggerParams {
 type ChatFallbackKey = (String, String, String);
 type WorktreeActivity = std::sync::Mutex<HashMap<(String, String), Weak<RwLock<()>>>>;
 
+#[cfg(test)]
+type EarlyChatStartProbe = (
+    tokio::sync::oneshot::Sender<bool>,
+    tokio::sync::oneshot::Sender<()>,
+);
+
 pub struct Engine {
     sizes: Mutex<HashMap<String, pty_operations::SizeState>>,
     signal_states: crate::signals::SignalStates,
@@ -93,6 +99,8 @@ pub struct Engine {
     project_registry_updates: Arc<Mutex<()>>,
     /// `$HOME` at startup. It, its ancestors and `/` are never projects.
     home: Option<std::path::PathBuf>,
+    machine_home: OnceCell<machine_home::MachineHome>,
+    home_launch_admission: Mutex<()>,
     start_time: Instant,
     pty_host: NativePtyHost,
     sessions: Arc<Mutex<HashMap<String, AgentHandle>>>,
@@ -111,11 +119,12 @@ pub struct Engine {
     status_channels: Arc<Mutex<HashMap<String, tokio::sync::broadcast::Sender<()>>>>,
     /// Projects added with `Init` and not removed since — scheduler scans these —
     /// in the order clients show them.
-    registered_projects: Arc<std::sync::Mutex<Vec<String>>>,
+    project_registry: Arc<std::sync::Mutex<inventory::ProjectRegistry>>,
+    project_activity: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
     /// Signalled whenever a project is added, removed or reordered in the registry.
     projects_changed: tokio::sync::broadcast::Sender<()>,
-    /// False from loading a registry until its removed projects are dropped.
-    registry_ready: tokio::sync::watch::Sender<bool>,
+    /// Whether startup finished checking the legacy registry for removals.
+    registry_scan_done: tokio::sync::watch::Sender<bool>,
     /// Agents with a resume in progress, so two resumes of one agent can never
     /// both spawn `claude --resume` on the same transcript.
     resuming: Arc<std::sync::Mutex<HashSet<String>>>,
@@ -126,6 +135,8 @@ pub struct Engine {
     /// Live chat agents by agent id. Never held across an await.
     chats: Arc<std::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>>,
     chat_epochs: Option<Arc<crate::chat_revision::Epochs>>,
+    #[cfg(test)]
+    early_chat_start_probe: std::sync::Mutex<Option<EarlyChatStartProbe>>,
     point_guard_chats: tokio::sync::Mutex<HashMap<String, Arc<crate::chat::ChatSession>>>,
     chat_heartbeat: Arc<std::sync::atomic::AtomicBool>,
     chat_shutdown: std::sync::atomic::AtomicBool,
@@ -245,6 +256,8 @@ impl Engine {
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
             home: pu_core::paths::home_dir().ok(),
+            machine_home: OnceCell::new(),
+            home_launch_admission: Mutex::new(()),
             start_time: Instant::now(),
             pty_host: NativePtyHost::new(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -256,13 +269,16 @@ impl Engine {
             reaped_projects: Arc::new(std::sync::Mutex::new(HashSet::new())),
             grid_channels: Arc::new(Mutex::new(HashMap::new())),
             status_channels: Arc::new(Mutex::new(HashMap::new())),
-            registered_projects: Arc::new(std::sync::Mutex::new(Vec::new())),
+            project_registry: Arc::default(),
+            project_activity: Arc::default(),
             projects_changed: tokio::sync::broadcast::channel(16).0,
-            registry_ready: tokio::sync::watch::Sender::new(true),
+            registry_scan_done: tokio::sync::watch::Sender::new(true),
             resuming: Arc::new(std::sync::Mutex::new(HashSet::new())),
             shutdown_killed: Arc::new(std::sync::Mutex::new(HashSet::new())),
             chats: Arc::default(),
             chat_epochs: None,
+            #[cfg(test)]
+            early_chat_start_probe: Default::default(),
             point_guard_chats: Default::default(),
             chat_heartbeat: Arc::default(),
             chat_shutdown: std::sync::atomic::AtomicBool::new(false),
@@ -379,9 +395,9 @@ impl Engine {
     }
 
     pub fn registered_projects(&self) -> Vec<String> {
-        self.registered_projects
+        self.project_registry
             .lock()
-            .map(|p| p.clone())
+            .map(|p| p.registered.clone())
             .unwrap_or_default()
     }
 
@@ -536,6 +552,43 @@ impl Engine {
     }
 
     pub(crate) async fn handle_prepared_request(&self, request: Request) -> Response {
+        let (request, parent_worktree_id) = match request {
+            Request::NestedWorktree {
+                project_root,
+                parent_worktree_id,
+                mut request,
+            } => {
+                if !matches!(
+                    *request,
+                    Request::CreateWorktree { .. }
+                        | Request::Spawn {
+                            root: false,
+                            worktree: None,
+                            placement: None,
+                            ..
+                        }
+                ) {
+                    return Self::inventory_error(
+                        "INVALID_ARGUMENT",
+                        "nested worktree requires an empty creation or a new-worktree spawn".into(),
+                    );
+                }
+                if let Err(response) = self.prepare_request(&mut request).await {
+                    return response;
+                }
+                if request
+                    .project_root_mut()
+                    .is_none_or(|root| *root != project_root)
+                {
+                    return Self::inventory_error(
+                        "INVALID_ARGUMENT",
+                        "nested worktree and its creation must use the same project".into(),
+                    );
+                }
+                (*request, Some(parent_worktree_id))
+            }
+            request => (request, None),
+        };
         if let Some(response) = self.handle_standalone_request(&request).await {
             return response;
         }
@@ -550,6 +603,7 @@ impl Engine {
                 state,
             } => Response::Inventory(self.inventory(project_root, kind, state).await),
             Request::ReorderProjects { project_roots } => {
+                self.wait_for_registry_scan().await;
                 match self.reorder_projects(project_roots).await {
                     Ok(project_roots) => Response::ProjectOrder { project_roots },
                     Err(response) => response,
@@ -567,25 +621,27 @@ impl Engine {
                 Err(response) => response,
             },
             Request::Health => self.handle_health().await,
-            Request::Init { project_root } => {
-                if fs_ops::is_too_broad_project_root(
-                    std::path::Path::new(&project_root),
-                    self.home.as_deref(),
-                ) {
-                    return inventory::project_root_not_allowed(&project_root);
-                }
-                let response = self.handle_init(&project_root).await;
-                if matches!(response, Response::InitResult { .. })
-                    && let Err(e) = self.register_project(&project_root).await
-                {
-                    return e;
-                }
-                response
+            Request::OpenMachineHome => self.handle_open_machine_home().await,
+            Request::SpawnMachineHome {
+                scope,
+                request_id,
+                launch,
+            } => {
+                self.handle_spawn_machine_home(&scope, &request_id, *launch)
+                    .await
             }
+            Request::AddProject {
+                project_root,
+                scope,
+            } => self.add_git_project(&project_root, &scope).await,
+            Request::Init { project_root } => self.open_project(&project_root, false).await,
+            Request::ReopenProject { project_root } => self.open_project(&project_root, true).await,
+
             Request::RemoveProject {
                 project_root,
                 suspend_agents,
             } => {
+                self.wait_for_registry_scan().await;
                 self.handle_remove_project(&project_root, suspend_agents)
                     .await
             }
@@ -640,48 +696,18 @@ impl Engine {
                 agent_id,
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
             Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd).await,
-            Request::Spawn {
-                project_root,
-                prompt,
-                agent,
-                name,
-                base,
-                root,
-                worktree,
-                command,
-                no_auto,
-                extra_args,
-                plan_mode,
-                no_trigger,
-                trigger,
-                placement,
-                mode,
-                prefer_chat: _,
-            } => {
-                self.handle_spawn(SpawnParams {
-                    project_root,
-                    prompt,
-                    agent_type: agent,
-                    name,
-                    base,
-                    root,
-                    worktree,
-                    terminal_command: command,
-                    no_auto,
-                    extra_args,
-                    plan_mode,
-                    no_trigger,
-                    trigger,
-                    placement,
-                    mode,
-                })
-                .await
+            request @ Request::Spawn { .. } => {
+                self.dispatch_spawn(request, parent_worktree_id).await
             }
             Request::CreateWorktree {
                 project_root,
                 name,
                 base,
-            } => self.handle_create_worktree(&project_root, name, base).await,
+            } => {
+                self.handle_create_worktree(&project_root, name, base, parent_worktree_id)
+                    .await
+            }
+            Request::NestedWorktree { .. } => unreachable!("validated above"),
             Request::Kill {
                 project_root,
                 target,
@@ -737,6 +763,7 @@ impl Engine {
             Request::ConversationSend {
                 agent_id,
                 text,
+                expected_session_id,
                 attachments,
                 mentions,
             } => {
@@ -746,11 +773,13 @@ impl Engine {
                     attachments,
                     mentions,
                 };
-                self.handle_conversation_message(&agent_id, message).await
+                self.handle_conversation_message(&agent_id, message, expected_session_id.as_deref())
+                    .await
             }
             Request::ConversationSubmit {
                 follow_up,
                 follow_up_turn_id,
+                expected_session_id,
                 agent_id,
                 request_id,
                 text,
@@ -777,6 +806,7 @@ impl Engine {
                     } else {
                         crate::chat::SubmitMode::Fifo
                     },
+                    expected_session_id.as_deref(),
                 )
                 .await
             }
@@ -789,6 +819,7 @@ impl Engine {
                 sender_agent_id,
                 ui,
                 expected_turn_id,
+                expected_session_id,
             } => {
                 self.handle_conversation_submit(
                     &agent_id,
@@ -804,6 +835,7 @@ impl Engine {
                     crate::chat::SubmitMode::Steer {
                         expected_turn: expected_turn_id.as_deref(),
                     },
+                    expected_session_id.as_deref(),
                 )
                 .await
             }
@@ -1186,6 +1218,53 @@ impl Engine {
         }
     }
 
+    async fn dispatch_spawn(
+        &self,
+        request: Request,
+        parent_worktree_id: Option<String>,
+    ) -> Response {
+        let Request::Spawn {
+            project_root,
+            prompt,
+            agent,
+            name,
+            base,
+            root,
+            worktree,
+            command,
+            no_auto,
+            extra_args,
+            plan_mode,
+            no_trigger,
+            trigger,
+            placement,
+            mode,
+            prefer_chat: _,
+        } = request
+        else {
+            unreachable!("spawn variant checked by dispatcher");
+        };
+        self.handle_spawn(SpawnParams {
+            project_root,
+            prompt,
+            agent_type: agent,
+            name,
+            base,
+            parent_worktree_id,
+            root,
+            worktree,
+            terminal_command: command,
+            no_auto,
+            extra_args,
+            plan_mode,
+            no_trigger,
+            trigger,
+            placement,
+            mode,
+        })
+        .await
+    }
+
     async fn handle_health(&self) -> Response {
         let sessions = self.sessions.lock().await;
         Response::HealthReport {
@@ -1200,6 +1279,60 @@ impl Engine {
         }
     }
 
+    async fn add_git_project(&self, root: &str, scope: &str) -> Response {
+        match self.open_machine_home().await {
+            Ok(home) if home.scope == scope => {}
+            Ok(_) => {
+                return Self::inventory_error(
+                    "HOME_SCOPE_CHANGED",
+                    "refresh the machine and select the project folder again".into(),
+                );
+            }
+            Err(error) => return error,
+        }
+        if !Path::new(root).is_absolute() || !Path::new(root).is_dir() {
+            return Self::inventory_error(
+                "INVALID_PROJECT_FOLDER",
+                "select an existing project folder".into(),
+            );
+        }
+        self.open_project_with_git(root, true, true).await
+    }
+
+    async fn open_project(&self, root: &str, explicit: bool) -> Response {
+        self.open_project_with_git(root, explicit, false).await
+    }
+
+    async fn open_project_with_git(
+        &self,
+        root: &str,
+        explicit: bool,
+        initialize_git: bool,
+    ) -> Response {
+        // An open cannot create a manifest before startup checks for the
+        // legacy removal marker. A guarded root must finish its old removal
+        // before either registration path can touch the checkout.
+        self.wait_for_registry_scan().await;
+        let _activity = self.lock_project(root).await;
+        if let Err(error) = self.finish_pending_legacy_removal(root).await {
+            return error;
+        }
+        if !explicit && let Some(error) = self.project_removed(root) {
+            return error;
+        }
+        if initialize_git && let Err(error) = crate::git::initialize_project(Path::new(root)).await
+        {
+            return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
+        }
+        let response = self.handle_init(root).await;
+        if matches!(response, Response::InitResult { .. })
+            && let Err(error) = self.register_project(root, explicit).await
+        {
+            return error;
+        }
+        response
+    }
+
     async fn handle_init(&self, project_root: &str) -> Response {
         let project_root = project_root.to_string();
         // Agents this daemon is running. Init runs on every project open and
@@ -1210,58 +1343,16 @@ impl Engine {
         let sessions = self.sessions.clone();
         tokio::task::spawn_blocking(move || {
             let root = Path::new(&project_root);
-            let pu_dir = paths::pu_dir(root);
-
-            if let Err(e) = std::fs::create_dir_all(&pu_dir) {
-                return Response::Error {
-                    code: "IO_ERROR".into(),
-                    message: format!("failed to create .pu directory: {e}"),
-                };
-            }
-
-            // Atomic check-and-create via O_EXCL — prevents TOCTOU race
-            let manifest_path = paths::manifest_path(root);
-            let file = match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&manifest_path)
-            {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let initial = Manifest::new(project_root.clone());
+            match pu_core::manifest::initialize_manifest(root, &initial) {
+                Ok(false) => {
                     Self::reconcile_agents_on_init(&project_root, |id| {
                         sessions.blocking_lock().contains_key(id)
                     });
                     return Response::InitResult { created: false };
                 }
-                Err(e) => {
-                    return Response::Error {
-                        code: "IO_ERROR".into(),
-                        message: format!("failed to create manifest: {e}"),
-                    };
-                }
-            };
-
-            let m = Manifest::new(project_root.clone());
-            let content = match serde_json::to_string_pretty(&m) {
-                Ok(c) => c + "\n",
-                Err(e) => {
-                    let _ = pu_core::fs_retry::remove_file(&manifest_path);
-                    return Response::Error {
-                        code: "IO_ERROR".into(),
-                        message: format!("failed to serialize manifest: {e}"),
-                    };
-                }
-            };
-            let mut file = file;
-            if let Err(e) = file
-                .write_all(content.as_bytes())
-                .and_then(|_| file.sync_all())
-            {
-                let _ = pu_core::fs_retry::remove_file(&manifest_path);
-                return Response::Error {
-                    code: "IO_ERROR".into(),
-                    message: format!("failed to write manifest: {e}"),
-                };
+                Ok(true) => {}
+                Err(error) => return Self::error_response(&error),
             }
 
             if let Err(e) = config::write_default_config(root) {
@@ -1316,11 +1407,12 @@ impl Engine {
 
     async fn handle_get_config(&self, project_root: &str) -> Response {
         let pr = project_root.to_string();
+        let cwd = self.root_agent_cwd(project_root).to_owned();
         let env = self.agent_env().await;
         tokio::task::spawn_blocking(move || {
             let root = Path::new(&pr);
             match config::load_config_strict(root) {
-                Ok(cfg) => config_to_report(&cfg, root, &env),
+                Ok(cfg) => config_to_report(&cfg, Path::new(&cwd), &env),
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),

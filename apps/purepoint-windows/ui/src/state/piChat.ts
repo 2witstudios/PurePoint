@@ -382,8 +382,18 @@ export class PiChatModel {
     return endpoint + ':' + (this.s.snapshot?.sessionId ?? 'local');
   }
   get recoverable(): PiSubmission[] {
-    return this.s.submissions.filter((x) => x.recoverable);
+    return this.s.submissions.filter((receipt) => receipt.recoverable);
   }
+
+  canRestore(receipt: PiSubmission): boolean {
+    return (
+      this.s.browsing === null &&
+      receipt.sessionId === this.s.snapshot?.sessionId &&
+      receipt.recoverable &&
+      receipt.status !== 'Sending'
+    );
+  }
+
   /** Resolves once saved recovery has loaded (tests and the first send wait for it). */
   get loaded(): Promise<void> {
     return this.recoveryTask;
@@ -964,11 +974,13 @@ export class PiChatModel {
     );
   }
 
-  restore(submission: PiSubmission): void {
-    if (this.s.submissions.find((x) => x.id === submission.id)?.status === 'Sending') {
+  restore(receipt: PiSubmission): void {
+    const submission = this.s.submissions.find((x) => x.id === receipt.id);
+    if (submission?.status === 'Sending') {
       this.error = "Wait for this message's delivery result before restoring it.";
       return;
     }
+    if (submission === undefined || !this.canRestore(submission)) return;
     const files = (submission.attachments ?? []).filter(
       (file) => !this.s.attachments.some((x) => x.id === file.id),
     );

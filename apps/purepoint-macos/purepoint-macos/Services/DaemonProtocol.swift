@@ -311,7 +311,7 @@ nonisolated extension DaemonRequest {
     /// deletes.
     var isIdempotent: Bool {
         switch self {
-        case .health, .status, .rename, .kill(_, .agent): true
+        case .health, .openMachineHome, .spawnMachineHome, .status, .rename, .kill(_, .agent): true
         default: false
         }
     }
@@ -330,8 +330,12 @@ nonisolated enum DaemonRequest: Encodable {
     case channelEdit(projectRoot: String, messageId: String, text: String)
     case channelReact(projectRoot: String, messageId: String, active: Bool)
     case health
+    case openMachineHome
+    indirect case spawnMachineHome(scope: String, requestId: UUID, launch: DaemonRequest)
+    case addGitProject(projectRoot: String, scope: String)
     /// Adds the folder to the daemon's projects, initializing it if needed.
     case initProject(projectRoot: String)
+    case reopenProject(projectRoot: String)
     /// Forgets a project on the daemon for every device; its files are untouched (protocol 13).
     case removeProject(projectRoot: String, suspendAgents: Bool = false)
     /// Streams the daemon's registered project roots, now and on every change (protocol 13).
@@ -359,13 +363,16 @@ nonisolated enum DaemonRequest: Encodable {
     /// out of the request when empty, so a text-only message reads as it always has.
     case conversationSend(
         agentId: String, text: String,
-        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [])
+        attachments: [ConversationAttachment] = [], mentions: [ConversationMention] = [],
+        expectedSessionId: String? = nil)
     case conversationSubmit(
         agentId: String, requestId: String, text: String,
-        attachments: [ConversationAttachment], mentions: [ConversationMention], followUpTurnId: String? = nil)
+        attachments: [ConversationAttachment], mentions: [ConversationMention], followUpTurnId: String? = nil,
+        expectedSessionId: String? = nil)
     case conversationSubmitSteered(
         agentId: String, requestId: String, text: String,
-        attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String)
+        attachments: [ConversationAttachment], mentions: [ConversationMention], expectedTurnId: String,
+        expectedSessionId: String? = nil)
     case conversationInterrupt(agentId: String)
     /// Needs `capabilities.setModel`; the snapshot shows the model once the agent confirms it.
     case conversationSetModel(agentId: String, model: String)
@@ -394,6 +401,7 @@ nonisolated enum DaemonRequest: Encodable {
     /// Watch and drive a browser tab: frames and tab state until it closes.
     case browserAttach(projectRoot: String, tabId: String?)
     case createWorktree(projectRoot: String, name: String?, base: String? = nil)
+    indirect case nestedWorktree(projectRoot: String, parentWorktreeId: String, request: DaemonRequest)
     case deleteWorktree(projectRoot: String, worktreeId: String, localOnly: Bool)
     case listTemplates(projectRoot: String)
     case getTemplate(projectRoot: String, name: String)
@@ -487,8 +495,22 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(active, forKey: .key("active"))
         case .health:
             try container.encode("health", forKey: .key("type"))
+        case .openMachineHome:
+            try container.encode("open_machine_home", forKey: .key("type"))
+        case .spawnMachineHome(let scope, let requestId, let launch):
+            try container.encode("spawn_machine_home", forKey: .key("type"))
+            try container.encode(scope, forKey: .key("scope"))
+            try container.encode(requestId, forKey: .key("request_id"))
+            try container.encode(launch, forKey: .key("launch"))
+        case .addGitProject(let projectRoot, let scope):
+            try container.encode("add_project", forKey: .key("type"))
+            try container.encode(scope, forKey: .key("scope"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
         case .initProject(let projectRoot):
             try container.encode("init", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+        case .reopenProject(let projectRoot):
+            try container.encode("reopen_project", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
         case .removeProject(let projectRoot, let suspendAgents):
             try container.encode("remove_project", forKey: .key("type"))
@@ -554,14 +576,16 @@ nonisolated enum DaemonRequest: Encodable {
         case .agentHealth(let projectRoot):
             try container.encode("agent_health", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
-        case .conversationSend(let agentId, let text, let attachments, let mentions):
+        case .conversationSend(let agentId, let text, let attachments, let mentions, let expectedSessionId):
             try container.encode("conversation_send", forKey: .key("type"))
+            try container.encodeIfPresent(expectedSessionId, forKey: .key("expected_session_id"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(text, forKey: .key("text"))
             if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
             if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
-        case .conversationSubmit(let agentId, let requestId, let text, let attachments, let mentions, let followUpTurnId):
+        case .conversationSubmit(let agentId, let requestId, let text, let attachments, let mentions, let followUpTurnId, let expectedSessionId):
             try container.encode("conversation_submit", forKey: .key("type"))
+            try container.encodeIfPresent(expectedSessionId, forKey: .key("expected_session_id"))
             try container.encodeIfPresent(followUpTurnId, forKey: .key("follow_up_turn_id"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(requestId, forKey: .key("request_id"))
@@ -569,8 +593,9 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(true, forKey: .key("ui"))
             if !attachments.isEmpty { try container.encode(attachments, forKey: .key("attachments")) }
             if !mentions.isEmpty { try container.encode(mentions, forKey: .key("mentions")) }
-        case .conversationSubmitSteered(let agentId, let requestId, let text, let attachments, let mentions, let expectedTurnId):
+        case .conversationSubmitSteered(let agentId, let requestId, let text, let attachments, let mentions, let expectedTurnId, let expectedSessionId):
             try container.encode("conversation_submit_steered", forKey: .key("type"))
+            try container.encodeIfPresent(expectedSessionId, forKey: .key("expected_session_id"))
             try container.encode(agentId, forKey: .key("agent_id"))
             try container.encode(requestId, forKey: .key("request_id"))
             try container.encode(text, forKey: .key("text"))
@@ -656,6 +681,11 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             if let name { try container.encode(name, forKey: .key("name")) }
             if let base { try container.encode(base, forKey: .key("base")) }
+        case .nestedWorktree(let projectRoot, let parentWorktreeId, let request):
+            try container.encode("nested_worktree", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(parentWorktreeId, forKey: .key("parent_worktree_id"))
+            try container.encode(request, forKey: .key("request"))
         case .deleteWorktree(let projectRoot, let worktreeId, let localOnly):
             try container.encode(localOnly ? "delete_worktree_local" : "delete_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))
@@ -849,10 +879,17 @@ nonisolated enum DaemonRequest: Encodable {
     }
 }
 
+nonisolated struct MachineHomeInfo: Decodable, Equatable, Sendable {
+    let scope: String
+    let cwd: String
+    let available: Bool
+}
+
 nonisolated enum DaemonResponse: Decodable {
     case channelHistory(ChannelHistory)
     case channelMessage(ChannelMutation)
     case healthReport(pid: Int, uptimeSeconds: Int, protocolVersion: Int, agentCount: Int)
+    case machineHome(MachineHomeInfo)
     case initResult(created: Bool)
     case projectRemoved(projectRoot: String, removed: Bool, suspended: [String], killed: [String])
     case projectsSubscribed
@@ -937,6 +974,7 @@ nonisolated enum DaemonResponse: Decodable {
             self = .healthReport(
                 pid: p.pid, uptimeSeconds: p.uptimeSeconds,
                 protocolVersion: p.protocolVersion, agentCount: p.agentCount)
+        case "machine_home": self = .machineHome(try MachineHomeInfo(from: decoder))
         case "init_result":
             let p = try InitResultPayload(from: decoder)
             self = .initResult(created: p.created)
@@ -1128,12 +1166,13 @@ nonisolated struct AgentConfigPayload: Decodable {
     var origin: String? = nil
     /// The agent's key in the config; spawn takes it as the agent type.
     var id: String? = nil
+    var available: Bool? = nil
 
     /// The agent type to spawn and to save settings under.
     var agentType: String { id ?? name }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, command, interactive, origin
+        case id, name, command, interactive, origin, available
         case launchArgs = "launch_args"
         case resolvedLaunchArgs = "resolved_launch_args"
         case projectLaunchArgs = "project_launch_args"
@@ -1545,7 +1584,13 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 17
+    static let version = 19
+
+    // v18 only adds explicit reopen. Remote v17 daemons can still open
+    // projects via Init and serve the rest of the desktop protocol.
+    static func supportsRemote(_ version: Int) -> Bool {
+        (17...Self.version).contains(version)
+    }
 }
 
 nonisolated struct InventoryProjectPayload: Decodable, Sendable, Equatable {
@@ -1610,11 +1655,13 @@ nonisolated struct FsStatPayload: Decodable, Sendable, Equatable {
     let isDir: Bool
     let size: UInt64
     let modifiedMs: Int64
+    let supportsExclusiveCreate: Bool?
 
     enum CodingKeys: String, CodingKey {
         case path, exists, size
         case isDir = "is_dir"
         case modifiedMs = "modified_ms"
+        case supportsExclusiveCreate = "supports_exclusive_create"
     }
 }
 

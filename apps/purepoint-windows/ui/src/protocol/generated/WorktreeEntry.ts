@@ -8,6 +8,7 @@ export type WorktreeEntry = {
   path: string;
   branch: string;
   baseBranch: string | null;
+  parentWorktreeId?: string | null;
   status: WorktreeStatus;
   agents: { [key in string]: AgentEntry };
   createdAt: string;

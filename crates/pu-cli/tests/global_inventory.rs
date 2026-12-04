@@ -19,6 +19,37 @@ async fn wire(socket: &Path, request: Request) -> Response {
     serde_json::from_str(&line).unwrap()
 }
 
+async fn read_response(reader: &mut BufReader<tokio::net::UnixStream>) -> Response {
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+        .await
+        .expect("client waited for a daemon response")
+        .unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+async fn subscribe_projects(socket: &Path) -> BufReader<tokio::net::UnixStream> {
+    let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let mut reader = BufReader::new(stream);
+    reader
+        .get_mut()
+        .write_all(b"{\"type\":\"subscribe_projects\"}\n")
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_response(&mut reader).await,
+        Response::ProjectsSubscribed
+    ));
+    reader
+}
+
+async fn roots(reader: &mut BufReader<tokio::net::UnixStream>) -> Vec<String> {
+    match read_response(reader).await {
+        Response::ProjectsChanged { projects } => projects,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
 async fn cli(socket: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
     tokio::process::Command::new(env!("CARGO_BIN_EXE_pu"))
         .arg("--socket")
@@ -395,7 +426,7 @@ async fn given_projects_add_and_remove_should_change_what_every_client_lists() {
     )
     .await;
     assert_eq!(removed["removed"], true);
-    assert!(root.join(".pu/manifest.json").exists());
+    assert!(pu_core::paths::manifest_path(&root).exists());
     let listed = json(&socket, tmp.path(), &["projects", "list", "--json"]).await;
     assert_eq!(listed["projects"], serde_json::json!([]));
     match wire(&socket, Request::Health).await {
@@ -403,6 +434,148 @@ async fn given_projects_add_and_remove_should_change_what_every_client_lists() {
         other => panic!("unexpected {other:?}"),
     }
     handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_global_removal_should_notify_two_clients_and_survive_reconnect_and_restart() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let socket = tmp.path().join("removal.sock");
+    let registry = pu_core::paths::project_registry_path(&socket);
+    let start = || {
+        let engine = pu_engine::engine::Engine::with_project_registry(registry.clone()).unwrap();
+        let server = pu_engine::ipc_server::IpcServer::bind(&socket, engine).unwrap();
+        tokio::spawn(async move { server.run().await.unwrap() })
+    };
+    let server = start();
+    let mut first = subscribe_projects(&socket).await;
+    let mut second = subscribe_projects(&socket).await;
+    assert!(roots(&mut first).await.is_empty());
+    assert!(roots(&mut second).await.is_empty());
+
+    let root = tmp.path().join("project");
+    let unrelated = tmp.path().join("unrelated");
+    let worktree = tmp.path().join("worktree");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonical().unwrap();
+    let root_s = root.to_str().unwrap();
+    git(&root, &["init", "-b", "main"]).await;
+    git(
+        &root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+    )
+    .await;
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "fixture",
+            worktree.to_str().unwrap(),
+        ],
+    )
+    .await;
+    std::fs::write(root.join("checkout.txt"), "checkout").unwrap();
+    json(&socket, tmp.path(), &["projects", "add", root_s, "--json"]).await;
+    let layout = root.join(".pu/workspaces.json");
+    let saved_layout = r#"{"workspaces":[],"fixture":"remember me"}"#;
+    std::fs::write(&layout, saved_layout).unwrap();
+    let channel = root.join(".pu/fixture.txt");
+    std::fs::write(&channel, "keep project data").unwrap();
+    let manifest = std::fs::read(pu_core::paths::manifest_path(&root)).unwrap();
+    assert_eq!(roots(&mut first).await, [root_s]);
+    assert_eq!(roots(&mut second).await, [root_s]);
+
+    std::fs::create_dir(&unrelated).unwrap();
+    let unrelated = unrelated.canonical().unwrap();
+    let unrelated_s = unrelated.to_str().unwrap();
+    json(
+        &socket,
+        tmp.path(),
+        &["projects", "add", unrelated_s, "--json"],
+    )
+    .await;
+    assert_eq!(roots(&mut first).await, [root_s, unrelated_s]);
+    assert_eq!(roots(&mut second).await, [root_s, unrelated_s]);
+    // Keep an unrelated, unavailable project in the registry while removing the target.
+    std::fs::remove_file(pu_core::paths::manifest_path(&unrelated)).unwrap();
+    let removed = json(
+        &socket,
+        tmp.path(),
+        &["projects", "remove", root_s, "--json"],
+    )
+    .await;
+    assert_eq!(removed["removed"], true);
+    assert_eq!(roots(&mut first).await, [unrelated_s]);
+    assert_eq!(roots(&mut second).await, [unrelated_s]);
+    let mut second = subscribe_projects(&socket).await;
+    assert_eq!(roots(&mut second).await, [unrelated_s]);
+
+    drop(first);
+    drop(second);
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    let restarted = start();
+    let mut first = subscribe_projects(&socket).await;
+    let mut second = subscribe_projects(&socket).await;
+    assert_eq!(roots(&mut first).await, [unrelated_s]);
+    assert_eq!(roots(&mut second).await, [unrelated_s]);
+
+    // This is the original v17 wire shape sent by both automatic and explicit opens.
+    let mut legacy = BufReader::new(tokio::net::UnixStream::connect(&socket).await.unwrap());
+    let init = serde_json::json!({"type": "init", "project_root": root_s}).to_string() + "\n";
+    legacy.get_mut().write_all(init.as_bytes()).await.unwrap();
+    let refusal = read_response(&mut legacy).await;
+    assert!(
+        matches!(&refusal, Response::Error { code, message }
+        if code == "PROJECT_REMOVED" && message.contains("updated PurePoint") && message.contains("pu projects add")),
+        "{refusal:?}"
+    );
+    let listing = json(&socket, tmp.path(), &["projects", "list", "--json"]).await;
+    assert_eq!(listing["projects"].as_array().unwrap().len(), 1);
+
+    assert_eq!(
+        std::fs::read_to_string(root.join("checkout.txt")).unwrap(),
+        "checkout"
+    );
+    assert_eq!(
+        std::fs::read(pu_core::paths::manifest_path(&root)).unwrap(),
+        manifest
+    );
+    assert_eq!(
+        std::fs::read_to_string(&channel).unwrap(),
+        "keep project data"
+    );
+    assert_eq!(std::fs::read_to_string(&layout).unwrap(), saved_layout);
+    git(&root, &["show-ref", "--verify", "refs/heads/fixture"]).await;
+    git(&worktree, &["rev-parse", "--verify", "HEAD"]).await;
+
+    let reopened = json(&socket, tmp.path(), &["projects", "add", root_s, "--json"]).await;
+    assert_eq!(reopened["created"], false);
+    assert_eq!(roots(&mut first).await, [unrelated_s, root_s]);
+    assert_eq!(roots(&mut second).await, [unrelated_s, root_s]);
+    let reply = wire(
+        &socket,
+        Request::FsRead {
+            path: layout.to_string_lossy().into_owned(),
+            max_bytes: 4096,
+        },
+    )
+    .await;
+    assert!(
+        matches!(&reply, Response::FsReadResult { data_base64, truncated: false, .. } if data_base64 == "eyJ3b3Jrc3BhY2VzIjpbXSwiZml4dHVyZSI6InJlbWVtYmVyIG1lIn0="),
+        "{reply:?}"
+    );
+    restarted.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

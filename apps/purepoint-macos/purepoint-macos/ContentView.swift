@@ -5,6 +5,11 @@ struct ContentView: View {
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceRegistry.self) private var registry
     @Environment(TerminalViewCache.self) private var viewCache
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(SidebarWidth.preferenceKey) private var preferredSidebarWidth = Double(SidebarWidth.ideal)
+    @AppStorage(SidebarWidth.expandedKey) private var expandedSidebarWidth = Double(SidebarWidth.ideal)
+    @State private var sidebarDrag: CGFloat?
+    @State private var sidebarCapacity = SidebarWidth.maximum
     @State private var selection: SidebarSelection? = .nav(.dashboard)
     @AppStorage(SidebarVisibility.sidebarKey) private var sidebarVisible = true
     #if os(macOS)
@@ -48,81 +53,89 @@ struct ContentView: View {
     var body: some View {
         @Bindable var appState = appState
 
-        // A flush sidebar column, not a floating split-view panel. Both columns run the full
-        // window height, so each pane's tab strip reaches the top edge.
-        HStack(spacing: 0) {
-            if sidebarVisible {
-                SidebarView(
-                    selection: $selection,
-                    onOutlineViewReady: { outlineView in
-                        DispatchQueue.main.async {
-                            sidebarOutlineView = outlineView
-                            if sidebarFocusPending {
-                                sidebarFocusPending = false
-                                outlineView.window?.makeFirstResponder(outlineView)
+        GeometryReader { geometry in
+            let capacity = SidebarWidth.capacity(windowWidth: geometry.size.width)
+            let base = SidebarWidth.visible(preference: preferredSidebarWidth, capacity: capacity)
+            let sidebarWidth = sidebarVisible
+                ? sidebarDrag.map { SidebarWidth.preview(base + $0, capacity: capacity) } ?? base : 0
+            let rail = sidebarWidth < SidebarWidth.railPresentationThreshold
+            let clearance = max(0, hiddenSidebarLeadingInset - sidebarWidth)
+
+            HStack(spacing: 0) {
+                if sidebarVisible {
+                    SidebarView(
+                        selection: $selection, width: sidebarWidth, onOpenProjects: openSidebarProjects,
+                        onOutlineViewReady: { outlineView in
+                            DispatchQueue.main.async {
+                                guard outlineView.window != nil else { return }
+                                sidebarOutlineView = outlineView
+                                if sidebarFocusPending { focusSidebarOutline() }
                             }
                         }
-                    }
-                )
-                #if os(macOS)
-                .padding(.top, trafficLightInset)
-                .frame(width: PurePointTheme.sidebarIdealWidth)
-                .frame(maxHeight: .infinity)
-                .background(Color(nsColor: Theme.sidebarBackground))
-                #else
-                .padding(.top, sidebarTopInset)
-                .frame(width: PurePointTheme.sidebarIdealWidth)
-                .frame(maxHeight: .infinity)
-                // The column's fill runs under the status bar and home indicator, as the Mac's
-                // runs under its title bar.
-                .background(Color(nsColor: Theme.sidebarBackground).ignoresSafeArea())
-                #endif
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.06))
-                    .frame(width: 1)
-                    #if os(iOS)
-                    .ignoresSafeArea()
+                    )
+                    .padding(.top, sidebarToggleBand)
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity)
+                    #if os(macOS)
+                    .background(Color(nsColor: Theme.sidebarBackground))
+                    #else
+                    .background(Color(nsColor: Theme.sidebarBackground).ignoresSafeArea())
                     #endif
-            }
 
-            DetailView(selection: $selection)
-                #if os(macOS)
-                // With the sidebar hidden the detail runs to the leading edge; only its top strip
-                // moves aside for the traffic lights and the toggle. A full-height gutter would read
-                // as a sidebar that never closed.
-                .environment(
-                    \.titlebarClearance,
-                    sidebarVisible
-                        ? .none : TitlebarClearance(leading: hiddenSidebarLeadingInset, height: trafficLightInset)
-                )
-                #else
-                .padding(.leading, sidebarVisible ? 0 : hiddenSidebarLeadingInset)
-                #endif
-                #if os(iOS)
-                // With the sidebar hidden, its gutter keeps the sidebar's fill, top to bottom, so
-                // it reads as a thin sidebar rather than the window's pure black in dark mode.
-                .background(alignment: .leading) {
-                    if !sidebarVisible {
-                        Color(nsColor: Theme.sidebarBackground)
-                            .frame(width: hiddenSidebarLeadingInset)
-                            .ignoresSafeArea()
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(width: 1)
+                        #if os(iOS)
+                        .ignoresSafeArea()
+                        #endif
+                }
+
+                DetailView(selection: $selection)
+                    .environment(\.titlebarClearance, clearance > 0
+                        ? TitlebarClearance(leading: clearance, height: sidebarToggleBand) : .none)
+                    #if os(iOS)
+                    .background(alignment: .top) {
+                        Color(nsColor: Theme.statusBarBand)
+                            .frame(height: topSafeArea)
+                            .offset(y: -topSafeArea)
                     }
+                    #endif
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay(alignment: .topLeading) {
+                if sidebarVisible, capacity >= SidebarWidth.minimumExpanded {
+                    SidebarResizeHandle(
+                        width: sidebarWidth, capacity: capacity,
+                        onResize: { sidebarDrag = $0 },
+                        onCommit: { commitSidebarWidth(base + $0, capacity: capacity) },
+                        onCancel: { sidebarDrag = nil },
+                        onToggleRail: {
+                            commitSidebarWidth(base == SidebarWidth.rail ? expandedSidebarWidth : SidebarWidth.rail,
+                                               capacity: capacity)
+                        }
+                    )
+                    .padding(.top, sidebarToggleBand)
+                    .offset(x: sidebarWidth + 0.5 - SidebarResizeHandle.hitWidth / 2)
                 }
-                // The pane grid clips each pane, so the tab strip's fill can't reach under the
-                // status bar as the sidebar columns' fills do; this band stands in for it.
-                .background(alignment: .top) {
-                    Color(nsColor: Theme.statusBarBand)
-                        .frame(height: topSafeArea)
-                        .offset(y: -topSafeArea)
+            }
+            .onChange(of: sidebarVisible) { _, visible in
+                if !visible {
+                    sidebarDrag = nil
+                    sidebarOutlineView = nil
                 }
-                #endif
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onChange(of: capacity, initial: true) { _, value in sidebarCapacity = value }
+            .onChange(of: rail) { _, inRail in
+                if inRail { sidebarOutlineView = nil }
+            }
         }
         // One spot whether the sidebar is shown or not: in the sidebar's top band, or the detail's leading gutter.
         .overlay(alignment: .topLeading) {
             TabBarButton(icon: "sidebar.left", help: sidebarVisible ? "Hide Sidebar" : "Show Sidebar") {
-                withAnimation { sidebarVisible.toggle() }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    sidebarDrag = nil
+                    sidebarVisible.toggle()
+                }
             }
             .frame(height: sidebarToggleBand)
             .padding(.leading, sidebarToggleLeadingInset)
@@ -215,14 +228,18 @@ struct ContentView: View {
             selectPendingAgentIfReady()
             selectPendingWorkspaceIfReady()
         }
-        .onChange(of: appState.pendingSelectWorkspaceId) { _, workspaceId in
+        .onChange(of: appState.pendingSelectWorkspaceId, initial: true) { _, workspaceId in
             guard workspaceId != nil else { return }
             selectPendingWorkspaceIfReady()
         }
-        .onChange(of: appState.pendingSelectWorktreeId) { _, worktreeId in
-            guard let worktreeId else { return }
-            appState.pendingSelectWorktreeId = nil
-            selection = .worktree(worktreeId)
+        .onChange(of: appState.worktreeSelectionToRestore, initial: true) { _, worktreeSelection in
+            guard let worktreeSelection, selection == .nav(.dashboard) else { return }
+            selection = worktreeSelection
+        }
+        .onChange(of: appState.pendingSelectWorktree) { _, worktreeSelection in
+            guard let worktreeSelection else { return }
+            appState.pendingSelectWorktree = nil
+            selection = worktreeSelection
         }
         .onChange(of: selection) { _, newValue in
             appState.updateActiveProject(for: newValue)
@@ -279,19 +296,45 @@ struct ContentView: View {
         }
     }
 
+    private func commitSidebarWidth(_ width: CGFloat, capacity: CGFloat) {
+        let settled = SidebarWidth.settle(width, capacity: capacity)
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            preferredSidebarWidth = settled
+            if settled > SidebarWidth.rail { expandedSidebarWidth = settled }
+            sidebarDrag = nil
+        }
+    }
+
+    private func openSidebarProjects() {
+        guard sidebarCapacity >= SidebarWidth.minimumExpanded else { return }
+        sidebarFocusPending = true
+        sidebarVisible = true
+        commitSidebarWidth(max(200, expandedSidebarWidth), capacity: sidebarCapacity)
+    }
+
+    private func focusSidebarOutline() {
+        guard let outline = sidebarOutlineView, let window = outline.window else { return }
+        sidebarFocusPending = false
+        #if os(macOS)
+        if outline.selectedRow >= 0 { outline.scrollRowToVisible(outline.selectedRow) }
+        #else
+        if let outline = outline as? UICollectionView, let selected = outline.indexPathsForSelectedItems?.first {
+            outline.scrollToItem(at: selected, at: .centeredVertically, animated: false)
+        }
+        #endif
+        window.makeFirstResponder(outline)
+    }
+
     // MARK: - Hotkey Dispatch
 
     private func handleHotkeyAction(_ action: HotkeyAction) {
         switch action {
         case .focusSidebar:
-            if sidebarVisible {
-                DispatchQueue.main.async {
-                    if let outlineView = sidebarOutlineView {
-                        outlineView.window?.makeFirstResponder(outlineView)
-                    }
-                }
+            if SidebarWidth.visible(preference: preferredSidebarWidth, capacity: sidebarCapacity) == SidebarWidth.rail {
+                openSidebarProjects()
+            } else if sidebarVisible, sidebarOutlineView?.window != nil {
+                focusSidebarOutline()
             } else {
-                // The outline view is created when the sidebar reappears; focus it once it has a window.
                 sidebarFocusPending = true
                 sidebarVisible = true
             }

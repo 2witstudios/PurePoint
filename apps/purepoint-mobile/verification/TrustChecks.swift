@@ -92,9 +92,16 @@ final class DelayedTrustStore: @unchecked Sendable {
         model.setForeground(false); model.setForeground(true)
         for _ in 0..<200 where !model.connected { try await Task.sleep(nanoseconds: 10_000_000) }
         precondition(model.connected && model.snapshot == nil && model.chatGrant == .off && model.error == nil, "A phone with chat Off still connects")
-        try await setChat("send")
+        // Restore the real bridge grants in two steps so read access resyncs first.
+        try await setChat("restore-read")
         for _ in 0..<300 where model.snapshot == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        precondition(model.chatGrant == .read && model.snapshot != nil && !model.canSend, "Restoring read access resyncs before sending is enabled")
+        let restoreSend = Task { try await setChat("send") }
+        for _ in 0..<300 where model.chatGrant != .send || model.snapshot == nil || !model.canSend {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         precondition(model.chatGrant == .send && model.snapshot != nil && model.canSend, "Restored chat resyncs the conversation")
+        try await restoreSend.value
         try Data("revoke".utf8).write(to: URL(fileURLWithPath: directory + "/revoke"))
         for _ in 0..<300 where model.connectionStatus != "Re-pair needed" { try await Task.sleep(nanoseconds: 10_000_000) }
         precondition(!model.wantsConnectionForChecks && model.connectionStatus == "Re-pair needed", "Revocation closes socket and stops retries until deliberate re-pair")

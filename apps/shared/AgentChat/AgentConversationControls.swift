@@ -120,7 +120,8 @@ extension ConversationSnapshot {
     /// Update history only. State such as the revision and pending requests belongs to the live feed.
     @discardableResult
     nonisolated mutating func prependHistory(_ page: ConversationSnapshot, before cursor: String) -> Bool {
-        guard page.agentId == agentId, historyCursor == cursor, page.omittedItems <= omittedItems else { return false }
+        guard page.agentId == agentId, page.thread.nativeSessionId == thread.nativeSessionId,
+            historyCursor == cursor, page.omittedItems <= omittedItems else { return false }
         let currentIDs = Set(items.map(\.id))
         var inserted = Set<String>()
         let older = page.items.prefix { !currentIDs.contains($0.id) }.filter { inserted.insert($0.id).inserted }
@@ -132,7 +133,8 @@ extension ConversationSnapshot {
 
     /// Keep the loaded prefix when a reconnect sends a new window with a shared boundary.
     nonisolated mutating func retainHistory(from previous: ConversationSnapshot?) {
-        guard let previous, previous.agentId == agentId, omittedItems > 0, let first = items.first,
+        guard let previous, previous.agentId == agentId, previous.thread.nativeSessionId == thread.nativeSessionId,
+            omittedItems > 0, let first = items.first,
             let boundary = previous.items.firstIndex(where: { $0.id == first.id })
         else { return }
         let currentIDs = Set(items.map(\.id))

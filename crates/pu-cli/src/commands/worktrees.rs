@@ -1,0 +1,505 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use pu_core::canon::{canonicalize, same_path};
+use pu_core::error::PuError;
+use pu_core::protocol::{InventoryKind, Request, Response};
+use pu_core::{manifest, paths};
+
+use crate::{client, commands, daemon_ctrl, error::CliError, output};
+
+pub(super) fn project() -> Result<String, CliError> {
+    let route = commands::project_root_string()?;
+    if crate::machine_target::is_remote()
+        || commands::explicit_project().is_some()
+        || std::env::var_os("PU_PROJECT_ROOT").is_some_and(|value| !value.is_empty())
+    {
+        return Ok(route);
+    }
+    // Local terminals have no managed-agent environment. Ask Git to find
+    // the primary checkout from a subdirectory or a linked worktree.
+    match commands::channel::resolve_root(None, None, Path::new(&route)) {
+        Ok(root) => Ok(root),
+        Err(error @ CliError::WorkspaceManifest(_)) => Err(error),
+        Err(_) => Ok(route),
+    }
+}
+
+pub(super) fn current_worktree(project_root: &str) -> Result<Option<String>, CliError> {
+    let cwd = std::env::current_dir()?;
+    worktree_at(Path::new(project_root), &cwd)
+}
+
+fn checked_out_branch(cwd: &Path) -> Result<String, CliError> {
+    let head = commands::project_command("git", cwd)
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()?;
+    if !head.status.success() {
+        return Err(CliError::Other(
+            "the worktree has no checked-out branch; restore the recorded branch before opening a PR".into(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&head.stdout).trim_end().to_owned())
+}
+
+fn worktree_at(project_root: &Path, cwd: &Path) -> Result<Option<String>, CliError> {
+    let Ok(managed) = canonicalize(pu_core::paths::pu_dir(project_root).join("worktrees")) else {
+        return Ok(None);
+    };
+    let cwd = canonicalize(cwd)?;
+    if !cwd.starts_with(&managed) || cwd == managed {
+        return Ok(None);
+    }
+    let top = commands::project_command("git", &cwd)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    if !top.status.success() {
+        return Ok(None);
+    }
+    let checkout = canonicalize(String::from_utf8_lossy(&top.stdout).trim_end())?;
+    let workspace = manifest::read_manifest(project_root)
+        .map_err(|error| CliError::Other(error.to_string()))?;
+    for (id, entry) in &workspace.worktrees {
+        if same_path(managed.join(id), &checkout) && same_path(&entry.path, &checkout) {
+            return Ok(Some(id.clone()));
+        }
+    }
+    Ok(None)
+}
+
+pub async fn base(
+    socket: &Path,
+    worktree: Option<String>,
+    verify_pr: Option<u64>,
+    json: bool,
+) -> Result<(), CliError> {
+    if verify_pr.is_some() && crate::machine_target::is_remote() {
+        return Err(CliError::Other(
+            "run --verify-pr on the host that owns the checkout".into(),
+        ));
+    }
+    let project_root = tokio::task::spawn_blocking(project)
+        .await
+        .map_err(std::io::Error::other)??;
+    let (worktree_id, checked_out_ref) = match worktree {
+        Some(id) => (id, None),
+        None if crate::machine_target::is_remote() => {
+            return Err(CliError::Other(
+                "pass --worktree ID to query a worktree on another machine".into(),
+            ));
+        }
+        None => {
+            let root = project_root.clone();
+            tokio::task::spawn_blocking(move || {
+                let cwd = std::env::current_dir()?;
+                let id = worktree_at(Path::new(&root), &cwd)?.ok_or_else(|| {
+                    CliError::Other("run inside a managed worktree or pass --worktree ID".into())
+                })?;
+                Ok::<_, CliError>((id, Some(checked_out_branch(&cwd)?)))
+            })
+            .await
+            .map_err(std::io::Error::other)??
+        }
+    };
+    let request = Request::Inventory {
+        project_root: Some(project_root.clone()),
+        kind: InventoryKind::Worktrees,
+        state: None,
+    };
+    daemon_ctrl::ensure_daemon(socket).await?;
+    let response = output::check_response(client::send_request(socket, &request).await?, json)?;
+    let Response::Inventory(report) = response else {
+        return Err(CliError::Other(
+            "daemon returned no worktree inventory".into(),
+        ));
+    };
+    if !report.complete {
+        return Err(CliError::Other(
+            "daemon returned an incomplete worktree inventory".into(),
+        ));
+    }
+    let entry = report
+        .worktrees
+        .into_iter()
+        .find(|entry| entry.id == worktree_id)
+        .ok_or_else(|| CliError::Other(format!("worktree {worktree_id} not found")))?;
+    if let Some(branch) = checked_out_ref
+        && branch != format!("refs/heads/{}", entry.branch)
+    {
+        return Err(CliError::Other(format!(
+            "worktree {worktree_id} is checked out at {branch}; expected {}",
+            entry.branch
+        )));
+    }
+    let base = entry.base_branch.ok_or_else(|| {
+        CliError::Other(format!("worktree {worktree_id} has no recorded Git base"))
+    })?;
+    if let Some(number) = verify_pr {
+        if entry.parent_worktree_id.is_none() {
+            return Err(CliError::Other(
+                "--verify-pr requires a child worktree with a recorded parent".into(),
+            ));
+        }
+        let pr = read_pr_branches(Path::new(&project_root), number).await?;
+        verify_pr_branches(&pr, number, &entry.branch, &base)?;
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "worktree_id": entry.id,
+                "branch": entry.branch,
+                "base_branch": base,
+                "parent_worktree_id": entry.parent_worktree_id,
+            })
+        );
+    } else {
+        println!("{base}");
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrBranches {
+    base_ref_name: String,
+    head_ref_name: String,
+    is_cross_repository: bool,
+}
+
+async fn read_pr_branches(project: &Path, number: u64) -> Result<PrBranches, CliError> {
+    let mut command = tokio::process::Command::from(commands::project_command("gh", project));
+    let output = command
+        .args([
+            "pr",
+            "view",
+            &number.to_string(),
+            "--json",
+            "baseRefName,headRefName,isCrossRepository",
+        ])
+        .env_remove("GH_REPO")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let timeout = std::time::Duration::from_secs(30);
+    let output = tokio::time::timeout(timeout, output)
+        .await
+        .map_err(|_| CliError::RequestTimeout(timeout.as_secs()))??;
+    if !output.status.success() {
+        return Err(CliError::Other(format!(
+            "could not verify PR #{number}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn verify_pr_branches(
+    pr: &PrBranches,
+    number: u64,
+    branch: &str,
+    base: &str,
+) -> Result<(), CliError> {
+    let base = base.strip_prefix("refs/heads/").unwrap_or(base);
+    if pr.is_cross_repository || pr.head_ref_name != branch || pr.base_ref_name != base {
+        let suffix = if pr.is_cross_repository {
+            " in a different repository"
+        } else {
+            ""
+        };
+        return Err(CliError::Other(format!(
+            "PR #{number} has head {} and base {}{suffix}. Expected head {branch} and base {base} in this repository",
+            pr.head_ref_name, pr.base_ref_name
+        )));
+    }
+    Ok(())
+}
+
+pub fn migrate(all: bool, apply: bool, parent: Vec<String>, json: bool) -> Result<(), CliError> {
+    if all {
+        return migrate_registered_projects(apply, json);
+    }
+
+    let overrides = migration_overrides(parent)?;
+    // Locating a v1 checkout must not deserialize its manifest as v2.
+    let report = manifest::migrate_worktrees(
+        Path::new(&commands::project_root_string()?),
+        apply,
+        &overrides,
+    )
+    .map_err(CliError::WorkspaceManifest)?;
+    print_migration_report(&report, json)?;
+    if report.applied {
+        migration_applied();
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum MigrationRegistry {
+    Current {
+        registered: Vec<PathBuf>,
+        #[serde(default)]
+        removed: Vec<PathBuf>,
+        #[serde(default)]
+        legacy_pending: Vec<PathBuf>,
+    },
+    Legacy(Vec<PathBuf>),
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectMigration {
+    project_root: PathBuf,
+    #[serde(flatten)]
+    outcome: MigrationOutcome,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum MigrationOutcome {
+    Report(manifest::WorktreeMigrationReport),
+    Failed { error: String },
+}
+
+fn migrate_registered_projects(apply: bool, json: bool) -> Result<(), CliError> {
+    let registry = paths::project_registry_path(&paths::daemon_socket_path()?);
+    let (registered, excluded) = match std::fs::read(&registry) {
+        Ok(bytes) => match serde_json::from_slice(&bytes)? {
+            MigrationRegistry::Current {
+                registered,
+                mut removed,
+                legacy_pending,
+            } => {
+                removed.extend(legacy_pending);
+                (registered, removed)
+            }
+            MigrationRegistry::Legacy(registered) => (registered, Vec::new()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let home = canonicalize(paths::home_dir()?)?;
+    let home_state = paths::machine_home_state_path(&registry);
+    let home_state = canonicalize(&home_state).unwrap_or(home_state);
+    let excluded: Vec<_> = excluded
+        .into_iter()
+        .map(|root| canonicalize(&root).unwrap_or(root))
+        .collect();
+    let mut seen = Vec::<PathBuf>::new();
+    let mut results = Vec::new();
+    let mut applied = false;
+    let mut failed = false;
+    for registered_root in registered {
+        if !registered_root.is_absolute() {
+            continue;
+        }
+        let root = canonicalize(&registered_root);
+        let project_root = root.as_ref().unwrap_or(&registered_root).clone();
+        if project_root.parent().is_none()
+            || home.starts_with(&project_root)
+            || project_root.starts_with(&home_state)
+            || excluded.iter().any(|root| same_path(root, &project_root))
+            || seen.iter().any(|root| same_path(root, &project_root))
+        {
+            continue;
+        }
+        seen.push(project_root.clone());
+        let outcome = match root
+            .map_err(PuError::from)
+            .and_then(|root| manifest::migrate_worktrees(&root, apply, &BTreeMap::new()))
+        {
+            Ok(report) => {
+                applied |= report.applied;
+                MigrationOutcome::Report(report)
+            }
+            Err(PuError::NotInitialized) => continue,
+            Err(error) => {
+                failed = true;
+                MigrationOutcome::Failed {
+                    error: error.to_string(),
+                }
+            }
+        };
+        results.push(ProjectMigration {
+            project_root,
+            outcome,
+        });
+    }
+    print_migration_report(&results, json)?;
+    if applied {
+        migration_applied();
+    }
+    if failed {
+        return Err(CliError::Other(
+            "worktree migration failed for one or more projects".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn print_migration_report(report: &impl serde::Serialize, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", serde_json::to_string(report)?);
+    } else {
+        println!("{}", serde_json::to_string_pretty(report)?);
+    }
+    Ok(())
+}
+
+fn migration_applied() {
+    eprintln!(
+        "Migration applied. Refresh affected projects in PurePoint. If saved agent sessions or held messages need startup recovery, relaunch PurePoint and its daemon once after finishing all migrations."
+    );
+}
+
+fn migration_overrides(parent: Vec<String>) -> Result<BTreeMap<String, Option<String>>, CliError> {
+    let mut overrides = BTreeMap::new();
+    for entry in parent {
+        let (child, parent) = entry
+            .split_once('=')
+            .filter(|(child, parent)| {
+                !child.is_empty() && !parent.is_empty() && !parent.contains('=')
+            })
+            .ok_or_else(|| {
+                CliError::Other(format!("invalid --parent {entry:?}, use CHILD=PARENT"))
+            })?;
+        let parent = (parent != "root").then(|| parent.to_owned());
+        if overrides.insert(child.to_owned(), parent).is_some() {
+            return Err(CliError::Other(format!(
+                "duplicate --parent override for {child}"
+            )));
+        }
+    }
+    Ok(overrides)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pu_core::types::{Manifest, WorktreeEntry, WorktreeStatus};
+
+    fn git(path: &Path, args: &[&str]) {
+        let output = pu_core::process::command("git")
+            .args([
+                "-c",
+                "user.name=PurePoint",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.hooksPath=.unused-hooks-path",
+                "-c",
+                "core.longpaths=true",
+            ])
+            .args(args)
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn given_a_checkout_subdirectory_should_resolve_the_registered_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonicalize(temp.path()).unwrap();
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+        let checkout = pu_core::paths::worktree_path(&root, "wt-demo");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "pu/demo",
+                checkout.to_str().unwrap(),
+            ],
+        );
+        let nested = checkout.join("subproject");
+        std::fs::create_dir(&nested).unwrap();
+        let checkout_path = checkout.to_string_lossy().into_owned();
+        let mut state = Manifest::new(root.to_string_lossy().into_owned());
+        state.worktrees.insert(
+            "wt-demo".into(),
+            WorktreeEntry {
+                id: "wt-demo".into(),
+                name: "demo".into(),
+                path: checkout_path,
+                branch: "pu/demo".into(),
+                base_branch: None,
+                parent_worktree_id: None,
+                status: WorktreeStatus::Active,
+                agents: Default::default(),
+                created_at: chrono::Utc::now(),
+                merged_at: None,
+                error: None,
+            },
+        );
+        manifest::write_manifest(&root, &state).unwrap();
+        assert_eq!(
+            worktree_at(&root, &nested).unwrap().as_deref(),
+            Some("wt-demo")
+        );
+        assert_eq!(worktree_at(&root, &root).unwrap(), None);
+
+        let current = pu_core::paths::manifest_path(&root);
+        let legacy = pu_core::paths::legacy_manifest_path(&root);
+        std::fs::rename(&current, &legacy).unwrap();
+        assert!(matches!(
+            commands::channel::resolve_root(None, None, &nested),
+            Err(CliError::WorkspaceManifest(
+                pu_core::error::PuError::ManifestMigrationRequired
+            ))
+        ));
+        std::fs::rename(&legacy, &current).unwrap();
+
+        git(&nested, &["init", "--quiet"]);
+        assert_eq!(worktree_at(&root, &nested).unwrap(), None);
+    }
+
+    #[test]
+    fn given_migration_choices_should_distinguish_top_level_from_parent_id() {
+        let overrides = migration_overrides(vec!["wt-1=root".into(), "wt-2=wt-1".into()]).unwrap();
+        assert_eq!(overrides["wt-1"], None);
+        assert_eq!(overrides["wt-2"].as_deref(), Some("wt-1"));
+        assert!(migration_overrides(vec!["wt-1=root".into(), "wt-1=wt-2".into()]).is_err());
+    }
+
+    #[test]
+    fn given_a_child_pr_should_verify_its_expected_head_base_and_repository() {
+        let pr = |head: &str, base: &str, is_cross_repository| PrBranches {
+            head_ref_name: head.into(),
+            base_ref_name: base.into(),
+            is_cross_repository,
+        };
+        assert!(
+            verify_pr_branches(
+                &pr("pu/slice", "pu/feature", false),
+                42,
+                "pu/slice",
+                "refs/heads/pu/feature"
+            )
+            .is_ok()
+        );
+        for wrong in [
+            pr("pu/slice", "main", false),
+            pr("pu/other", "pu/feature", false),
+            pr("pu/slice", "pu/feature", true),
+        ] {
+            let error = verify_pr_branches(&wrong, 42, "pu/slice", "pu/feature").unwrap_err();
+            assert!(error.to_string().contains("PR #42"), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("Expected head pu/slice and base pu/feature"),
+                "{error}"
+            );
+        }
+    }
+}

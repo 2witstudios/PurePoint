@@ -224,6 +224,7 @@ done
             send(
                 &socket,
                 &Request::ConversationSend {
+                    expected_session_id: None,
                     agent_id: running.clone(),
                     text: text.into(),
                     attachments: Vec::new(),

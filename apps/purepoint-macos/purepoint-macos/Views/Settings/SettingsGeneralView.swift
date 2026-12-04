@@ -14,11 +14,14 @@ struct SettingsGeneralView: View {
     @AppStorage("PP_signal_completionSound") private var completionSound = false
 
     private var paletteItems: [CommandPaletteItem] {
+        // Child Worktree is listed so it can be ordered like every other row; the palette itself
+        // offers it only while a worktree is selected.
         CommandPaletteItem.buildItems(
             builtInVariants: AgentVariant.variantsWithWorktree,
             agents: appState.agentsHubState.agents,
             swarms: appState.agentsHubState.swarms,
-            preferredOrder: settingsState.commandPaletteOrder
+            preferredOrder: settingsState.commandPaletteOrder,
+            childWorktreeSubtitle: AgentVariant.childWorktree.subtitle
         )
     }
 
