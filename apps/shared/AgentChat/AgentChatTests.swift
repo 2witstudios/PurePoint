@@ -53,13 +53,37 @@ final class AgentChatTriggerTests: XCTestCase {
         ChatComposerTrigger.find(in: text, cursor: cursor ?? (text as NSString).length)
     }
 
-    func testSlashOpensOnlyAtTheStartOfTheMessage() {
+    func testSlashOpensCommandsAtTheStartAndSkillsLater() {
         XCTAssertEqual(find("/"), ChatComposerTrigger(kind: .command, query: "", range: NSRange(location: 0, length: 1)))
         XCTAssertEqual(find("/rev")?.query, "rev")
         XCTAssertEqual(find("/rev")?.kind, .command)
-        XCTAssertNil(find("see /rev"))
+        XCTAssertEqual(find("see /")?.kind, .skill)
+        XCTAssertEqual(find("see /rev")?.query, "rev")
+        XCTAssertEqual(find("see /plugin:rev")?.query, "plugin:rev")
+        XCTAssertNil(find("see /rev,then"))
+        XCTAssertEqual(find("see\n/rev")?.kind, .skill)
         XCTAssertNil(find("a/b"))
+        XCTAssertNil(find("see /src/main.rs", 7), "the rest of the word identifies the path")
         XCTAssertNil(find("/review now"), "a finished command with an argument is no longer completing")
+    }
+
+    func testInlineSkillReplacesTheWordAndKeepsProseAndPunctuation() {
+        let draft = "Use /revie, then /sim on the diff"
+        let first = find(draft, 8)!.applying("/review ", to: draft)
+        XCTAssertEqual(first.text, "Use /review, then /sim on the diff")
+        let second = find(first.text, 22)!.applying("/simplify ", to: first.text)
+        XCTAssertEqual(second.text, "Use /review, then /simplify on the diff")
+        XCTAssertEqual(second.cursor, 28)
+    }
+
+    func testInlineSkillStopsBeforePunctuationEvenWhenMoreProseFollows() throws {
+        for tail in [",then continue", ": then continue", ":then continue", "—then continue"] {
+            let draft = "Use /rev" + tail
+            let trigger = try XCTUnwrap(find(draft, 8))
+            let completion = trigger.applying("/review ", to: draft)
+            XCTAssertEqual(completion.text, "Use /review" + tail)
+            XCTAssertEqual(completion.cursor, 11)
+        }
     }
 
     func testAtOpensAtTheStartOfAWord() {

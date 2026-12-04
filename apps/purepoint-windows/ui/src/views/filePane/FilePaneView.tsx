@@ -7,6 +7,7 @@
 // and for a Markdown file the Code / Preview picker (WIN-8.6; the session remembers it, Preview
 // first). The tree is FileTreeSidebarView; the content is FileEditorContent, or the
 // MarkdownPreviewView.
+import { filePathDrag } from '../../services/filePathDrag';
 import { useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import { detectEditorLanguage } from '../../model/editorLanguage';
@@ -109,7 +110,11 @@ export function FilePaneView({
               size={12}
               className="file-pane-file-icon"
             />
-            <span className="file-pane-file-name" data-testid="file-pane-name">
+            <span
+              className="file-pane-file-name"
+              data-testid="file-pane-name"
+              {...filePathDrag(file.id, host.identity)}
+            >
               {file.name}
             </span>
             {file.isDirty && (

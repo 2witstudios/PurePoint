@@ -24,8 +24,6 @@ enum SidebarMenuAction: Equatable {
     case removeProject
     case moveProjectUp
     case moveProjectDown
-    case newAgentInWorktree
-    case newTerminalInWorktree
 }
 
 /// One line of a sidebar menu.
@@ -43,15 +41,9 @@ enum SidebarMenus {
         case .worktree(let worktree): return worktreeMenu(worktree)
         case .project(let project): return projectMenu(project)
         case .machine(let machine): return machineMenu(machine)
-        case .sectionHeader: return []
+        case .sectionHeader, .localMachine: return []
         }
     }
-
-    /// The menu behind a worktree row's add button.
-    static let worktreeAddMenu: [SidebarMenuEntry] = [
-        .action("New Agent", .newAgentInWorktree),
-        .action("New Terminal", .newTerminalInWorktree),
-    ]
 
     /// The machine's menu actions, reachable from VoiceOver's actions rotor.
     static func machineAccessibilityActions(_ machine: MachineState) -> [(name: String, action: SidebarMenuAction)] {
@@ -231,12 +223,6 @@ extension SidebarConfirmation {
     }
 
     static func removeProject(_ project: ProjectState) -> SidebarConfirmation {
-        if !project.isRemote, project.appState?.isPointGuardFolder(project.projectRoot) == true {
-            return SidebarConfirmation(
-                title: "Remove \(project.projectName)?",
-                message: "Point Guard still uses this folder, so it only leaves the sidebar on this Mac.",
-                confirmTitle: "Remove")
-        }
         let machine = project.isRemote ? SidebarMenus.machineName(of: project) : nil
         let aliveCount = project.allAgents.filter { $0.status.isAlive && !$0.suspended }.count
         let agents =
@@ -248,7 +234,7 @@ extension SidebarConfirmation {
         return SidebarConfirmation(
             title: machine.map { "Remove \(project.projectName) from \($0)?" } ?? "Remove \(project.projectName)?",
             message: "It disappears from PurePoint on \(machine ?? "this Mac") and every device connected to it."
-                + agents + " Any other session in the folder is stopped. The folder and .pu/ are kept."
+                + agents + " Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept."
                 + unsavedWarning(unsavedFileNames(in: project)),
             confirmTitle: "Remove")
     }

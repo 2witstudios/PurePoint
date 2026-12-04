@@ -7,7 +7,7 @@
 
 import { useMemo } from 'react';
 import { createStore, useStore } from 'zustand';
-import type { SidebarSelection } from '../../model/sidebarItem.ts';
+import type { MachineSnapshot, SidebarSelection } from '../../model/sidebarItem.ts';
 import type { SidebarMenuContext } from '../../model/sidebarMenu.ts';
 import type { WorkspaceRegistryState } from '../../state/workspaceRegistry.ts';
 import { useAppState } from '../shell/appContext.ts';
@@ -53,7 +53,22 @@ export function SidebarOutlineView({
   // Snapshots of the live states: what the sidebar reads from each. The controller compares what
   // they show before it rebuilds anything.
   const projectSnapshots = projects.map((project) => project.snapshot());
-  const machineSnapshots = machines.map((machine) => machine.snapshot());
+  const local: MachineSnapshot = {
+    id: 'local',
+    name: 'Windows',
+    sshHost: '',
+    isLocal: true,
+    state: { kind: 'connected', daemon: { kind: 'running' } },
+    statusText: 'This machine',
+    actionError: null,
+    isStartingDaemon: false,
+    hiddenProjectCount: 0,
+    hiddenCountRevision: 0,
+    hasLoadedProjects: true,
+    projects: projectSnapshots,
+    home: app.localHome?.snapshot() ?? null,
+  };
+  const machineSnapshots = [local, ...machines.map((machine) => machine.snapshot())];
 
   const callbacks = useMemo(
     () => wireCallbacks(app, { select: onSelectionChange }),
@@ -84,7 +99,7 @@ export function SidebarOutlineView({
 
   return (
     <SidebarOutlineViewController
-      projects={projectSnapshots}
+      projects={[]}
       machines={machineSnapshots}
       workspacesByProject={workspacesByProject}
       activeWorkspaceId={activeWorkspaceId}

@@ -57,7 +57,10 @@ struct PointGuardPaneControls: View {
                 Divider()
                 ScrollView {
                     #if os(macOS)
-                    PointGuardSetupView(service: appState.pointGuardService, chat: model).padding(24)
+                    PointGuardSetupView(
+                        service: appState.pointGuardService, chat: model,
+                        homeMachines: appState.machines.map { ($0.id.uuidString.lowercased(), $0.machine.name) }
+                    ).padding(24)
                     #else
                     PointGuardSetupView(chat: model).padding(24)
                     #endif

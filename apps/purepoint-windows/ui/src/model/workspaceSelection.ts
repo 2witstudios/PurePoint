@@ -6,7 +6,10 @@
 // store under `purepoint.workspaceSelection.v1`. Storage can be missing or throw (private
 // windows, blocked site data); selection is a convenience, so failures read as "nothing saved".
 
+import type { WorktreeDestination } from './sidebarItem';
+
 export const WORKSPACE_SELECTION_KEY = 'purepoint.workspaceSelection.v1';
+const WORKTREE_SELECTION_KEY = 'purepoint.worktreeSelection.v1';
 
 /** The part of `Storage` this needs, so tests and non-browser callers can pass their own. */
 export type SelectionStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -51,6 +54,33 @@ export function loadWorkspaceSelection(
     if (typeof parsed !== 'object' || parsed === null) return null;
     const id = (parsed as Partial<Record<keyof StoredSelection, unknown>>).activeWorkspaceId;
     return typeof id === 'string' ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep worktree selection separate so it does not change existing workspace restore. */
+export function saveWorktreeSelection(
+  destination: WorktreeDestination | null,
+  storage: SelectionStorage | null,
+): void {
+  try {
+    if (destination === null) storage?.removeItem(WORKTREE_SELECTION_KEY);
+    else storage?.setItem(WORKTREE_SELECTION_KEY, JSON.stringify(destination));
+  } catch {
+    // Storage may be blocked or unavailable.
+  }
+}
+
+export function loadWorktreeSelection(
+  storage: SelectionStorage | null,
+): WorktreeDestination | null {
+  try {
+    const raw = storage?.getItem(WORKTREE_SELECTION_KEY);
+    if (raw == null) return null;
+    const value = JSON.parse(raw) as Partial<Record<keyof WorktreeDestination, unknown>> | null;
+    if (typeof value?.projectId !== 'string' || typeof value.worktreeId !== 'string') return null;
+    return { projectId: value.projectId, worktreeId: value.worktreeId };
   } catch {
     return null;
   }

@@ -266,6 +266,9 @@ struct AppCommands: Commands {
     // MARK: - Command Palette
 
     private func showNewAgentPalette() {
+        #if os(macOS)
+        if appState.showEnvironmentPaletteIfSelected(settings: settingsState) { return }
+        #endif
         if registry.activeWorkspace?.isPointGuard == true || appState.activeSidebarSelection == .nav(.dashboard) {
             appState.newPointGuardTab()
             return
@@ -280,6 +283,7 @@ struct AppCommands: Commands {
 
         let hub = appState.agentsHubState
         let sel = appState.activeSidebarSelection
+        let destination = project.worktreePaletteDestination(selection: sel)
         #if os(macOS)
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
@@ -288,13 +292,14 @@ struct AppCommands: Commands {
                 builtInVariants: AgentVariant.variantsWithWorktree,
                 agents: hub.agents,
                 swarms: hub.swarms,
-                preferredOrder: settingsState.commandPaletteOrder
+                preferredOrder: settingsState.commandPaletteOrder,
+                worktreeSubtitle: destination.subtitle
             )
 
             CommandPalettePanel.show(
                 relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
             ) { result in
-                project.handlePaletteResult(result, selection: sel, hub: hub)
+                project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
             }
         }
         #else
@@ -305,12 +310,13 @@ struct AppCommands: Commands {
                 builtInVariants: AgentVariant.variantsWithWorktree,
                 agents: hub.agents,
                 swarms: hub.swarms,
-                preferredOrder: settingsState.commandPaletteOrder
+                preferredOrder: settingsState.commandPaletteOrder,
+                worktreeSubtitle: destination.subtitle
             )
 
             AppLifecycleHooks.presentPalette?(
                 CommandPalettePresentation(items: items, usePointGuardNames: settingsState.usePointGuardNames) { result in
-                    project.handlePaletteResult(result, selection: sel, hub: hub)
+                    project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
                 }
             )
         }

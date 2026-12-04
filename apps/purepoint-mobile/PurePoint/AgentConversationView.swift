@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A chat agent on the iPhone (CHAT-5.2): the shared `AgentChatScreen` (`apps/shared/AgentChat/`)
 /// driven by this agent's `PhoneConversation`, which reads and acts on it over the bridge.
-/// The header opens plan and usage sheets. With View only, the transcript stays live
+/// The host can supply the workspace header. With View only, the transcript stays live
 /// and the composer and approval controls are hidden.
 struct AgentConversationView: View {
     let conversation: PhoneConversation
@@ -14,13 +14,14 @@ struct AgentConversationView: View {
     var agentNames: [String: String] = [:]
     var onOpenSignInTerminal: ((String) async -> Void)? = nil
     var allowRetry = true
+    var showsHeader = true
     let onClose: () -> Void
 
     var body: some View {
         let banner = self.banner
         AgentChatScreen(
             controls: conversation, agentName: agentLabel, project: project, branch: branch,
-            codeHighlighter: .treeSitter, phoneLayout: true, fallbackTitle: agentName,
+            codeHighlighter: .treeSitter, phoneLayout: true, showsHeader: showsHeader, fallbackTitle: agentName,
             allowRetry: allowRetry, welcomeBanner: banner,
             onSignIn: signInAction
         ) {

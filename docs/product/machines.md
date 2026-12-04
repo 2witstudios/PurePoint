@@ -60,7 +60,7 @@ Alternative considered: a dedicated mTLS worker protocol with enrollment, ledger
 
 - Given a new machine with a reachable SSH alias and a running daemon, should list its registered projects, worktrees and agents under that machine in the sidebar.
 - Given a reachable machine whose daemon is stopped, should show it as connected with the daemon stopped and offer Start daemon; should not start it automatically.
-- Given a remote daemon with a different protocol version, should show the machine as incompatible and make no other requests.
+- Given a remote daemon with an unsupported protocol version, should show the machine as incompatible and make no other requests.
 - Given an unreachable machine, should show it offline and retry with backoff without blocking local projects.
 - Given a remote agent, should attach, send input, resize and kill it exactly like a local agent.
 - Given a remote terminal, should open clicked web URLs and OSC 8 hyperlinks on the viewing Mac. Text selection and Cmd+C/Cmd+V use that Mac's clipboard; ordinary clicks and drags are not sent to the remote TUI. Option-click/drag opts into remote mouse handling; Command-click stays local. Native selection covers the displayed terminal buffer, so scroll a fullscreen TUI to the desired text before selecting it.
@@ -176,6 +176,14 @@ The Windows app and `pu --machine` run `ssh.exe -T -o BatchMode=yes -o ConnectTi
 
 **Windows client.** The app's per-machine session runs `ssh.exe -T -o BatchMode=yes -o ConnectTimeout=10 -o TCPKeepAlive=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ControlMaster=no -o ControlPath=none <ssh_host> <mux relay>`, where `<mux relay>` is the wrapped command above for a Unix machine and `pu daemon proxy --mux` for a Windows machine. Every probe, request, subscription and attach for the machine is a channel. Opening a channel while the session is down waits for it, up to the request's own timeout.
 
+### Project registry
+
+Protocol 18 clients can connect to a protocol 17 remote daemon and fall back to `init` when that daemon rejects the new picker request. Durable removal and stale-init protection require the protocol 18 daemon.
+
+Each daemon owns the ordered, persistent registry of its projects. **Remove Project** on any client unregisters the selected project from that daemon. Clients follow the registry on reconnect or when it changes. A partial manifest inventory can supply available rows, while the project registry determines removals. Keep unrelated cached rows when membership cannot be determined.
+
+Removal preserves the checkout, Git data, worktrees, layouts and `.pu/`. Explicit Open Project or `pu projects add` registers the saved project again. **Hide Project** stays a device-local choice. See [Removing and reopening projects](cli.md#removing-and-reopening-projects) for the suspend and retry behavior.
+
 ### Daemon file and git requests (protocol version 9)
 
 All paths are absolute paths on the daemon host. Each is canonicalized and must lie inside a registered project root, one of its worktrees (a manifest worktree path counts only if it canonicalizes strictly inside `<root>/.pu/worktrees/`, and never `/` or an ancestor of the root or `$HOME`), or an allowlisted agent transcript directory (`~/.claude/projects`, `~/.codex/sessions`, `~/.local/share/opencode`; read-only: `fs_write` and `fs_delete` refuse them). Git metadata (any path with a `.git` component) is also read-only, so a write cannot plant repository config such as `diff.external` for a later `git_exec`. Otherwise the daemon answers `Error { code: "path_not_allowed" }`. Binary data is standard base64.
@@ -184,9 +192,9 @@ All paths are absolute paths on the daemon host. Each is canonicalized and must 
 |---|---|---|
 | `fs_list` | `path`, `recursive` (default false), `include_hidden` (default true), `max_entries` (default 20000, clamped to 100000) | `fs_list_result { path, entries: [{ name, path, is_dir, is_symlink, size, modified_ms, ignored }], truncated }` |
 | `fs_list` with `directories_only: true` (folder browsing, for choosing a project root) | `path` (absolute; `~` or a `~/` prefix names the daemon user's home), `include_hidden`, `max_entries` | `fs_list_result` listing only the directory's subdirectories (symlinks to directories included, `is_symlink` set), non-recursively, with `size`, `modified_ms` 0 and `ignored` false. The only fs request not confined to the roots above — there is no root yet — so it never reports files, contents or ignore state: directory names only, which the socket's owner can already reach. A daemon without it ignores the field and refuses the path (`path_not_allowed`) |
-| `fs_stat` | `path` | `fs_stat_result { path, exists, is_dir, size, modified_ms }` |
+| `fs_stat` | `path` | `fs_stat_result { path, exists, is_dir, size, modified_ms, supports_exclusive_create? }` |
 | `fs_read` | `path`, `max_bytes` (default 1048576, clamped to 8 MiB) | `fs_read_result { path, data_base64, size, modified_ms, truncated }`; regular files only, else `Error { code: "not_a_file" }` (`"is_directory"` for a directory) |
-| `fs_write` | `path`, `data_base64`, `expected_modified_ms` (optional), `create_dirs` (default false) | `fs_write_result { path, size, modified_ms }` or `Error { code: "conflict" }` |
+| `fs_write` | `path`, `data_base64`, `expected_modified_ms` (optional, `-1` requires a missing destination), `create_dirs` (default false) | `fs_write_result { path, size, modified_ms }` or `Error { code: "conflict" }` |
 | `fs_delete` | `path` | `ok`; a root or any ancestor of one (e.g. `<root>/.pu/worktrees`) is refused |
 | `subscribe_fs` | `root`, `recursive` (default true) | `fs_subscribed`, then stream of `fs_event { root, paths: [String] }` (coalesced, ~200 ms). If a native recursive watch cannot be set up (e.g. the Linux inotify watch limit), the daemon polls the tree every 30 s instead |
 | `git_exec` | `cwd`, `program` (`git` or `gh`), `args: [String]`, `stdin_base64` (optional), `timeout_ms` (default 30000, clamped to 120000) | `git_exec_result { exit_code, stdout_base64, stderr_base64, truncated }` (each stream capped at 8 MiB) |
@@ -248,3 +256,13 @@ Findings name the exact change: `MaxStartups` below 30 → `MaxStartups 30:<rate
 - **Server refusing logins**: sshd `MaxStartups` (default `10:30:100`) randomly drops unauthenticated connections once 10 are in progress, and fail2ban, sshguard and `ufw limit` (6 connections per 30 s) ban the client. ssh then fails before authentication; PurePoint reports it as such (MACH-018) and `pu doctor --machine` names the setting.
 - **Mux relay outlives its client**: a client that vanished without closing stdin (a killed `ssh.exe` whose sshd has not noticed yet) leaves the relay with no input; the 60 s input timeout ends it and its daemon connections.
 - **Slow or stalled links**: every remote file and git call runs off Swift's shared concurrency pool (a dedicated queue per git service and for host I/O), so a degraded machine cannot stall local projects.
+
+## Home sessions and Environments
+
+The desktop Environments sidebar starts with the current machine and then lists connected or saved SSH machines. Each machine groups its account's Home sessions above its registered projects. A machine's **+** and the New shortcut in that machine context open the same terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
+
+**Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered project appears under the machine after Git and PurePoint initialization succeed.
+
+Home agent IDs, receipts and layouts belong to the authenticated daemon account and live in its private state beside the project registry. They are separate from the home directory used as the process's working directory. Registering or removing a project does not affect Home sessions. Restarting a client can reattach to a live terminal. Restarting the daemon preserves the agent records and provider-native chat session identifiers. A machine that cannot report its Home workspace must never fall back to the computer running the UI.
+
+Paired Apple clients receive Home sessions only after the owner grants the specific machine account under that device's access settings. For headless hosts, use `pu phone grant-home <device> on --machine-id <id>`. Omit the machine ID for the host account itself. Existing terminal and workspace permissions still determine what the device can do. Revoking the Home grant closes its terminal streams and fences pending Home requests. A saved grant belongs to the original account workspace even if the SSH entry is later pointed at a different host.

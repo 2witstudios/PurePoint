@@ -40,6 +40,17 @@ struct CommandPaletteOrderTests {
         #expect(palette.map(\.displayName) == ["OpenCode", "Codex", "Claude", "Terminal", "Files", "Browser"])
     }
 
+    @Test func givenAParentBranchShouldDescribeTheWorktreeDestinationWithoutChangingItsIdentity() throws {
+        let palette = CommandPaletteItem.buildItems(
+            builtInVariants: AgentVariant.variantsWithWorktree, agents: [], swarms: [],
+            worktreeSubtitle: "Create under pu/integration")
+        let worktree = try #require(palette.first { $0.showsNameField })
+
+        #expect(worktree.id == "builtin:claude:worktree")
+        #expect(worktree.subtitle == "Create under pu/integration")
+        #expect(palette.first(where: { $0.displayName == "Terminal" })?.subtitle == "Shell session")
+    }
+
     @Test func movingEntriesPersistsAcrossSettingsInstances() throws {
         let suite = "CommandPaletteOrderTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

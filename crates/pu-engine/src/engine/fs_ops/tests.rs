@@ -1,4 +1,29 @@
 use super::*;
+
+#[test]
+fn exclusive_layout_creation_falls_back_without_links_and_preserves_an_existing_file() {
+    use std::io::ErrorKind;
+    let dir = tempfile::tempdir().unwrap();
+    let temporary = dir.path().join("complete");
+    let target = dir.path().join("workspaces.json");
+    let unsupported = |_: &Path, _: &Path| Err(ErrorKind::Unsupported.into());
+    std::fs::write(&temporary, b"first").unwrap();
+    assert_eq!(
+        publish_exclusive(&temporary, &target, false, unsupported)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    publish_exclusive(&temporary, &target, true, unsupported).unwrap();
+    std::fs::write(&temporary, b"second").unwrap();
+    assert_eq!(
+        publish_exclusive(&temporary, &target, true, unsupported)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"first");
+}
 use pu_core::canon::CanonicalPath;
 use tempfile::TempDir;
 
@@ -147,6 +172,7 @@ fn register_worktree(root: &Path, id: &str, path: &Path) {
             path: p(path),
             branch: format!("pu/{id}"),
             base_branch: None,
+            parent_worktree_id: None,
             status: pu_core::types::WorktreeStatus::Active,
             agents: Default::default(),
             created_at: chrono::Utc::now(),
@@ -312,6 +338,83 @@ async fn given_huge_max_bytes_should_clamp_read_to_cap() {
         }
         other => panic!("unexpected {other:?}"),
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_expected_missing_file_should_create_once_and_preserve_concurrent_content() {
+    let (engine, _tmp, root, _outside) = setup().await;
+    let file = root.join("new.txt");
+    let write = |content: &'static [u8]| {
+        engine.handle_request(Request::FsWrite {
+            path: p(&file),
+            data_base64: b64(content),
+            expected_modified_ms: Some(-1),
+            create_dirs: false,
+        })
+    };
+
+    let (first, second) = tokio::join!(write(b"first"), write(b"second"));
+    if matches!(first, Response::FsWriteResult { .. }) {
+        assert_error(second, "conflict");
+        assert_eq!(std::fs::read(&file).unwrap(), b"first");
+    } else {
+        assert_error(first, "conflict");
+        assert!(
+            matches!(second, Response::FsWriteResult { .. }),
+            "{second:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+    }
+    assert!(std::fs::read_dir(&root).unwrap().all(|entry| {
+        let name = entry.unwrap().file_name();
+        !name.to_string_lossy().starts_with(".new.txt.pu-write-")
+    }));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn given_simultaneous_layout_writes_should_reject_the_stale_revision_and_keep_both_tabs_on_retry()
+ {
+    let (engine, _tmp, root, _outside) = setup().await;
+    let path = root.join(".pu/workspaces.json");
+    let write = |tabs: Vec<&str>, revision| {
+        let layout = serde_json::json!({ "tabs": tabs });
+        engine.handle_request(Request::FsWrite {
+            path: p(&path),
+            data_base64: b64(&serde_json::to_vec(&layout).unwrap()),
+            expected_modified_ms: Some(revision),
+            create_dirs: true,
+        })
+    };
+
+    let Response::FsWriteResult {
+        modified_ms: initial,
+        ..
+    } = write(vec!["anchor"], -1).await
+    else {
+        panic!("could not seed layout");
+    };
+    let (one, two) = tokio::join!(
+        write(vec!["anchor", "one"], initial),
+        write(vec!["anchor", "two"], initial)
+    );
+    let (winner, rejected, first, second) = match one {
+        Response::FsWriteResult { .. } => (one, two, "one", "two"),
+        _ => (two, one, "two", "one"),
+    };
+    let Response::FsWriteResult {
+        modified_ms: saved, ..
+    } = winner
+    else {
+        panic!("neither writer committed: {winner:?}, {rejected:?}");
+    };
+    assert_error(rejected, "conflict");
+    assert!(saved > initial);
+    assert!(matches!(
+        write(vec!["anchor", first, second], saved).await,
+        Response::FsWriteResult { modified_ms, .. } if modified_ms > saved
+    ));
+    let layout: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(layout["tabs"], serde_json::json!(["anchor", first, second]));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -608,12 +711,42 @@ fn given_directories_only_over_max_should_truncate() {
 }
 
 #[test]
+fn given_empty_layout_lock_directory_should_refuse_delete_before_first_write() {
+    let tmp = TempDir::new().unwrap();
+    let project = tmp.path().canonical().unwrap();
+    let directory = project.join(".pu");
+    std::fs::create_dir(&directory).unwrap();
+    let roots = FsRoots {
+        writable: vec![project.clone()],
+        all: vec![project],
+    };
+    assert_error(fs_delete(&p(&directory), &roots), "path_not_allowed");
+    assert!(directory.is_dir());
+    let nested = roots.writable[0].join("unregistered/.pu/workspaces.json");
+    assert_error(
+        fs_write(&p(&nested), &roots.writable, &b64(b"{}"), Some(-1), true),
+        "path_not_allowed",
+    );
+    assert!(!nested.exists());
+
+    let layout = directory.join("workspaces.json");
+    let _lock = pu_core::private_fs::lock_workspace_layout(&layout)
+        .unwrap()
+        .expect("the first writer creates the lock");
+    let lock = directory.join(pu_core::private_fs::WORKSPACE_LAYOUT_LOCK);
+    assert_error(fs_delete(&p(&directory), &roots), "path_not_allowed");
+    assert_error(fs_delete(&p(&lock), &roots), "path_not_allowed");
+    assert!(lock.is_file());
+}
+
+#[test]
 fn given_ancestor_of_a_root_should_refuse_delete() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().canonical().unwrap().join("p");
     let worktree = project.join(".pu/worktrees/wt-1");
     std::fs::create_dir_all(&worktree).unwrap();
-    std::fs::write(project.join(".pu/manifest.json"), "{}").unwrap();
+    let manifest = pu_core::paths::manifest_path(&project);
+    std::fs::write(&manifest, "{}").unwrap();
     let roots = FsRoots {
         writable: vec![worktree.clone(), project.clone()],
         all: vec![worktree.clone(), project.clone()],
@@ -626,7 +759,7 @@ fn given_ancestor_of_a_root_should_refuse_delete() {
         assert_error(fs_delete(&p(&path), &roots), "path_not_allowed");
     }
     assert!(worktree.exists());
-    let resp = fs_delete(&p(&project.join(".pu/manifest.json")), &roots);
+    let resp = fs_delete(&p(&manifest), &roots);
     assert!(matches!(resp, Response::Ok), "{resp:?}");
 }
 

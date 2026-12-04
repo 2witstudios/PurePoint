@@ -43,7 +43,7 @@ describe('SidebarOutlineModelTests', () => {
     const nodes = buildSidebarTree([], [machine], {});
 
     expect(nodes.map((node) => node.id)).toEqual([
-      'section:MACHINES',
+      'section:ENVIRONMENTS',
       'machine-node:' + machine.id.toLowerCase(),
     ]);
     expect(nodes[1]?.rowKey).toBe(machineKey(machine.id));
@@ -99,10 +99,10 @@ describe('SidebarOutlineModelTests', () => {
     if (workspaceRow === undefined) throw new Error('no workspace row');
 
     expect(selectionFor(projectRow)).toEqual(selection.project(project.projectId));
-    expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0'));
+    expect(selectionFor(worktree)).toEqual(selection.worktree('wt-0', project.projectId));
     expect(selectionFor(workspaceRow)).toEqual(selection.workspace(workspace.id));
     expect(selectionFor(section)).toBeNull();
-    expect(selectionFor(machineRow)).toBeNull();
+    expect(selectionFor(machineRow)).toEqual(selection.environment(machine.id));
     expect(isSelectable(section)).toBe(false);
     expect(isSelectable(machineRow)).toBe(true);
     expect(targetId(selection.nav('agents'))).toBeNull();
@@ -363,6 +363,15 @@ describe('ActiveProjectRoutingTests', () => {
       workspacesByProject: {},
     });
 
+    expect(state.activeProjectRoot).toBe('/b');
+  });
+
+  it('selects the clicked project if two hosts report the same worktree id', () => {
+    const projects = [localProject('/a', [], 'wt-1'), localProject('/b', [], 'wt-1')];
+    const state = updateActiveProject(fresh, selection.worktree('wt-1', '/b'), {
+      projects,
+      workspacesByProject: {},
+    });
     expect(state.activeProjectRoot).toBe('/b');
   });
 

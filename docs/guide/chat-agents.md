@@ -8,7 +8,7 @@ The agent stays signed in the way you signed it in, so a chat uses the plan you 
 
 The CLI, apps, swarms, schedules, and point guard tools open new agents as chats when their installed programs support chat. Automatic selection opens other agents and command spawns in a terminal. On macOS, iPad, and Windows, turn off **Open new agents as chats** in Settings › Agents to use terminals for app spawns.
 
-With a project workspace selected, **New Agent** opens a tab in its focused pane. Use **New Tab** in any pane to open a chat there, or **Split Right** or **Split Below** to open it in a new pane. The same controls stay available after the chat opens.
+**New Agent** and the project or worktree’s **+** open a separate workspace. Use the pane’s **New Tab** or the new-tab shortcut to open another chat in that pane. **Split Right** or **Split Below** opens a new pane. The pane controls stay available after the chat opens.
 
 Settings › Agents also lists each agent with what PurePoint found: whether it is installed, its version, whether it is signed in, and whether it opens as a chat. `pu doctor` prints the same list:
 

@@ -592,7 +592,7 @@ fn given_kill_request_without_exclude_should_default_empty() {
 #[test]
 fn given_protocol_version_should_be_current() {
     // Intentional hardcoded check — update when the protocol version is bumped.
-    assert_eq!(PROTOCOL_VERSION, 17);
+    assert_eq!(PROTOCOL_VERSION, 19);
 }
 
 // --- GridCommand round-trips ---
@@ -2592,6 +2592,7 @@ fn given_fs_and_git_responses_should_round_trip_with_spec_shapes() {
                 is_dir: true,
                 size: 0,
                 modified_ms: 1,
+                supports_exclusive_create: Some(true),
             },
             "fs_stat_result",
         ),

@@ -177,7 +177,7 @@ fn allowed_roots(projects: &[String], home: Option<&Path>) -> FsRoots {
             continue;
         };
         // However it got registered (legacy registry entry, auto-registration of a
-        // directory with a `.pu/manifest.json` such as `$HOME`), a root this broad
+        // directory with a PurePoint manifest such as `$HOME`), a root this broad
         // would expose the whole home directory: it is never an fs root.
         if is_too_broad_project_root(&canonical, home) {
             continue;
@@ -566,6 +566,7 @@ fn fs_stat(path: &str, roots: &[PathBuf]) -> Response {
             is_dir: meta.is_dir(),
             size: if meta.is_dir() { 0 } else { meta.len() },
             modified_ms: modified_ms(&meta),
+            supports_exclusive_create: Some(true),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Response::FsStatResult {
             path: path_string(&resolved),
@@ -573,6 +574,7 @@ fn fs_stat(path: &str, roots: &[PathBuf]) -> Response {
             is_dir: false,
             size: 0,
             modified_ms: 0,
+            supports_exclusive_create: Some(true),
         },
         Err(e) => io_error(&resolved, &e),
     }
@@ -712,13 +714,49 @@ fn fs_write(
         Ok(p) => p,
         Err(e) => return e,
     };
-    if is_git_metadata(&resolved) || is_executable_pu_config(&resolved) {
+    if let Err(error) = pu_core::private_fs::validate_workspace_layout_destination(Path::new(path))
+    {
+        return io_error(Path::new(path), &error);
+    }
+    if is_git_metadata(&resolved)
+        || is_executable_pu_config(&resolved)
+        || pu_core::private_fs::is_workspace_layout_lock(Path::new(path))
+        || pu_core::private_fs::is_workspace_layout_lock(&resolved)
+    {
         return not_allowed(&resolved);
     }
     let data = match BASE64_STANDARD.decode(data_base64) {
         Ok(d) => d,
         Err(e) => return fs_error("invalid_base64", format!("data_base64: {e}")),
     };
+    let Some(parent) = resolved.parent() else {
+        return not_allowed(&resolved);
+    };
+    let is_layout = pu_core::private_fs::is_workspace_layout(&resolved);
+    // Recursive deletion already protects every registered root and ancestor.
+    // Reserved workspace files can only be written beside one of those roots.
+    if is_layout
+        && !parent
+            .parent()
+            .is_some_and(|root| roots.iter().any(|entry| entry == root))
+    {
+        return not_allowed(&resolved);
+    }
+    if is_layout
+        && create_dirs
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return io_error(&resolved, &e);
+    }
+    let _layout_lock = match pu_core::private_fs::lock_workspace_layout(&resolved) {
+        Ok(lock) => lock,
+        Err(e) => return io_error(&resolved, &e),
+    };
+    for entry in [Path::new(path), resolved.as_path()] {
+        if let Err(error) = pu_core::private_fs::validate_workspace_layout_destination(entry) {
+            return io_error(entry, &error);
+        }
+    }
     let existing = match std::fs::metadata(&resolved) {
         Ok(meta) => Some(meta),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -730,9 +768,10 @@ fn fs_write(
             format!("{} is a directory", resolved.display()),
         );
     }
+    let create_exclusively = expected_modified_ms == Some(-1);
     if let Some(expected) = expected_modified_ms {
         let current = existing.as_ref().map(modified_ms);
-        if current != Some(expected) {
+        if current.unwrap_or(-1) != expected {
             return fs_error(
                 "conflict",
                 format!(
@@ -743,13 +782,26 @@ fn fs_write(
             );
         }
     }
-    let Some(parent) = resolved.parent() else {
-        return not_allowed(&resolved);
-    };
-    if create_dirs && let Err(e) = std::fs::create_dir_all(parent) {
-        return io_error(parent, &e);
+    if !is_layout
+        && create_dirs
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return io_error(&resolved, &e);
     }
-    if let Err(e) = write_atomically(&resolved, parent, &data, existing.as_ref()) {
+    if let Err(e) = write_atomically(
+        &resolved,
+        parent,
+        &data,
+        existing.as_ref(),
+        create_exclusively,
+        is_layout.then(|| existing.as_ref().map_or(0, |meta| modified_ms(meta) as u64)),
+    ) {
+        if create_exclusively && e.kind() == std::io::ErrorKind::AlreadyExists {
+            return fs_error(
+                "conflict",
+                "The file appeared before the conditional create",
+            );
+        }
         return io_error(&resolved, &e);
     }
     match std::fs::metadata(&resolved) {
@@ -769,16 +821,16 @@ fn write_atomically(
     parent: &Path,
     data: &[u8],
     existing: Option<&std::fs::Metadata>,
+    create_exclusively: bool,
+    layout_modified_ms: Option<u64>,
 ) -> std::io::Result<()> {
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = pu_core::id::session_id();
     let tmp = parent.join(format!(".{name}.pu-write-{}-{nonce}", std::process::id()));
+    let mut created = false;
     let result = (|| {
         // Created with the existing file's mode (narrowed by the umask), so the
         // temp file is never more readable than the file it replaces; a new
@@ -799,6 +851,7 @@ fn write_atomically(
             .write(true)
             .create_new(true)
             .open(&tmp)?;
+        created = true;
         #[cfg(unix)]
         if let Some(meta) = existing {
             // Restore bits the umask dropped, before any data is written.
@@ -807,14 +860,53 @@ fn write_atomically(
         #[cfg(windows)]
         let _ = existing;
         file.write_all(data)?;
+        if let Some(previous) = layout_modified_ms {
+            pu_core::private_fs::advance_workspace_modified(&file, previous)?;
+        }
         file.sync_all()?;
         drop(file);
-        pu_core::private_fs::replace_file(&tmp, target)
+        if create_exclusively {
+            // Link a complete file into the empty slot without overwriting a concurrent creator.
+            publish_exclusive(&tmp, target, layout_modified_ms.is_some(), |from, to| {
+                std::fs::hard_link(from, to)
+            })
+        } else {
+            pu_core::private_fs::replace_file(&tmp, target)
+        }
     })();
-    if result.is_err() {
+    if created && (create_exclusively || result.is_err()) {
         let _ = pu_core::fs_retry::remove_file(&tmp);
     }
     result
+}
+
+fn publish_exclusive(
+    temporary: &Path,
+    target: &Path,
+    layout_locked: bool,
+    link: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match link(temporary, target) {
+        Err(error)
+            if layout_locked
+                && matches!(
+                    error.kind(),
+                    ErrorKind::Unsupported | ErrorKind::PermissionDenied
+                ) =>
+        {
+            // A filesystem without links can still rename into the empty slot.
+            // The layout lock excludes cooperating writers until publication.
+            match std::fs::symlink_metadata(target) {
+                Err(missing) if missing.kind() == ErrorKind::NotFound => {
+                    pu_core::private_fs::replace_file(temporary, target)
+                }
+                Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+                Err(stat) => Err(stat),
+            }
+        }
+        result => result,
+    }
 }
 
 fn fs_delete(path: &str, roots: &FsRoots) -> Response {
@@ -822,14 +914,28 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
         Ok(p) => p,
         Err(e) => return e,
     };
+    if let Err(error) = pu_core::private_fs::validate_workspace_layout_destination(Path::new(path))
+    {
+        return io_error(Path::new(path), &error);
+    }
     // A root (project, worktree, transcript dir) or any ancestor of one, such
     // as `<project>/.pu/worktrees`, is never deletable here.
     if roots.all.iter().any(|root| root.starts_with(&resolved))
         || is_git_metadata(&resolved)
         || is_executable_pu_config(&resolved)
+        || pu_core::private_fs::is_workspace_layout_lock(&resolved)
+        // Refuse the layout lock's parent even before its first writer.
+        || resolved
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(".pu"))
     {
         return not_allowed(&resolved);
     }
+    let _layout_lock = match pu_core::private_fs::lock_workspace_layout(&resolved) {
+        Ok(lock) => lock,
+        Err(e) => return io_error(&resolved, &e),
+    };
     let meta = match std::fs::symlink_metadata(&resolved) {
         Ok(m) => m,
         Err(e) => return io_error(&resolved, &e),
@@ -1325,7 +1431,16 @@ impl Engine {
             }
             _ => {}
         }
-        let roots = self.fs_roots().await;
+        let mut roots = self.fs_roots().await;
+        if let Some(layout) = self.machine_home_layout()
+            && matches!(&request, Request::FsRead { path, .. } | Request::FsWrite { path, .. }
+                | Request::FsStat { path } if Path::new(path) == layout)
+        {
+            // A remote client can persist the Home layout. Only this exact file is
+            // writable through FS RPCs; the Home directory and agent store stay private.
+            roots.all.push(layout.clone());
+            roots.writable.push(layout);
+        }
         let authority = self
             .project_registry_path
             .as_deref()

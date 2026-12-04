@@ -37,17 +37,29 @@ final class PhoneConversationTests: XCTestCase {
     }
 
     /// A bridge that records each request and answers from a queue of replies or errors.
+    @MainActor
     final class Bridge {
-        var calls: [(op: String, fields: [String: Any])] = []
-        var replies: [String: [Result<JSONValue, Error>]] = [:]
+        private let lock = NSLock()
+        private var recordedCalls: [(op: String, fields: [String: Any])] = []
+        private var replies: [String: [Result<JSONValue, Error>]] = [:]
+        var calls: [(op: String, fields: [String: Any])] { lock.withLock { recordedCalls } }
 
-        func answer(_ op: String, _ reply: JSONValue) { replies[op, default: []].append(.success(reply)) }
+        func resetCalls() { lock.withLock { recordedCalls.removeAll() } }
+        func answer(_ op: String, _ reply: JSONValue) {
+            lock.withLock { replies[op, default: []].append(.success(reply)) }
+        }
         func fail(_ op: String, _ message: String) {
-            replies[op, default: []].append(.failure(AgentControlFailure(message: message)))
+            lock.withLock { replies[op, default: []].append(.failure(AgentControlFailure(message: message))) }
         }
         func request(_ op: String, _ fields: [String: Any]) async throws -> JSONValue {
-            calls.append((op, fields))
-            guard var queue = replies[op], !queue.isEmpty else {
+            let next: Result<JSONValue, Error>? = lock.withLock {
+                recordedCalls.append((op, fields))
+                guard var queue = replies[op], !queue.isEmpty else { return nil }
+                let next = queue.removeFirst()
+                replies[op] = queue
+                return next
+            }
+            guard let next else {
                 // Nothing changed: an empty poll at the revision asked about.
                 if op == "conversation_poll" {
                     return .object([
@@ -72,8 +84,6 @@ final class PhoneConversationTests: XCTestCase {
                 }
                 return .object(["type": .string("ok")])
             }
-            let next = queue.removeFirst()
-            replies[op] = queue
             return try next.get()
         }
         func ops() -> [String] { calls.map(\.op) }
@@ -221,13 +231,18 @@ final class PhoneConversationTests: XCTestCase {
         bridge.answer("conversation_unqueue", try Self.json(#"{"type":"ok"}"#))
         conversation.sendNow(queuedId: queuedId)
         conversation.unqueue(queuedId: queuedId)
-        await settle()
-        for op in ["conversation_steer_tracked", "conversation_unqueue"] {
-            XCTAssertEqual(bridge.calls.first { $0.op == op }?.fields["queued_id"] as? String, "original-id")
+        let expectedActions = ["conversation_steer_tracked", "conversation_unqueue"]
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !Set(expectedActions).isSubset(of: bridge.ops()), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let calls = bridge.calls
+        for op in expectedActions {
+            XCTAssertEqual(calls.first { $0.op == op }?.fields["queued_id"] as? String, "original-id")
         }
     }
 
-    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraft() async {
+    func testSteeringRespectsTheGrantAndReconcilesTheOriginalDraftAfterBootstrap() async throws {
         let bridge = Bridge()
         let chat = conversation(bridge, access: .read)
         let readOnly = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
@@ -235,17 +250,54 @@ final class PhoneConversationTests: XCTestCase {
         XCTAssertTrue(bridge.calls.isEmpty)
 
         chat.setAccess(.act)
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        await chat.pollOnce()
+        XCTAssertNil(chat.snapshot?.thread.nativeSessionId)
         bridge.fail("conversation_submit_steered", "Connection lost")
         let lost = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "active")
         XCTAssertFalse(lost)
+        let bootstrapped = Self.snapshotFixture
+            .replacingOccurrences(of: #""driver":"claude""#, with: #""driver":"claude","native_session_id":"native-A""#)
+            .replacingOccurrences(of: #""revision":3"#, with: #""revision":4"#)
+        bridge.answer("conversation_poll", try Self.json(bootstrapped))
+        await chat.pollOnce()
+        XCTAssertEqual(chat.snapshot?.thread.nativeSessionId, "native-A")
         let retried = await chat.steer(text: "change direction", attachments: [], mentions: [], expectedTurnId: "newer")
         XCTAssertTrue(retried)
         let attempts = bridge.calls.filter { $0.op == "conversation_submit_steered" }
         XCTAssertEqual(attempts.count, 2)
         XCTAssertNotNil(attempts.first?.fields["request_id"] as? String)
         XCTAssertEqual(attempts.first?.fields["request_id"] as? String, attempts.last?.fields["request_id"] as? String)
+        XCTAssertEqual(attempts.map { $0.fields["expected_session_id"] as? String }, ["", ""])
         XCTAssertEqual(attempts.last?.fields["expected_turn_id"] as? String, "active")
         XCTAssertEqual(chat.steeringFeedback, "Queued for next turn")
+    }
+
+    func testGivenPendingSteeringShouldClearComposerFeedbackOnJoinedDelivery() async throws {
+        let bridge = Bridge()
+        let chat = conversation(bridge)
+        let pending = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","state":"starting","steer_outcome":"pending"}"#
+        let joined = #"{"request_id":"req","message_id":"q1","turn_id":"reserved","accepted_turn_id":"t1","state":"accepted","steer_outcome":"joined_running_turn"}"#
+        bridge.answer("conversation_get", try Self.json(Self.snapshotFixture))
+        await chat.pollOnce()
+        bridge.answer("conversation_steer_tracked", try Self.json(
+            #"{"type":"conversation_receipt","agent_id":"ag-chat","delivery":\#(pending)}"#))
+        chat.sendNow(queuedId: "q1")
+        await settle()
+        XCTAssertEqual(chat.steeringFeedback, "Awaiting steering acknowledgement")
+
+        bridge.answer("conversation_poll", try Self.json(#"""
+        {"type":"conversation_updates","agent_id":"ag-chat","revision":4,"events":[
+          {"type":"item","item":{"id":"q1","turn_id":"t1","status":"completed","type":"user_message","text":"Follow up"}},
+          {"type":"delivery","delivery":\#(joined)}
+        ]}
+        """#))
+        await chat.pollOnce()
+        XCTAssertNil(chat.steeringFeedback)
+        XCTAssertEqual(chat.snapshot?.items.last?.id, "q1")
+        let delivery = try XCTUnwrap(chat.snapshot?.deliveries["req"])
+        XCTAssertNil(delivery.label)
+        XCTAssertEqual(delivery.effectiveTurnId, "t1")
     }
 
     func testGivenEachControlShouldSendTheRelayOpByNameAndPollAtOnceAfterIt() async throws {
@@ -273,7 +325,7 @@ final class PhoneConversationTests: XCTestCase {
             }),
         ]
         for (op, act) in actions {
-            bridge.calls.removeAll()
+            bridge.resetCalls()
             await act()
             await settle()
             XCTAssertEqual(bridge.ops().first, op)
@@ -281,7 +333,7 @@ final class PhoneConversationTests: XCTestCase {
             XCTAssertEqual(bridge.calls[0].fields["machine"] as? String, "studio")
             XCTAssertEqual(bridge.calls[0].fields["agent_id"] as? String, "ag-chat")
         }
-        bridge.calls.removeAll()
+        bridge.resetCalls()
         conversation.setModel("opus")
         await settle()
         XCTAssertEqual(bridge.calls[0].fields["model"] as? String, "opus")
@@ -343,6 +395,7 @@ final class PhoneConversationTests: XCTestCase {
         let retried = await phone.send(text: phone.draft, attachments: [attachment], mentions: [mention])
         XCTAssertTrue(retried)
         let payloads = bridge.calls.filter { $0.op == "conversation_send" }.map(\.fields)
+        XCTAssertEqual(payloads.map { $0["expected_session_id"] as? String }, ["", ""])
         XCTAssertEqual(payloads.map { $0["attachments"] as? [[String: String]] }, [
             [["path": attachment.path, "mime": attachment.mime]], [["path": attachment.path, "mime": attachment.mime]],
         ])

@@ -108,7 +108,7 @@ async fn given_init_request_should_create_manifest() {
     }
 
     // Verify manifest exists
-    let manifest_path = project_root.join(".pu/manifest.json");
+    let manifest_path = pu_core::paths::manifest_path(&project_root);
     assert!(manifest_path.exists());
 
     handle.abort();

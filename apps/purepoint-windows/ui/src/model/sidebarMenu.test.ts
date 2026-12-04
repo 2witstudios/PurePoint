@@ -8,7 +8,6 @@ import {
   contextMenu,
   machineAccessibilityActions,
   sidebarConfirmation,
-  worktreeAddMenu,
   type SidebarMenuEntry,
 } from './sidebarMenu.ts';
 
@@ -113,10 +112,6 @@ describe('SidebarMenuModelTests', () => {
     expect(drop(a.projectId, row(roots[4]), 0)).toBeNull();
   });
 
-  it('givenAWorktreeAddButtonShouldOfferANewAgentOrTerminal', () => {
-    expect(titles(worktreeAddMenu('/tmp/p', 'wt-0'))).toEqual(['New Agent', 'New Terminal']);
-  });
-
   // Not in the Swift suite: the entries carry descriptors naming their targets (WIN-7.8 wiring).
   it('givenAMenuEntryShouldNameWhatItActsOn', () => {
     const project = makeProject('/tmp/targets', { worktreeCount: 1 });
@@ -180,7 +175,7 @@ describe('SidebarMenuModelTests', () => {
       message:
         'It disappears from PurePoint on Machine and every device connected to it.' +
         ' Its 1 running agent is suspended and can be resumed once the project is added again.' +
-        ' Any other session in the folder is stopped. The folder and .pu/ are kept.',
+        ' Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept.',
       confirmTitle: 'Remove',
     });
   });

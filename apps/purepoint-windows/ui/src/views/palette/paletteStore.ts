@@ -8,6 +8,7 @@ import { CommandPaletteOpenCoordinator } from '../../state/commandPaletteOpenCoo
 export interface PalettePresentation {
   readonly items: readonly CommandPaletteItem[];
   readonly usePointGuardNames: boolean;
+  readonly scopeLabel?: string;
   /** Selected as soon as the palette shows (the worktree add menu's New Terminal). */
   readonly initialItem: CommandPaletteItem | null;
   readonly onSelect: (result: CommandPaletteResult) => void;
@@ -47,6 +48,7 @@ export function showPalette(options: {
   items: readonly CommandPaletteItem[];
   usePointGuardNames: boolean;
   initialItem?: CommandPaletteItem | null;
+  scopeLabel?: string;
   onSelect: (result: CommandPaletteResult) => void;
 }): void {
   if (isPaletteVisible()) {
@@ -59,6 +61,7 @@ export function showPalette(options: {
       items: options.items,
       usePointGuardNames: options.usePointGuardNames,
       initialItem: options.initialItem ?? null,
+      ...(options.scopeLabel === undefined ? {} : { scopeLabel: options.scopeLabel }),
       onSelect: (result) => {
         dismissPalette();
         onSelect(result);

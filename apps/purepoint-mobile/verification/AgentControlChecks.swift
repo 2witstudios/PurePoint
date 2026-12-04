@@ -1,6 +1,7 @@
 import Foundation
 @main struct AgentControlChecks {
     @MainActor static func main() async throws {
+        try AgentControlScenarios.richChatQueueUsesDaemonProjectionDuringDispatch()
         for outcome in [AgentPromptOutcome.confirmed, .sent, .blocked, .failed] {
             var c = AgentComposer(text: "Original")
             let first = c.begin()!; c.finish(first, outcome: outcome, reason: nil)
@@ -23,7 +24,10 @@ import Foundation
         precondition(marked.resendNeedsConfirmation)
         try await AgentControlScenarios.relaunchKeepsResendConfirmation()
         try await AgentControlScenarios.allPromptOutcomesAndNoResend()
+        try await AgentControlScenarios.reconnectReopensDroppedAgentOnlyOnSameHost()
+        try await AgentControlScenarios.relaunchedSelectionUsesExactNestedDestination()
         try await AgentControlScenarios.closeUsesOriginatingTransportAndNeverLeavesPendingDraft()
+        try await AgentControlScenarios.replacingAChatKeepsTheDestinationOpen()
         try await AgentControlScenarios.failedOriginalAndNewerDraftSurviveNavigationHostChangeAndRelaunch()
         try await AgentControlScenarios.eventsBeforeReceiptAndReset()
         try await AgentControlScenarios.hostSwitchFencesLateOpenAndDraftCallbacks()
@@ -38,6 +42,7 @@ import Foundation
         try await AgentControlScenarios.thrownPromptReceiptIsUncertainAndKeepsBothDrafts()
         try await AgentControlScenarios.authoritativeReviewRequiresSuccessfulFreshInventory()
         try await AgentControlScenarios.workspaceGrantToggleDoesNotInvalidatePrompt()
+        try await AgentControlScenarios.removalInvalidatesAStaleRefreshAndKeepsUnrelatedProjects()
         try await AgentControlScenarios.duplicateInventoryKeepsFirstScopedIdentity()
         try await AgentControlScenarios.heldWorkspaceSpawnReceiptPreservesDurableRecoveryAndNeverReplays()
         try await AgentControlScenarios.attachmentsUploadInChunksAndAddPathsToTheDraft()

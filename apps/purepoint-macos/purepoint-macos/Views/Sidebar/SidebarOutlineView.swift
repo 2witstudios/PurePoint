@@ -9,6 +9,7 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
     var appState: AppState
     var registry: WorkspaceRegistry
     var viewCache: TerminalViewCache
+    var compact = false
     var onOutlineViewReady: ((NSOutlineView) -> Void)?
 
     func makeNSViewController(context: Context) -> SidebarOutlineViewController {
@@ -28,9 +29,12 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         vc.activeWorkspaceId = registry.activeWorkspaceId
 
         // Rebuild tree when data changes
-        vc.rebuildNodes(projects: appState.projects, machines: appState.machines)
+        vc.rebuildNodes(
+            projects: appState.projects, machines: appState.machines,
+            localName: appState.localMachineName, localHome: appState.localMachineHome)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
+        vc.setCompact(compact)
         vc.selectNode(for: selection)
     }
 }

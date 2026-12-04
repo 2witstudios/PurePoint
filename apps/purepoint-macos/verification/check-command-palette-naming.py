@@ -28,6 +28,7 @@ let package = Package(name: "PaletteNamingChecks", platforms: [.macOS(.v15)], ta
         "Views/CommandPalette/CommandPaletteRowView.swift"
     ]:
         shutil.copyfile(source / name, sources / Path(name).name)
+    shutil.copyfile(app.parent / "shared/AgentChat/ChatFuzzyMatch.swift", sources / "ChatFuzzyMatch.swift")
     # Use the production definition payloads without pulling in unrelated daemon services.
     protocol = (source / "Services/DaemonProtocol.swift").read_text()
     payloads = protocol[protocol.index("nonisolated struct TemplateInfo:"):protocol.index("// MARK: - Response payload helpers")]

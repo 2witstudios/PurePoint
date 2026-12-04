@@ -113,10 +113,6 @@ struct SidebarMenuModelTests {
         #expect(drop(a.projectId, roots[4], 0) == nil)
     }
 
-    @Test func givenAWorktreeAddButtonShouldOfferANewAgentOrTerminal() {
-        #expect(titles(SidebarMenus.worktreeAddMenu) == ["New Agent", "New Terminal"])
-    }
-
     // MARK: - Confirmations
 
     @Test func givenDestructiveActionsShouldAskWithTheMacWording() {
@@ -144,7 +140,7 @@ struct SidebarMenuModelTests {
                     title: "Remove confirm from Machine?",
                     message: "It disappears from PurePoint on Machine and every device connected to it."
                         + " Its 1 running agent is suspended and can be resumed once the project is added again."
-                        + " Any other session in the folder is stopped. The folder and .pu/ are kept.",
+                        + " Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept.",
                     confirmTitle: "Remove"))
     }
 }

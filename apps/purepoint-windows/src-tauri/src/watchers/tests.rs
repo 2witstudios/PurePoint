@@ -119,7 +119,7 @@ fn events_serialize_to_the_tauri_names_and_payloads() {
 #[test]
 fn manifest_atomic_rename_burst_fires_one_refresh() {
     let temp = TempDir::new();
-    let manifest = temp.write(".pu/manifest.json", "{}");
+    let manifest = temp.write(".pu/manifest-v2.json", "{}");
     let (watchers, events) = recording();
     watchers.watch(WatchSpec::Manifest {
         project_root: temp.path().to_path_buf(),
@@ -165,7 +165,7 @@ fn manifest_ignores_other_files_and_waits_for_the_pu_dir() {
     assert_eq!(count(&events, is_manifest), 0);
 
     // `.pu` appears (pu init): the watcher moves from the root into it.
-    let manifest = temp.write(".pu/manifest.json", "{}");
+    let manifest = temp.write(".pu/manifest-v2.json", "{}");
     assert!(wait_until(Duration::from_secs(2), || count(
         &events,
         is_manifest

@@ -126,7 +126,14 @@ describe('AppState project management', () => {
   });
 
   it('removes a project through the daemon', async () => {
-    const { app, requests } = setup();
+    const { app, requests } = setup(() => ({
+      type: 'project_removed',
+      removed: true,
+      project_root: 'C:\\a',
+      suspended: [],
+      killed: [],
+    }));
+    app.updatePointGuardRoot('C:\\a');
     app.openProject('C:\\a');
     const project = app.projects[0] as ProjectState;
     await app.removeProject(project);
@@ -134,6 +141,7 @@ describe('AppState project management', () => {
       { type: 'remove_project', project_root: 'C:\\a', suspend_agents: true },
     ]);
     expect(app.projects).toEqual([]);
+    expect(app.projectState(project.projectRoot)).toBe(project);
   });
 
   it('shows a local removal failure from the sidebar action', async () => {
@@ -537,6 +545,66 @@ describe('AppState machines', () => {
     app.handleStatusEvent({ projectRoot: '/srv/app', worktrees: [], agents: [] });
     expect(localApply).toHaveBeenCalledOnce();
     expect(app.projectState('machine:m1:/srv/app')).toBe(remote);
+  });
+  it('routes Home events to the owning machine when local and remote scopes share a path', async () => {
+    const { ProjectState: Project } = await import('./projectState');
+    const scope = '/private/home-state';
+    const info = {
+      type: 'machine_home',
+      scope,
+      cwd: '/users/example',
+      available: true,
+    } as const;
+    const remote = new Project({
+      projectRoot: scope,
+      homeInfo: info,
+      machineId: 'm1',
+      client: { send: () => Promise.resolve({ type: 'ok' }) },
+    });
+    const { directory } = fakeDirectory([{ id: 'm1', name: 'Box', sshHost: 'box' }]);
+    const app = new AppState({
+      machines: {
+        ...directory,
+        makeState: (machine, owner) => ({
+          ...directory.makeState(machine, owner),
+          homeWorkspace: remote,
+        }),
+      },
+      storage: memoryStorage(),
+      client: { send: () => Promise.resolve(info) },
+      startProject: () => undefined,
+    });
+    const local = await app.discoverLocalHome();
+    await app.loadMachines();
+    const manifestChanged = vi.spyOn(local, 'handleManifestChanged').mockImplementation(() => {});
+    const status = {
+      id: 'ag-home-new',
+      name: 'Terminal',
+      agent_type: 'terminal',
+      status: 'running',
+      pid: 12,
+      exit_code: null,
+      idle_seconds: null,
+      worktree_id: null,
+      started_at: '',
+      suspended: false,
+    } as const;
+
+    app.handleStatusEvent({ projectRoot: scope, machineId: 'm1', worktrees: [], agents: [status] });
+    await tick();
+    expect(remote.rootAgents.map((candidate) => candidate.id)).toEqual([status.id]);
+    expect(local.rootAgents).toEqual([]);
+    app.handleStatusEvent({
+      projectRoot: scope,
+      worktrees: [],
+      agents: [{ ...status, id: 'ag-home-local' }],
+    });
+    await tick();
+    expect(local.rootAgents.map((candidate) => candidate.id)).toEqual(['ag-home-local']);
+    expect(remote.rootAgents.map((candidate) => candidate.id)).toEqual([status.id]);
+
+    app.handleManifestChanged({ projectRoot: scope });
+    expect(manifestChanged).toHaveBeenCalledOnce();
   });
 });
 

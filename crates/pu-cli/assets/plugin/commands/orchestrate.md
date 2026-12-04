@@ -119,6 +119,11 @@ Spawn a swarm, monitor all, merge in dependency order. Use `pu watch` to track p
 ### Review tasks
 Spawn reviewers on completed worktree branches. Reviewers read the diff, check against specs, and report back.
 
+To delegate a child of an integration worktree, pass its parent worktree ID to
+`pu spawn --parent-worktree <id>`. Have the builder use `pu worktree-base --json`
+from the child checkout for the PR target and verify the live PR base at handoff.
+Reviewed child PRs can land independently into the integration branch.
+
 ### Large refactors
 Decompose into worktree-per-module. Each agent gets the full spec context plus their specific module scope.
 

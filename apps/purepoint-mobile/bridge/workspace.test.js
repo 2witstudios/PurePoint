@@ -24,12 +24,18 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
   let held = null,
     hold = false,
     partial = false,
+    inventoryOverride = (request, reply) => reply,
     legacy = false,
     drop = false,
     holdMetadata = false,
     protocolVersion = 10,
     catalogKeys = ["custom"],
     presetType = "custom";
+  let homeGrant = null;
+  let reportedHome = "/private/state/home";
+  const homeAgents = [];
+  let layoutDocument = null,
+    layoutRevision = 5;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
@@ -57,37 +63,52 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
         events.emit(r.type, r);
         if (r.type === "health")
           send({ type: "health_report", protocol_version: protocolVersion });
-        else if (r.type === "inventory") {
+        else if (r.type === "open_machine_home")
+          send({ type: "machine_home", scope: reportedHome, cwd: "/home/account", available: true });
+        else if (r.type === "spawn_machine_home") {
+          homeAgents.push({
+            id: "ag-home-first", name: "Home Terminal", project_root: r.scope,
+            agent_type: "terminal", state: "running", worktree_id: null,
+          });
+          send({ type: "spawn_result", agent_id: "ag-home-first", worktree_id: null });
+        } else if (r.type === "inventory") {
+          if (r.project_root === reportedHome) {
+            send({ type: "inventory", project_root: r.project_root, complete: true, agents: homeAgents });
+            continue;
+          }
           if (holdMetadata) continue;
           if (partial && r.kind === "worktrees")
             send({ type: "error", message: "old daemon" });
           else
-            send({
-              type: "inventory",
-              complete: true,
-              projects: [
-                {
-                  project_root: "/registered",
-                  name: "Empty supported project",
-                  available: true,
-                  counts: { agents: agents.length },
-                },
-              ],
-              worktrees: [
-                {
-                  project_root: "/registered",
-                  id: "wt-one",
-                  name: "One",
-                  path: "/registered/.pu/worktrees/wt-one",
-                  branch: "pu/one",
-                  status: "active",
-                  agent_ids: agents
-                    .filter((a) => a.worktree_id)
-                    .map((a) => a.id),
-                },
-              ],
-              agents,
-            });
+            send(
+              inventoryOverride(r, {
+                type: "inventory",
+                project_root: r.project_root ?? null,
+                complete: true,
+                projects: [
+                  {
+                    project_root: "/registered",
+                    name: "Empty supported project",
+                    available: true,
+                    counts: { agents: agents.length },
+                  },
+                ],
+                worktrees: [
+                  {
+                    project_root: "/registered",
+                    id: "wt-one",
+                    name: "One",
+                    path: "/registered/.pu/worktrees/wt-one",
+                    branch: "pu/one",
+                    status: "active",
+                    agent_ids: agents
+                      .filter((a) => a.worktree_id)
+                      .map((a) => a.id),
+                  },
+                ],
+                agents,
+              }),
+            );
         } else if (r.type === "get_config")
           send({
             type: "config_report",
@@ -115,7 +136,39 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
               },
             ],
           });
-        else if (r.type === "spawn") {
+        else if (r.type === "fs_stat") {
+          assert.equal(r.path, "/registered/.pu/workspaces.json");
+          send({
+            type: "fs_stat_result",
+            exists: layoutDocument !== null,
+            ...(legacy ? {} : { supports_exclusive_create: true }),
+          });
+        } else if (r.type === "fs_read") {
+          assert.equal(r.path, "/registered/.pu/workspaces.json");
+          send(
+            layoutDocument
+              ? {
+                  type: "fs_read_result",
+                  modified_ms: layoutRevision,
+                  truncated: false,
+                  data_base64: Buffer.from(
+                    JSON.stringify(layoutDocument),
+                  ).toString("base64"),
+                }
+              : { type: "error", code: "not_found" },
+          );
+        } else if (r.type === "fs_write") {
+          assert.equal(r.path, "/registered/.pu/workspaces.json");
+          if (r.expected_modified_ms !== (layoutDocument ? layoutRevision : -1))
+            send({ type: "error", code: "conflict" });
+          else {
+            layoutDocument = JSON.parse(
+              Buffer.from(r.data_base64, "base64").toString("utf8"),
+            );
+            layoutRevision += 1;
+            send({ type: "fs_write_result", modified_ms: layoutRevision });
+          }
+        } else if (r.type === "spawn") {
           const run = () => {
             const a = {
               id: `ag-${agents.length + 1}`,
@@ -134,6 +187,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
                 agent_id: a.id,
                 worktree_id: a.worktree_id,
               });
+            events.emit("spawned", a);
           };
           if (hold) held = run;
           else run();
@@ -142,6 +196,16 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
           send({ type: "rename_result", agent_id: r.agent_id });
         } else if (r.type === "kill")
           send({ type: "kill_result", killed: [r.target.agent] });
+        else if (r.type === "nested_worktree")
+          send(
+            legacy
+              ? {
+                  type: "error",
+                  code: "PARSE_ERROR",
+                  message: "unknown variant nested_worktree",
+                }
+              : { type: "create_worktree_result", worktree_id: "wt-child" },
+          );
         else if (r.type === "create_worktree")
           send({ type: "create_worktree_result", worktree_id: "wt-created" });
         else if (r.type === "delete_worktree_local")
@@ -167,6 +231,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
             project_root: r.project_root,
             removed: true,
             suspended: [],
+            killed: ["/fixture-agent"],
           });
         else if (r.type === "reorder_projects")
           send({ type: "project_order", project_roots: r.project_roots });
@@ -191,6 +256,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
       identity: { deviceId },
       permission: () => terminals,
       management: () => management,
+      homeGrant: (id) => id === "local" ? homeGrant : null,
       ledger,
       daemons,
     });
@@ -202,6 +268,12 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     agents,
     ledger,
     connect,
+    grantHome(scope) { homeGrant = scope; },
+    reportHome(scope) { reportedHome = scope; },
+    updateLayout(document) {
+      layoutDocument = document;
+      layoutRevision++;
+    },
     catalog(keys, type = "custom") {
       catalogKeys = keys;
       presetType = type;
@@ -211,6 +283,9 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     },
     protocolVersion(v) {
       protocolVersion = v;
+    },
+    inventory(override) {
+      inventoryOverride = override;
     },
     partial(v) {
       partial = v;
@@ -240,6 +315,341 @@ const form = (extra = {}) => ({
   projectId: "/registered",
   target: "root",
   ...extra,
+});
+
+test("a phone scopes child creation and receives the saved worktree parent", async (t) => {
+  const fixtureState = await fixture(t);
+  const client = fixtureState.connect();
+  t.after(client.dispose);
+  fixtureState.inventory((request, reply) =>
+    request.kind === "worktrees"
+      ? {
+          ...reply,
+          worktrees: [
+            ...reply.worktrees,
+            {
+              ...reply.worktrees[0],
+              id: "wt-child",
+              parent_worktree_id: "wt-one",
+              base_branch: "pu/one",
+              branch: "pu/child",
+            },
+          ],
+        }
+      : reply,
+  );
+  const request = {
+    op: "workspace.createWorktree",
+    operationId: "nested-0001",
+    machine: "local",
+    projectId: "/registered",
+    name: "child",
+    parentWorktreeId: "wt-one",
+  };
+  const result = await client.request(request);
+  assert.equal(result.state, "succeeded");
+  assert.deepEqual(fixtureState.requests.at(-1), {
+    type: "nested_worktree",
+    project_root: "/registered",
+    parent_worktree_id: "wt-one",
+    request: {
+      type: "create_worktree",
+      project_root: "/registered",
+      name: "child",
+    },
+  });
+  const machine = (await fixtureState.daemons.machines())[0];
+  const child = (await projectMetadata(machine)).worktrees.find(
+    (worktree) => worktree.id === "wt-child",
+  );
+  assert.equal(child.parentWorktreeId, "wt-one");
+  assert.equal(child.baseBranch, "pu/one");
+
+  const rejected = await client.request({
+    ...request,
+    operationId: "nested-0002",
+    parentWorktreeId: "wt-foreign",
+  });
+  assert.equal(rejected.state, "failed");
+  assert.equal(
+    fixtureState.requests.filter((r) => r.type === "nested_worktree").length,
+    1,
+  );
+
+  fixtureState.legacy(true);
+  const unsupported = await client.request({
+    ...request,
+    operationId: "nested-0003",
+  });
+  assert.equal(unsupported.state, "failed");
+  assert.match(
+    unsupported.message,
+    /Update the machine's daemon to create child worktrees/,
+  );
+  assert.equal(
+    fixtureState.requests.some((r) => r.type === "create_worktree"),
+    false,
+  );
+});
+
+const layoutForm = form({
+  workspaceId: "ws-ag-1",
+  anchorAgentId: "ag-1",
+  leafId: 0,
+  placementAction: "tab",
+});
+const readLayout = (connection, agentId) =>
+  connection.request({
+    op: "workspace.layout",
+    machine: "local",
+    projectId: "/registered",
+    agentId,
+  });
+const layoutAgent = (id, agentId) => ({ id, kind: "agent", agentId });
+const layoutPane = (leafId, ...tabs) => ({
+  type: "leaf",
+  leafId,
+  activeTabId: tabs.at(-1).id,
+  tabs,
+});
+const layoutWorkspace = (tree) => ({
+  id: "ws-ag-1",
+  focusedLeafId: 0,
+  nextLeafId: 2,
+  nextSurfaceId: 2,
+  tree,
+});
+const layoutDocument = (tree) => ({
+  version: 4,
+  workspaces: [layoutWorkspace(tree)],
+});
+
+test("View projects saved tabs through scoped read-only inventory", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  const file = { id: 8, kind: "file", path: "docs/notes.md" };
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"), file)));
+  f.grant("view", false);
+  const from = f.requests.length;
+  const value = await readLayout(phone, "ag-1");
+  assert.equal(value.id, "ws-ag-1");
+  assert.equal(value.panes[0].activeTabId, file.id);
+  assert.deepEqual(value.panes[0].tabs[1], file);
+  const reads = f.requests.slice(from);
+  assert.deepEqual(reads.map(({ type }) => type).sort(), [
+    "fs_read",
+    "inventory",
+    "inventory",
+    "inventory",
+    "inventory",
+  ]);
+  assert.ok(
+    reads.some(
+      ({ kind, project_root }) =>
+        kind === "agents" && project_root === "/registered",
+    ),
+  );
+});
+
+test("selection requires workspace management and reopens the real pane and surface", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  const tree = {
+    type: "split",
+    axis: "horizontal",
+    ratio: 0.38,
+    first: layoutPane(0, layoutAgent(0, "ag-1")),
+    second: layoutPane(1, { id: 1, kind: "file", path: "docs/notes.md" }),
+  };
+  const saved = layoutDocument(tree);
+  const workspaceId = "ws-point-guard:/registered";
+  saved.workspaces[0].id = workspaceId;
+  f.updateLayout(saved);
+  const selection = {
+    op: "workspace.selectTab",
+    machine: "local",
+    projectId: "/registered",
+    workspaceId,
+    anchorAgentId: "ag-1",
+    leafId: 1,
+    surfaceId: 1,
+  };
+  f.grant("view", false);
+  const count = f.requests.length;
+  await assert.rejects(phone.request(selection), /permission/);
+  assert.equal(f.requests.length, count);
+  f.grant("control", false);
+  await assert.rejects(phone.request(selection), /permission/);
+  assert.equal(f.requests.length, count);
+  f.grant("control", true);
+  assert.deepEqual(await phone.request(selection), { selected: true });
+  await assert.rejects(
+    phone.request({ ...selection, surfaceId: 0 }),
+    /tab changed/,
+  );
+  const restored = await readLayout(f.connect(), "ag-1");
+  assert.equal(restored.focusedLeafId, 1);
+  assert.equal(restored.panes[1].activeTabId, 1);
+  assert.deepEqual(restored.panes[1].tabs, [
+    { id: 1, kind: "file", path: "docs/notes.md" },
+  ]);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 1);
+});
+
+test("retries only placement after a desktop saves over its first layout observation", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  const anchor = layoutAgent(0, "ag-1");
+  await phone.request(form({ operationId: "seed-0001" }));
+  await phone.request(form({ operationId: "seed-0002" }));
+  f.updateLayout(layoutDocument(layoutPane(0, anchor)));
+  f.events.once("fs_write", () => {
+    f.updateLayout(
+      layoutDocument(
+        layoutPane(0, anchor, { id: 1, kind: "file", path: "notes.md" }),
+      ),
+    );
+  });
+  const receipt = await phone.request(layoutForm);
+  assert.equal(
+    receipt.state,
+    "succeeded",
+    JSON.stringify({ receipt, requests: f.requests.map(({ type }) => type) }),
+  );
+  assert.equal(receipt.message, undefined);
+  assert.equal(receipt.detail.agentId, "ag-3");
+  assert.equal(f.requests.filter(({ type }) => type === "spawn").length, 3);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 2);
+  const reopened = f.connect();
+  assert.deepEqual((await readLayout(reopened, "ag-3")).panes[0].tabs, [
+    anchor,
+    { id: 1, kind: "file", path: "notes.md" },
+    layoutAgent(2, "ag-3"),
+  ]);
+  assert.deepEqual((await readLayout(reopened, "ag-2")).panes[0].tabs, [
+    layoutAgent(0, "ag-2"),
+  ]);
+});
+
+test("rejects an oversized placement before dispatching a spawn", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  const saved = layoutDocument(layoutPane(0, layoutAgent(0, "ag-1")));
+  saved.padding = "x".repeat(
+    180 * 1024 -
+      Buffer.byteLength(
+        JSON.stringify({
+          ...saved,
+          padding: "",
+        }),
+      ),
+  );
+  f.updateLayout(saved);
+  const receipt = await phone.request(layoutForm);
+  assert.equal(receipt.state, "failed");
+  assert.match(receipt.message, /too large/);
+  assert.equal(f.requests.filter(({ type }) => type === "spawn").length, 1);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"))));
+  f.events.once("spawned", () => f.updateLayout(saved));
+  const confirmed = await phone.request({
+    ...layoutForm,
+    operationId: "grow-0001",
+  });
+  assert.equal(confirmed.state, "succeeded");
+  assert.equal(confirmed.detail.agentId, "ag-2");
+  assert.match(confirmed.message, /too large/);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+});
+
+test("keeps the confirmed agent and does not recreate a pane closed during the spawn", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  const anchor = layoutAgent(0, "ag-1");
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.updateLayout(
+    layoutDocument({
+      type: "split",
+      axis: "vertical",
+      ratio: 0.5,
+      first: layoutPane(0, anchor),
+      second: layoutPane(1, { id: 1, kind: "empty" }),
+    }),
+  );
+  f.events.once("spawned", () =>
+    f.updateLayout(layoutDocument(layoutPane(0, anchor))),
+  );
+  const receipt = await phone.request({
+    ...layoutForm,
+    leafId: 1,
+    placementAction: "splitBelow",
+  });
+  assert.equal(
+    receipt.state,
+    "succeeded",
+    JSON.stringify({ receipt, requests: f.requests.map(({ type }) => type) }),
+  );
+  assert.equal(receipt.detail.agentId, "ag-2");
+  assert.match(receipt.message, /target pane changed/);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+  assert.deepEqual((await readLayout(phone, "ag-1")).panes[0].tabs, [anchor]);
+});
+
+test("does not recreate the saved workspace that was closed during spawn", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"))));
+  f.events.once("spawned", () =>
+    f.updateLayout({ version: 4, workspaces: [] }),
+  );
+  const receipt = await phone.request(layoutForm);
+  assert.equal(receipt.state, "succeeded");
+  assert.equal(receipt.detail.agentId, "ag-2");
+  assert.match(receipt.message, /target workspace changed/);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+});
+
+test("grant loss at the confirmed spawn boundary preserves the result for its device", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.events.once("spawned", () => f.grant("view", false));
+  const withdrawn = await phone.request(layoutForm);
+  assert.equal(withdrawn.state, "succeeded");
+  assert.equal(withdrawn.detail, undefined);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+  f.grant("control", true);
+  const recovered = await f.connect().request({
+    op: "workspace.operation",
+    operationId: layoutForm.operationId,
+  });
+  assert.equal(recovered.state, "succeeded");
+  assert.equal(recovered.detail.agentId, "ag-2");
+  assert.match(recovered.message, /Could not confirm/);
+});
+
+test("reconnecting after post-receipt disconnect recovers the ID without relaunching", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  f.events.once("spawned", () =>
+    f.events.once("fs_read", () => phone.dispose()),
+  );
+  await assert.rejects(phone.request(layoutForm), /workspace_permission/);
+  const reconnected = f.connect();
+  const receipt = await reconnected.request(layoutForm);
+  assert.equal(
+    receipt.state,
+    "succeeded",
+    JSON.stringify({ receipt, requests: f.requests.map(({ type }) => type) }),
+  );
+  assert.equal(receipt.detail.agentId, "ag-2");
+  assert.equal(f.requests.filter(({ type }) => type === "spawn").length, 2);
 });
 
 async function until(fn) {
@@ -296,6 +706,355 @@ test("registered empty projects, partial metadata, offline machines and malforme
   );
   assert.equal(inventory.machines.length, 4);
   assert.equal((await f.daemons.resolve("no-name")).name, "no-name");
+});
+
+test("global reports must agree on registration before metadata counts as complete", async (t) => {
+  const f = await fixture(t);
+  const machine = await f.daemons.resolve("local");
+  for (const projects of [[], [null]]) {
+    f.inventory((request, reply) =>
+      request.kind === "worktrees" ? { ...reply, projects } : reply,
+    );
+    const metadata = await projectMetadata(machine);
+    assert.equal(metadata.metadataStatus, "partial");
+    assert.deepEqual(
+      metadata.projects.map((p) => p.id),
+      ["/registered"],
+    );
+  }
+});
+
+test("a complete fleet review cannot combine inventories for different registrations", async (t) => {
+  const f = await fixture(t);
+  const connection = terminalConnection({
+    ws: { readyState: 1 },
+    identity: { deviceId: "phone" },
+    permission: () => "view",
+    send() {},
+    daemons: f.daemons,
+  });
+  t.after(connection.dispose);
+  f.inventory((request, reply) =>
+    request.kind === "agents" ? { ...reply, projects: [] } : reply,
+  );
+  const {
+    machines: [machine],
+  } = await connection.request({ op: "agents" });
+  assert.equal(machine.metadataStatus, "partial");
+  assert.equal(machine.projectListAuthoritative, false);
+  assert.equal(machine.projects[0].id, "/registered");
+
+  // A complete projects snapshot can predate an unrelated project in
+  // both other reports. It cannot be used to evict the cached project.
+  f.inventory((request, reply) =>
+    request.kind === "projects"
+      ? { ...reply, complete: true, projects: [] }
+      : reply,
+  );
+  const {
+    machines: [missingProject],
+  } = await connection.request({ op: "agents" });
+  assert.equal(missingProject.metadataStatus, "partial");
+  assert.equal(missingProject.projectListAuthoritative, false);
+  assert.deepEqual(missingProject.projects, []);
+
+  f.inventory((request, reply) =>
+    request.kind === "worktrees"
+      ? {
+          ...reply,
+          worktrees: [{ ...reply.worktrees[0], project_root: "/other" }],
+        }
+      : reply,
+  );
+  const {
+    machines: [wrongWorktree],
+  } = await connection.request({ op: "agents" });
+  assert.equal(wrongWorktree.metadataStatus, "partial");
+});
+
+const unavailableProject = {
+  project_root: "/missing",
+  name: "Missing project",
+  available: false,
+  error: "Project folder unavailable",
+  counts: { agents: 0 },
+};
+
+const partialFleet = (request, reply) =>
+  request.project_root
+    ? reply
+    : {
+        ...reply,
+        complete: false,
+        projects: [...reply.projects, unavailableProject],
+      };
+
+test("a registered healthy project supports launches, management and review on a partial machine", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  f.inventory(partialFleet);
+  const request = {
+    machine: "local",
+    projectId: "/registered",
+  };
+  const metadata = await projectMetadata(await f.daemons.resolve("local"));
+  assert.equal(metadata.metadataStatus, "partial");
+  assert.match(metadata.metadataError, /Missing project/);
+  assert.doesNotMatch(metadata.metadataError, /refresh/i);
+
+  const spawn = form({
+    op: "workspace.spawn",
+    target: "worktree",
+    worktreeId: "wt-one",
+    agentType: "custom",
+    prompt: "",
+  });
+  const result = await c.request(spawn);
+  assert.equal(result.state, "succeeded", result.message);
+  const agentId = result.detail.agentId;
+  assert.deepEqual((await c.request(spawn)).detail, result.detail);
+  for (const [op, fields] of [
+    ["createWorktree", { name: "New worktree" }],
+    ["rename", { agentId, name: "Renamed" }],
+    ["stop", { agentId, confirm: true }],
+    ["removeWorktreeLocal", { worktreeId: "wt-one", confirm: true }],
+  ]) {
+    const receipt = await c.request({
+      ...request,
+      ...fields,
+      op: `workspace.${op}`,
+      operationId: `partial-${op}`,
+    });
+    assert.equal(receipt.state, "succeeded", receipt.message);
+  }
+  f.grant("view", false);
+  const review = await c.request({ ...request, op: "workspace.inventory" });
+  assert.equal(review.machine, "local");
+  assert.equal(review.project.id, "/registered");
+  assert.deepEqual(
+    review.agents.map((a) => a.id),
+    [agentId],
+  );
+  assert.deepEqual(
+    review.worktrees.map((w) => w.id),
+    ["wt-one"],
+  );
+  f.grant("off", false);
+  const requestCount = f.requests.length;
+  await assert.rejects(
+    c.request({ ...request, op: "workspace.inventory" }),
+    /workspace_permission/,
+  );
+  assert.equal(f.requests.length, requestCount);
+  assert.equal(f.requests.filter((r) => r.type === "spawn").length, 1);
+  for (const kind of ["agents", "worktrees"])
+    assert.ok(
+      f.requests.some(
+        (r) =>
+          r.type === "inventory" &&
+          r.kind === kind &&
+          r.project_root === "/registered",
+      ),
+    );
+});
+
+test("unrelated daemon paths can contain characters disallowed in mobile targets", async (t) => {
+  const f = await fixture(t);
+  const c = f.connect();
+  t.after(c.dispose);
+  const other = { ...unavailableProject, project_root: "/line\nbreak" };
+  f.inventory((request, reply) =>
+    request.project_root
+      ? reply
+      : { ...reply, complete: false, projects: [...reply.projects, other] },
+  );
+  const catalog = await c.request({
+    op: "workspace.catalog",
+    machine: "local",
+    projectId: "/registered",
+  });
+  assert.equal(catalog.terminalAvailable, true);
+  await assert.rejects(
+    c.request({
+      op: "workspace.catalog",
+      machine: "local",
+      projectId: other.project_root,
+    }),
+    /workspace_invalid/,
+  );
+});
+
+test("partial fleet never substitutes for exact registered and complete scoped metadata", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  const cases = [
+    { projectId: "/missing", message: /workspace_target/ },
+    { projectId: "/unregistered", message: /workspace_target/ },
+    { worktreeId: "wt-missing", message: /workspace_target/ },
+    { scoped: { complete: false }, message: /workspace_unsupported/ },
+    {
+      scoped: { project_root: "/elsewhere" },
+      message: /workspace_unsupported/,
+    },
+    { scoped: { worktrees: [null] }, message: /workspace_unsupported/ },
+    { scoped: { type: "unsupported" }, message: /workspace_unsupported/ },
+    { global: { projects: [null] }, message: /workspace_unsupported/ },
+  ];
+  for (const [i, { scoped, global, message, ...target }] of cases.entries()) {
+    f.inventory((r, reply) =>
+      r.project_root
+        ? { ...reply, ...scoped }
+        : { ...partialFleet(r, reply), ...global },
+    );
+    const spawn = form({
+      op: "workspace.spawn",
+      operationId: `partial-denied-${i}`,
+      target: "worktree",
+      worktreeId: "wt-one",
+      agentType: "custom",
+      prompt: "",
+      ...target,
+    });
+    const result = await c.request(spawn);
+    assert.equal(result.state, "failed");
+    assert.match(result.message, message);
+    if (!target.worktreeId) {
+      await assert.rejects(
+        c.request({
+          op: "workspace.inventory",
+          machine: spawn.machine,
+          projectId: spawn.projectId,
+        }),
+        message,
+      );
+    }
+  }
+  assert.equal(
+    f.requests.some(
+      (r) =>
+        r.project_root === "/unregistered" || r.project_root === "/missing",
+    ),
+    false,
+  );
+  assert.equal(
+    f.requests.some((r) => r.type === "spawn"),
+    false,
+  );
+
+  // A scoped inventory can still read a directory after it leaves the registry.
+  let registered = true;
+  f.inventory((r, reply) => {
+    if (r.project_root) {
+      registered = false;
+      return reply;
+    }
+    return registered
+      ? partialFleet(r, reply)
+      : {
+          ...reply,
+          complete: false,
+          projects: [unavailableProject],
+          worktrees: [],
+        };
+  });
+  const result = await c.request(
+    form({
+      op: "workspace.spawn",
+      operationId: "partial-stale",
+      agentType: "custom",
+      prompt: "",
+    }),
+  );
+  assert.equal(result.state, "failed");
+  assert.match(result.message, /workspace_target/);
+  registered = true;
+  await assert.rejects(
+    c.request({
+      op: "workspace.inventory",
+      machine: "local",
+      projectId: "/registered",
+    }),
+    /workspace_target/,
+  );
+  assert.equal(
+    f.requests.some((r) => r.type === "spawn"),
+    false,
+  );
+});
+
+test(
+  "a malformed daemon frame fails scoped recovery without hanging",
+  { timeout: 1500 },
+  async (t) => {
+    const f = await fixture(t),
+      c = f.connect();
+    t.after(c.dispose);
+    f.inventory((request, reply) =>
+      request.project_root && request.kind === "worktrees"
+        ? null
+        : partialFleet(request, reply),
+    );
+    await assert.rejects(
+      c.request({
+        op: "workspace.inventory",
+        machine: "local",
+        projectId: "/registered",
+      }),
+      /workspace_unsupported/,
+    );
+  },
+);
+
+test("agent management and recovery reject partial, mismatched or malformed scoped agent reads", async (t) => {
+  const f = await fixture(t),
+    c = f.connect();
+  t.after(c.dispose);
+  f.agents.push({
+    id: "ag-one",
+    name: "Found",
+    agent_type: "custom",
+    state: "running",
+    project_root: "/registered",
+  });
+  const scope = { machine: "local", projectId: "/registered" };
+  for (const [index, override] of [
+    { complete: false },
+    { agents: [{ ...f.agents[0], project_root: "/other" }] },
+    { agents: [{ id: "ag-one", project_root: "/registered" }] },
+    { agents: [{ ...f.agents[0], phase: 42 }] },
+    { agents: [{ ...f.agents[0], idle_seconds: "42" }] },
+    { agents: [{ ...f.agents[0], started_at: 42 }] },
+  ].entries()) {
+    f.inventory((request, reply) =>
+      request.project_root && request.kind === "agents"
+        ? { ...reply, ...override }
+        : partialFleet(request, reply),
+    );
+    for (const [op, fields] of [
+      ["rename", { name: "Renamed" }],
+      ["stop", { confirm: true }],
+    ]) {
+      const receipt = await c.request({
+        ...scope,
+        ...fields,
+        op: `workspace.${op}`,
+        operationId: `scoped-agent-${op}-${index}`,
+        agentId: "ag-one",
+      });
+      assert.equal(receipt.state, "failed");
+      assert.match(receipt.message, /workspace_unsupported/);
+    }
+    await assert.rejects(
+      c.request({ ...scope, op: "workspace.inventory" }),
+      /workspace_unsupported/,
+    );
+  }
+  assert.equal(
+    f.requests.some((r) => ["rename", "kill"].includes(r.type)),
+    false,
+  );
 });
 
 test("canonical catalog strips config secrets and command presets; old daemon capability explicit", async (t) => {
@@ -970,6 +1729,8 @@ test("terminal, worktree, rename and stop retain their 65-second bridge caps and
   f.agents.push({
     id: "ag-known",
     name: "Known",
+    agent_type: "custom",
+    state: "running",
     project_root: "/registered",
     worktree_id: null,
   });
@@ -1036,13 +1797,34 @@ test("project removal needs confirmation and a daemon that can forget projects f
   assert.match(old.message, /Update the machine's daemon/);
   assert.equal(f.requests.filter((r) => r.type === "remove_project").length, 0);
 
+  assert.equal(
+    (await projectMetadata(await f.daemons.resolve("local")))
+      .projectListAuthoritative,
+    true,
+  );
   f.protocolVersion(13);
   const removed = await remove("remove-0003", { confirm: true });
   assert.equal(removed.state, "succeeded");
+  assert.match(removed.message, /Stopped 1 session/);
   // Partial worktree metadata (an unreadable manifest) does not block removal.
   f.partial(true);
   assert.equal(
     (await remove("remove-0004", { confirm: true })).state,
+    "succeeded",
+  );
+  f.inventory(partialFleet);
+  f.protocolVersion(14);
+  const ordered = await c.request({
+    op: "workspace.reorderProjects",
+    operationId: "order-unavailable",
+    machine: "local",
+    projectIds: ["/missing", "/registered"],
+  });
+  assert.equal(ordered.state, "succeeded");
+  assert.deepEqual(ordered.detail.projectIds, ["/missing", "/registered"]);
+  assert.equal(
+    (await remove("remove-0005", { projectId: "/missing", confirm: true }))
+      .state,
     "succeeded",
   );
   f.partial(false);
@@ -1052,7 +1834,11 @@ test("project removal needs confirmation and a daemon that can forget projects f
     project_root: "/registered",
     suspend_agents: true,
   };
-  assert.deepEqual(sent, [expected, expected]);
+  assert.deepEqual(sent, [
+    expected,
+    expected,
+    { ...expected, project_root: "/missing" },
+  ]);
 });
 
 test("local-only worktree removal requires confirmation, the exact target, and full grants", async (t) => {
@@ -1203,4 +1989,52 @@ test("removed directory with a manifest error returns a retryable failure withou
       .map((r) => r.type),
     ["delete_worktree_local"],
   );
+});
+
+test("given a paired Home grant, should fence launch by the exact machine and account", async (t) => {
+  const f = await fixture(t);
+  const paired = f.connect();
+  const request = {
+    op: "workspace.terminal", operationId: "home-first", machine: "local",
+    projectId: "/private/state/home", target: "root",
+  };
+  assert.equal((await paired.request(request)).state, "failed");
+  assert.equal(f.requests.some((r) => r.type === "spawn_machine_home"), false);
+
+  f.grantHome(request.projectId);
+  const result = await paired.request({ ...request, operationId: "home-authorized" });
+  assert.equal(result.state, "succeeded");
+  assert.equal(result.detail.agentId, "ag-home-first");
+  const sent = f.requests.find((r) => r.type === "spawn_machine_home");
+  assert.equal(sent.scope, request.projectId);
+  assert.equal(sent.launch.project_root, "");
+
+  const current = await paired.request({ ...request, op: "workspace.inventory" });
+  assert.equal(current.project.isMachineHome, true);
+  assert.deepEqual(current.agents.map((agent) => agent.id), ["ag-home-first"]);
+  assert.deepEqual(current.worktrees, []);
+
+  const beforePlacement = f.requests.length;
+  const placement = await paired.request({
+    ...request,
+    operationId: "home-placement",
+    workspaceId: "ws-ag-home-first",
+    anchorAgentId: "ag-home-first",
+    leafId: 0,
+    placementAction: "tab",
+  });
+  assert.equal(placement.state, "failed");
+  assert.match(placement.message, /requires a registered project/);
+  assert.equal(f.requests.slice(beforePlacement).some(({ type }) =>
+    ["fs_read", "fs_write", "spawn_machine_home"].includes(type)), false);
+
+  f.reportHome("/private/state/different-home");
+  assert.equal((await paired.request({ ...request, operationId: "home-repointed" })).state, "failed");
+  f.grantHome(null);
+  await assert.rejects(paired.request({
+    op: "workspace.operation", operationId: "home-authorized",
+  }), /Home grant removed/);
+  await assert.rejects(paired.request({ ...request, operationId: "home-authorized" }), /Home grant removed/);
+  await assert.rejects(paired.request({ ...request, op: "workspace.inventory" }), /registered available project/i);
+  assert.equal(f.requests.filter((r) => r.type === "spawn_machine_home").length, 1);
 });

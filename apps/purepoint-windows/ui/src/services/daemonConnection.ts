@@ -294,6 +294,7 @@ export const decodeWorktreeEntry: Decoder<WorktreeEntry> = (v, p) => {
     path: at(o, 'path', string, p),
     branch: at(o, 'branch', string, p),
     baseBranch: at(o, 'baseBranch', optional(string, null), p),
+    parentWorktreeId: at(o, 'parentWorktreeId', optional(string, null), p),
     status: at(o, 'status', oneOf(WORKTREE_STATUSES), p),
     agents: at(o, 'agents', optional(record(decodeAgentEntry), {}), p),
     createdAt: at(o, 'createdAt', string, p),
@@ -389,6 +390,12 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     protocol_version: at(o, 'protocol_version', number, '$'),
     projects: at(o, 'projects', optional(strings, []), '$'),
     agent_count: at(o, 'agent_count', optional(number, 0), '$'),
+  }),
+  machine_home: (o) => ({
+    type: 'machine_home',
+    scope: at(o, 'scope', string, '$'),
+    cwd: at(o, 'cwd', string, '$'),
+    available: at(o, 'available', boolean, '$'),
   }),
   init_result: (o) => ({ type: 'init_result', created: at(o, 'created', boolean, '$') }),
   project_removed: passthrough(),
@@ -508,6 +515,7 @@ const DECODERS: { readonly [K in Response['type']]: VariantDecoder<K> } = {
     is_dir: at(o, 'is_dir', boolean, '$'),
     size: at(o, 'size', number, '$'),
     modified_ms: at(o, 'modified_ms', number, '$'),
+    supports_exclusive_create: at(o, 'supports_exclusive_create', optional(boolean, false), '$'),
   }),
   fs_read_result: (o) => ({
     type: 'fs_read_result',

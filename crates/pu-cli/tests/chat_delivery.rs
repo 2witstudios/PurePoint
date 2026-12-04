@@ -272,7 +272,7 @@ async fn wire_cli(args: &[&str], script: &[(&str, Value)]) -> std::process::Outp
     let health = (
         "health",
         json!({
-            "type": "health_report", "protocol_version": 17, "pid": 1,
+            "type": "health_report", "protocol_version": pu_core::protocol::PROTOCOL_VERSION, "pid": 1,
             "uptime_seconds": 0, "projects": [], "agent_count": 1,
         }),
     );

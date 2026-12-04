@@ -43,9 +43,12 @@ import { UpdateDialog } from './UpdateDialog.tsx';
 import { canCheckForUpdates } from '../../services/updater.ts';
 import { checkForUpdates, useUpdaterStore } from '../../state/updaterStore.ts';
 import {
-  SIDEBAR_IDEAL_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
+  SIDEBAR_MIN_EXPANDED_WIDTH,
+  clampSidebarWidth,
+  sidebarCapacity,
+  visibleSidebarWidth,
   useSidebarWidthStore,
 } from './sidebarWidth.ts';
 import {
@@ -84,9 +87,31 @@ function followSelection(app: AppState, selection: SidebarSelection | null): voi
 }
 
 /** The drag handle between the sidebar and the detail. */
-export function SidebarResizer({ store = useSidebarWidthStore }) {
-  const width = useStore(store, (state) => state.width);
-  const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+export function SidebarResizer({ store = useSidebarWidthStore, maximum = SIDEBAR_MAX_WIDTH }) {
+  const width = useStore(
+    store,
+    (state) => state.previewWidth ?? visibleSidebarWidth(state.width, maximum),
+  );
+  const drag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (drag.current !== null) store.getState().preview(null);
+    },
+    [store],
+  );
+
+  function toggleRail() {
+    const state = store.getState();
+    if (maximum >= SIDEBAR_MIN_EXPANDED_WIDTH)
+      state.commit(width === SIDEBAR_MIN_WIDTH ? state.expandedWidth : SIDEBAR_MIN_WIDTH);
+  }
+
+  function cancel(pointerId: number) {
+    if (drag.current?.pointerId !== pointerId) return;
+    drag.current = null;
+    store.getState().preview(null);
+  }
 
   return (
     <div
@@ -95,50 +120,58 @@ export function SidebarResizer({ store = useSidebarWidthStore }) {
       aria-orientation="vertical"
       aria-label="Resize sidebar"
       aria-valuemin={SIDEBAR_MIN_WIDTH}
-      aria-valuemax={SIDEBAR_MAX_WIDTH}
+      aria-valuemax={maximum >= SIDEBAR_MIN_EXPANDED_WIDTH ? maximum : SIDEBAR_MIN_WIDTH}
       aria-valuenow={width}
       tabIndex={0}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || drag.current !== null || maximum < SIDEBAR_MIN_EXPANDED_WIDTH)
+          return;
         event.preventDefault();
-        drag.current = { startX: event.clientX, startWidth: store.getState().width };
+        event.currentTarget.focus({ preventScroll: true });
+        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: width };
         capturePointer(event.currentTarget, event.pointerId, true);
       }}
       onPointerMove={(event) => {
         const start = drag.current;
-        if (start === null) return;
-        store.getState().preview(start.startWidth + event.clientX - start.startX);
+        if (start?.pointerId !== event.pointerId) return;
+        const offset = event.clientX - start.startX;
+        if (Math.abs(offset) < 2 && store.getState().previewWidth === null) return;
+        store.getState().preview(clampSidebarWidth(start.startWidth + offset, maximum));
       }}
       onPointerUp={(event) => {
         const start = drag.current;
-        if (start === null) return;
+        if (start?.pointerId !== event.pointerId) return;
+        const offset = event.clientX - start.startX;
+        const state = store.getState();
         drag.current = null;
+        if (Math.abs(offset) >= 2 || state.previewWidth !== null) {
+          state.commit(clampSidebarWidth(start.startWidth + offset, maximum));
+        }
         capturePointer(event.currentTarget, event.pointerId, false);
-        store.getState().commit(start.startWidth + event.clientX - start.startX);
       }}
-      onPointerCancel={() => {
-        if (drag.current === null) return;
-        drag.current = null;
-        store.getState().commit(store.getState().width);
+      onPointerCancel={(event) => {
+        cancel(event.pointerId);
       }}
-      onDoubleClick={() => {
-        store.getState().commit(SIDEBAR_IDEAL_WIDTH);
+      onLostPointerCapture={(event) => {
+        cancel(event.pointerId);
       }}
+      onDoubleClick={toggleRail}
       onKeyDown={(event) => {
-        const current = store.getState().width;
-        const next =
-          event.key === 'ArrowLeft'
-            ? current - KEYBOARD_RESIZE_STEP
-            : event.key === 'ArrowRight'
-              ? current + KEYBOARD_RESIZE_STEP
-              : event.key === 'Home'
-                ? SIDEBAR_MIN_WIDTH
-                : event.key === 'End'
-                  ? SIDEBAR_MAX_WIDTH
-                  : null;
-        if (next === null) return;
+        const step = event.shiftKey ? 32 : KEYBOARD_RESIZE_STEP;
+        const widths: Readonly<Record<string, number>> = {
+          ArrowLeft:
+            width <= SIDEBAR_MIN_EXPANDED_WIDTH
+              ? SIDEBAR_MIN_WIDTH
+              : Math.max(SIDEBAR_MIN_EXPANDED_WIDTH, width - step),
+          ArrowRight: Math.max(SIDEBAR_MIN_EXPANDED_WIDTH, width + step),
+          Home: SIDEBAR_MIN_WIDTH,
+          End: maximum,
+        };
+        if (event.key === 'Enter') toggleRail();
+        else if (Object.hasOwn(widths, event.key) && maximum >= SIDEBAR_MIN_EXPANDED_WIDTH) {
+          store.getState().commit(clampSidebarWidth(widths[event.key] ?? width, maximum));
+        } else return;
         event.preventDefault();
-        store.getState().commit(next);
       }}
     />
   );
@@ -195,7 +228,26 @@ function closeWindow(): void {
 export function ContentView() {
   const app = useAppState();
   const sidebarShown = useSidebarVisibilityStore((state) => state.sidebarShown);
-  const sidebarWidth = useSidebarWidthStore((state) => state.width);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const [maximum, setMaximum] = useState(SIDEBAR_MAX_WIDTH);
+  const sidebarWidth = useSidebarWidthStore(
+    (state) => state.previewWidth ?? visibleSidebarWidth(state.width, maximum),
+  );
+  const isResizing = useSidebarWidthStore((state) => state.previewWidth !== null);
+  const sidebarRail = sidebarWidth < 86;
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (shell === null || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      setMaximum(sidebarCapacity(shell.clientWidth));
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(shell);
+    update();
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
   const showSettings = useStore(app.store, (state) => state.showSettings);
   const updatesCanCheck = useUpdaterStore((state) => canCheckForUpdates(state.status));
   const [selection, setSelection] = useState<SidebarSelection | null>(() =>
@@ -206,21 +258,39 @@ export function ContentView() {
   /** A focus request that arrived while the sidebar was hidden. */
   const sidebarFocusPending = useRef(false);
 
+  const focusSidebar = useCallback(() => {
+    const column = sidebarRef.current;
+    (
+      column?.querySelector<HTMLElement>('[role="tree"], .sidebar-projects-button') ?? column
+    )?.focus();
+  }, []);
+
+  const openProjects = useCallback(() => {
+    if (maximum < SIDEBAR_MIN_EXPANDED_WIDTH) return;
+    sidebarFocusPending.current = true;
+    const width = useSidebarWidthStore.getState();
+    width.commit(Math.max(200, width.expandedWidth));
+  }, [maximum]);
+
   useEffect(() => {
     if (sidebarShown && sidebarFocusPending.current) {
       sidebarFocusPending.current = false;
-      sidebarRef.current?.focus();
+      focusSidebar();
     }
-  }, [sidebarShown]);
+  }, [focusSidebar, sidebarShown, sidebarRail]);
 
   useEffect(() => {
     followSelection(app, selection);
   }, [app, selection]);
 
   // A workspace row picks that workspace's pane grid; Ctrl+click has nothing to add to it.
-  const selectFromSidebar = useCallback((next: SidebarSelection | null) => {
-    setSelection(next);
-  }, []);
+  const select = useCallback(
+    (next: SidebarSelection | null) => {
+      app.rememberWorktreeSelection(next);
+      setSelection(next);
+    },
+    [app],
+  );
 
   // A workspace that closed (its last tab went) falls back to the dashboard, as the Mac's
   // `workspacesByProject` observer does.
@@ -228,23 +298,23 @@ export function ContentView() {
     const registry = app.registry;
     if (registry === null || selection?.kind !== 'workspace') return;
     const check = () => {
-      if (registry.workspace(selection.id) === null)
-        setSelection(sidebarSelection.nav('dashboard'));
+      if (registry.workspace(selection.id) === null) select(sidebarSelection.nav('dashboard'));
     };
     return registry.store.subscribe(check);
-  }, [app, selection]);
+  }, [app, select, selection]);
 
-  // Swift `.onChange(of: appState.pendingSelectWorktreeId)`.
-  useEffect(
-    () =>
-      app.store.subscribe((state) => {
-        const worktreeId = state.pendingSelectWorktreeId;
-        if (worktreeId === null) return;
-        app.setPendingSelectWorktreeId(null);
-        setSelection(sidebarSelection.worktree(worktreeId));
-      }),
-    [app],
-  );
+  useEffect(() => {
+    const selectPending = () => {
+      const pending = app.store.getState().pendingWorktreeDestination;
+      const destination = pending ?? app.takeRestorableWorktreeDestination();
+      if (destination === null) return;
+      select(sidebarSelection.worktree(destination.worktreeId, destination.projectId));
+      if (pending !== null) app.setPendingWorktreeDestination(null);
+    };
+    const unsubscribe = app.store.subscribe(selectPending);
+    selectPending();
+    return unsubscribe;
+  }, [app, select]);
 
   // Swift `selectPendingAgentIfReady`: a just-spawned agent's workspace becomes the selection
   // once the manifest lands and reconcile gives it one.
@@ -259,7 +329,7 @@ export function ContentView() {
       app.setPendingSelectAgentId(null);
       app.setPendingFocusAgentId(agentId);
       const workspace = registry.workspace(workspaceId);
-      setSelection(
+      select(
         workspace !== null && isPointGuard(workspace)
           ? sidebarSelection.nav('dashboard')
           : sidebarSelection.workspace(workspaceId),
@@ -276,7 +346,7 @@ export function ContentView() {
       unsubscribeApp();
       unsubscribeRegistry?.();
     };
-  }, [app]);
+  }, [app, select]);
 
   // Swift `.onChange(of: appState.pendingSignalDestination)` → `selectSignalDestination` (WIN-7.7):
   // a notification's agent becomes the selection, its tab selected and its pane focused.
@@ -292,16 +362,16 @@ export function ContentView() {
             ? sidebarSelection.nav('dashboard')
             : sidebarSelection.workspace(target.workspaceId);
         // takeSignalDestination already selected the agent's tab and focused its pane.
-        setSelection(next);
+        select(next);
       }),
-    [app],
+    [app, select],
   );
 
   const runCommand = useCallback(
     (command: AppCommand) => {
       const actions = createAppActions({
         selectNav: (item) => {
-          setSelection(sidebarSelection.nav(item));
+          select(sidebarSelection.nav(item));
         },
         toggleSidebar: (action) => {
           useSidebarVisibilityStore.getState().toggleFor(action);
@@ -315,7 +385,7 @@ export function ContentView() {
         focusSidebar: () => {
           const visibility = useSidebarVisibilityStore.getState();
           if (visibility.sidebarShown) {
-            sidebarRef.current?.focus();
+            focusSidebar();
           } else {
             // The column mounts when it reappears; focus it then.
             sidebarFocusPending.current = true;
@@ -338,7 +408,7 @@ export function ContentView() {
       });
       actions[command]();
     },
-    [app],
+    [app, focusSidebar, select],
   );
 
   // Every shortcut, from the key binding store (Swift `HotkeyMonitor`, services/hotkeys.ts).
@@ -355,13 +425,24 @@ export function ContentView() {
 
   return (
     <TitlebarClearanceProvider value={CLEARANCE}>
-      <div className="shell" style={style} data-sidebar-shown={sidebarShown}>
+      <div
+        className="shell"
+        ref={shellRef}
+        style={style}
+        data-sidebar-shown={sidebarShown}
+        data-sidebar-resizing={isResizing}
+      >
         {sidebarShown && (
           <>
             <aside className="sidebar-column" ref={sidebarRef} tabIndex={-1}>
-              <SidebarView selection={selection} onSelectionChange={selectFromSidebar} />
+              <SidebarView
+                selection={selection}
+                onSelectionChange={select}
+                rail={sidebarRail}
+                onOpenProjects={openProjects}
+              />
             </aside>
-            <SidebarResizer />
+            <SidebarResizer maximum={maximum} />
           </>
         )}
         <main className="detail-column" ref={detailRef} tabIndex={-1}>

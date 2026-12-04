@@ -185,7 +185,6 @@ nonisolated struct ConversationDelivery: Decodable, Equatable, Sendable {
         if nativeInboxAccepted == true { return "Accepted by native inbox" }
         switch steerOutcome {
         case "pending": return "Awaiting steering acknowledgement"
-        case "joined_running_turn": return "Joined running turn"
         case "interrupted_and_sent_next": return "Interrupted and sent next"
         case "queued_for_next_turn": return "Queued for next turn"
         case "uncertain": return "Steering outcome uncertain"
@@ -601,7 +600,8 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
     /// The most recent model call or turn.
     var last: ConversationTokenCounts?
     /// Tokens now in the context.
-    var contextUsed = 0
+    var contextUsed: Int { reportedContextUsed ?? 0 }
+    var reportedContextUsed: Int?
     /// The context's size, when the agent says.
     var contextWindow: Int?
     /// What the session has cost so far, only when the agent reports cost.
@@ -619,7 +619,7 @@ nonisolated struct ConversationUsage: Decodable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         total = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .total)
         last = try? c.decodeIfPresent(ConversationTokenCounts.self, forKey: .last)
-        contextUsed = (try? c.decodeIfPresent(Int.self, forKey: .contextUsed)) ?? 0
+        reportedContextUsed = try? c.decodeIfPresent(Int.self, forKey: .contextUsed)
         contextWindow = try? c.decodeIfPresent(Int.self, forKey: .contextWindow)
         cost = try? c.decodeIfPresent(ConversationCost.self, forKey: .cost)
     }
@@ -650,8 +650,17 @@ nonisolated struct ConversationAccount: Decodable, Equatable, Sendable {
     let plan: String?
 }
 
+nonisolated struct ConversationGoalState: Decodable, Equatable, Sendable {
+    nonisolated struct Goal: Decodable, Equatable, Sendable {
+        let objective: String
+        let status: String
+    }
+
+    let current: Goal?
+}
+
 private enum ConversationSessionKeys: String, CodingKey {
-    case title, commands, models, modes, usage, account
+    case title, commands, models, modes, usage, account, goal
     case currentModel = "current_model"
     case currentMode = "current_mode"
     case rateLimit = "rate_limit"
@@ -670,6 +679,7 @@ nonisolated struct ConversationSessionInfo: Decodable, Equatable, Sendable {
     var rateLimit: ConversationRateLimit?
     var mcpServers: [ConversationMcpServer] = []
     var account: ConversationAccount?
+    var goal: ConversationGoalState?
 
     init() {}
 
@@ -690,6 +700,7 @@ nonisolated struct ConversationSessionInfo: Decodable, Equatable, Sendable {
         if let value = update.rateLimit { rateLimit = value }
         if let value = update.mcpServers { mcpServers = value }
         if let value = update.account { account = value }
+        if let value = update.goal { goal = value }
     }
 }
 
@@ -705,6 +716,7 @@ nonisolated struct ConversationSessionInfoUpdate: Decodable, Equatable, Sendable
     var rateLimit: ConversationRateLimit?
     var mcpServers: [ConversationMcpServer]?
     var account: ConversationAccount?
+    var goal: ConversationGoalState?
 
     init() {}
 
@@ -720,6 +732,7 @@ nonisolated struct ConversationSessionInfoUpdate: Decodable, Equatable, Sendable
         rateLimit = try? c.decodeIfPresent(ConversationRateLimit.self, forKey: .rateLimit)
         mcpServers = try? c.decodeIfPresent([ConversationMcpServer].self, forKey: .mcpServers)
         account = try? c.decodeIfPresent(ConversationAccount.self, forKey: .account)
+        goal = try? c.decodeIfPresent(ConversationGoalState.self, forKey: .goal)
     }
 }
 
@@ -739,6 +752,13 @@ nonisolated struct ConversationQueuedMessage: Decodable, Equatable, Identifiable
     }
 
     private enum CodingKeys: String, CodingKey { case id, text, state, sender }
+
+    init(id: String, text: String, state: String, sender: ConversationSender? = nil) {
+        self.id = id
+        self.text = text
+        self.state = state
+        self.sender = sender
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

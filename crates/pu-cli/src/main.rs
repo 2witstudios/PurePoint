@@ -22,6 +22,9 @@ struct Cli {
     /// Route a command to this project; overrides PU_PROJECT_ROOT and cwd
     #[arg(long, global = true, value_name = "ROOT")]
     project: Option<String>,
+    /// Use the selected daemon account's Home workspace, without a Git project
+    #[arg(long, global = true, conflicts_with = "project")]
+    home: bool,
     /// Connect to a specific daemon socket
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<std::path::PathBuf>,
@@ -58,14 +61,20 @@ enum Commands {
         #[arg(short, long)]
         name: Option<String>,
         /// Base branch
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "home")]
         base: Option<String>,
         /// Spawn in project root (no worktree)
         #[arg(long, conflicts_with = "worktree")]
         root: bool,
         /// Add to existing worktree
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "home")]
         worktree: Option<String>,
+        /// Create a child of this worktree ID on the selected project and machine
+        #[arg(long, value_name = "ID", conflicts_with_all = ["root", "worktree", "top_level", "home"])]
+        parent_worktree: Option<String>,
+        /// Create a top-level worktree even when running in a managed worktree
+        #[arg(long, conflicts_with_all = ["root", "worktree", "home"])]
+        top_level: bool,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
         template: Option<String>,
@@ -91,7 +100,7 @@ enum Commands {
         #[arg(long)]
         no_trigger: bool,
         /// Bind an idle trigger to this agent (name of trigger in .pu/triggers/)
-        #[arg(long, conflicts_with = "no_trigger")]
+        #[arg(long, conflicts_with_all = ["no_trigger", "home"])]
         trigger: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
         #[arg(long, conflicts_with = "terminal")]
@@ -103,10 +112,44 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Preview or apply the one-time worktree manifest migration on this host
+    #[command(
+        after_help = "On the project host, update any pre-v0.14 daemon before migrating. Use the current CLI.
+\
+        In the primary checkout, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`.
+\
+        For all registered projects on this host, run `pu migrate-worktrees --all`, then `pu migrate-worktrees --all --apply`."
+    )]
+    MigrateWorktrees {
+        /// Use this host's default local registry to migrate all registered projects
+        #[arg(long, conflicts_with_all = ["project", "parent"])]
+        all: bool,
+        /// Back up and replace v1 metadata while a v0.14+ daemon can stay running
+        #[arg(long)]
+        apply: bool,
+        /// Override a child's parent by ID. Use CHILD=root for a top-level worktree
+        #[arg(long, value_name = "CHILD=PARENT")]
+        parent: Vec<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the recorded Git base for a managed worktree, for example before opening its PR
+    WorktreeBase {
+        /// Read this worktree ID. Without it, use the current managed checkout
+        #[arg(short, long, value_name = "ID")]
+        worktree: Option<String>,
+        /// Verify a child PR still targets the recorded branch
+        #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..))]
+        verify_pr: Option<u64>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Show workspace status
     Status {
         /// Summarize every registered project, independent of cwd
-        #[arg(long, conflicts_with_all = ["agent", "project"])]
+        #[arg(long, conflicts_with_all = ["agent", "project", "home"])]
         global: bool,
         /// Show single agent status
         #[arg(long)]
@@ -937,6 +980,34 @@ async fn async_main() {
     if let Some(root) = &cli.project {
         commands::set_project_override(root.clone());
     }
+    if let Commands::MigrateWorktrees {
+        all,
+        apply,
+        parent,
+        json,
+    } = cli.command
+    {
+        let result = if cli.machine.is_some() || cli.socket.is_some() {
+            Err(error::CliError::Other(
+                "on the project host, preview with `pu migrate-worktrees`, then run `pu migrate-worktrees --apply`".into(),
+            ))
+        } else if cli.home {
+            Err(error::CliError::Other(
+                "worktree migration applies to Git projects on the project host".into(),
+            ))
+        } else if all && cli.project.is_some() {
+            Err(error::CliError::Other(
+                "run migrate-worktrees with either --project or --all".into(),
+            ))
+        } else {
+            commands::worktrees::migrate(all, apply, parent, json)
+        };
+        if let Err(error) = result {
+            eprintln!("error: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // `pu doctor --machine` checks the ssh path itself, so it needs no daemon
     // endpoint: it must run (and explain) even when the forward cannot open.
     // Without `--machine` it asks the local daemon about each agent instead.
@@ -994,10 +1065,26 @@ async fn async_main() {
         std::thread::spawn(skill::ensure_plugin_current);
     }
 
+    if cli.home {
+        match commands::spawn::machine_home_scope(&socket).await {
+            Ok(scope) => commands::set_project_override(scope),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // A command's own exit status (`pu wait`), applied after the forward closes.
     let mut exit_code = 0;
     let result = match cli.command {
         Commands::Init { json } => commands::init::run(&socket, json).await,
+        Commands::MigrateWorktrees { .. } => unreachable!("handled locally above"),
+        Commands::WorktreeBase {
+            worktree,
+            verify_pr,
+            json,
+        } => commands::worktrees::base(&socket, worktree, verify_pr, json).await,
         Commands::Spawn {
             prompt,
             agent,
@@ -1005,6 +1092,8 @@ async fn async_main() {
             base,
             root,
             worktree,
+            parent_worktree,
+            top_level,
             template,
             file,
             command,
@@ -1026,8 +1115,27 @@ async fn async_main() {
                 None
             };
             commands::spawn::run(
-                &socket, prompt, agent, name, base, root, worktree, template, file, command, vars,
-                no_auto, agent_args, plan, no_trigger, trigger, mode, json,
+                &socket,
+                prompt,
+                agent,
+                name,
+                base,
+                root,
+                worktree,
+                parent_worktree,
+                top_level,
+                template,
+                file,
+                command,
+                vars,
+                no_auto,
+                agent_args,
+                plan,
+                no_trigger,
+                trigger,
+                mode,
+                cli.home,
+                json,
             )
             .await
         }

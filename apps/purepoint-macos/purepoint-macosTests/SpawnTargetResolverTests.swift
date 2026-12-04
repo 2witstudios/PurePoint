@@ -24,10 +24,19 @@ struct SpawnTargetResolverTests {
         #expect(target.worktree == nil)
     }
 
-    @Test func isWorktreeTakesPrecedenceOverSelection() {
+    @Test func givenWorktreeActionOnAWorktreeShouldSpawnAChild() {
         let target = resolve(isWorktree: true, selection: .worktree("wt1"))
         #expect(target.root == false)
         #expect(target.worktree == nil)
+        #expect(target.parentWorktreeId == "wt1")
+    }
+
+    @Test func givenWorktreeActionOnAnAgentShouldUseItsOwningWorktree() {
+        let target = resolve(
+            isWorktree: true, selection: .workspace("ws-1"), knownWorktrees: ["ws-1": "wt-parent"])
+        #expect(!target.root)
+        #expect(target.worktree == nil)
+        #expect(target.parentWorktreeId == "wt-parent")
     }
 
     @Test func worktreeSelectionReturnsWorktreeId() {
@@ -43,6 +52,7 @@ struct SpawnTargetResolverTests {
         )
         #expect(target.root == false)
         #expect(target.worktree == "wt-matched")
+        #expect(target.parentWorktreeId == nil)
     }
 
     @Test func workspaceSelectionInProjectRootSpawnsAtRoot() {

@@ -190,8 +190,25 @@ struct WorkspaceTarget: Identifiable, Equatable {
     let projectName: String
     var worktree: String? = nil
     var branch: String? = nil
+    var isMachineHome = false
+    var placement: AgentWorkspacePlacement? = nil
     var id: String { WorkspaceLocation.key([host, machine, project, worktree ?? ""]) }
     var path: String { [machineName, projectName, branch ?? "root"].joined(separator: " · ") }
+
+    static func forAgent(_ agent: ControlledAgent, machine: AgentMachine, host: String) -> Self? {
+        guard let project = agent.projectRoot else { return nil }
+        if let home = machine.machineHome, home.id == project {
+            guard home.available, agent.worktreeId == nil else { return nil }
+            return Self(host: host, machine: machine.id, machineName: machine.name,
+                        project: project, projectName: "Home", isMachineHome: true)
+        }
+        guard let registered = machine.registeredProjects?.first(where: { $0.id == project && $0.available })
+        else { return nil }
+        let worktree = machine.worktrees?.first { $0.projectId == project && $0.id == agent.worktreeId && $0.status == "active" }
+        guard agent.worktreeId == nil || worktree != nil else { return nil }
+        return Self(host: host, machine: machine.id, machineName: machine.name, project: project, projectName: registered.name,
+                    worktree: worktree?.id, branch: worktree?.branch)
+    }
 }
 
 /// One launch or management request. It is saved before dispatch and kept while its outcome is uncertain.
@@ -210,6 +227,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     var presetId: String? = nil
     var name: String? = nil
     var agentId: String? = nil
+    var placement: AgentWorkspacePlacement? = nil
     var state = "pending"
     var message: String? = nil
     /// Set once the person refreshed the authoritative workspace after an uncertain outcome.
@@ -236,12 +254,19 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         if opensAgent {
             fields["target"] = worktree == nil ? "root" : "worktree"
             if let worktree { fields["worktreeId"] = worktree }
+            if let placement {
+                fields["workspaceId"] = placement.workspaceId
+                fields["anchorAgentId"] = placement.anchorAgentId
+                fields["leafId"] = placement.leafId
+                fields["placementAction"] = placement.action.rawValue
+            }
         }
         if kind == "spawn" {
             fields["agentType"] = agentType ?? ""; fields["prompt"] = ""; fields["planMode"] = false
             if let presetId { fields["presetId"] = presetId }
         }
         if let name, kind == "createWorktree" || kind == "rename" { fields["name"] = name }
+        if kind == "createWorktree", let worktree { fields["parentWorktreeId"] = worktree }
         if let agentId { fields["agentId"] = agentId }
         if kind == "removeWorktreeLocal", let worktree { fields["worktreeId"] = worktree }
         if kind == "stop" || kind == "removeProject" || kind == "removeWorktreeLocal" { fields["confirm"] = true }
@@ -315,7 +340,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                 result.state = receipt.state; result.message = receipt.message
                 if receipt.state == "succeeded" {
                     dismiss(result)
-                    if launch.kind == "removeWorktreeLocal", let warning = receipt.message {
+                    if let warning = receipt.message {
                         failure = warning
                     }
                     if launch.opensAgent, let agentId = receipt.detail?.agentId, model.contextToken == context,
@@ -328,7 +353,9 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
                 }
             } catch {
                 result.state = "uncertain"; result.message = error.localizedDescription
-                if error.localizedDescription.contains("workspace_duplicate"), let status = try? await model.operationStatus(launch.id) {
+                if error.localizedDescription.contains("workspace_duplicate"), model.bridgeIdentity == launch.host,
+                   let status = try? await model.operationStatus(
+                    launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil) {
                     result.state = status.state; result.message = status.message
                 }
             }
@@ -337,7 +364,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
         }
     }
 
-    /// Refreshes the authoritative workspace; only a complete refresh lets the person clear the request.
+    /// Refreshes the authoritative workspace; only a complete read of the project lets the person clear the request.
     /// Status and inventory come from the connected bridge, so they only describe a request made through it.
     static let otherHostMessage = "This request was made through another paired computer. Select it in Connections to review it."
 
@@ -354,8 +381,12 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
     func checkStatus(_ launch: QuickLaunch, model: AgentControlModel) async {
         guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
         do {
-            let status = try await model.operationStatus(launch.id)
+            let status = try await model.operationStatus(
+                launch.id, projectRemoval: launch.kind == "removeProject" ? (launch.machine, launch.project) : nil)
             guard model.bridgeIdentity == launch.host else { failure = Self.otherHostMessage; return }
+            if launch.kind == "removeProject", status.state == "succeeded" {
+                await model.refresh()
+            }
             var updated = launch; updated.state = status.state; updated.message = status.message
             update(updated); if review?.id == launch.id { review = updated }
         } catch { failure = error.localizedDescription }
@@ -387,11 +418,11 @@ struct AgentManagement: ViewModifier {
                 Button("Cancel", role: .cancel) { creatingWorktree = nil }
                 Button("Create") {
                     if let target = creatingWorktree {
-                        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: name.trimmingCharacters(in: .whitespacesAndNewlines)), model: model, open: open)
+                        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: target.worktree, branch: target.branch, kind: "createWorktree", label: "Worktree", name: name.trimmingCharacters(in: .whitespacesAndNewlines)), model: model, open: open)
                     }
                     creatingWorktree = nil
                 }.disabled(!Self.validName(name))
-            } message: { Text(creatingWorktree.map { "In \($0.projectName) on \($0.machineName)" } ?? "") }
+            } message: { Text(creatingWorktree?.path ?? "") }
             .confirmationDialog(stopping.map { "Stop \($0.agent.displayName)?" } ?? "", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
                 Button("Stop agent", role: .destructive) {
                     if let entry = stopping, let launch = Self.request("stop", entry, model: model) { actions.run(launch, model: model, open: open) }
@@ -413,8 +444,9 @@ struct AgentManagement: ViewModifier {
     }
     static func request(_ kind: String, _ entry: AgentShortcut, model: AgentControlModel, name: String? = nil) -> QuickLaunch? {
         guard let project = entry.agent.projectRoot else { return nil }
-        let projectName = entry.machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
-        let branch = entry.machine.worktrees?.first { $0.id == entry.agent.worktreeId }?.branch
+        let projectName = entry.machine.machineHome?.id == project ? "Home"
+            : entry.machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
+        let branch = entry.machine.worktrees?.first { $0.projectId == project && $0.id == entry.agent.worktreeId }?.branch
         return QuickLaunch(id: UUID().uuidString, host: entry.scope.host, machine: entry.machine.id, machineName: entry.machine.name, project: project, projectName: projectName, worktree: entry.agent.worktreeId, branch: branch, kind: kind, label: entry.agent.displayName, name: name?.trimmingCharacters(in: .whitespacesAndNewlines), agentId: entry.agent.id)
     }
 }
@@ -428,6 +460,7 @@ struct LaunchDialog: View {
     let target: WorkspaceTarget
     let open: (AgentMachine, ControlledAgent) -> Void
     var newWorktree: (() -> Void)? = nil
+    var workspaceHeader = false
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: WorkspaceCatalog?
     @State private var error: String?
@@ -437,7 +470,7 @@ struct LaunchDialog: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("New").font(.headline)
+                    Text(launchTitle).font(.headline)
                     Text(target.path).font(Theme.mono).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
@@ -463,7 +496,9 @@ struct LaunchDialog: View {
                         if !agents.isEmpty {
                             section("AGENT") {
                                 ForEach(Array(agents.enumerated()), id: \.element.id) { index, agent in
-                                    option(agent.name, systemImage: "sparkle", highlighted: index == 0) { launch("spawn", label: agent.name, agentType: agent.id) }
+                                    option(agent.name, systemImage: "sparkle", highlighted: index == 0, purePointMark: workspaceHeader) {
+                                        launch("spawn", label: agent.name, agentType: agent.id)
+                                    }
                                 }
                             }
                         }
@@ -493,13 +528,22 @@ struct LaunchDialog: View {
         .task { await load() }
     }
 
+    private var launchTitle: String {
+        guard workspaceHeader else { return "New" }
+        switch target.placement?.action {
+        case .tab: return "New Tab"
+        case .splitBelow: return "Split Below"
+        case nil: return "New Agent"
+        }
+    }
+
     private func load() async {
         loading = true; defer { loading = false }
         do { catalog = try await model.catalog(machine: target.machine, project: target.project); error = nil }
         catch { self.error = error.localizedDescription }
     }
     private func launch(_ kind: String, label: String, agentType: String? = nil, preset: String? = nil) {
-        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: target.worktree, branch: target.branch, kind: kind, label: label, agentType: agentType, presetId: preset), model: model, open: open)
+        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: target.worktree, branch: target.branch, kind: kind, label: label, agentType: agentType, presetId: preset, placement: target.placement), model: model, open: open)
         dismiss()
     }
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -510,13 +554,23 @@ struct LaunchDialog: View {
                 .padding(.horizontal, 12)
         }.padding(.top, 16)
     }
-    private func option(_ title: String, subtitle: String? = nil, systemImage: String, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
+    private func option(
+        _ title: String, subtitle: String? = nil, systemImage: String, highlighted: Bool = false,
+        purePointMark: Bool = false, action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: systemImage).font(.callout.weight(.medium))
+                Group {
+                    if purePointMark {
+                        Image("PurePointLogo").resizable().scaledToFit().frame(width: 18, height: 18)
+                    } else {
+                        Image(systemName: systemImage).font(.callout.weight(.medium))
+                    }
+                }
                     .foregroundStyle(highlighted ? Theme.ground : Theme.ink)
                     .frame(width: 32, height: 32)
                     .background(highlighted ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.body.weight(.semibold))
                     if let subtitle { Text(subtitle).font(.footnote).foregroundStyle(Theme.muted) }
@@ -619,6 +673,7 @@ struct HomeView: View {
     let openPointGuard: () -> Void
     let openAgent: (AgentMachine, ControlledAgent) -> Void
     let openConnections: () -> Void
+    @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
     @State private var launchTarget: WorkspaceTarget?
     @State private var creatingWorktree: WorkspaceTarget?
@@ -634,7 +689,7 @@ struct HomeView: View {
                 pointGuardRow
                 notices
                 if model.permission != .off {
-                    sectionHeader("MACHINES")
+                    sectionHeader("ENVIRONMENTS")
                     ForEach(model.machines) { machine in machineTree(machine) }
                     if model.machines.isEmpty && !model.loading && model.connected {
                         Text("No machines. Pull to refresh, or register a project with pu on your computer.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
@@ -653,7 +708,7 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: openAgent,
-                         newWorktree: target.worktree == nil ? { creatingWorktree = target } : nil)
+                         newWorktree: target.isMachineHome ? nil : { creatingWorktree = target })
         }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: openAgent))
         .sheet(item: $reordering) { machine in ProjectOrderSheet(model: model, actions: actions, machine: machine) }
@@ -665,7 +720,7 @@ struct HomeView: View {
                 removing = nil
             }
         } message: {
-            Text(removing.map { "It disappears from PurePoint on every device connected to \($0.machineName). Its agents are suspended and can be resumed once the project is added again; a session the project does not record is stopped. The folder and .pu/ are kept." } ?? "")
+            Text(removing.map { "It disappears from PurePoint on every device connected to \($0.machineName). Running agents are suspended where possible. Sessions that cannot be resumed are stopped. The checkout, Git data and .pu/ are kept for reopening." } ?? "")
         }
         .confirmationDialog(
             removingWorktree.map { "Remove \($0.branch ?? "worktree") locally on \($0.machineName)?" } ?? "",
@@ -686,8 +741,12 @@ struct HomeView: View {
         } message: {
             Text("Running agents in this worktree will stop. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.")
         }
+        .onAppear { collapsed = (try? JSONDecoder().decode(Set<String>.self, from: collapsedRows)) ?? [] }
+        .onChange(of: collapsed) { _, rows in
+            if let data = try? JSONEncoder().encode(rows) { collapsedRows = data }
+        }
         .onChange(of: model.bridgeIdentity) { _, _ in
-            collapsed = []; launchTarget = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
+            launchTarget = nil; creatingWorktree = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
         }
     }
 
@@ -750,6 +809,13 @@ struct HomeView: View {
             Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer()
             Text(!model.connected ? "Unavailable" : machine.online ? "Online" : "Offline").font(.caption).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+            if let home = machine.machineHome {
+                plusButton("New in Home on \(machine.name)") {
+                    launchTarget = WorkspaceTarget(
+                        host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
+                        project: home.id, projectName: "Home", isMachineHome: true)
+                }.disabled(!online || !home.available)
+            }
         }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(machineKey) }
         .contextMenu {
             Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
@@ -763,6 +829,12 @@ struct HomeView: View {
             }
             if machine.metadataStatus != nil && machine.metadataStatus != "complete" {
                 NoticeBanner(text: machine.metadataError ?? "Project metadata incomplete. Refresh to retry.").padding(.leading, 28).padding(.bottom, 4)
+            }
+            if let home = machine.machineHome {
+                ForEach(machine.agents.filter { $0.projectRoot == home.id }) { agent in
+                    agentRow(machine, agent, indent: 42)
+                }
+                startingRows(machine: machine.id, project: home.id, worktree: nil, indent: 42)
             }
             ForEach(machine.registeredProjects ?? []) { project in projectTree(machine, project, online: online) }
             if machine.registeredProjects == nil {
@@ -800,7 +872,11 @@ struct HomeView: View {
             let worktrees = (machine.worktrees ?? []).filter { $0.projectId == project.id }
             ForEach(machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == nil }) { agent in agentRow(machine, agent, indent: 58) }
             startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 58)
-            ForEach(worktrees) { worktree in worktreeTree(machine, project, worktree, available: available) }
+            ForEach(WorkspaceWorktreeRow.hierarchy(worktrees)) { row in
+                if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
+                    worktreeTree(machine, project, row.worktree, available: available, indent: 32 + CGFloat(row.ancestors.count) * 16)
+                }
+            }
             let orphans = machine.agents.filter { agent in agent.projectRoot == project.id && agent.worktreeId != nil && !worktrees.contains { $0.id == agent.worktreeId } }
             if !orphans.isEmpty {
                 Label("Worktree unavailable", systemImage: "questionmark.folder").font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 58).frame(minHeight: 32)
@@ -809,7 +885,7 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, available: Bool) -> some View {
+    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, available: Bool, indent: CGFloat) -> some View {
         let worktreeKey = key(machine.id, project.id, worktree.id)
         let agents = machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == worktree.id }
         let active = worktree.status.isEmpty || worktree.status.lowercased() == "active"
@@ -826,17 +902,19 @@ struct HomeView: View {
                     .accessibilityLabel("\(agents.count) agents")
             }
             plusButton("New in \(worktree.branch)") { launchTarget = target }.disabled(!available || !active || !model.canManage)
-        }.padding(.leading, 32).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
+        }.padding(.leading, indent).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
         .contextMenu {
             Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage)
+            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !active || !model.canManage)
             if model.localWorktreeRemovalSupported {
                 Button("Remove locally only…", systemImage: "trash", role: .destructive) { removingWorktree = target }
-                    .disabled(!available || !model.canManage || machine.metadataStatus != "complete")
+                    .disabled(!available || !model.canManage
+                        || (!model.scopedWorkspaceInventorySupported && machine.metadataStatus != "complete"))
             }
         }
         if !collapsed.contains(worktreeKey) {
-            ForEach(agents) { agent in agentRow(machine, agent, indent: 74) }
-            startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: 74)
+            ForEach(agents) { agent in agentRow(machine, agent, indent: indent + 42) }
+            startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: indent + 42)
         }
     }
 
@@ -854,24 +932,31 @@ struct HomeView: View {
         let available = model.connected && machine.online && machine.metadataStatus != "error"
         let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
         let selected = available && model.selected == entry.scope
-        return Button { if available { openAgent(machine, agent) } } label: {
-            HStack(spacing: 9) {
-                WorkspaceAgentStatus(agent: agent, available: available)
-                Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
-                if available {
-                    AgentStatePill(agent: agent, available: available)
-                } else {
-                    Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-                }
-                Spacer()
-            }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.sidebarStatus(available: available).accessibilityDescription].joined(separator: ", "))
-        .contextMenu {
-            Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
-            Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+        let target = WorkspaceTarget.forAgent(agent, machine: machine, host: model.bridgeIdentity)
+        return HStack(spacing: 0) {
+            Button { if available { openAgent(machine, agent) } } label: {
+                HStack(spacing: 9) {
+                    WorkspaceAgentStatus(agent: agent, available: available)
+                    Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                    if available {
+                        AgentStatePill(agent: agent, available: available)
+                    } else {
+                        Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                    }
+                    Spacer()
+                }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.sidebarStatus(available: available).accessibilityDescription].joined(separator: ", "))
+            .contextMenu {
+                Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+                Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+            }
+            if let target {
+                plusButton("New in \(target.branch ?? target.projectName)") { launchTarget = target }
+                    .disabled(!available || !model.canManage)
+            }
         }
     }
 
@@ -902,7 +987,20 @@ struct AgentScreen: View {
     @State private var stopping: AgentShortcut?
     @State private var creatingWorktree: WorkspaceTarget?
     @State private var visible = false
+    @State private var mountedScreen: Int?
+    @State private var layout: AgentWorkspaceLayout?
+    @State private var layoutTarget: String?
+    @State private var layoutAnchor: AgentScope?
+    @State private var layoutReadSequence = 0
+    @State private var selectedTab: AgentWorkspaceLayout.Selection?
+    @State private var unsavedTab: AgentWorkspaceLayout.Selection?
+    @State private var selecting = false
+    @State private var usagePresented = false
+    @State private var planPresented = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .caption) private var contextRowHeight: CGFloat = 36
+    @ScaledMetric(relativeTo: .caption) private var tabRowHeight: CGFloat = 34
 
     private var machine: AgentMachine? { model.machines.first { $0.id == model.selected?.machine } }
     private var entry: AgentShortcut? {
@@ -922,43 +1020,416 @@ struct AgentScreen: View {
     }
 
     private var target: WorkspaceTarget? {
-        guard let machine, let agent = model.agent, let project = agent.projectRoot else { return nil }
-        let worktree = machine.worktrees?.first { $0.id == agent.worktreeId }
-        let projectName = machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
-        return WorkspaceTarget(host: model.bridgeIdentity, machine: machine.id, machineName: machine.name, project: project, projectName: projectName, worktree: worktree?.id, branch: worktree?.branch)
+        guard let machine, let agent = model.agent else { return nil }
+        return WorkspaceTarget.forAgent(agent, machine: machine, host: model.bridgeIdentity)
+    }
+
+    private var layoutInScope: AgentWorkspaceLayout? {
+        guard layoutTarget == target?.id, let layout, let scope = model.selected,
+              layoutAnchor == scope || layout.location(ofAgent: scope.agent) != nil else { return nil }
+        return layout
+    }
+    private var compact: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let target, !target.isMachineHome,
+              let agent = model.agent else { return false }
+        return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
+    }
+
+    private struct LayoutLoad: Hashable {
+        let scope: AgentScope
+        let project: String
+        let targetId: String
+    }
+
+    private var layoutLoad: LayoutLoad? {
+        guard compact, scenePhase != .background, model.connected, model.workspaceLayoutSupported,
+              model.permission != .off, let scope = model.selected, let target
+        else { return nil }
+        return LayoutLoad(scope: scope, project: target.project, targetId: target.id)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if siblings.count > 1 || target != nil { tabStrip }
-            if let conversation = model.conversation {
-                let token = model.screenToken
-                let root = machine?.worktrees?.first { $0.id == model.agent?.worktreeId }?.path
-                    ?? model.agent?.projectRoot
-                AgentConversationView(
-                    conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
-                    agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
-                    projectRoot: root, agentNames: agentNames(for: conversation),
-                    onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
-                    onClose: { model.closeScreen(screen: token) })
-                .id(conversation.scope)
-            } else {
-                AgentControlView(model: model, screen: model.screenToken)
+            if compact, let target {
+                compactHeader(target)
+            } else if (UIDevice.current.userInterfaceIdiom != .phone || model.agent?.isChat == false || target?.isMachineHome == true),
+                      siblings.count > 1 || target != nil {
+                tabStrip
+            }
+            let inactiveSurface = compact ? selectedTab.flatMap { layoutInScope?.tab(at: $0) } : nil
+            let coversChat = inactiveSurface.map { $0.agentId != model.selected?.agent } == true
+            ZStack {
+                Group {
+                    if let conversation = model.conversation {
+                        chat(conversation)
+                    } else {
+                        AgentControlView(model: model, screen: model.screenToken)
+                    }
+                }
+                .opacity(coversChat ? 0 : 1).accessibilityHidden(coversChat).allowsHitTesting(!coversChat)
+                if coversChat, let inactiveSurface {
+                    Text(tabLabel(inactiveSurface, full: true))
+                        .font(.subheadline).foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
         .background(Theme.ground)
+        .toolbar(compact ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(Theme.chrome, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) { principal }
             ToolbarItem(placement: .topBarTrailing) { options }
         }
-        .sheet(item: $launchTarget) { target in LaunchDialog(model: model, actions: actions, target: target, open: open) }
+        .sheet(item: $launchTarget) { target in
+            LaunchDialog(model: model, actions: actions, target: target, open: open,
+                         newWorktree: target.placement == nil && !target.isMachineHome ? { creatingWorktree = target } : nil,
+                         workspaceHeader: compact)
+        }
+        .sheet(isPresented: $usagePresented) {
+            if let conversation = model.conversation, let snapshot = conversation.snapshot {
+                let usage = AgentChatUsageSummary(snapshot: snapshot)
+                AgentChatUsagePopover(usage: usage, onCompact: conversation.canAct && usage.canCompact ? {
+                    usagePresented = false
+                    conversation.compact()
+                } : nil)
+                .presentationDetents([.medium, .large])
+            }
+        }
+        .sheet(isPresented: $planPresented) {
+            if let plan = model.conversation?.snapshot.flatMap({ AgentChatPlanProgress(items: $0.items) }) {
+                AgentChatPlanPanel(plan: plan, isPopover: true).presentationDetents([.medium, .large])
+            }
+        }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: open))
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
+        .task(id: layoutLoad) {
+            guard let load = layoutLoad else { return }
+            while !Task.isCancelled {
+                await reloadLayout(load)
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+        .onAppear {
+            visible = true
+            mountedScreen = model.screenToken
+        }
+        .onChange(of: model.screenToken) { _, token in
+            if visible, model.selected != nil { mountedScreen = token }
+        }
+        .onDisappear {
+            visible = false
+            if let mountedScreen { model.closeScreen(screen: mountedScreen) }
+            mountedScreen = nil
+        }
         // Losing the selection (permission off, bridge change, agent stopped) returns to the sidebar.
         .onChange(of: model.selected) { _, selected in if selected == nil && visible { dismiss() } }
+    }
+
+    private func chat(_ conversation: PhoneConversation) -> some View {
+        let root = machine?.worktrees?.first { $0.projectId == model.agent?.projectRoot && $0.id == model.agent?.worktreeId }?.path
+            ?? model.agent?.projectRoot
+        return AgentConversationView(
+            conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
+            agentType: model.agent?.agentType ?? "", project: target?.projectName, branch: target?.branch,
+            projectRoot: root, agentNames: agentNames(for: conversation),
+            onOpenSignInTerminal: { await model.openSignInTerminal(agentId: $0, from: conversation.scope) },
+            showsHeader: !compact, onClose: {})
+            .id(conversation.scope)
+    }
+
+    private func reloadLayout(_ load: LayoutLoad) async {
+        guard !selecting else { return }
+        layoutReadSequence += 1
+        let sequence = layoutReadSequence
+        do {
+            let incoming = try await model.workspaceLayout(machine: load.scope.machine, project: load.project, agentId: load.scope.agent)
+            guard !Task.isCancelled, load == layoutLoad, sequence == layoutReadSequence, !selecting else { return }
+            let retained = layoutInScope?.id == incoming.id
+            let anchorChanged = layoutAnchor != load.scope
+            let oldSelection = selectedTab
+            let requested = incoming.location(ofAgent: load.scope.agent).map {
+                AgentWorkspaceLayout.Selection(leafId: $0.pane.leafId, surfaceId: $0.tab.id)
+            }
+            // Leave open native menus alone when the polled layout has not changed.
+            if layoutTarget != load.targetId { layoutTarget = load.targetId }
+            if layout != incoming { layout = incoming }
+            if anchorChanged { layoutAnchor = load.scope }
+            if !retained {
+                unsavedTab = nil
+                if let preferred = incoming.selection ?? requested { showTab(preferred) }
+            } else if anchorChanged || oldSelection.flatMap({ incoming.tab(at: $0) }) == nil {
+                selectedTab = requested
+            }
+        } catch {
+            // Keep the last scoped layout during transient failures. A new placement is still validated on the machine.
+        }
+    }
+
+    private func showTab(_ selection: AgentWorkspaceLayout.Selection) {
+        guard let surface = layoutInScope?.tab(at: selection) else { return }
+        selectedTab = selection
+        if let machine, let agent = machine.agents.first(where: {
+            $0.id == surface.agentId && $0.projectRoot == target?.project && $0.worktreeId == target?.worktree
+        }), model.selected?.agent != agent.id {
+            layoutAnchor = AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id)
+            open(machine, agent)
+        }
+    }
+
+    private func selectTab(_ selection: AgentWorkspaceLayout.Selection) {
+        guard !selecting, let layout = layoutInScope, let target, let anchor = model.selected,
+              let tab = layout.tab(at: selection) else { return }
+        let save = model.canManage && model.workspaceLayoutSelectionSupported
+            && (selection != selectedTab || unsavedTab == selection)
+        let needsAgent = tab.agentId.map { $0 != anchor.agent } == true
+        guard selection != selectedTab || needsAgent || save else { return }
+        selecting = save
+        if save { layoutReadSequence += 1 }
+        unsavedTab = nil
+        showTab(selection)
+        guard save else { return }
+        Task {
+            defer { selecting = false }
+            do {
+                try await model.selectWorkspaceTab(scope: anchor, project: target.project, workspace: layout.id, selection: selection)
+            } catch {
+                guard self.target?.id == target.id, layoutInScope?.id == layout.id else { return }
+                unsavedTab = selection
+                actions.failure = error.localizedDescription
+            }
+        }
+    }
+
+    private func place(_ action: AgentWorkspacePlacement.Action, target: WorkspaceTarget) {
+        guard let layout = layoutInScope, let anchor = model.selected?.agent, let selection = selectedTab else { return }
+        var destination = target
+        destination.placement = .init(workspaceId: layout.id, anchorAgentId: anchor, leafId: selection.leafId, action: action)
+        launchTarget = destination
+    }
+
+    private struct WorkspaceTab: Identifiable {
+        let id: AgentWorkspaceLayout.Selection
+        let label: String
+        let fullLabel: String
+    }
+
+    private func tabLabel(_ tab: AgentWorkspaceLayout.Tab, full: Bool = false) -> String {
+        switch tab.kind {
+        case "agent":
+            return machine?.agents.first(where: {
+                $0.id == tab.agentId && $0.projectRoot == target?.project && $0.worktreeId == target?.worktree
+            })?.displayName ?? tab.agentId ?? "Agent"
+        case "file":
+            guard let path = tab.path, !path.isEmpty else { return "File" }
+            return full ? path : URL(fileURLWithPath: path).lastPathComponent
+        case "point_guard": return "Point Guard"
+        case "browser": return "Browser"
+        case "empty": return "Empty pane"
+        default: return "Workspace tab"
+        }
+    }
+
+    private var explicitTabs: [WorkspaceTab] {
+        if let layout = layoutInScope {
+            return layout.panes.flatMap { pane in
+                pane.tabs.map { tab in
+                    WorkspaceTab(
+                        id: .init(leafId: pane.leafId, surfaceId: tab.id),
+                        label: tabLabel(tab), fullLabel: tabLabel(tab, full: true))
+                }
+            }
+        }
+        guard let name = model.agent?.displayName else { return [] }
+        // Older or offline bridges can only identify the open chat.
+        return [WorkspaceTab(id: .init(leafId: 0, surfaceId: 0), label: name, fullLabel: name)]
+    }
+
+    private var displayedSelection: AgentWorkspaceLayout.Selection? {
+        guard let layout = layoutInScope else { return explicitTabs.first?.id }
+        if let selectedTab { return selectedTab }
+        return layout.selection
+    }
+
+    private var displayedSnapshot: ConversationSnapshot? {
+        isDisplayingAgent ? model.conversation?.snapshot : nil
+    }
+
+    private var isDisplayingAgent: Bool {
+        guard let selectedTab, let tab = layoutInScope?.tab(at: selectedTab) else { return true }
+        return tab.agentId == model.selected?.agent
+    }
+
+    private func compactHeader(_ target: WorkspaceTarget) -> some View {
+        let context = [target.projectName, target.branch ?? "", target.machineName].filter { !$0.isEmpty }.joined(separator: " · ")
+        let snapshot = displayedSnapshot
+        let usage = snapshot?.session.usage
+        let meter = usage?.reportedContextUsed != nil ? AgentChatContextUsage(usage: usage) : nil
+        let selection = displayedSelection
+        let tabs = explicitTabs
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Button { dismiss() } label: { headerGlyph("chevron.left") }
+                    .buttonStyle(.plain).accessibilityLabel("Back")
+                    .accessibilityIdentifier("managed-chat-back")
+                Text(context)
+                    .font(.caption).foregroundStyle(Theme.muted)
+                    .lineLimit(1).truncationMode(.tail)
+                    .frame(maxWidth: .infinity).padding(.horizontal, 4)
+                    .accessibilityLabel(context)
+                    .accessibilityIdentifier("managed-chat-context")
+                compactOptions(target: target, context: context, tabs: tabs, snapshot: snapshot)
+            }
+            .frame(height: contextRowHeight)
+            .overlay(alignment: .bottom) { contextDivider(meter) }
+
+            HStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 2) {
+                            ForEach(tabs) { tab in
+                                let active = tab.id == selection
+                                Button { selectTab(tab.id) } label: {
+                                    Text(tab.label)
+                                        .font(.caption.weight(active ? .semibold : .regular))
+                                        .foregroundStyle(active ? Theme.ink : Theme.muted)
+                                        .lineLimit(1).truncationMode(.tail)
+                                        .padding(.horizontal, 7)
+                                        .frame(minWidth: 28, maxWidth: 92, minHeight: tabRowHeight)
+                                        .contentShape(Rectangle())
+                                        .overlay(alignment: .bottom) {
+                                            if active {
+                                                Capsule().fill(Theme.accentText).frame(height: 2)
+                                                    .padding(.horizontal, 7).padding(.bottom, 4)
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(tab.fullLabel)
+                                .accessibilityAddTraits(active ? .isSelected : [])
+                                .accessibilityIdentifier("managed-tab-\(tab.id.leafId)-\(tab.id.surfaceId)")
+                                .id(tab.id)
+                            }
+                        }
+                        .padding(.horizontal, 3)
+                    }
+                    .scrollIndicators(.hidden)
+                    .accessibilityIdentifier("managed-chat-tabs")
+                    .onChange(of: selection, initial: true) { _, current in
+                        if let current { proxy.scrollTo(current, anchor: .center) }
+                    }
+                    .onChange(of: tabs.map(\.id)) { _, _ in
+                        if let selection { proxy.scrollTo(selection, anchor: .center) }
+                    }
+                }
+                Button { place(.tab, target: target) } label: { headerGlyph("plus", height: tabRowHeight) }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canManage || layoutInScope == nil || selectedTab == nil || selecting)
+                    .accessibilityLabel("New Tab").accessibilityIdentifier("managed-chat-new-tab")
+            }
+            .frame(height: tabRowHeight)
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1).allowsHitTesting(false) }
+        }
+        .background(Theme.chrome.ignoresSafeArea(edges: .top))
+    }
+
+    private func headerGlyph(_ symbol: String, height: CGFloat? = nil) -> some View {
+        Image(systemName: symbol).font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.accentText)
+            .frame(width: 44, height: height ?? contextRowHeight)
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func contextDivider(_ usage: AgentChatContextUsage?) -> some View {
+        if let usage, let percent = usage.percent {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Theme.line)
+                    Rectangle().fill(Color(hex: 0xA8754B)).frame(width: geometry.size.width * usage.fraction)
+                }
+            }
+            .frame(height: 1)
+            .accessibilityElement()
+            .accessibilityLabel("Context usage").accessibilityValue("\(percent)%")
+            .accessibilityIdentifier("managed-chat-context-meter")
+            .allowsHitTesting(false)
+        } else {
+            Rectangle().fill(Theme.line).frame(height: 1).accessibilityHidden(true).allowsHitTesting(false)
+        }
+    }
+
+    private func compactOptions(
+        target: WorkspaceTarget, context: String, tabs: [WorkspaceTab], snapshot: ConversationSnapshot?
+    ) -> some View {
+        Menu {
+            Section {
+                Text(context).accessibilityLabel(context)
+                if let snapshot {
+                    let status = AgentChatStatus.derive(
+                        turn: snapshot.turn, pendingRequests: snapshot.requests.count,
+                        nowMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+                    Text(status.label)
+                    if let usage = AgentChatContextUsage(usage: snapshot.session.usage),
+                       snapshot.session.usage?.reportedContextUsed != nil {
+                        Text("Context used · \(usage.summary)")
+                    }
+                    Button("Usage", systemImage: "chart.pie") { usagePresented = true }
+                    if let plan = AgentChatPlanProgress(items: snapshot.items) {
+                        Button(plan.chipText, systemImage: "list.bullet") { planPresented = true }
+                    }
+                } else if isDisplayingAgent, let status = model.destinationContext?.status {
+                    Text(status)
+                }
+            } header: { Text("Workspace") }
+            if tabs.count > 4 {
+                Menu("Workspace tabs", systemImage: "rectangle.on.rectangle") {
+                    workspaceTabActions(tabs)
+                }
+            } else {
+                Section { workspaceTabActions(tabs) } header: { Text("Workspace tabs") }
+            }
+            if model.canManage {
+                Section {
+                    Button("Split Below", systemImage: "rectangle.split.1x2") { place(.splitBelow, target: target) }
+                        .disabled(layoutInScope?.canSplit != true || selectedTab == nil || selecting)
+                    Button("New Agent", systemImage: "plus") { launchTarget = target }
+                } header: { Text("Workspace actions") }
+            }
+            Section {
+                if isDisplayingAgent, model.permission == .control, model.conversation == nil {
+                    let token = model.screenToken
+                    Toggle("Raw typing", systemImage: "keyboard", isOn: Binding(
+                        get: { model.rawTyping },
+                        set: { model.setRawTyping($0, screen: token) }))
+                    .disabled(!model.controlEnabled)
+                }
+                if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
+                    Button("Rename…", systemImage: "pencil") { renaming = entry }
+                }
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    Task {
+                        if isDisplayingAgent { model.conversation?.refresh() }
+                        await model.refresh()
+                        if let load = layoutLoad { await reloadLayout(load) }
+                    }
+                }
+                if model.canManage, isDisplayingAgent, let entry, entry.agent.projectRoot != nil {
+                    Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }
+                }
+            } header: { Text("Agent actions") }
+        } label: { headerGlyph("ellipsis") }
+        .menuOrder(.fixed)
+        .accessibilityLabel("More").accessibilityIdentifier("managed-chat-more")
+        .frame(width: 44, height: contextRowHeight)
+    }
+
+    private func workspaceTabActions(_ tabs: [WorkspaceTab]) -> some View {
+        ForEach(tabs) { tab in
+            Button { selectTab(tab.id) } label: {
+                if tab.id == displayedSelection { Label(tab.fullLabel, systemImage: "checkmark") }
+                else { Text(tab.fullLabel) }
+            }
+        }
     }
 
     @ViewBuilder private var principal: some View {
@@ -1053,7 +1524,6 @@ struct AgentControlView: View {
         }
         .background(Theme.ground)
         .safeAreaInset(edge: .bottom, spacing: 0) { AgentControlBar(model: model) }
-        .onDisappear { model.closeScreen(screen: screen) }
     }
     // Only one banner at a time: errors win over display-accuracy warnings.
     private var notice: String? {

@@ -40,6 +40,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The timeout `pu` applies to `request`.
 pub fn timeout_for(request: &Request) -> Duration {
     match request {
+        Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
         Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
         // Plan mode prefixes its own instructions, so even a blank prompt is delivered.
         Request::Spawn {

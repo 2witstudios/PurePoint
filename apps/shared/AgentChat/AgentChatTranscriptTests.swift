@@ -34,10 +34,39 @@ private func thought(_ id: String, _ value: String = "", status: ConversationIte
     item(id, .reasoning(text: value), status: status, started: 1_000, ended: 13_000)
 }
 
+final class AgentChatDeliveryTests: XCTestCase {
+    func testJoinedSnapshotOrReceiptClearsPendingSteeringFeedback() throws {
+        let decoder = JSONDecoder()
+        let pending = try decoder.decode(ConversationDelivery.self, from: Data(
+            #"{"request_id":"req","message_id":"user-1","turn_id":"reserved","state":"starting","steer_outcome":"pending"}"#.utf8))
+        let joined = try decoder.decode(ConversationDelivery.self, from: Data(
+            #"{"request_id":"req","message_id":"user-1","turn_id":"reserved","accepted_turn_id":"active","state":"accepted","steer_outcome":"joined_running_turn"}"#.utf8))
+        var snapshot = try decoder.decode(ConversationSnapshot.self, from: Data(
+            #"{"agent_id":"ag-1","revision":1,"thread":{"driver":"codex"},"capabilities":{},"items":[],"requests":[]}"#.utf8))
+        snapshot.apply(.delivery(pending))
+        XCTAssertEqual(pending.steeringStatus(in: snapshot), "Awaiting steering acknowledgement")
+        XCTAssertNil(joined.steeringStatus(in: snapshot), "A final action receipt takes precedence over a pending snapshot")
+
+        snapshot.apply(.item(item("user-1", .userMessage(text: "Follow up"), turn: "active")))
+        snapshot.apply(.delivery(joined))
+        XCTAssertNil(pending.steeringStatus(in: snapshot), "A final snapshot supersedes the pending action receipt")
+        let delivery = try XCTUnwrap(snapshot.deliveries["req"])
+        XCTAssertEqual(snapshot.items.first?.id, delivery.messageId)
+        XCTAssertNil(delivery.label)
+        XCTAssertEqual(delivery.steerOutcome, "joined_running_turn")
+        XCTAssertEqual(delivery.turnId, "reserved")
+        XCTAssertEqual(delivery.effectiveTurnId, "active")
+    }
+}
+
 final class AgentChatHistoryTests: XCTestCase {
-    private func makeSnapshot(_ ids: [String], omitted: Int, revision: Int) throws -> ConversationSnapshot {
+    private func makeSnapshot(
+        _ ids: [String], omitted: Int, revision: Int, nativeSessionId: String? = nil
+    ) throws -> ConversationSnapshot {
+        var thread = ["driver": "claude"]
+        thread["native_session_id"] = nativeSessionId
         let payload: [String: Any] = [
-            "agent_id": "agent", "revision": revision, "thread": ["driver": "claude"],
+            "agent_id": "agent", "revision": revision, "thread": thread,
             "capabilities": [:], "requests": [],
             "items": ids.map { ["id": $0, "status": "completed", "type": "assistant_message", "text": $0] },
             "omitted_items": omitted,
@@ -89,6 +118,14 @@ final class AgentChatHistoryTests: XCTestCase {
         XCTAssertEqual(reconnected.items.map(\.id), ["a", "b", "c", "d", "e"])
         XCTAssertEqual(reconnected.revision, 15)
         XCTAssertNil(reconnected.historyCursor)
+    }
+
+    func testNativeSessionSwitchRejectsAnOlderPageEvenWhenItemIDsOverlap() throws {
+        let old = try makeSnapshot(["old", "boundary"], omitted: 0, revision: 8, nativeSessionId: "A")
+        var current = try makeSnapshot(["boundary", "new"], omitted: 2, revision: 9, nativeSessionId: "B")
+        current.retainHistory(from: old)
+        XCTAssertFalse(current.prependHistory(old, before: "boundary"))
+        XCTAssertEqual(current.items.map(\.id), ["boundary", "new"])
     }
 }
 
@@ -713,5 +750,32 @@ final class AgentChatFollowStateTests: XCTestCase {
     func testDistanceFromBottom() {
         XCTAssertEqual(AgentChatFollowState.distanceFromBottom(contentHeight: 1000, viewportHeight: 400, offsetY: 500), 100)
         XCTAssertEqual(AgentChatFollowState.distanceFromBottom(contentHeight: 300, viewportHeight: 400, offsetY: 0), 0)
+    }
+}
+
+
+final class PiChatPresentationTests: XCTestCase {
+    func testGivenPiEditsWithoutFileTargetsShouldSummarizeToolCalls() {
+        let items = [
+            PiChatPresentation.tool(id: "first", name: "edit", state: "finished", text: "Changed the first file"),
+            PiChatPresentation.tool(id: "second", name: "edit", state: "finished", text: "Changed the second file"),
+        ]
+
+        XCTAssertEqual(AgentChatActivity.summary(items), "Used 2 tools")
+    }
+
+    func testGivenPiRowsShouldKeepTheNativeTextToolIdentityAndError() {
+        let items = PiChatPresentation.message(id: "user", role: "user", text: "Read the fixture", error: nil)
+            + [PiChatPresentation.tool(id: "read-with-hyphens", name: "read", state: "running", text: "partial")]
+            + PiChatPresentation.message(id: "reply", role: "assistant", text: "**Done**", error: "Provider disconnected")
+
+        XCTAssertEqual(items.map(\.id), ["message:user", "tool:read-with-hyphens", "message:reply", "error:reply"])
+        XCTAssertEqual(items.map(\.status), [.completed, .running, .completed, .failed])
+        XCTAssertEqual(items.map(\.body), [
+            .userMessage(text: "Read the fixture"),
+            .tool(name: "read", category: "read", title: "read", input: "", output: "partial"),
+            .assistantMessage(text: "**Done**"),
+            .notice(level: "error", text: "Provider disconnected"),
+        ])
     }
 }

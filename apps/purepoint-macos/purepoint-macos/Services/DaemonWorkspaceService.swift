@@ -1,12 +1,14 @@
 import Foundation
 
 nonisolated struct DaemonWorkspaceService: WorkspaceService {
+    static let manifestFilename = "manifest-v2.json"
     var client = DaemonEndpoint.local.makeClient()
 
     func manifestPath(projectRoot: String) -> String {
-        (projectRoot as NSString)
-            .appendingPathComponent(".pu")
-            .appending("/manifest.json")
+        URL(fileURLWithPath: projectRoot, isDirectory: true)
+            .appendingPathComponent(".pu", isDirectory: true)
+            .appendingPathComponent(Self.manifestFilename)
+            .path
     }
 
     func loadWorkspace(projectRoot: String) async throws -> WorkspaceSnapshot {
@@ -32,6 +34,8 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                 return model
             }
             return WorkspaceSnapshot(worktrees: worktreeModels, rootAgents: rootAgents)
+        case .error("MANIFEST_MIGRATION_REQUIRED", let message):
+            throw DaemonWorkspaceError.manifestMigrationRequired(message)
         case .error(_, let message):
             throw DaemonWorkspaceError.rejected(message)
         default:
@@ -56,18 +60,21 @@ nonisolated struct DaemonWorkspaceService: WorkspaceService {
                 branch: entry.branch,
                 status: entry.status,
                 agents: agents,
-                baseBranch: entry.baseBranch
+                baseBranch: entry.baseBranch,
+                parentWorktreeId: entry.parentWorktreeId
             )
         }
     }
 }
 
 enum DaemonWorkspaceError: Error, LocalizedError {
+    case manifestMigrationRequired(String)
     case rejected(String)
     case unexpectedResponse(String)
 
     var errorDescription: String? {
         switch self {
+        case .manifestMigrationRequired(let message): message
         case .rejected(let msg): msg
         case .unexpectedResponse(let detail): "Unexpected response from daemon: \(detail)"
         }

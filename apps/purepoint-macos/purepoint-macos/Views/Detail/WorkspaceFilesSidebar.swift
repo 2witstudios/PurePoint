@@ -247,6 +247,7 @@ private struct InlineFileTreeRow: View {
                 .frame(height: 26).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .chatFileDrag(path: node.isDirectory ? nil : node.absolutePath, host: state.host.identity)
             .help(node.relativePath)
             .accessibilityLabel("\(node.relativePath), \(expanded ? "Collapse" : "Expand")")
             if expanded {
