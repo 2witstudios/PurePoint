@@ -91,11 +91,15 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
       }
       break;
     case 'worktree': {
-      const project = app.projectStateForWorktree(selection.id);
+      const project = app.projectStateForWorktree(selection.id, selection.projectId);
       return project === null ? (
         <ScreenPlaceholder icon="arrow.triangle.branch" title="Worktree not found" />
       ) : (
-        <WorktreeRoute key={selection.id} project={project} worktreeId={selection.id} />
+        <WorktreeRoute
+          key={JSON.stringify([project.projectId, selection.id])}
+          project={project}
+          worktreeId={selection.id}
+        />
       );
     }
     case 'channel': {
@@ -114,8 +118,7 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
         <ProjectDetailView
           project={project}
           onSelectWorktree={(worktreeId) => {
-            // The shell selects it (ContentView follows `pendingSelectWorktreeId`).
-            app.setPendingSelectWorktreeId(worktreeId);
+            app.setPendingWorktreeDestination({ projectId: project.projectId, worktreeId });
           }}
         />
       );

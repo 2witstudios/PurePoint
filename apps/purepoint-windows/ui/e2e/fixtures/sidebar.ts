@@ -2,7 +2,7 @@
 // `sidebar-row-<kind>-<name>` (a project by its folder name, a worktree by its name, an agent's
 // workspace by its title), and an agent's workspace row also by `data-agent-id`.
 
-import { $ } from '@wdio/globals';
+import { $, browser, expect } from '@wdio/globals';
 
 export function projectRow(name: string) {
   return $(`[data-testid="sidebar-row-project-${name}"]`);
@@ -19,4 +19,18 @@ export function agentRowSelector(agentId: string): string {
 
 export function agentRow(agentId: string) {
   return $(agentRowSelector(agentId));
+}
+
+export async function launchTerminalFromWorktree(worktree: string): Promise<void> {
+  const row = worktreeRow(worktree);
+  await row.moveTo();
+  await row.$('button[aria-label="Add"]').click();
+  const palette = $('[data-testid="command-palette"]');
+  const filter = palette.$('input[aria-label="Filter"]');
+  await expect(filter).toBeFocused({ wait: 15_000 });
+  await browser.keys('term'.split(''));
+  await expect(palette.$('.palette-row-name')).toHaveText('Terminal');
+  await browser.keys(['Enter']);
+  await expect(palette.$('textarea[aria-label="Prompt"]')).toBeFocused();
+  await browser.keys(['Enter']);
 }

@@ -141,7 +141,7 @@ function owner(): MachineStateOwner & { followed: Set<ProjectState>; active: str
     projectState: () => null,
     setActiveProjectRoot: () => {},
     setPendingSelectAgentId: () => {},
-    setPendingSelectWorktreeId: () => {},
+    setPendingWorktreeDestination: () => {},
     machineChanged: () => {},
     followProject: (project: ProjectState) => followed.add(project),
     unfollowProject: (project: ProjectState) => followed.delete(project),

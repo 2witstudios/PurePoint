@@ -751,6 +751,8 @@ impl Engine {
                         name: wt.name.clone(),
                         path: wt.path.clone(),
                         branch: wt.branch.clone(),
+                        base_branch: wt.base_branch.clone(),
+                        parent_worktree_id: wt.parent_worktree_id.clone(),
                         status: wt.status,
                         agent_ids,
                     });
@@ -1022,7 +1024,7 @@ impl Engine {
 
 /// Requests that may still name a root too broad to be a project (`/`,
 /// `$HOME` or an ancestor). An older version could record agents under
-/// `$HOME` through `~/.pu/manifest.json`; these let users see, read and stop
+/// `$HOME` through `~/.pu`; these let users see, read and stop
 /// them, but nothing new is created there.
 fn allowed_on_too_broad_root(request: &Request) -> bool {
     matches!(
@@ -1068,12 +1070,21 @@ fn project_key(root: &str) -> String {
     }
 }
 
-/// A project folder whose manifest is gone was removed by an older client. A
+/// A project folder whose manifests are gone was removed by an older client. A
 /// missing folder is only unavailable: it may be on an unmounted volume.
 /// Only a manifest known to be absent counts: one that cannot be checked (a
 /// permission error, a stale network mount) keeps the project.
 fn was_removed(root: &Path) -> bool {
-    root.is_dir() && matches!(pu_core::paths::manifest_path(root).try_exists(), Ok(false))
+    use pu_core::paths::{legacy_manifest_path, manifest_backup_path, manifest_path};
+
+    root.is_dir()
+        && [
+            manifest_path(root),
+            legacy_manifest_path(root),
+            manifest_backup_path(root),
+        ]
+        .iter()
+        .all(|path| matches!(path.try_exists(), Ok(false)))
 }
 
 /// Whether to write the current registry format even if membership is unchanged.
@@ -1248,7 +1259,11 @@ mod tests {
     #[tokio::test]
     async fn given_unreadable_live_project_should_still_include_the_owned_agent() {
         let (engine, id, tmp) = crate::test_helpers::init_and_spawn().await;
-        std::fs::write(tmp.path().join("project/.pu/manifest.json"), b"corrupt").unwrap();
+        std::fs::write(
+            pu_core::paths::manifest_path(&tmp.path().join("project")),
+            b"corrupt",
+        )
+        .unwrap();
         let report = inventory(&engine, InventoryKind::Agents).await;
         assert!(!report.complete);
         assert_eq!(report.summary.running, 1);
@@ -1476,6 +1491,7 @@ mod tests {
                 path: format!("{second}/.pu/worktrees/wt-1"),
                 branch: "pu/feature".into(),
                 base_branch: None,
+                parent_worktree_id: None,
                 status: WorktreeStatus::Active,
                 agents,
                 created_at: chrono::Utc::now(),
@@ -1697,6 +1713,51 @@ mod tests {
         assert_eq!(report.projects.len(), 1);
         assert!(!report.projects[0].available);
         assert_eq!(engine.registered_projects(), vec![root]);
+    }
+
+    #[tokio::test]
+    async fn given_v1_or_backup_without_v2_should_keep_projects_during_registry_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("registry.json");
+        let engine = Engine::with_project_registry(path.clone()).unwrap();
+        let v1 = init(&engine, &tmp.path().join("legacy")).await;
+        let recoverable = init(&engine, &tmp.path().join("backup-only")).await;
+        drop(engine);
+        let root = Path::new(&v1);
+        let legacy_path = pu_core::paths::legacy_manifest_path(root);
+        #[cfg(unix)]
+        std::fs::remove_file(&legacy_path).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&legacy_path).unwrap();
+        std::fs::rename(pu_core::paths::manifest_path(root), legacy_path).unwrap();
+        let root = Path::new(&recoverable);
+        std::fs::rename(
+            pu_core::paths::manifest_path(root),
+            pu_core::paths::manifest_backup_path(root),
+        )
+        .unwrap();
+        let registered = vec![v1, recoverable];
+        std::fs::write(&path, serde_json::to_vec(&registered).unwrap()).unwrap();
+
+        let engine = Engine::with_project_registry(path).unwrap();
+        engine.prune_removed_projects().await;
+        let report = inventory(&engine, InventoryKind::Projects).await;
+        assert!(!report.complete);
+        assert_eq!(report.projects.len(), registered.len());
+        for root in registered {
+            let project = report
+                .projects
+                .iter()
+                .find(|entry| entry.project_root == root)
+                .unwrap();
+            assert!(!project.available);
+            assert!(
+                project
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("migrate-worktrees"))
+            );
+        }
     }
 
     #[tokio::test]
@@ -1985,7 +2046,7 @@ mod tests {
         let (engine, id, tmp) = crate::test_helpers::init_and_spawn().await;
         let root = tmp.path().join("project").canonical().unwrap();
         let manifest = pu_core::paths::manifest_path(&root);
-        let lock = manifest.with_extension("json.lock");
+        let lock = pu_core::paths::manifest_lock_path(&root);
         std::fs::remove_file(&lock).unwrap();
         std::fs::create_dir(&lock).unwrap();
         let original = std::fs::read(&manifest).unwrap();

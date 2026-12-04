@@ -266,6 +266,7 @@ export type Request =
   | { type: 'rename'; project_root: string; agent_id: string; name: string }
   | { type: 'assign_trigger'; project_root: string; agent_id: string; trigger_name: string }
   | { type: 'create_worktree'; project_root: string; name?: string | null; base?: string | null }
+  | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
   | { type: 'delete_worktree_local'; project_root: string; worktree_id: string }
   | { type: 'list_templates'; project_root: string }

@@ -19,7 +19,7 @@ import SwiftUI
 @MainActor final class ScheduleState {}
 @MainActor final class TriggersState {}
 enum SidebarSelection: Equatable {
-    case workspace(String), worktree(String), project(String), channel(String), nav(Navigation)
+    case workspace(String), worktree(String, projectId: String? = nil), project(String), channel(String), nav(Navigation)
     case environment(UUID?)
     enum Navigation { case dashboard }
 }

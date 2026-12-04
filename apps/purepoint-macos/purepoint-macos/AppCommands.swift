@@ -283,21 +283,23 @@ struct AppCommands: Commands {
 
         let hub = appState.agentsHubState
         let sel = appState.activeSidebarSelection
+        let destination = project.worktreePaletteDestination(selection: sel)
         #if os(macOS)
         let window = NSApp.keyWindow
         CommandPalettePanel.requestOpen {
             await hub.loadAll(projectRoots: appState.libraryProjectRoots)
             let items = CommandPaletteItem.buildItems(
-                builtInVariants: selectionAllowsNewWorktree(sel) ? AgentVariant.variantsWithWorktree : AgentVariant.allVariants,
+                builtInVariants: AgentVariant.variantsWithWorktree,
                 agents: hub.agents,
-                swarms: selectionAllowsNewWorktree(sel) ? hub.swarms : [],
-                preferredOrder: settingsState.commandPaletteOrder
+                swarms: hub.swarms,
+                preferredOrder: settingsState.commandPaletteOrder,
+                worktreeSubtitle: destination.subtitle
             )
 
             CommandPalettePanel.show(
                 relativeTo: window, items: items, usePointGuardNames: settingsState.usePointGuardNames
             ) { result in
-                project.handlePaletteResult(result, selection: sel, hub: hub)
+                project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
             }
         }
         #else
@@ -308,24 +310,17 @@ struct AppCommands: Commands {
                 builtInVariants: AgentVariant.variantsWithWorktree,
                 agents: hub.agents,
                 swarms: hub.swarms,
-                preferredOrder: settingsState.commandPaletteOrder
+                preferredOrder: settingsState.commandPaletteOrder,
+                worktreeSubtitle: destination.subtitle
             )
 
             AppLifecycleHooks.presentPalette?(
                 CommandPalettePresentation(items: items, usePointGuardNames: settingsState.usePointGuardNames) { result in
-                    project.handlePaletteResult(result, selection: sel, hub: hub)
+                    project.handlePaletteResult(result, selection: sel, parentWorktreeId: destination.parentId, hub: hub)
                 }
             )
         }
         #endif
-    }
-
-    private func selectionAllowsNewWorktree(_ selection: SidebarSelection?) -> Bool {
-        switch selection {
-        case .worktree: return false
-        case .workspace(let id): return registry.workspace(id: id)?.container.worktreeId == nil
-        default: return true
-        }
     }
 
     // MARK: - Split Helpers

@@ -193,6 +193,21 @@ struct WorkspaceTarget: Identifiable, Equatable {
     var isMachineHome = false
     var id: String { WorkspaceLocation.key([host, machine, project, worktree ?? ""]) }
     var path: String { [machineName, projectName, branch ?? "root"].joined(separator: " · ") }
+
+    static func forAgent(_ agent: ControlledAgent, machine: AgentMachine, host: String) -> Self? {
+        guard let project = agent.projectRoot else { return nil }
+        if let home = machine.machineHome, home.id == project {
+            guard home.available, agent.worktreeId == nil else { return nil }
+            return Self(host: host, machine: machine.id, machineName: machine.name,
+                        project: project, projectName: "Home", isMachineHome: true)
+        }
+        guard let registered = machine.registeredProjects?.first(where: { $0.id == project && $0.available })
+        else { return nil }
+        let worktree = machine.worktrees?.first { $0.projectId == project && $0.id == agent.worktreeId && $0.status == "active" }
+        guard agent.worktreeId == nil || worktree != nil else { return nil }
+        return Self(host: host, machine: machine.id, machineName: machine.name, project: project, projectName: registered.name,
+                    worktree: worktree?.id, branch: worktree?.branch)
+    }
 }
 
 /// One launch or management request. It is saved before dispatch and kept while its outcome is uncertain.
@@ -243,6 +258,7 @@ struct QuickLaunch: Codable, Identifiable, Equatable {
             if let presetId { fields["presetId"] = presetId }
         }
         if let name, kind == "createWorktree" || kind == "rename" { fields["name"] = name }
+        if kind == "createWorktree", let worktree { fields["parentWorktreeId"] = worktree }
         if let agentId { fields["agentId"] = agentId }
         if kind == "removeWorktreeLocal", let worktree { fields["worktreeId"] = worktree }
         if kind == "stop" || kind == "removeProject" || kind == "removeWorktreeLocal" { fields["confirm"] = true }
@@ -394,11 +410,11 @@ struct AgentManagement: ViewModifier {
                 Button("Cancel", role: .cancel) { creatingWorktree = nil }
                 Button("Create") {
                     if let target = creatingWorktree {
-                        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: nil, branch: nil, kind: "createWorktree", label: "Worktree", name: name.trimmingCharacters(in: .whitespacesAndNewlines)), model: model, open: open)
+                        actions.run(QuickLaunch(id: UUID().uuidString, host: target.host, machine: target.machine, machineName: target.machineName, project: target.project, projectName: target.projectName, worktree: target.worktree, branch: target.branch, kind: "createWorktree", label: "Worktree", name: name.trimmingCharacters(in: .whitespacesAndNewlines)), model: model, open: open)
                     }
                     creatingWorktree = nil
                 }.disabled(!Self.validName(name))
-            } message: { Text(creatingWorktree.map { "In \($0.projectName) on \($0.machineName)" } ?? "") }
+            } message: { Text(creatingWorktree?.path ?? "") }
             .confirmationDialog(stopping.map { "Stop \($0.agent.displayName)?" } ?? "", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
                 Button("Stop agent", role: .destructive) {
                     if let entry = stopping, let launch = Self.request("stop", entry, model: model) { actions.run(launch, model: model, open: open) }
@@ -422,7 +438,7 @@ struct AgentManagement: ViewModifier {
         guard let project = entry.agent.projectRoot else { return nil }
         let projectName = entry.machine.machineHome?.id == project ? "Home"
             : entry.machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
-        let branch = entry.machine.worktrees?.first { $0.id == entry.agent.worktreeId }?.branch
+        let branch = entry.machine.worktrees?.first { $0.projectId == project && $0.id == entry.agent.worktreeId }?.branch
         return QuickLaunch(id: UUID().uuidString, host: entry.scope.host, machine: entry.machine.id, machineName: entry.machine.name, project: project, projectName: projectName, worktree: entry.agent.worktreeId, branch: branch, kind: kind, label: entry.agent.displayName, name: name?.trimmingCharacters(in: .whitespacesAndNewlines), agentId: entry.agent.id)
     }
 }
@@ -627,6 +643,7 @@ struct HomeView: View {
     let openPointGuard: () -> Void
     let openAgent: (AgentMachine, ControlledAgent) -> Void
     let openConnections: () -> Void
+    @AppStorage("pi.workspaceCollapsedRows") private var collapsedRows = Data()
     @State private var collapsed: Set<String> = []
     @State private var launchTarget: WorkspaceTarget?
     @State private var creatingWorktree: WorkspaceTarget?
@@ -661,7 +678,7 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: openAgent,
-                         newWorktree: target.worktree == nil && !target.isMachineHome ? { creatingWorktree = target } : nil)
+                         newWorktree: target.isMachineHome ? nil : { creatingWorktree = target })
         }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: openAgent))
         .sheet(item: $reordering) { machine in ProjectOrderSheet(model: model, actions: actions, machine: machine) }
@@ -694,8 +711,12 @@ struct HomeView: View {
         } message: {
             Text("Running agents in this worktree will stop. The worktree directory and local branch will be deleted. Unsaved changes and local-only commits may be lost. The GitHub branch will be kept.")
         }
+        .onAppear { collapsed = (try? JSONDecoder().decode(Set<String>.self, from: collapsedRows)) ?? [] }
+        .onChange(of: collapsed) { _, rows in
+            if let data = try? JSONEncoder().encode(rows) { collapsedRows = data }
+        }
         .onChange(of: model.bridgeIdentity) { _, _ in
-            collapsed = []; launchTarget = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
+            launchTarget = nil; creatingWorktree = nil; renaming = nil; stopping = nil; removing = nil; removingWorktree = nil; reordering = nil
         }
     }
 
@@ -821,7 +842,11 @@ struct HomeView: View {
             let worktrees = (machine.worktrees ?? []).filter { $0.projectId == project.id }
             ForEach(machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == nil }) { agent in agentRow(machine, agent, indent: 58) }
             startingRows(machine: machine.id, project: project.id, worktree: nil, indent: 58)
-            ForEach(worktrees) { worktree in worktreeTree(machine, project, worktree, available: available) }
+            ForEach(WorkspaceWorktreeRow.hierarchy(worktrees)) { row in
+                if !row.ancestors.contains(where: { collapsed.contains(key(machine.id, project.id, $0)) }) {
+                    worktreeTree(machine, project, row.worktree, available: available, indent: 32 + CGFloat(row.ancestors.count) * 16)
+                }
+            }
             let orphans = machine.agents.filter { agent in agent.projectRoot == project.id && agent.worktreeId != nil && !worktrees.contains { $0.id == agent.worktreeId } }
             if !orphans.isEmpty {
                 Label("Worktree unavailable", systemImage: "questionmark.folder").font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 58).frame(minHeight: 32)
@@ -830,7 +855,7 @@ struct HomeView: View {
         }
     }
 
-    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, available: Bool) -> some View {
+    @ViewBuilder private func worktreeTree(_ machine: AgentMachine, _ project: WorkspaceProject, _ worktree: WorkspaceWorktree, available: Bool, indent: CGFloat) -> some View {
         let worktreeKey = key(machine.id, project.id, worktree.id)
         let agents = machine.agents.filter { $0.projectRoot == project.id && $0.worktreeId == worktree.id }
         let active = worktree.status.isEmpty || worktree.status.lowercased() == "active"
@@ -847,9 +872,10 @@ struct HomeView: View {
                     .accessibilityLabel("\(agents.count) agents")
             }
             plusButton("New in \(worktree.branch)") { launchTarget = target }.disabled(!available || !active || !model.canManage)
-        }.padding(.leading, 32).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
+        }.padding(.leading, indent).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(worktreeKey) }
         .contextMenu {
             Button("New…", systemImage: "plus") { launchTarget = target }.disabled(!available || !active || !model.canManage)
+            Button("New worktree…", systemImage: "arrow.triangle.branch") { creatingWorktree = target }.disabled(!available || !active || !model.canManage)
             if model.localWorktreeRemovalSupported {
                 Button("Remove locally only…", systemImage: "trash", role: .destructive) { removingWorktree = target }
                     .disabled(!available || !model.canManage
@@ -857,8 +883,8 @@ struct HomeView: View {
             }
         }
         if !collapsed.contains(worktreeKey) {
-            ForEach(agents) { agent in agentRow(machine, agent, indent: 74) }
-            startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: 74)
+            ForEach(agents) { agent in agentRow(machine, agent, indent: indent + 42) }
+            startingRows(machine: machine.id, project: project.id, worktree: worktree.id, indent: indent + 42)
         }
     }
 
@@ -876,24 +902,31 @@ struct HomeView: View {
         let available = model.connected && machine.online && machine.metadataStatus != "error"
         let entry = AgentShortcut(scope: AgentScope(host: model.bridgeIdentity, machine: machine.id, agent: agent.id), machine: machine, agent: agent)
         let selected = available && model.selected == entry.scope
-        return Button { if available { openAgent(machine, agent) } } label: {
-            HStack(spacing: 9) {
-                WorkspaceAgentStatus(agent: agent, available: available)
-                Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
-                if available {
-                    AgentStatePill(agent: agent, available: available)
-                } else {
-                    Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
-                }
-                Spacer()
-            }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.sidebarStatus(available: available).accessibilityDescription].joined(separator: ", "))
-        .contextMenu {
-            Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
-            Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+        let target = WorkspaceTarget.forAgent(agent, machine: machine, host: model.bridgeIdentity)
+        return HStack(spacing: 0) {
+            Button { if available { openAgent(machine, agent) } } label: {
+                HStack(spacing: 9) {
+                    WorkspaceAgentStatus(agent: agent, available: available)
+                    Text(agent.displayName).font(.subheadline).foregroundStyle(WorkspaceSidebarPalette.text).lineLimit(1)
+                    if available {
+                        AgentStatePill(agent: agent, available: available)
+                    } else {
+                        Text("Unavailable").font(.caption2).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+                    }
+                    Spacer()
+                }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspaceSidebarButtonStyle(selected: selected)).disabled(!available)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityLabel([agent.displayName, machine.name, agent.agentType, agent.sidebarStatus(available: available).accessibilityDescription].joined(separator: ", "))
+            .contextMenu {
+                Button("Rename…", systemImage: "pencil") { renaming = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+                Button("Stop agent…", systemImage: "stop.circle", role: .destructive) { stopping = entry }.disabled(!model.canManage || agent.projectRoot == nil)
+            }
+            if let target {
+                plusButton("New in \(target.branch ?? target.projectName)") { launchTarget = target }
+                    .disabled(!available || !model.canManage)
+            }
         }
     }
 
@@ -944,11 +977,8 @@ struct AgentScreen: View {
     }
 
     private var target: WorkspaceTarget? {
-        guard let machine, let agent = model.agent, let project = agent.projectRoot else { return nil }
-        let worktree = machine.worktrees?.first { $0.id == agent.worktreeId }
-        let isHome = machine.machineHome?.id == project
-        let projectName = isHome ? "Home" : machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
-        return WorkspaceTarget(host: model.bridgeIdentity, machine: machine.id, machineName: machine.name, project: project, projectName: projectName, worktree: worktree?.id, branch: worktree?.branch, isMachineHome: isHome)
+        guard let machine, let agent = model.agent else { return nil }
+        return WorkspaceTarget.forAgent(agent, machine: machine, host: model.bridgeIdentity)
     }
 
     var body: some View {
@@ -956,7 +986,7 @@ struct AgentScreen: View {
             if siblings.count > 1 || target != nil { tabStrip }
             if let conversation = model.conversation {
                 let token = model.screenToken
-                let root = machine?.worktrees?.first { $0.id == model.agent?.worktreeId }?.path
+                let root = machine?.worktrees?.first { $0.projectId == model.agent?.projectRoot && $0.id == model.agent?.worktreeId }?.path
                     ?? model.agent?.projectRoot
                 AgentConversationView(
                     conversation: conversation, agentName: model.agent?.displayName ?? conversation.scope.agent,
@@ -976,7 +1006,10 @@ struct AgentScreen: View {
             ToolbarItem(placement: .principal) { principal }
             ToolbarItem(placement: .topBarTrailing) { options }
         }
-        .sheet(item: $launchTarget) { target in LaunchDialog(model: model, actions: actions, target: target, open: open) }
+        .sheet(item: $launchTarget) { target in
+            LaunchDialog(model: model, actions: actions, target: target, open: open,
+                         newWorktree: { creatingWorktree = target })
+        }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: open))
         .onAppear { visible = true }
         .onDisappear { visible = false }

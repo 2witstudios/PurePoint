@@ -37,6 +37,7 @@ export { workspaceRenderState, type WorkspaceRenderState } from './sidebarItem.t
 export interface WorktreeRenderState {
   readonly id: string;
   readonly branch: string;
+  readonly parentWorktreeId: string | null;
   readonly agentCount: number;
   readonly liveAgentCount: number;
   readonly name: string;
@@ -100,6 +101,7 @@ function projectRenderState(
       return {
         id: worktree.id,
         branch: worktree.branch,
+        parentWorktreeId: worktree.parentWorktreeId,
         name: worktree.name,
         liveAgentCount: worktree.agents.filter(isAgentAlive).length,
         agentCount: worktree.agents.length,
@@ -326,7 +328,7 @@ export function selectionFor(node: SidebarNode): SidebarSelection | null {
     case 'project':
       return { kind: 'project', id: node.project.projectId };
     case 'worktree':
-      return { kind: 'worktree', id: node.worktree.id };
+      return { kind: 'worktree', id: node.worktree.id, projectId: node.projectId };
     case 'workspace':
       return { kind: 'workspace', id: node.workspace.id };
     case 'machine':
@@ -408,9 +410,12 @@ export function updateActiveProject(
       break;
     }
     case 'worktree': {
-      const project = inputs.projects.find((candidate) =>
-        candidate.worktrees.some((worktree) => worktree.id === selection.id),
-      );
+      const project =
+        selection.projectId === undefined
+          ? inputs.projects.find((candidate) =>
+              candidate.worktrees.some((worktree) => worktree.id === selection.id),
+            )
+          : inputs.projects.find((candidate) => candidate.projectId === selection.projectId);
       if (project !== undefined) activeProjectRoot = project.projectId;
       break;
     }

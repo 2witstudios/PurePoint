@@ -59,6 +59,7 @@ struct PurePointiPadApp: App {
                     hotkeyMonitor.keyBindingState = keyBindingState
                     hotkeyMonitor.start()
                     CommandPalettePanel.registerPresenter()
+                    appState.restoreSidebarSelection()
                     appState.loadMachines()
                     SSHMachineSupport.machinesLoaded(appState: appState)
                 }

@@ -37,7 +37,8 @@ final class PhoneConversationTests: XCTestCase {
     }
 
     /// A bridge that records each request and answers from a queue of replies or errors.
-    @MainActor final class Bridge {
+    @MainActor
+    final class Bridge {
         var calls: [(op: String, fields: [String: Any])] = []
         var replies: [String: [Result<JSONValue, Error>]] = [:]
 

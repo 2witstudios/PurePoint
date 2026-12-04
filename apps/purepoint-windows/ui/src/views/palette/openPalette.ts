@@ -106,9 +106,15 @@ function projectItems(
   hub: AgentsHubState,
   includeWorktree: boolean,
   includeSwarms: boolean,
+  worktreeDestination: string,
 ): CommandPaletteItem[] {
+  const variants = includeWorktree ? variantsWithWorktree(added(app)) : allVariants(added(app));
   return buildItems({
-    builtInVariants: includeWorktree ? variantsWithWorktree(added(app)) : allVariants(added(app)),
+    builtInVariants: variants.map((variant) =>
+      variant.kind === 'worktree'
+        ? { ...variant, subtitle: `Create under ${worktreeDestination}` }
+        : variant,
+    ),
     agents: hub.agents.map(agentDefInfo),
     swarms: includeSwarms ? hub.swarms.map(swarmDefInfo) : [],
     preferredOrder: palettePreferences().commandPaletteOrder,
@@ -214,40 +220,25 @@ function showForProject(
   includeSwarms: boolean,
 ): void {
   const hub = agentsHubStateFor(app);
+  const parent = project.worktreeParentForSelection(selection);
+  const destination =
+    parent === null
+      ? project.projectName
+      : (project.worktrees.find(({ id }) => id === parent)?.branch ?? parent);
   void requestPaletteOpen(async () => {
     await loadHub(hub, app.libraryProjectRoots);
     showPalette({
-      items: projectItems(app, hub, includeWorktree, includeSwarms),
+      items: projectItems(app, hub, includeWorktree, includeSwarms, destination),
       usePointGuardNames: palettePreferences().usePointGuardNames,
       onSelect: (result) => {
-        project.handlePaletteResult(result, selection, async (root, name) => {
-          await hub.runSwarm(root, name);
-        });
-      },
-    });
-  });
-}
-
-/**
- * The worktree add menu's New Terminal when Point Guard does not name agents (Swift
- * `onAddTerminal`): the palette with only Terminal, already chosen, so it asks for the name.
- */
-export function showAddTerminalPalette(
-  app: AppState,
-  project: ProjectState,
-  selection: SidebarSelection | null,
-): void {
-  const hub = agentsHubStateFor(app);
-  const terminal = builtInItem(TERMINAL);
-  void requestPaletteOpen(() => {
-    showPalette({
-      items: [terminal],
-      usePointGuardNames: false,
-      initialItem: terminal,
-      onSelect: (result) => {
-        project.handlePaletteResult(result, selection, async (root, name) => {
-          await hub.runSwarm(root, name);
-        });
+        project.handlePaletteResult(
+          result,
+          selection,
+          async (root, name) => {
+            await hub.runSwarm(root, name);
+          },
+          parent,
+        );
       },
     });
   });
@@ -276,15 +267,14 @@ export function showNewAgentPalette(app: AppState): void {
     showMachinePalette(app, 'local');
     return;
   }
-  const active = app.activeProjectRoot;
-  const project = active === null ? (app.projects[0] ?? null) : app.projectState(active);
+  const projectId =
+    (selection?.kind === 'worktree' ? selection.projectId : undefined) ?? app.activeProjectRoot;
+  const project = projectId === null ? (app.projects[0] ?? null) : app.projectState(projectId);
   if (project === null) {
     showMachinePalette(app, 'local');
     return;
   }
-  const canCreateWorktree =
-    selection?.kind !== 'worktree' && workspace?.container.kind !== 'worktree';
-  showForProject(app, project, selection, canCreateWorktree, canCreateWorktree);
+  showForProject(app, project, selection, true, true);
 }
 
 /** The sidebar's New and add buttons; `null` opens it as New Agent does. */
@@ -293,9 +283,21 @@ export function openCommandPalette(app: AppState, request: CommandPaletteRequest
     showNewAgentPalette(app);
     return;
   }
+  if (
+    request.selection?.kind === 'worktree' &&
+    request.selection.projectId !== undefined &&
+    request.selection.projectId !== request.projectId
+  )
+    return;
   const project = app.projectState(request.projectId);
   if (project === null) return;
-  showForProject(app, project, request.selection, request.includeWorktree, request.includeWorktree);
+  showForProject(
+    app,
+    project,
+    request.selection,
+    request.includeWorktree,
+    request.selection === null,
+  );
 }
 
 /** Shows the tab a palette choice filled, in a focused pane. */

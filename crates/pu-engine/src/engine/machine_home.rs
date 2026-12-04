@@ -230,7 +230,7 @@ impl Engine {
             return home_error(error);
         }
         drop(_admission);
-        let response = self.dispatch_spawn(launch).await;
+        let response = self.dispatch_spawn(launch, None).await;
         receipt.response = Some(response.clone());
         if let Err(error) = save_receipt(path, &receipt).await {
             tracing::error!(%error, request_id, "could not complete Home launch receipt");

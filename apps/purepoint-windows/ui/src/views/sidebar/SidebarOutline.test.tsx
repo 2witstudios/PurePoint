@@ -33,6 +33,7 @@ import {
 import { makeWorktreeModel } from '../../model/workspaceModel.ts';
 import { createSidebarExpansionStore } from '../../state/sidebarExpansionStore.ts';
 import { AppStateContext } from '../shell/appContext.ts';
+import { DetailView } from '../detail/DetailView.tsx';
 import { ContentView } from '../shell/ContentView.tsx';
 import { makeTestApp } from '../shell/testApp.ts';
 import { SidebarFooter } from './SidebarFooter.tsx';
@@ -44,6 +45,8 @@ import {
   visibleRows,
 } from './SidebarOutlineViewController.tsx';
 import { SidebarView } from './SidebarView.tsx';
+
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => undefined)) }));
 
 // MARK: - Helpers
 
@@ -127,15 +130,6 @@ function renderOutline(props: SidebarOutlineViewControllerProps) {
       view.rerender(<SidebarOutlineViewController {...props} />);
     },
   };
-}
-
-/** A menu's items as drawn, `---` for a separator, `(off)` after a disabled item. */
-function menuTitles(menu: HTMLElement): string[] {
-  return Array.from(menu.querySelectorAll('[role="menuitem"], [role="separator"]'), (node) =>
-    node.getAttribute('role') === 'separator'
-      ? '---'
-      : `${node.textContent}${(node as HTMLButtonElement).disabled ? ' (off)' : ''}`,
-  );
 }
 
 function memoryStore(storage = new MemoryStorage()) {
@@ -549,7 +543,9 @@ describe('SidebarOutlineViewController', () => {
       sidebarSelection.project(project.projectId),
     );
     fireEvent.mouseDown(requireRow(worktreeKey(project, 'wt-0')), { button: 0 });
-    expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.worktree('wt-0'));
+    expect(onSelectionChanged).toHaveBeenLastCalledWith(
+      sidebarSelection.worktree('wt-0', project.projectId),
+    );
     const workspaceKey = rowKey('workspace', worktreeWorkspace.id, worktreeKey(project, 'wt-0'));
     fireEvent.mouseDown(requireRow(workspaceKey), { button: 0 });
     expect(onSelectionChanged).toHaveBeenLastCalledWith(
@@ -619,7 +615,7 @@ describe('SidebarOutlineViewController', () => {
     expect(selection).toEqual(sidebarSelection.project(project.projectId));
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
     fireEvent.keyDown(tree(), { key: 'ArrowDown' });
-    expect(selection).toEqual(sidebarSelection.worktree('wt-0'));
+    expect(selection).toEqual(sidebarSelection.worktree('wt-0', project.projectId));
 
     // Left closes the open worktree, then moves to its parent.
     fireEvent.keyDown(tree(), { key: 'ArrowLeft' });
@@ -650,7 +646,9 @@ describe('SidebarOutlineViewController', () => {
       onSelectionChanged,
     });
     toggle(worktreeKey(project, 'wt-0'));
-    expect(onSelectionChanged).toHaveBeenLastCalledWith(sidebarSelection.worktree('wt-0'));
+    expect(onSelectionChanged).toHaveBeenLastCalledWith(
+      sidebarSelection.worktree('wt-0', project.projectId),
+    );
   });
 
   it('steps over rows that cannot be selected (SidebarKeyNavigation)', () => {
@@ -841,38 +839,52 @@ describe('SidebarOutlineViewController', () => {
     expect(onKillWorkspace).toHaveBeenCalledWith(project.projectId, split.id);
   });
 
-  it("opens the command palette from a project's add button, and the add menu from a worktree's", () => {
+  it('routes both scoped plus controls through the clicked project and keeps descendants nested', () => {
     const { store } = memoryStore();
-    const { project } = fixture();
+    const first = makeSidebarProject('/tmp/another-project', 2);
+    const project = makeSidebarProject('/tmp/nested-project', 3);
+    const nested = {
+      ...project,
+      worktrees: project.worktrees.map((worktree, index) => ({
+        ...worktree,
+        parentWorktreeId: index === 0 ? null : `wt-${String(index - 1)}`,
+      })),
+    };
+    const nestedWorkspaces = worktreeWorkspaces(nested);
+    const workspace = nestedWorkspaces[nested.projectId]?.find(
+      (item) => item.container.kind === 'worktree' && item.container.worktreeId === 'wt-2',
+    );
+    if (workspace === undefined) throw new Error('missing nested workspace');
     const onShowCommandPalette = vi.fn();
-    const onAddTerminal = vi.fn();
     renderOutline({
-      projects: [project],
+      projects: [first, nested],
+      workspacesByProject: nestedWorkspaces,
       expansionStore: store,
       onShowCommandPalette,
-      onAddTerminal,
     });
 
     fireEvent.click(within(requireRow(projectKey(project))).getByRole('button', { name: 'Add' }));
     expect(onShowCommandPalette).toHaveBeenLastCalledWith(project.projectId, null, true);
 
-    const addWorktree = () => {
-      fireEvent.click(
-        within(requireRow(worktreeKey(project, 'wt-0'))).getByRole('button', { name: 'Add' }),
-      );
-      return screen.getByRole('menu', { name: 'Add' });
-    };
-    expect(menuTitles(addWorktree())).toEqual(['New Agent', 'New Terminal']);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Agent' }));
-    expect(screen.queryByRole('menu')).toBeNull();
+    const child = requireRow(worktreeKey(project, 'wt-2'));
+    expect(child).toHaveAttribute('aria-level', '4');
+    fireEvent.click(within(child).getByRole('button', { name: 'Add' }));
     expect(onShowCommandPalette).toHaveBeenLastCalledWith(
       project.projectId,
-      sidebarSelection.worktree('wt-0'),
-      false,
+      sidebarSelection.worktree('wt-2', project.projectId),
+      true,
     );
-    addWorktree();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New Terminal' }));
-    expect(onAddTerminal).toHaveBeenCalledWith(project.projectId, 'wt-0');
+    const agent = requireRow(rowKey('workspace', workspace.id, worktreeKey(project, 'wt-2')));
+    expect(agent).toHaveAttribute('aria-level', '5');
+    fireEvent.click(within(agent).getByRole('button', { name: 'Add' }));
+    expect(onShowCommandPalette).toHaveBeenLastCalledWith(
+      project.projectId,
+      sidebarSelection.workspace(workspace.id),
+      true,
+    );
+    toggle(worktreeKey(project, 'wt-0'));
+    expect(rowFor(worktreeKey(project, 'wt-2'))).toBeNull();
+    expect(rowFor(worktreeKey(first, 'wt-1'))).not.toBeNull();
   });
 
   it('draws only the rows in view, and follows the scroll', () => {
@@ -907,8 +919,7 @@ describe('SidebarOutlineViewController', () => {
 // MARK: - Footer and shell
 
 describe('SidebarView', () => {
-  function renderShell() {
-    const app = makeTestApp();
+  function renderShell(app = makeTestApp()) {
     render(
       <AppStateContext.Provider value={app}>
         <ContentView />
@@ -990,6 +1001,95 @@ describe('SidebarView', () => {
       selection,
       includeWorktree: true,
     });
+  });
+
+  function openProjectsWithDuplicateWorktreeIds(app: ReturnType<typeof makeTestApp>) {
+    app.openProject('C:\\work\\first');
+    app.openProject('C:\\work\\second');
+    const first = app.projectState('C:\\work\\first');
+    const second = app.projectState('C:\\work\\second');
+    if (first === null || second === null) throw new Error('failed to open test projects');
+    first.store.setState({ worktrees: [makeSidebarWorktree('shared', 'pu/first-feature')] });
+    second.store.setState({ worktrees: [makeSidebarWorktree('shared', 'pu/second-feature')] });
+    return { first, second };
+  }
+
+  it('resolves duplicate worktree ids to the selected project in the footer and detail', () => {
+    const app = makeTestApp();
+    const { first, second } = openProjectsWithDuplicateWorktreeIds(app);
+    app.setActiveProjectRoot(first.projectId);
+    const openPalette = vi.fn();
+    const contents = (selection: SidebarSelection) => (
+      <AppStateContext.Provider value={app}>
+        <SidebarFooter selection={selection} openPalette={openPalette} />
+        <DetailView selection={selection} />
+      </AppStateContext.Provider>
+    );
+    const selected = sidebarSelection.worktree('shared', second.projectId);
+    const view = render(contents(selected));
+    expect(screen.getByText('pu/second-feature')).toBeInTheDocument();
+    expect(screen.queryByText('pu/first-feature')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    expect(openPalette).toHaveBeenCalledExactlyOnceWith({
+      projectId: second.projectId,
+      selection: selected,
+      includeWorktree: true,
+    });
+
+    openPalette.mockClear();
+    view.rerender(contents(sidebarSelection.worktree('shared', 'C:\\work\\unavailable')));
+    expect(screen.getByText('Worktree not found')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    expect(openPalette).not.toHaveBeenCalled();
+  });
+
+  it('selects a worktree receipt using its project even when the active project changed', () => {
+    const app = renderShell();
+    act(() => {
+      const { first, second } = openProjectsWithDuplicateWorktreeIds(app);
+      app.setActiveProjectRoot(first.projectId);
+      app.setPendingWorktreeDestination({ projectId: second.projectId, worktreeId: 'shared' });
+    });
+    expect(screen.getByText('pu/second-feature')).toBeInTheDocument();
+    expect(screen.queryByText('pu/first-feature')).toBeNull();
+  });
+
+  it('restores a saved worktree only after the owning project is available and hydrated', () => {
+    const storage = new MemoryStorage();
+    const firstLaunch = makeTestApp(storage);
+    firstLaunch.rememberWorktreeSelection(sidebarSelection.worktree('shared', 'C:\\work\\second'));
+    const app = makeTestApp(storage);
+    const { first, second } = openProjectsWithDuplicateWorktreeIds(app);
+    first.markWorktreesLoadedForTesting();
+    second.isUnavailable = true;
+    renderShell(app);
+    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
+    expect(screen.queryByText('pu/first-feature')).toBeNull();
+
+    act(() => {
+      second.isUnavailable = false;
+    });
+    expect(screen.getByTestId('point-guard-view')).toBeInTheDocument();
+    act(() => {
+      second.markWorktreesLoadedForTesting();
+    });
+    expect(screen.getByText('pu/second-feature')).toBeInTheDocument();
+    expect(screen.queryByText('pu/first-feature')).toBeNull();
+  });
+
+  it('keeps a new navigation choice when a previously selected project later hydrates', () => {
+    const storage = new MemoryStorage();
+    const firstLaunch = makeTestApp(storage);
+    firstLaunch.rememberWorktreeSelection(sidebarSelection.worktree('shared', 'C:\\work\\second'));
+    const app = makeTestApp(storage);
+    const { first, second } = openProjectsWithDuplicateWorktreeIds(app);
+    renderShell(app);
+    fireEvent.mouseDown(screen.getByRole('treeitem', { name: 'first' }), { button: 0 });
+    expect(app.activeProjectRoot).toBe(first.projectId);
+    act(() => {
+      second.markWorktreesLoadedForTesting();
+    });
+    expect(screen.getByText('first', { selector: '.detail-title' })).toBeInTheDocument();
   });
 
   it('opens the folder picker from the footer and opens the chosen folder (WIN-8.15)', async () => {

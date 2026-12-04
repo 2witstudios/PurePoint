@@ -3460,7 +3460,7 @@ done
                 Response::SuspendResult { suspended } if suspended == [agent_id.clone()]
             ));
             // Force wake_chat to yield while updating the suspension flag.
-            let path = pu_core::paths::manifest_path(Path::new(&root)).with_extension("json.lock");
+            let path = pu_core::paths::manifest_lock_path(Path::new(&root));
             let manifest_lock = std::fs::OpenOptions::new().write(true).open(path).unwrap();
             fs4::FileExt::lock(&manifest_lock).unwrap();
 
@@ -3545,7 +3545,7 @@ done
             .write(true)
             .create(true)
             .truncate(false)
-            .open(manifest_path.with_extension("json.lock"))
+            .open(pu_core::paths::manifest_lock_path(Path::new(&root)))
             .unwrap();
         fs4::FileExt::lock(&manifest_lock).unwrap();
         let status = engine.status_channels.lock().await;

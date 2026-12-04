@@ -6,12 +6,24 @@ import Foundation
 
 @MainActor
 extension SidebarOutlineViewController {
-    func showWorktreeCommandPalette(for node: SidebarNode) {
-        guard case .worktree(let worktree) = node.kind,
-            let parent = SidebarTree.ancestors(where: { $0.rowKey == node.rowKey }, in: projectNodes).last,
-            case .project(let project) = parent.kind
-        else { return }
-        onShowCommandPalette?(project, .worktree(worktree.id), false)
+    func showCommandPalette(for node: SidebarNode) {
+        switch node.kind {
+        case .project(let project):
+            onShowCommandPalette?(project, nil, true)
+        case .worktree, .workspace:
+            guard let project = owningProject(for: node) else { return }
+            onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
+        case .localMachine:
+            #if os(macOS)
+            onShowMachinePalette?(nil)
+            #endif
+        case .machine(let machine):
+            #if os(macOS)
+            if machine.state.isDaemonRunning { onShowMachinePalette?(machine) }
+            #endif
+        case .sectionHeader:
+            break
+        }
     }
 
     /// Runs a menu action chosen on a row.
@@ -36,13 +48,12 @@ extension SidebarOutlineViewController {
         case (.killWorkspace, .workspace(let workspace)):
             killWorkspace(workspace)
         case (.killWorktreeAgents, .worktree(let worktree)):
-            guard let project = findProject(forWorktreeId: worktree.id) else { return }
+            guard let project = owningProject(for: node) else { return }
             showConfirmation(.killWorktreeAgents(worktree)) {
                 self.onKillWorktreeAgents?(project, worktree.id)
             }
         case (.deleteWorktree(let localOnly), .worktree(let worktree)):
-            let parent = SidebarTree.ancestors(where: { $0.rowKey == node.rowKey }, in: projectNodes).last
-            guard let parent, case .project(let project) = parent.kind else { return }
+            guard let project = owningProject(for: node) else { return }
             showConfirmation(.deleteWorktree(worktree, localOnly: localOnly)) {
                 self.onDeleteWorktree?(project, worktree.id, localOnly)
             }
@@ -114,8 +125,8 @@ extension SidebarOutlineViewController {
         allProjects.first { $0.projectId == projectId }
     }
 
-    func findProject(forWorktreeId wtId: String) -> ProjectState? {
-        allProjects.first { $0.worktrees.contains(where: { $0.id == wtId }) }
+    func owningProject(for node: SidebarNode) -> ProjectState? {
+        node.projectId.flatMap { findProject(byRoot: $0) }
     }
 
     func findProject(forWorkspaceId workspaceId: String) -> ProjectState? {

@@ -30,7 +30,7 @@ enum MachineHomeLauncher {
                     case .addProject:
                         chooseProject(machine: machine, scope: info.scope, appState: appState, window: window)
                     default:
-                        home.handlePaletteResult(result, selection: .environment(machine?.id), hub: appState.agentsHubState)
+                        home.handlePaletteResult(result, selection: .environment(machine?.id), parentWorktreeId: nil, hub: appState.agentsHubState)
                     }
                 }
             } catch is CancellationError {

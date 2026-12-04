@@ -380,8 +380,36 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let name: String
     let path: String
     let branch: String
+    var parentWorktreeId: String?
+    var baseBranch: String?
     let status: String
     let agentIds: [String]
+}
+
+struct WorkspaceWorktreeRow: Identifiable {
+    let worktree: WorkspaceWorktree
+    let ancestors: [String]
+    var id: String { worktree.id }
+
+    static func hierarchy(_ worktrees: [WorkspaceWorktree]) -> [Self] {
+        let ids = Set(worktrees.map(\.id))
+        let byParent = Dictionary(grouping: worktrees) { worktree in
+            worktree.parentWorktreeId.flatMap { ids.contains($0) ? $0 : nil }
+        }
+        var rows: [Self] = []
+        var shown: Set<String> = []
+        func append(_ worktree: WorkspaceWorktree, ancestors: [String]) {
+            guard shown.insert(worktree.id).inserted else { return }
+            rows.append(Self(worktree: worktree, ancestors: ancestors))
+            for child in byParent[worktree.id] ?? [] {
+                append(child, ancestors: ancestors + [worktree.id])
+            }
+        }
+        for worktree in byParent[nil] ?? [] { append(worktree, ancestors: []) }
+        // Keep entries visible even if a partial or malformed snapshot has a cycle.
+        for worktree in worktrees { append(worktree, ancestors: []) }
+        return rows
+    }
 }
 struct WorkspaceInventory: Decodable, Sendable {
     let machine: String
@@ -440,6 +468,31 @@ struct WorkspaceLocation: Equatable, Sendable {
         if let worktree = agent.worktreeId,
            machine.worktrees?.contains(where: { $0.id == worktree && $0.projectId == project.id }) != true { return nil }
         return WorkspaceLocation(host: scope.host, machine: scope.machine, project: project.id, worktree: agent.worktreeId)
+    }
+}
+
+struct WorkspaceAgentDestination: Codable, Equatable, Sendable {
+    let host: String
+    let machine: String
+    let project: String
+    let worktree: String?
+    let agent: String
+
+    var scope: AgentScope { AgentScope(host: host, machine: machine, agent: agent) }
+
+    func matchingAgent(in machine: AgentMachine) -> ControlledAgent? {
+        guard machine.id == self.machine else { return nil }
+        return machine.agents.first { $0.id == agent && $0.projectRoot == project && $0.worktreeId == worktree }
+    }
+
+    func resolve(host: String, machines: [AgentMachine]) -> (AgentMachine, ControlledAgent)? {
+        guard self.host == host,
+              let machine = machines.first(where: { $0.id == self.machine }),
+              machine.online, machine.complete, machine.metadataStatus == "complete",
+              machine.registeredProjects?.contains(where: { $0.id == project && $0.available }) == true,
+              worktree == nil || machine.worktrees?.contains(where: { $0.id == worktree && $0.projectId == project }) == true,
+              let agent = matchingAgent(in: machine) else { return nil }
+        return (machine, agent)
     }
 }
 

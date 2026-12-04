@@ -523,6 +523,7 @@ export const responseOutputs: Response[] = [
         path: '/tmp/wt',
         branch: 'pu/fix',
         baseBranch: 'main',
+        parentWorktreeId: null,
         status: 'active',
         agents: {
           'ag-1': {
@@ -722,6 +723,8 @@ export const responseOutputs: Response[] = [
         name: 'fix',
         path: '/a/wt',
         branch: 'pu/fix',
+        parent_worktree_id: null,
+        base_branch: null,
         status: 'merged',
         agent_ids: [],
       },
@@ -853,6 +856,7 @@ export const responseOutputs: Response[] = [
         worktree_id: 'wt-1',
         worktree_name: 'fix',
         branch: 'pu/fix',
+        parent_worktree_id: null,
         elapsed_seconds: 9,
         agents: [],
         files_changed: 1,

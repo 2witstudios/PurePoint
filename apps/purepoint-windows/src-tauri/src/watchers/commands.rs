@@ -113,7 +113,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| error.to_string())
 }
 
-/// Watches `<projectRoot>\.pu\manifest.json`; raises `manifest-changed`.
+/// Watches `<projectRoot>\.pu\manifest-v2.json`; raises `manifest-changed`.
 #[tauri::command]
 pub async fn watch_manifest(
     state: State<'_, WatcherState>,

@@ -24,9 +24,15 @@ struct ChatView: View {
             HomeView(
                 model: model.agentControl, actions: actions,
                 pointGuardStatus: model.statusLabel, pointGuardTone: model.statusTone,
-                openPointGuard: { path = [.pointGuard] },
+                openPointGuard: {
+                    model.agentControl.cancelPendingAgentRestore()
+                    path = [.pointGuard]
+                },
                 openAgent: openAgent,
-                openConnections: { showConnection = true })
+                openConnections: {
+                    model.agentControl.cancelPendingAgentRestore()
+                    showConnection = true
+                })
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
                 case .pointGuard:
@@ -57,7 +63,15 @@ struct ChatView: View {
         .onChange(of: model.selectionToken) { _, _ in
             presentedDialog = nil; showPhotos = false; showFiles = false; path = []
         }
-        .onChange(of: path) { _, _ in updateInventoryVisibility() }
+        .onReceive(model.agentControl.$selected) { selected in
+            if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
+        }
+        .onChange(of: path) { previous, next in
+            if previous.last == .agent && next.last != .agent && model.agentControl.selected != nil {
+                model.agentControl.closeScreen()
+            }
+            updateInventoryVisibility()
+        }
         // Only a real background pauses; .inactive (Notification Center, sheets, app switcher) keeps the agent open.
         .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; model.setForeground(phase == .active); model.agentControl.setInventoryForeground(phase == .active) }
         .task {
@@ -75,7 +89,7 @@ struct ChatView: View {
     private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
         let control = model.agentControl
         control.open(machine: machine, agent: agent, context: control.contextToken)
-        guard control.selected?.agent == agent.id else { return }
+        guard control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
         if path.last != .agent { path = [.agent] }
     }
     private func openHistory() {

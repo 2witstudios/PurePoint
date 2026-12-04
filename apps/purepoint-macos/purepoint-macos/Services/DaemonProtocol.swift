@@ -401,6 +401,7 @@ nonisolated enum DaemonRequest: Encodable {
     /// Watch and drive a browser tab: frames and tab state until it closes.
     case browserAttach(projectRoot: String, tabId: String?)
     case createWorktree(projectRoot: String, name: String?, base: String? = nil)
+    indirect case nestedWorktree(projectRoot: String, parentWorktreeId: String, request: DaemonRequest)
     case deleteWorktree(projectRoot: String, worktreeId: String, localOnly: Bool)
     case listTemplates(projectRoot: String)
     case getTemplate(projectRoot: String, name: String)
@@ -680,6 +681,11 @@ nonisolated enum DaemonRequest: Encodable {
             try container.encode(projectRoot, forKey: .key("project_root"))
             if let name { try container.encode(name, forKey: .key("name")) }
             if let base { try container.encode(base, forKey: .key("base")) }
+        case .nestedWorktree(let projectRoot, let parentWorktreeId, let request):
+            try container.encode("nested_worktree", forKey: .key("type"))
+            try container.encode(projectRoot, forKey: .key("project_root"))
+            try container.encode(parentWorktreeId, forKey: .key("parent_worktree_id"))
+            try container.encode(request, forKey: .key("request"))
         case .deleteWorktree(let projectRoot, let worktreeId, let localOnly):
             try container.encode(localOnly ? "delete_worktree_local" : "delete_worktree", forKey: .key("type"))
             try container.encode(projectRoot, forKey: .key("project_root"))

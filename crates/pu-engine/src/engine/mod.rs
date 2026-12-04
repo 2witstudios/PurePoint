@@ -27,7 +27,6 @@ mod worktree_ops;
 use session_repair::repair_session_file;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -35,7 +34,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 use pu_core::config;
-use pu_core::paths;
 use pu_core::protocol::{AgentConfigInfo, GridCommand, PROTOCOL_VERSION, Request, Response};
 use pu_core::types::{Manifest, format_launch_args};
 use tokio::sync::OnceCell;
@@ -53,6 +51,7 @@ pub(super) struct SpawnParams {
     agent_type: String,
     name: Option<String>,
     base: Option<String>,
+    parent_worktree_id: Option<String>,
     root: bool,
     worktree: Option<String>,
     terminal_command: Option<String>,
@@ -553,6 +552,43 @@ impl Engine {
     }
 
     pub(crate) async fn handle_prepared_request(&self, request: Request) -> Response {
+        let (request, parent_worktree_id) = match request {
+            Request::NestedWorktree {
+                project_root,
+                parent_worktree_id,
+                mut request,
+            } => {
+                if !matches!(
+                    *request,
+                    Request::CreateWorktree { .. }
+                        | Request::Spawn {
+                            root: false,
+                            worktree: None,
+                            placement: None,
+                            ..
+                        }
+                ) {
+                    return Self::inventory_error(
+                        "INVALID_ARGUMENT",
+                        "nested worktree requires an empty creation or a new-worktree spawn".into(),
+                    );
+                }
+                if let Err(response) = self.prepare_request(&mut request).await {
+                    return response;
+                }
+                if request
+                    .project_root_mut()
+                    .is_none_or(|root| *root != project_root)
+                {
+                    return Self::inventory_error(
+                        "INVALID_ARGUMENT",
+                        "nested worktree and its creation must use the same project".into(),
+                    );
+                }
+                (*request, Some(parent_worktree_id))
+            }
+            request => (request, None),
+        };
         if let Some(response) = self.handle_standalone_request(&request).await {
             return response;
         }
@@ -660,12 +696,18 @@ impl Engine {
                 agent_id,
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
             Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd).await,
-            request @ Request::Spawn { .. } => self.dispatch_spawn(request).await,
+            request @ Request::Spawn { .. } => {
+                self.dispatch_spawn(request, parent_worktree_id).await
+            }
             Request::CreateWorktree {
                 project_root,
                 name,
                 base,
-            } => self.handle_create_worktree(&project_root, name, base).await,
+            } => {
+                self.handle_create_worktree(&project_root, name, base, parent_worktree_id)
+                    .await
+            }
+            Request::NestedWorktree { .. } => unreachable!("validated above"),
             Request::Kill {
                 project_root,
                 target,
@@ -1176,7 +1218,11 @@ impl Engine {
         }
     }
 
-    async fn dispatch_spawn(&self, request: Request) -> Response {
+    async fn dispatch_spawn(
+        &self,
+        request: Request,
+        parent_worktree_id: Option<String>,
+    ) -> Response {
         let Request::Spawn {
             project_root,
             prompt,
@@ -1204,6 +1250,7 @@ impl Engine {
             agent_type: agent,
             name,
             base,
+            parent_worktree_id,
             root,
             worktree,
             terminal_command: command,
@@ -1296,58 +1343,16 @@ impl Engine {
         let sessions = self.sessions.clone();
         tokio::task::spawn_blocking(move || {
             let root = Path::new(&project_root);
-            let pu_dir = paths::pu_dir(root);
-
-            if let Err(e) = std::fs::create_dir_all(&pu_dir) {
-                return Response::Error {
-                    code: "IO_ERROR".into(),
-                    message: format!("failed to create .pu directory: {e}"),
-                };
-            }
-
-            // Atomic check-and-create via O_EXCL — prevents TOCTOU race
-            let manifest_path = paths::manifest_path(root);
-            let file = match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&manifest_path)
-            {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let initial = Manifest::new(project_root.clone());
+            match pu_core::manifest::initialize_manifest(root, &initial) {
+                Ok(false) => {
                     Self::reconcile_agents_on_init(&project_root, |id| {
                         sessions.blocking_lock().contains_key(id)
                     });
                     return Response::InitResult { created: false };
                 }
-                Err(e) => {
-                    return Response::Error {
-                        code: "IO_ERROR".into(),
-                        message: format!("failed to create manifest: {e}"),
-                    };
-                }
-            };
-
-            let m = Manifest::new(project_root.clone());
-            let content = match serde_json::to_string_pretty(&m) {
-                Ok(c) => c + "\n",
-                Err(e) => {
-                    let _ = pu_core::fs_retry::remove_file(&manifest_path);
-                    return Response::Error {
-                        code: "IO_ERROR".into(),
-                        message: format!("failed to serialize manifest: {e}"),
-                    };
-                }
-            };
-            let mut file = file;
-            if let Err(e) = file
-                .write_all(content.as_bytes())
-                .and_then(|_| file.sync_all())
-            {
-                let _ = pu_core::fs_retry::remove_file(&manifest_path);
-                return Response::Error {
-                    code: "IO_ERROR".into(),
-                    message: format!("failed to write manifest: {e}"),
-                };
+                Ok(true) => {}
+                Err(error) => return Self::error_response(&error),
             }
 
             if let Err(e) = config::write_default_config(root) {

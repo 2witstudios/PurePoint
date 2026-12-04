@@ -29,7 +29,7 @@ enum SidebarSelection: Hashable {
     case nav(SidebarNavItem)
     case environment(UUID?)  // nil for the local machine
     case workspace(String)
-    case worktree(String)
+    case worktree(String, projectId: String? = nil)
     case channel(String)  // ProjectKey.id
     case project(String)  // ProjectKey.id — the root path for local projects
 }
@@ -51,20 +51,21 @@ class SidebarNode {
     let children: [SidebarNode]
     let workspaceState: SidebarRenderState.WorkspaceRenderState?
     let subtreeNeedsAttention: Bool
+    let projectId: String?
 
-    /// Row identity: every ancestor's scope, then this row's own kind and id. `id` alone is
-    /// not enough — a worktree id under two projects, or the same project root under two
-    /// machines, would otherwise be one row as far as expansion is concerned.
+    /// Row identity scoped to its machine and project. Worktree keys use the project scope
+    /// at every depth so expanding a row survives a change to its parent.
     let rowKey: String
 
     init(
         kind: Kind, rowKey: String, children: [SidebarNode] = [],
-        workspaceState: SidebarRenderState.WorkspaceRenderState? = nil
+        workspaceState: SidebarRenderState.WorkspaceRenderState? = nil, projectId: String? = nil
     ) {
         self.kind = kind
         self.rowKey = rowKey
         self.children = children
         self.workspaceState = workspaceState
+        self.projectId = projectId
         subtreeNeedsAttention = workspaceState?.attentionNote != nil || children.contains { $0.subtreeNeedsAttention }
     }
 
@@ -87,40 +88,57 @@ class SidebarNode {
         case .workspace, .sectionHeader: return false
         }
     }
+
+    var canAdd: Bool {
+        switch kind {
+        case .project, .worktree: return true
+        case .workspace(let workspace): return !workspace.agentIds.isEmpty
+        #if os(macOS)
+        case .localMachine: return true
+        case .machine(let machine): return machine.state.isDaemonRunning
+        #else
+        case .localMachine, .machine: return false
+        #endif
+        case .sectionHeader: return false
+        }
+    }
 }
 
 // MARK: - Tree building
 
 extension SidebarNode {
-    /// A project row with its subtree: the project root's workspaces first, then one row
-    /// per worktree holding that worktree's workspaces.
+    /// A project row with its root workspaces and recursive worktree rows.
     static func projectNode(
         _ project: ProjectState, workspaces: [Workspace], parentKey: String? = nil, now: Date = Date()
     ) -> SidebarNode {
         let projectKey = rowKey("project", project.projectId, under: parentKey)
+        let workspacesByContainer = Dictionary(grouping: workspaces, by: \.container)
+        let worktreesByParent = Dictionary(grouping: project.worktrees, by: \.parentWorktreeId)
+
         func workspaceNode(_ workspace: Workspace, under key: String) -> SidebarNode {
             SidebarNode(
                 kind: .workspace(workspace), rowKey: rowKey("workspace", workspace.id, under: key),
-                workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now))
+                workspaceState: SidebarRenderState.workspace(workspace, in: project, now: now),
+                projectId: project.projectId)
         }
-        let rootWorkspaces =
-            workspaces
-            .filter { $0.container == .projectRoot && !$0.isPointGuard }
-            .map { workspace in
-                workspaceNode(workspace, under: projectKey)
-            }
-        var children = rootWorkspaces
-        for worktree in project.worktrees {
+
+        func worktreeNode(_ worktree: WorktreeModel) -> SidebarNode {
             let worktreeKey = rowKey("worktree", worktree.id, under: projectKey)
-            let worktreeWorkspaces =
-                workspaces
-                .filter { $0.container == .worktree(worktree.id) }
-                .map { workspace in
-                    workspaceNode(workspace, under: worktreeKey)
-                }
-            children.append(SidebarNode(kind: .worktree(worktree), rowKey: worktreeKey, children: worktreeWorkspaces))
+            let worktreeWorkspaces = (workspacesByContainer[.worktree(worktree.id)] ?? [])
+                .map { workspaceNode($0, under: worktreeKey) }
+            let childWorktrees = (worktreesByParent[worktree.id] ?? []).map(worktreeNode)
+            return SidebarNode(
+                kind: .worktree(worktree), rowKey: worktreeKey, children: worktreeWorkspaces + childWorktrees,
+                projectId: project.projectId)
         }
-        return SidebarNode(kind: .project(project), rowKey: projectKey, children: children)
+
+        let rootWorkspaces = (workspacesByContainer[.projectRoot] ?? [])
+            .filter { !$0.isPointGuard }
+            .map { workspaceNode($0, under: projectKey) }
+        let topLevelWorktrees = (worktreesByParent[nil] ?? []).map(worktreeNode)
+        return SidebarNode(
+            kind: .project(project), rowKey: projectKey, children: rootWorkspaces + topLevelWorktrees,
+            projectId: project.projectId)
     }
 
     /// A machine row's key. Projects on it are keyed under this, so the same root on two

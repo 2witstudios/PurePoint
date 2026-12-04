@@ -228,14 +228,18 @@ struct ContentView: View {
             selectPendingAgentIfReady()
             selectPendingWorkspaceIfReady()
         }
-        .onChange(of: appState.pendingSelectWorkspaceId) { _, workspaceId in
+        .onChange(of: appState.pendingSelectWorkspaceId, initial: true) { _, workspaceId in
             guard workspaceId != nil else { return }
             selectPendingWorkspaceIfReady()
         }
-        .onChange(of: appState.pendingSelectWorktreeId) { _, worktreeId in
-            guard let worktreeId else { return }
-            appState.pendingSelectWorktreeId = nil
-            selection = .worktree(worktreeId)
+        .onChange(of: appState.worktreeSelectionToRestore, initial: true) { _, worktreeSelection in
+            guard let worktreeSelection, selection == .nav(.dashboard) else { return }
+            selection = worktreeSelection
+        }
+        .onChange(of: appState.pendingSelectWorktree) { _, worktreeSelection in
+            guard let worktreeSelection else { return }
+            appState.pendingSelectWorktree = nil
+            selection = worktreeSelection
         }
         .onChange(of: selection) { _, newValue in
             appState.updateActiveProject(for: newValue)
