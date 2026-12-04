@@ -139,6 +139,50 @@ test("v2 implicit leaf and surface IDs follow the persisted native counters", ()
   assert.equal(document.workspaces[0].nextLeafId, 10);
 });
 
+test("rejects invalid native counters and exhausted prospective allocations", async () => {
+  const document = await fixture(4);
+  const workspace = document.workspaces[0];
+  for (const version of [2, 3, 4]) {
+    for (const counter of ["nextLeafId", "nextSurfaceId"]) {
+      for (const invalid of ["invalid", -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const malformed = structuredClone(document);
+        malformed.version = version;
+        malformed.workspaces[0][counter] = invalid;
+        assert.throws(
+          () => parseWorkspaceLayout(JSON.stringify(malformed)),
+          /invalid saved workspace allocation counter/i,
+        );
+      }
+    }
+  }
+  const target = {
+    workspaceId: workspace.id,
+    anchorAgentId: "ag-a",
+    leafId: 0,
+    action: "splitBelow",
+  };
+  for (const counter of ["nextLeafId", "nextSurfaceId"]) {
+    const exhausted = structuredClone(document);
+    exhausted.workspaces[0][counter] = Number.MAX_SAFE_INTEGER;
+    const parsed = parseWorkspaceLayout(JSON.stringify(exhausted));
+    assert.throws(
+      () => placeWorkspaceAgent(parsed, target, "wt-1", "ag-new"),
+      /no remaining IDs/,
+    );
+    assert.deepEqual(parsed, exhausted);
+  }
+  delete workspace.nextLeafId;
+  delete workspace.nextSurfaceId;
+  assert.ok(
+    placeWorkspaceAgent(
+      parseWorkspaceLayout(JSON.stringify(document)),
+      target,
+      "wt-1",
+      "ag-new",
+    ),
+  );
+});
+
 test("inserts a tab after the active surface and survives decoding again", async () => {
   const document = await fixture(4);
   const target = {

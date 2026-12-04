@@ -1024,7 +1024,11 @@ struct AgentScreen: View {
         return WorkspaceTarget.forAgent(agent, machine: machine, host: model.bridgeIdentity)
     }
 
-    private var layoutInScope: AgentWorkspaceLayout? { layoutTarget == target?.id ? layout : nil }
+    private var layoutInScope: AgentWorkspaceLayout? {
+        guard layoutTarget == target?.id, let layout, let scope = model.selected,
+              layoutAnchor == scope || layout.location(ofAgent: scope.agent) != nil else { return nil }
+        return layout
+    }
     private var compact: Bool {
         guard UIDevice.current.userInterfaceIdiom == .phone, target != nil, let agent = model.agent else { return false }
         return agent.isChat || layoutInScope?.location(ofAgent: agent.id) != nil
@@ -1173,9 +1177,12 @@ struct AgentScreen: View {
     }
 
     private func selectTab(_ selection: AgentWorkspaceLayout.Selection) {
-        guard !selecting, let layout = layoutInScope, let target, let anchor = model.selected else { return }
+        guard !selecting, let layout = layoutInScope, let target, let anchor = model.selected,
+              let tab = layout.tab(at: selection) else { return }
         let save = model.canManage && model.workspaceLayoutSelectionSupported
-        guard selection != selectedTab || (save && unsavedTab == selection) else { return }
+            && (selection != selectedTab || unsavedTab == selection)
+        let needsAgent = tab.agentId.map { $0 != anchor.agent } == true
+        guard selection != selectedTab || needsAgent || save else { return }
         selecting = save
         if save { layoutReadSequence += 1 }
         unsavedTab = nil
@@ -1316,7 +1323,7 @@ struct AgentScreen: View {
                 }
                 Button { place(.tab, target: target) } label: { headerGlyph("plus", height: tabRowHeight) }
                     .buttonStyle(.plain)
-                    .disabled(!model.canManage || selectedTab == nil || selecting)
+                    .disabled(!model.canManage || layoutInScope == nil || selectedTab == nil || selecting)
                     .accessibilityLabel("New Tab").accessibilityIdentifier("managed-chat-new-tab")
             }
             .frame(height: tabRowHeight)

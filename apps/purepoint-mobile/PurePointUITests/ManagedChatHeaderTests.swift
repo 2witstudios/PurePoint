@@ -75,6 +75,7 @@ final class ManagedChatHeaderTests: XCTestCase {
         addNewAgentSeparately()
         waitUntil { self.tab(0, 0).exists && self.tab(0, 0).label == "Codex 12" }
         XCTAssertFalse(split.exists)
+        XCTAssertTrue(app.staticTexts["What are we working on?"].waitForExistence(timeout: 5))
 
         back.tap()
         XCTAssertTrue(app.buttons["Open fixture workspace"].waitForExistence(timeout: 5))
@@ -133,6 +134,23 @@ final class ManagedChatHeaderTests: XCTestCase {
         relaunchWorkspace()
         XCTAssertTrue(tab(0, 0).wait(for: \.isSelected, toEqual: true, timeout: 15))
         XCTAssertTrue(meter.waitForExistence(timeout: 10))
+    }
+
+    func testSelectedTabCanOpenWhenAgentArrivesInInventory() {
+        launch("inventory-gap")
+        let notes = tab(0, 1)
+        XCTAssertTrue(notes.wait(for: \.label, toEqual: "ag-second", timeout: 10))
+        notes.tap()
+        XCTAssertTrue(app.staticTexts["ag-second"].waitForExistence(timeout: 10))
+        more.tap()
+        let refresh = app.buttons["Refresh"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10))
+        refresh.tap()
+        XCTAssertTrue(notes.wait(for: \.label, toEqual: "Notes", timeout: 10))
+        notes.tap()
+        XCTAssertTrue(app.staticTexts["Read the fixture and check the saved tabs."].waitForExistence(timeout: 10))
+        XCTAssertTrue(notes.isSelected)
+        XCTAssertTrue(meter.waitForNonExistence(timeout: 10))
     }
 
     private func launch(_ mode: String, narrow: Bool = false) {

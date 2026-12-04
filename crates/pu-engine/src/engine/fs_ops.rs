@@ -733,6 +733,15 @@ fn fs_write(
         return not_allowed(&resolved);
     };
     let is_layout = pu_core::private_fs::is_workspace_layout(&resolved);
+    // Recursive deletion already protects every registered root and ancestor.
+    // Reserved workspace files can only be written beside one of those roots.
+    if is_layout
+        && !parent
+            .parent()
+            .is_some_and(|root| roots.iter().any(|entry| entry == root))
+    {
+        return not_allowed(&resolved);
+    }
     if is_layout
         && create_dirs
         && let Err(e) = std::fs::create_dir_all(parent)
@@ -915,9 +924,11 @@ fn fs_delete(path: &str, roots: &FsRoots) -> Response {
         || is_git_metadata(&resolved)
         || is_executable_pu_config(&resolved)
         || pu_core::private_fs::is_workspace_layout_lock(&resolved)
+        // Refuse the layout lock's parent even before its first writer.
         || resolved
-            .join(pu_core::private_fs::WORKSPACE_LAYOUT_LOCK)
-            .exists()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(".pu"))
     {
         return not_allowed(&resolved);
     }

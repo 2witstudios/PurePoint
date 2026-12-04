@@ -66,10 +66,13 @@ import SwiftUI
     private var focused = 0
     private var agents: [Int: String] = [0: "ag-first"]
     private var next = 10
+    private var deferredStandaloneRead: String?
+    private var omitNotesInFirstInventory: Bool
 
     init(mode: String, defaults: UserDefaults) {
         self.mode = mode
         self.defaults = defaults
+        omitNotesInFirstInventory = mode == "inventory-gap"
         if let data = defaults.data(forKey: "fixture-layout"), let saved = try? JSONDecoder().decode(SavedLayout.self, from: data) {
             names = saved.names.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
             tabs = saved.tabs
@@ -100,14 +103,16 @@ import SwiftUI
             ])
         case "agents":
             let root = mode == "fresh"
-            let rows = names.map { id, name -> [String: Any] in
+            let visible = omitNotesInFirstInventory ? names.filter { $0.0 != "ag-second" } : names
+            omitNotesInFirstInventory = false
+            let rows = visible.map { id, name -> [String: Any] in
                 ["id": id, "name": name, "agentType": "codex", "state": "running", "mode": "chat",
                  "projectRoot": project, "worktreeId": root ? NSNull() as Any : "wt-chat",
                  "screenAware": false]
             }
             let worktree: [String: Any] = [
                 "projectId": project, "id": "wt-chat", "name": "chat", "path": project + "/chat",
-                "branch": "pu/chat", "status": "active", "agentIds": names.map { $0.0 },
+                "branch": "pu/chat", "status": "active", "agentIds": visible.map { $0.0 },
             ]
             return try json(["machines": [[
                 "id": "studio", "name": "Mac Studio", "online": true, "complete": true,
@@ -117,6 +122,10 @@ import SwiftUI
             ]]])
         case "workspace.layout":
             let id = fields["agentId"] as? String ?? ""
+            if deferredStandaloneRead == id {
+                deferredStandaloneRead = nil
+                throw AgentControlFailure(message: "Standalone layout not ready")
+            }
             if !agents.values.contains(id) {
                 return try json(["id": "ws-" + id, "focusedLeafId": 0, "canSplit": true, "panes": [
                     ["leafId": 0, "activeTabId": 0, "tabs": [["id": 0, "kind": "agent", "agentId": id]]]
@@ -159,13 +168,15 @@ import SwiftUI
                     active[leaf] = surface
                 }
             }
+            if !agents.values.contains(agent) { deferredStandaloneRead = agent }
             names.append((agent, "Codex \(surface)"))
             try save()
             return try json(["operationId": fields["operationId"] as? String ?? "", "state": "succeeded", "detail": ["agentId": agent]])
         case "conversation_get", "conversation_poll":
             let agent = fields["agent_id"] as? String ?? ""
             let known = agent == "ag-first" && mode != "fresh"
-            let items: [[String: Any]] = mode == "fresh" ? [] : [
+            let fresh = mode == "fresh" || agent.hasPrefix("ag-new-")
+            let items: [[String: Any]] = fresh ? [] : [
                 ["id": "user", "turn_id": "turn", "status": "completed", "type": "user_message", "text": "Read the fixture and check the saved tabs."],
                 ["id": "assistant", "turn_id": "turn", "status": "completed", "type": "assistant_message", "text": "The layout is ready for review."],
             ]

@@ -533,6 +533,39 @@ test("retries only placement after a desktop saves over its first layout observa
   ]);
 });
 
+test("rejects an oversized placement before dispatching a spawn", async (t) => {
+  const f = await fixture(t);
+  const phone = f.connect();
+  await phone.request(form({ operationId: "seed-0001" }));
+  const saved = layoutDocument(layoutPane(0, layoutAgent(0, "ag-1")));
+  saved.padding = "x".repeat(
+    180 * 1024 -
+      Buffer.byteLength(
+        JSON.stringify({
+          ...saved,
+          padding: "",
+        }),
+      ),
+  );
+  f.updateLayout(saved);
+  const receipt = await phone.request(layoutForm);
+  assert.equal(receipt.state, "failed");
+  assert.match(receipt.message, /too large/);
+  assert.equal(f.requests.filter(({ type }) => type === "spawn").length, 1);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+
+  f.updateLayout(layoutDocument(layoutPane(0, layoutAgent(0, "ag-1"))));
+  f.events.once("spawned", () => f.updateLayout(saved));
+  const confirmed = await phone.request({
+    ...layoutForm,
+    operationId: "grow-0001",
+  });
+  assert.equal(confirmed.state, "succeeded");
+  assert.equal(confirmed.detail.agentId, "ag-2");
+  assert.match(confirmed.message, /too large/);
+  assert.equal(f.requests.filter(({ type }) => type === "fs_write").length, 0);
+});
+
 test("keeps the confirmed agent and does not recreate a pane closed during the spawn", async (t) => {
   const f = await fixture(t);
   const phone = f.connect();

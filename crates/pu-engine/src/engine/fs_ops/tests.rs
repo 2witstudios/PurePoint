@@ -711,6 +711,35 @@ fn given_directories_only_over_max_should_truncate() {
 }
 
 #[test]
+fn given_empty_layout_lock_directory_should_refuse_delete_before_first_write() {
+    let tmp = TempDir::new().unwrap();
+    let project = tmp.path().canonical().unwrap();
+    let directory = project.join(".pu");
+    std::fs::create_dir(&directory).unwrap();
+    let roots = FsRoots {
+        writable: vec![project.clone()],
+        all: vec![project],
+    };
+    assert_error(fs_delete(&p(&directory), &roots), "path_not_allowed");
+    assert!(directory.is_dir());
+    let nested = roots.writable[0].join("unregistered/.pu/workspaces.json");
+    assert_error(
+        fs_write(&p(&nested), &roots.writable, &b64(b"{}"), Some(-1), true),
+        "path_not_allowed",
+    );
+    assert!(!nested.exists());
+
+    let layout = directory.join("workspaces.json");
+    let _lock = pu_core::private_fs::lock_workspace_layout(&layout)
+        .unwrap()
+        .expect("the first writer creates the lock");
+    let lock = directory.join(pu_core::private_fs::WORKSPACE_LAYOUT_LOCK);
+    assert_error(fs_delete(&p(&directory), &roots), "path_not_allowed");
+    assert_error(fs_delete(&p(&lock), &roots), "path_not_allowed");
+    assert!(lock.is_file());
+}
+
+#[test]
 fn given_ancestor_of_a_root_should_refuse_delete() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().canonical().unwrap().join("p");

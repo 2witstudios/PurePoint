@@ -8,6 +8,23 @@ function fail(code, message) {
   throw new Error(`workspace_${code}: ${message}`);
 }
 
+function allocationCounter(value) {
+  if (!Number.isSafeInteger(value) || value < 0)
+    fail("unsupported", "Invalid saved workspace allocation counter");
+  return value;
+}
+
+function nextAfter(id) {
+  if (!Number.isSafeInteger(id) || id < 0)
+    fail("unsupported", "Invalid saved pane or tab ID");
+  return id === Number.MAX_SAFE_INTEGER ? id : id + 1;
+}
+
+function requireAllocation(id) {
+  if (allocationCounter(id) === Number.MAX_SAFE_INTEGER)
+    fail("unsupported", "The saved workspace has no remaining IDs");
+}
+
 function panesOf(node) {
   if (node.type === "leaf") return [node];
   return [...panesOf(node.first), ...panesOf(node.second)];
@@ -38,20 +55,19 @@ export function parseWorkspaceLayout(text) {
   )
     fail("unsupported", "Unsupported saved workspace layout version");
   for (const workspace of document.workspaces) {
-    const panes = panesOf(workspace.tree);
-    if (document.version === 2) {
-      let nextLeafId = workspace.nextLeafId ?? 0;
-      let nextSurfaceId = workspace.nextSurfaceId ?? 0;
-      for (const pane of panes) {
-        pane.leafId ??= nextLeafId;
-        nextLeafId = Math.max(nextLeafId, pane.leafId + 1);
+    let nextLeafId = allocationCounter(workspace.nextLeafId ?? 0);
+    let nextSurfaceId = allocationCounter(workspace.nextSurfaceId ?? 0);
+    for (const pane of panesOf(workspace.tree)) {
+      if (document.version === 2 && pane.leafId == null) {
+        requireAllocation(nextLeafId);
+        pane.leafId = nextLeafId;
+      }
+      nextLeafId = Math.max(nextLeafId, nextAfter(pane.leafId));
+      if (document.version === 2) {
         if (pane.tabs?.length) {
-          nextSurfaceId = Math.max(
-            nextSurfaceId,
-            ...pane.tabs.map(({ id }) => id + 1),
-          );
           pane.activeTabId ??= pane.tabs[0].id;
         } else {
+          requireAllocation(nextSurfaceId);
           const file = workspace.filePanes?.find(
             ({ leafId }) => leafId === pane.leafId,
           );
@@ -61,31 +77,18 @@ export function parseWorkspaceLayout(text) {
               ? { kind: "file", path: file.path }
               : { kind: "empty" };
           pane.activeTabId = nextSurfaceId;
-          pane.tabs = [{ id: nextSurfaceId++, ...content }];
+          pane.tabs = [{ id: nextSurfaceId, ...content }];
         }
         delete pane.agentId;
       }
-      workspace.nextLeafId = nextLeafId;
-      workspace.nextSurfaceId = nextSurfaceId;
-      delete workspace.filePanes;
+      if (!Array.isArray(pane.tabs))
+        fail("unsupported", "Invalid saved pane or tab ID");
+      for (const tab of pane.tabs)
+        nextSurfaceId = Math.max(nextSurfaceId, nextAfter(tab?.id));
     }
-    if (
-      panes.some(
-        (pane) =>
-          !Number.isSafeInteger(pane.leafId) ||
-          !Array.isArray(pane.tabs) ||
-          pane.tabs.some(({ id }) => !Number.isSafeInteger(id)),
-      )
-    )
-      fail("unsupported", "Invalid saved pane or tab ID");
-    workspace.nextLeafId = Math.max(
-      workspace.nextLeafId ?? 0,
-      ...panes.map((pane) => pane.leafId + 1),
-    );
-    workspace.nextSurfaceId = Math.max(
-      workspace.nextSurfaceId ?? 0,
-      ...panes.flatMap((pane) => pane.tabs.map((tab) => tab.id + 1)),
-    );
+    workspace.nextLeafId = nextLeafId;
+    workspace.nextSurfaceId = nextSurfaceId;
+    if (document.version === 2) delete workspace.filePanes;
   }
   document.version = version;
   return document;
@@ -155,36 +158,11 @@ function placementTarget(
   return { workspace, pane, saved };
 }
 
-export function placeWorkspaceAgent(
-  document,
-  placement,
-  worktreeId,
-  agentId,
-  requireSaved = false,
-) {
-  // Repeating a successful write must not allocate another pane or undo a later move.
-  const current = document.workspaces.find((workspace) =>
-    hasAgent(workspace, agentId),
-  );
-  if (current?.id === placement.workspaceId) return false;
-  if (current) {
-    const leaf = current.tree;
-    if (
-      current.id !== `ws-${agentId}` ||
-      leaf.type !== "leaf" ||
-      leaf.tabs.length !== 1 ||
-      (current.worktreeId ?? null) !== (worktreeId ?? null)
-    )
-      fail("conflict", "The new agent already belongs to another workspace.");
-  }
-  const { workspace, pane } = placementTarget(
-    document,
-    placement,
-    worktreeId,
-    requireSaved,
-  );
+function insertAgent(workspace, pane, action, agentId) {
+  requireAllocation(workspace.nextSurfaceId);
+  if (action === "splitBelow") requireAllocation(workspace.nextLeafId);
   const tab = { id: workspace.nextSurfaceId++, kind: "agent", agentId };
-  if (placement.action === "splitBelow") {
+  if (action === "splitBelow") {
     const newLeafId = workspace.nextLeafId++;
     const original = { ...pane };
     delete pane.leafId;
@@ -215,6 +193,37 @@ export function placeWorkspaceAgent(
     pane.activeTabId = tab.id;
     workspace.focusedLeafId = pane.leafId;
   }
+}
+
+export function placeWorkspaceAgent(
+  document,
+  placement,
+  worktreeId,
+  agentId,
+  requireSaved = false,
+) {
+  // Repeating a successful write must not allocate another pane or undo a later move.
+  const current = document.workspaces.find((workspace) =>
+    hasAgent(workspace, agentId),
+  );
+  if (current?.id === placement.workspaceId) return false;
+  if (current) {
+    const leaf = current.tree;
+    if (
+      current.id !== `ws-${agentId}` ||
+      leaf.type !== "leaf" ||
+      leaf.tabs.length !== 1 ||
+      (current.worktreeId ?? null) !== (worktreeId ?? null)
+    )
+      fail("conflict", "The new agent already belongs to another workspace.");
+  }
+  const { workspace, pane } = placementTarget(
+    document,
+    placement,
+    worktreeId,
+    requireSaved,
+  );
+  insertAgent(workspace, pane, placement.action, agentId);
   if (current) {
     document.workspaces = document.workspaces.filter(
       (candidate) => candidate !== current,
@@ -239,6 +248,16 @@ export function selectWorkspaceTab(document, selection, worktreeId) {
   workspace.focusedLeafId = pane.leafId;
   pane.activeTabId = selection.surfaceId;
   return true;
+}
+
+function encodedForWrite(document) {
+  const data = Buffer.from(JSON.stringify(document));
+  if (data.byteLength > maxWriteBytes)
+    fail(
+      "unsupported",
+      "The saved layout is too large to update from this connection",
+    );
+  return data;
 }
 
 export function workspaceLayout({ projectId, request }) {
@@ -297,12 +316,7 @@ export function workspaceLayout({ projectId, request }) {
           continue;
         }
       }
-      const data = Buffer.from(JSON.stringify(document));
-      if (data.byteLength > maxWriteBytes)
-        fail(
-          "unsupported",
-          "The saved layout is too large to update from this connection",
-        );
+      const data = encodedForWrite(document);
       try {
         const reply = await request({
           type: "fs_write",
@@ -324,8 +338,17 @@ export function workspaceLayout({ projectId, request }) {
       return projectWorkspace((await load()).document, agentId, worktreeId);
     },
     async validate(placement, worktreeId) {
-      return placementTarget((await load()).document, placement, worktreeId)
-        .saved;
+      const { document } = await load();
+      const { workspace, pane, saved } = placementTarget(
+        document,
+        placement,
+        worktreeId,
+      );
+      // Reserve space for the longest agent ID accepted by the spawn receipt.
+      insertAgent(workspace, pane, placement.action, "a".repeat(128));
+      if (!saved) document.workspaces.push(workspace);
+      encodedForWrite(document);
+      return saved;
     },
     async select(selection, worktreeId) {
       await update((document) =>
