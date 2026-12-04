@@ -1,0 +1,1377 @@
+<!-- PurePoint · Windows — Quiet scrollbars · design proposal v1 · 2026-12-04
+     Snapshot of the PageSpace canvas (drive "Pure Point", under Design). Branch pu/windows-scroll.
+     The prototype draws its scrollbars in-page: "Today" simulates WebView2's classic bar, "Proposed" is the
+     controller described under Path B. All content is sample data. Nothing here talks to PurePoint or PageSpace. -->
+<meta charset="utf-8">
+<style>
+/* ================= Canvas page ================= */
+:root{--sans:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI",system-ui,sans-serif;--mono:"SF Mono",ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
+--page:#f5f5f7;--ink:#1a1a1f;--ink-2:#4a4a52;--ink-3:#6e6e76;--line:#dcdce0;--line-soft:#e6e6ea;--card:#fff;--desk:#e9e9ec;--dot:rgba(26,26,31,.2);
+--code:#f3f3f5;--code-ink:#33333b;--accent:#bd4f00;--accent-soft:rgba(189,79,0,.12);--k:#7a40a3;--t:#1f7085;--f:#2e5eb0;--n:#8c6e1f;--cmt:#808085;
+--shadow:0 30px 70px rgba(26,26,31,.22),0 2px 6px rgba(26,26,31,.1)}
+.dark{--page:#111113;--ink:#ededef;--ink-2:#b4b4bc;--ink-3:#9a9aa3;--line:#2a2a30;--line-soft:#202024;--card:#1b1b1f;--desk:#17171a;--dot:rgba(237,237,239,.17);
+--code:#101012;--code-ink:#d4d4da;--accent:#ff7a1a;--accent-soft:rgba(255,122,26,.16);--k:#b887db;--t:#63b8c7;--f:#6e9ce6;--n:#c9ab66;--cmt:#8e8e98;
+--shadow:0 30px 70px rgba(0,0,0,.6),0 2px 6px rgba(0,0,0,.4)}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 var(--sans);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+h1,h2,h3,p{margin:0}
+a{color:inherit}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+.skip{position:fixed;left:12px;top:-80px;z-index:100;background:var(--card);color:var(--ink);padding:8px 14px;border-radius:10px;border:1px solid var(--line)}
+.skip:focus{top:12px}
+.top{position:sticky;top:0;z-index:40;border-bottom:1px solid var(--line-soft);background:color-mix(in srgb,var(--page) 86%,transparent);backdrop-filter:blur(16px) saturate(1.5);-webkit-backdrop-filter:blur(16px) saturate(1.5)}
+.top-in{display:flex;align-items:center;gap:20px;height:52px}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:14px;letter-spacing:-.01em;white-space:nowrap}
+.brand em{font-style:normal;font-weight:400;color:var(--ink-3);font-size:13px}
+.pmark{width:18px;height:18px;border-radius:5px;background:var(--ink);display:grid;place-items:center;color:var(--page);flex:none}
+.top-nav{margin-left:auto;display:flex;gap:2px;overflow:auto;scrollbar-width:none;white-space:nowrap}
+.top-nav::-webkit-scrollbar{display:none}
+.top-nav a{font-size:12.5px;color:var(--ink-3);text-decoration:none;padding:6px 9px;border-radius:7px}
+.top-nav a:hover,.top-nav a:focus-visible{color:var(--ink);background:var(--code)}
+.opener{padding:76px 24px 60px}
+.kicker{font:600 12px/1.4 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--accent);margin-bottom:22px}
+h1{font-size:clamp(42px,6.4vw,66px);line-height:.98;letter-spacing:-.03em;font-weight:700}
+.lede{margin-top:26px;font-size:clamp(17px,1.9vw,20px);line-height:1.5;color:var(--ink-2);max-width:70ch}
+.meta{list-style:none;margin:30px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.meta li{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:13px;background:var(--card)}
+.meta b{font-weight:500;color:var(--ink-3)}
+.sec{padding:78px 24px;border-top:1px solid var(--line-soft);scroll-margin-top:64px}
+.sec-head{display:grid;grid-template-columns:52px minmax(0,1fr);gap:16px;margin-bottom:30px}
+.sec-head .n{font:600 12px/1.6 var(--mono);color:var(--accent);padding-top:8px}
+h2{font-size:clamp(25px,3.3vw,34px);line-height:1.12;letter-spacing:-.02em;font-weight:700}
+.sec-head p{margin-top:12px;font-size:17px;line-height:1.55;color:var(--ink-2);max-width:66ch}
+.sec h3{font-size:17px;font-weight:600;letter-spacing:-.01em}
+.cap{margin-top:14px;font-size:13px;line-height:1.5;color:var(--ink-3);max-width:80ch}
+code,.mono{font-family:var(--mono);font-size:.92em}
+p code,li code,td code{background:var(--code);padding:1px 5px;border-radius:5px;color:var(--code-ink)}
+
+/* Controls */
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:0 0 18px}
+.ctl-l{font-size:12px;font-weight:500;color:var(--ink-3)}
+.seg{display:inline-flex;background:var(--code);border:1px solid var(--line);border-radius:10px;padding:2px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--ink-2);font-size:12.5px;font-weight:500;line-height:1;padding:8px 12px;border-radius:8px;white-space:nowrap}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.16)}
+.seg.off{opacity:.45;pointer-events:none}
+.ctl-btn{border:1px solid var(--line);background:transparent;border-radius:10px;padding:8px 12px;font-size:12.5px;font-weight:500;line-height:1;color:var(--ink-2);white-space:nowrap}
+.ctl-btn:hover{color:var(--ink);border-color:var(--ink-3)}
+.ctl-btn[aria-pressed=true]{background:var(--ink);color:var(--page);border-color:var(--ink)}
+.dock{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:60;background:color-mix(in srgb,var(--card) 90%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);border-radius:16px;padding:8px 10px;box-shadow:0 12px 32px rgba(0,0,0,.24);max-width:calc(100vw - 20px);justify-content:center}
+.dock[hidden]{display:none}
+.dock .ctl{margin:0;gap:8px 12px}
+
+/* Stages and cards */
+.app-viewport{position:relative;width:100%}
+.app-stage{margin:0;padding:clamp(10px,2.8vw,40px);border-radius:20px;background:var(--desk);background-image:radial-gradient(var(--dot) 1px,transparent 1.2px);background-size:18px 18px;overflow:hidden}
+.pcard{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px}
+.callouts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:28px}
+.co{display:grid;grid-template-columns:30px minmax(0,1fr);gap:12px;padding:20px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.co .k{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font:600 12px/1 var(--mono);background:var(--code);color:var(--ink)}
+.co b{display:block;font-size:15px;letter-spacing:-.01em}
+.co p{margin-top:4px;font-size:14px;line-height:1.5;color:var(--ink-2)}
+.co[hidden],.callouts[hidden]{display:none}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:16px}
+.stat{padding:18px 20px;border-radius:14px;border:1px solid var(--line-soft);background:var(--card)}
+.stat b{display:block;font-size:34px;line-height:1.1;letter-spacing:-.03em;font-weight:700;font-variant-numeric:tabular-nums}
+.stat b i{font-style:normal;color:var(--ink-3);font-weight:500}
+.stat span{display:block;margin-top:4px;font-size:13px;color:var(--ink-3)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.plat{padding:26px}
+.plat-h{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.plat-h svg{flex:none;color:var(--ink-2)}
+.plat .sub{font-size:13px;color:var(--ink-3);margin-bottom:18px}
+.facts{margin:0}
+.facts div{display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid var(--line-soft)}
+.facts dt{font-size:14px;font-weight:600;letter-spacing:-.01em}
+.facts dd{margin:0;font-size:14px;line-height:1.5;color:var(--ink-2)}
+.facts q{quotes:"“" "”"}
+.facts q::before{color:var(--ink-3)}
+.facts .src{display:block;margin-top:6px;font-size:12px;color:var(--ink-3)}
+.beats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px}
+.beat{padding:18px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.bx{position:relative;height:110px;border-radius:10px;background:var(--code);border:1px solid var(--line-soft);overflow:hidden}
+.bx i{position:absolute;left:14px;height:6px;border-radius:3px;background:color-mix(in srgb,var(--ink) 14%,transparent)}
+.bx u{position:absolute;right:3px;top:20px;width:6px;height:46px;border-radius:99px;background:var(--ink);opacity:.32}
+.bx.reach u{width:11px;opacity:.5}
+.bx .ptr{position:absolute;right:7px;top:56px;color:var(--ink)}
+.beat b{display:block;margin-top:14px;font-size:15px}
+.beat span{display:block;margin-top:2px;font-size:14px;color:var(--ink-2)}
+.pull{margin:36px auto 0;max-width:30em;text-align:center;font-size:clamp(19px,2.3vw,24px);line-height:1.4;font-weight:600;letter-spacing:-.015em}
+.spec{display:grid;grid-template-columns:minmax(280px,384px) minmax(0,1fr);gap:32px;align-items:start}
+.spec .app-stage{position:sticky;top:72px}
+.xsec{display:block;width:100%;height:auto;color:var(--ink);margin-top:6px}
+.xsec .xl{font:600 11px var(--mono);fill:var(--ink-3);letter-spacing:.04em;text-transform:uppercase}
+.xsec .xd{font:500 10.5px var(--mono);fill:var(--ink-2)}
+.xbody{fill:var(--code);stroke:var(--line)}
+.xstrip{fill:url(#hatch);stroke:var(--line-soft)}
+.xthumb{fill:var(--ink);opacity:.34}
+.xline{stroke:var(--ink-3);stroke-width:1}
+.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:20px}
+.m{padding:14px 16px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
+.m b{display:block;font-size:26px;line-height:1.1;letter-spacing:-.03em;font-weight:700;font-variant-numeric:tabular-nums}
+.m span{display:block;margin-top:4px;font-size:13px;line-height:1.4;color:var(--ink-3)}
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{text-align:left;font-size:12px;font-weight:500;color:var(--ink-3);padding:0 12px 8px 0;white-space:nowrap}
+.tbl td{padding:10px 12px 10px 0;border-top:1px solid var(--line-soft);vertical-align:top}
+.tbl td:last-child,.tbl th:last-child{padding-right:0}
+.tbl .num{font-variant-numeric:tabular-nums;color:var(--ink-2);white-space:nowrap}
+.sfc{display:inline-grid;place-items:center;width:56px;height:26px;border-radius:7px;border:1px solid var(--line-soft);vertical-align:middle}
+.sfc i{display:block;width:6px;height:18px;border-radius:99px}
+.tok{font-family:var(--mono);font-size:12px;color:var(--code-ink);background:var(--code);padding:1px 5px;border-radius:5px;white-space:nowrap}
+.motion{display:grid;grid-template-columns:minmax(220px,280px) minmax(0,1fr);gap:32px;align-items:stretch}
+.motion .app-stage{display:flex;flex-direction:column;gap:12px}
+.mplay{align-self:flex-start;margin:0 0 4px}
+.timeline{position:relative;padding:0}
+.tl-in{font-size:12px;color:var(--ink-3);margin-bottom:8px}
+.tl-in b{color:var(--accent);font-weight:600}
+.tl-track{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--code);border:1px solid var(--line)}
+.tl-track i{display:block;height:100%;border-right:1px solid var(--card)}
+.tl-track i:last-child{border-right:0}
+.tl-track .on{background:var(--accent)}
+.tl-head{position:absolute;top:-4px;width:2px;height:20px;background:var(--ink);border-radius:1px;left:0;transition:left 60ms linear}
+.tl-lab{display:flex;font-size:12px;color:var(--ink-3);margin-top:8px}
+.tl-lab span{white-space:nowrap;overflow:visible}
+.tl-ph{display:flex;margin-top:14px;gap:8px;flex-wrap:wrap}
+.tl-ph b{font-size:13px;font-weight:500;padding:5px 10px;border-radius:999px;border:1px solid var(--line);color:var(--ink-3)}
+.tl-ph b.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.mspec{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:28px}
+.states{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.st{padding:16px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+.st .app-viewport{border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+.st>b{display:block;margin-top:14px;font-size:15px}
+.st>p{margin-top:3px;font-size:13.5px;line-height:1.5;color:var(--ink-2)}
+.st>.how{margin-top:8px;font-size:12px;color:var(--ink-3)}
+.st>.how.ghost{color:transparent;user-select:none}
+.rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 36px}
+.rule{display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;padding:16px 0;border-top:1px solid var(--line-soft)}
+.rule .rn{font:600 12px/1.7 var(--mono);color:var(--accent)}
+.rule b{font-size:15px;letter-spacing:-.01em}
+.rule p{margin-top:2px;font-size:14px;line-height:1.5;color:var(--ink-2)}
+.r3{display:grid;grid-template-columns:minmax(260px,440px) minmax(0,1fr);gap:28px;align-items:center;margin-top:32px}
+.r3 .app-viewport{border-radius:12px;overflow:hidden}
+.btnrow{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:9px 14px;font-size:13.5px;font-weight:500}
+.btn:hover{border-color:var(--ink-3)}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff}
+.status{margin-top:12px;font:12.5px/1.5 var(--mono);color:var(--ink-3);min-height:1.5em}
+.stages{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:24px}
+.stages .pcard{padding:18px}
+.stg{margin:0 -6px}
+.paths{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+.path{position:relative;padding:24px;display:flex;flex-direction:column;gap:10px}
+.path .tag{position:absolute;top:-11px;left:20px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:3px 9px;border-radius:999px;background:var(--ink);color:var(--page)}
+.path.a{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.path.a .tag{background:var(--accent);color:#fff}
+.path.off{opacity:.72}
+.path p{font-size:14px;line-height:1.55;color:var(--ink-2)}
+.path .needs{font-size:13px;line-height:1.5;color:var(--ink-3);border-top:1px solid var(--line-soft);padding-top:10px;margin-top:auto}
+.path .needs b{color:var(--ink);font-weight:600}
+.codeblock{grid-column:1 / -1;margin-top:16px;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:20px;align-items:start}
+pre.code{margin:0;padding:18px 20px;border-radius:14px;background:var(--code);border:1px solid var(--line);overflow:auto;font:12.5px/1.65 var(--mono);color:var(--code-ink);white-space:pre}
+.tok-c{color:var(--cmt);font-style:italic}.tok-n{color:var(--n)}.tok-t{color:var(--t)}.tok-k{color:var(--k)}.tok-f{color:var(--f)}.tok-s{color:var(--n)}.tok-p{color:var(--t)}
+.check{margin:14px 0 0;padding-left:22px;font-size:14px;line-height:1.55;color:var(--ink-2)}
+.check li{padding:5px 0}
+.check li::marker{color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
+.check i{font-style:normal;font-family:var(--mono);font-size:12px;color:var(--ink-3)}
+.note{margin-top:22px;padding:16px 20px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-size:14px;line-height:1.55;color:var(--ink-2)}
+.note b{color:var(--ink)}
+.decs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.dc{padding:22px}
+.dc .q{font-size:16px;font-weight:600;letter-spacing:-.01em}
+.dc p{margin-top:8px;font-size:14px;line-height:1.55;color:var(--ink-2)}
+.dc .rec{margin-top:14px;padding-top:12px;border-top:1px solid var(--line-soft);font-size:14px;line-height:1.5}
+.dc .rec b{color:var(--accent);font-weight:600}
+.foot{padding:56px 24px 140px;font-size:13px;line-height:1.6;color:var(--ink-3)}
+.foot h3{font-size:14px;color:var(--ink);margin:22px 0 6px}
+.foot ul{margin:0;padding-left:18px}
+.foot li{padding:2px 0}
+.foot a{color:var(--ink-2);text-underline-offset:3px}
+.foot .by{margin-top:28px;padding-top:16px;border-top:1px solid var(--line-soft)}
+
+/* ================= App tokens (the Windows app's palette) ================= */
+.app{--a-side:#ececec;--a-text:#1a1a1f;--a-text-2:#5a5a62;--a-icon:#74747c;--a-hover:rgba(0,0,0,.04);--a-sel:rgba(0,0,0,.085);--a-dest:rgba(189,79,0,.14);--a-accent:#bd4f00;--a-accent-t:#9e4000;--a-ok:#2f7d4e;--a-err:#b93229;--a-folder:#90532d;
+--a-tabbar:#141417;--a-sep:rgba(255,255,255,.1);--a-tab-t:rgba(255,255,255,.55);--a-tab-a:rgba(255,255,255,.8);--a-pane:#4cc2ff;
+--a-term:#1c1c1f;--a-term-fg:#d9d9de;--a-t-dim:#6e6e73;--a-t-g:#2e7d33;--a-t-b:#2e5eb0;--a-t-y:#8c6e1f;--a-t-c:#1f7085;--a-t-m:#7a40a3;
+--a-card:#fff;--a-card-h:#edeceb;--a-border:rgba(0,0,0,.12);--a-div:rgba(0,0,0,.1);--a-tert:rgba(0,0,0,.26);
+--a-chat:#fff;--a-raised:#edeceb;--a-chip:#e9e9ec;--a-cb:#dcdce0;--a-c1:#1a1a1f;--a-c2:#4a4a52;--a-c3:#6e6e76;--a-body:#26262b;--a-mono-t:#33333b;--a-code:#f3f3f5;--a-on:#fff;--a-ac2:#bd4f00;
+--a-add:#1a6b1a;--a-addbg:#d1edd6;--a-del:#941a1a;--a-delbg:#f0d1d1;--a-hunk:#d1d1d1;--a-mod:#d4a300;--a-new:#34c759;
+--a-fill:rgba(0,0,0,.04);--a-fill2:rgba(0,0,0,.08);--a-win:#0067c0;
+--a-ed:#fff;--a-kw:#7a40a3;--a-str:#2e7d33;--a-cm:#808085;--a-nm:#8c6e1f;--a-ty:#1f7085;--a-fn:#2e5eb0;--a-pr:#b53b3b;--a-cur:#f5f5f5;
+--c-track:#f1f1f1;--c-line:#dedede;--c-thumb:#c1c1c1;--c-h:#a8a8a8;--c-a:#787878;--c-arrow:#4d4d4d;
+--thumb:rgba(0,0,0,.28);--thumb-h:rgba(0,0,0,.44);--thumb-a:rgba(0,0,0,.56);--thumb-p:rgba(0,0,0,.5);--guide:rgba(189,79,0,.22);
+--a-font:"Segoe UI Variable","Segoe UI",-apple-system,BlinkMacSystemFont,system-ui,sans-serif;--a-mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+position:absolute;left:0;top:0;transform-origin:0 0;display:flex;flex-direction:column;overflow:hidden;background:var(--a-side);color:var(--a-text);border-radius:10px;box-shadow:var(--shadow);font:12px/1.35 var(--a-font);-webkit-font-smoothing:antialiased;user-select:none;text-align:left}
+.app[data-theme-effective=dark]{--a-side:#1f1f21;--a-text:#dedee3;--a-text-2:#a6a6ae;--a-icon:#8e8e97;--a-hover:rgba(255,255,255,.045);--a-sel:rgba(255,255,255,.095);--a-dest:rgba(255,122,26,.18);--a-accent:#ff7a1a;--a-accent-t:#ff7a1a;--a-ok:#74bd8f;--a-err:#f0837b;--a-folder:#d68a47;
+--a-t-dim:#7d7d86;--a-t-g:#6ead78;--a-t-b:#6e9ce6;--a-t-y:#c9ab66;--a-t-c:#63b8c7;--a-t-m:#b887db;
+--a-card:#242426;--a-card-h:#29292b;--a-border:rgba(255,255,255,.14);--a-div:rgba(255,255,255,.1);--a-tert:rgba(255,255,255,.25);
+--a-chat:#141416;--a-raised:#1e1e23;--a-chip:#26262c;--a-cb:#2a2a30;--a-c1:#ededef;--a-c2:#b4b4bc;--a-c3:#9a9aa3;--a-body:#e4e4e8;--a-mono-t:#d4d4da;--a-code:#101012;--a-on:#1a0e05;--a-ac2:#ffb07a;
+--a-add:#8cd98c;--a-addbg:#213826;--a-del:#e68c8c;--a-delbg:#402121;--a-hunk:#383838;--a-mod:#ffd60a;--a-new:#30d158;
+--a-fill:rgba(255,255,255,.05);--a-fill2:rgba(255,255,255,.1);--a-win:#4cc2ff;
+--a-ed:#242426;--a-kw:#b887db;--a-str:#6ead78;--a-nm:#c9ab66;--a-ty:#63b8c7;--a-fn:#6e9ce6;--a-pr:#c75959;--a-cur:#29292b;
+--c-track:#2b2b2b;--c-line:#1c1c1c;--c-thumb:#555;--c-h:#6e6e6e;--c-a:#8a8a8a;--c-arrow:#a6a6a6;
+--thumb:rgba(255,255,255,.3);--thumb-h:rgba(255,255,255,.46);--thumb-a:rgba(255,255,255,.6);--thumb-p:rgba(255,255,255,.5);--guide:rgba(255,122,26,.26)}
+.app.qs-on-dark{--thumb:rgba(255,255,255,.3);--thumb-h:rgba(255,255,255,.46);--thumb-a:rgba(255,255,255,.6);--thumb-p:rgba(255,255,255,.5)}
+.app.flat{box-shadow:0 1px 2px rgba(0,0,0,.08),0 0 0 1px var(--line);border-radius:10px}
+.app[data-compact=true] .sidebar,.app[data-compact=true] .ws-side,.app[data-compact=true] .ws-resizer{display:none}
+.app svg{flex:none}
+.app [hidden]{display:none!important}
+
+/* Window chrome */
+.tb{flex:none;height:32px;display:flex;align-items:stretch;padding-left:4px;position:relative;z-index:5}
+.tb-tg{width:28px;height:24px;align-self:center;border-radius:4px;display:grid;place-items:center;color:var(--a-text)}
+.tb-menu{display:flex;align-items:center}
+.tb-menu span{height:26px;padding:0 8px;border-radius:4px;display:grid;place-items:center;font-size:12px;color:var(--a-text)}
+.tb-drag{flex:1}
+.tb-cap{display:flex;height:100%}
+.tb-cap b{width:46px;display:grid;place-items:center;color:var(--a-text);font-weight:400}
+.tb-cap b:hover{background:rgba(0,0,0,.06)}
+.tb-cap b.x:hover{background:#c42b1c;color:#fff}
+.wb{flex:1;min-height:0;display:flex}
+.chip{padding:2px 6px;border-radius:4px;background:var(--a-fill2);font:12px var(--a-mono);color:var(--a-text-2);white-space:nowrap}
+.sp{flex:1;min-width:0}
+
+/* Sidebar */
+.sidebar{flex:none;width:240px;display:flex;flex-direction:column;min-height:0}
+.sb-brand,.sb-nav div{display:flex;align-items:center;gap:8px;height:28px;border-radius:7px;padding:0 8px;font-size:13px;font-weight:500}
+.sb-brand{flex:none;margin:8px 8px 0}
+.sb-brand .lg{color:var(--a-accent)}
+.sb-nav{display:flex;flex-direction:column;gap:2px;padding:4px 8px}
+.sb-nav svg{color:var(--a-icon)}
+.sb-nav div[aria-current],.sb-brand[aria-current]{background:var(--a-dest)}
+.sb-nav div[aria-current] svg{color:var(--a-accent)}
+.sb-row{display:flex;align-items:center;gap:6px;height:26px;margin:0 8px;padding:0 6px 0 calc(6px + var(--depth)*22px);border-radius:7px;white-space:nowrap;outline:none}
+.sb-row:hover{background:var(--a-hover)}
+.sb-row[aria-selected]{background:var(--a-sel)}
+.sb-row:focus-visible{outline:1px solid var(--a-icon);outline-offset:-1px}
+.sb-g{flex:none;position:relative;width:16px;height:100%;display:grid;place-items:center;color:var(--a-icon)}
+.sb-row[data-kind=project] .sb-g{color:var(--a-folder)}
+.sb-name{margin-inline-end:auto;overflow:hidden;text-overflow:ellipsis;color:var(--a-text)}
+.sb-note{color:var(--a-text-2);font-size:11px;font-variant-numeric:tabular-nums}
+.sb-badge{position:absolute;right:-3px;bottom:-1px;width:5px;height:5px;border:1px solid var(--a-side);border-radius:50%;background:var(--a-icon)}
+.sb-badge[data-c=green]{background:#28cd41}.sb-badge[data-c=yellow]{background:#ffcc00}.sb-badge[data-c=red]{background:#ff3b30}
+.dot{display:block;width:6px;height:6px;border-radius:50%}
+.dot.g{background:var(--a-ok)}
+.ring{display:block;width:7px;height:7px;border-radius:50%;border:1.5px solid var(--a-icon)}
+.ring.r{border-color:var(--a-err)}
+.arc{display:block;width:10px;height:10px;border-radius:50%;border:2px solid transparent;border-top-color:var(--a-accent);border-right-color:var(--a-accent);animation:spin 1.1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.ok{color:var(--a-ok);display:grid;place-items:center;width:16px;height:16px}
+.sb-foot{flex:none;height:42px;display:flex;align-items:center;gap:4px;padding:0 8px}
+.sb-foot span{height:26px;border-radius:7px;display:inline-flex;align-items:center;gap:5px;padding:0 6px;color:var(--a-text-2);font-size:12px;white-space:nowrap}
+.sb-foot .sp{padding:0}
+
+/* Detail, pane grid, tabs */
+.detail{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.dhead{flex:none;display:flex;align-items:center;gap:8px;padding:0 16px;height:39px;border-bottom:1px solid var(--a-div);white-space:nowrap}
+.dhead>b{font-size:14px;font-weight:600}
+.dhead .ico{color:var(--a-text-2);display:grid;place-items:center}
+.dbtn{display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:4px;font-size:12px;color:var(--a-text)}
+.workspace{flex:1;min-height:0;display:flex}
+.pane{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--a-term)}
+.tabbar{flex:none;height:30px;display:flex;align-items:stretch;background:var(--a-tabbar);border-bottom:1px solid var(--a-sep);color:var(--a-tab-t);padding-right:4px}
+.tab{display:flex;align-items:center;gap:6px;min-width:84px;max-width:200px;padding:0 6px 0 10px;border-right:1px solid var(--a-sep);font-size:12px;position:relative;cursor:default}
+.tab[aria-selected=true]{background:var(--a-term);color:var(--a-tab-a)}
+.tab[aria-selected=true]::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--a-pane)}
+.tab .x{width:16px;height:16px;border-radius:3px;display:grid;place-items:center;color:var(--a-tab-t)}
+.tab .badge{font-size:10px;font-weight:500;color:#fff;padding:1px 5px;border-radius:3px;background:rgba(255,255,255,.16)}
+.tab-plus{width:26px;display:grid;place-items:center}
+.tab-acts{margin-left:auto;display:flex;align-items:center;gap:2px;padding:0 4px}
+.tab-acts b{width:24px;height:22px;border-radius:4px;display:grid;place-items:center}
+.pane-body{flex:1;min-height:0;display:flex;position:relative}
+.tabpane{flex:1;min-width:0;min-height:0;display:flex}
+.ws-resizer{flex:none;width:1px;background:var(--a-div)}
+.ws-side{flex:none;width:360px;display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--a-div);background:var(--a-card)}
+.ws-head{flex:none;display:flex;align-items:center;gap:2px;height:40px;padding:0 12px;border-bottom:1px solid var(--a-div);font-size:12px;color:var(--a-text-2);white-space:nowrap}
+.ws-head span{padding:3px 7px;border-radius:5px}
+.ws-head span[aria-selected]{color:var(--a-text);font-weight:500}
+.ws-head .ct{margin-left:auto;color:var(--a-tert);font-size:11px;padding-right:2px}
+
+/* Terminal */
+.term{background:var(--a-term)}
+.term .qs-scroll{padding:8px 0 18px 6px;white-space:pre;font:13px/20px var(--a-mono);color:var(--a-term-fg);user-select:text;tab-size:4}
+.tl{display:block;min-height:20px}
+.tl.d{color:var(--a-t-dim)}.tl.g{color:var(--a-t-g)}.tl.b{color:var(--a-t-b)}.tl.y{color:var(--a-t-y)}.tl.m{color:var(--a-t-m)}.tl.c{color:var(--a-t-c)}.tl.u{color:#fff;font-weight:500}
+
+/* Agent chat */
+.chat{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--a-chat);color:var(--a-c1)}
+.chat-head{flex:none;display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--a-cb)}
+.chat-title{font-size:14px;font-weight:600}
+.chat-sub{font-size:12px;color:var(--a-c3)}
+.chat-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:color-mix(in srgb,var(--a-accent) 12%,transparent);color:var(--a-ac2);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.chat-pill i{width:7px;height:7px;border-radius:50%;background:var(--a-accent)}
+.chat-cost{font-size:12px;color:var(--a-c3);padding:0 4px}
+.chat-cols{display:flex;justify-content:center;gap:32px;padding:32px 24px 16px}
+.chat-col{display:flex;flex:1 1 auto;flex-direction:column;gap:28px;min-width:0;max-width:720px}
+.chat-user{display:flex;justify-content:flex-end}
+.chat-user>div{max-width:80%;padding:12px 16px;border-radius:18px 18px 6px 18px;background:var(--a-chip);font-size:15px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-p{font-size:15px;line-height:1.55;color:var(--a-body);user-select:text}
+.chat-tool{display:flex;align-items:center;gap:8px;font:12.5px var(--a-mono);color:var(--a-c2)}
+.chat-tool b{font-weight:600}
+.chat-tool .ad{color:var(--a-add)}
+.chat-code{border:1px solid var(--a-cb);border-radius:10px;overflow:hidden;background:var(--a-code)}
+.chat-code-h{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;font-size:12px;color:var(--a-c2);border-bottom:1px solid var(--a-cb)}
+.chat-code-h .cp{display:inline-flex;align-items:center;gap:5px}
+.chat-code-b{font:12.5px/20px var(--a-mono);color:var(--a-mono-t);padding:12px;white-space:pre;user-select:text}
+.chat-code-b.pad0{padding:0}
+.chat-comp{flex:none;padding:16px 24px;display:flex}
+.chat-comp>div{flex:1;min-height:52px;border-radius:24px;background:var(--a-fill);display:flex;align-items:center;padding:0 8px 0 18px;color:var(--a-c3);font-size:15px}
+.chat-send{margin-left:auto;width:36px;height:36px;border-radius:50%;background:var(--a-accent);color:var(--a-on);display:grid;place-items:center}
+
+/* Diffs (review cards and inline rows) */
+.rv{background:var(--a-card)}
+.rv-bar{flex:none;height:32px;display:flex;align-items:center;gap:6px;padding:0 16px;border-bottom:1px solid var(--a-div);font-size:12px;font-weight:500}
+.rv-bar .n{color:var(--a-text-2);font-size:11px;font-weight:400}
+.rv-scroll{padding:0 0 12px}
+.card{margin:12px 16px 0;border:1px solid var(--a-border);border-radius:8px;overflow:hidden}
+.card-h{display:flex;align-items:center;gap:6px;height:34px;padding:0 10px;background:var(--a-card-h);font:12px var(--a-mono);color:var(--a-text)}
+.card-h .dir{color:var(--a-text-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
+.card-h .f{font-weight:600}
+.card-h .ico{color:var(--a-mod)}
+.card-h .ico.a{color:var(--a-new)}
+.card-h .st{font:500 10px var(--a-font);color:#fff;padding:2px 6px;border-radius:3px;background:color-mix(in srgb,var(--a-mod) 70%,transparent)}
+.card-h .st.a{background:color-mix(in srgb,var(--a-new) 70%,transparent)}
+.card-h .ad,.card-h .de{font-size:11px;white-space:nowrap}
+.ad{color:var(--a-add)}.de{color:var(--a-del)}
+.dl{display:grid;grid-template-columns:36px 36px minmax(0,1fr);line-height:16px;padding-right:8px;user-select:text}
+.dl i{font:10px/16px var(--a-mono);color:var(--a-tert);text-align:right;font-style:normal}
+.dl code,.ic code{font-family:var(--a-mono);white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;color:var(--a-text)}
+.dl code{padding-left:10px;font-size:12px;line-height:16px}
+.dl.add{background:var(--a-addbg)}.dl.del{background:var(--a-delbg)}
+.dl.add code{color:var(--a-add)}.dl.del code{color:var(--a-del)}
+.hunk{height:22px;line-height:22px;text-align:center;font-size:11px;color:var(--a-tert);background:var(--a-hunk)}
+.ic{display:grid;grid-template-columns:27px 15px minmax(0,1fr);line-height:15px}
+.ic i{font:9px/15px var(--a-mono);color:var(--a-text-2);text-align:right;font-style:normal}
+.ic b{font:10px/15px var(--a-mono);font-weight:400;padding-left:5px;color:var(--a-text-2)}
+.ic code{padding:0 8px 0 4px;font-size:11px;line-height:15px}
+.ic.add{background:var(--a-addbg)}.ic.add b,.ic.add code{color:var(--a-add)}
+.ic.del{background:var(--a-delbg)}.ic.del b,.ic.del code{color:var(--a-del)}
+.wf-sec{border-bottom:1px solid var(--a-div)}
+.wf-h{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:7px;height:30px;padding:0 10px;background:var(--a-card);font-size:11px}
+.app[data-mode=quiet] .wf-h{padding-inline-end:16px}
+.wf-h .sp{overflow:hidden;text-overflow:ellipsis}
+.wf-h .nm{font-weight:600}
+.wf-h .cnt{font:11px var(--a-mono);white-space:nowrap}
+.wf-st{width:12px;height:12px;border-radius:3px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--a-mod) 32%,transparent);color:var(--a-text)}
+.wf-st.a{background:color-mix(in srgb,var(--a-new) 34%,transparent)}
+.wf-body{padding-bottom:6px}
+
+/* Settings */
+.ovl{position:absolute;inset:0;z-index:50;display:grid;place-items:center;background:color-mix(in srgb,var(--a-side) 72%,#000)}
+.panel{width:680px;height:480px;border-radius:12px;background:var(--a-side);box-shadow:0 10px 20px rgba(0,0,0,.3);display:flex;overflow:hidden;color:var(--a-text)}
+.set-side{flex:none;width:180px;display:flex;flex-direction:column;gap:2px;padding:0 8px 12px;border-right:1px solid var(--a-border);background:var(--a-fill)}
+.set-side h3{margin:0;padding:20px 8px 12px;font-size:13px;font-weight:600;color:var(--a-text-2)}
+.set-side span{padding:6px 10px;border-radius:6px}
+.set-side span[aria-current]{background:color-mix(in srgb,var(--a-win) 15%,transparent)}
+.set-side .ver{margin-top:auto;padding:0 8px;font-size:10px;color:var(--a-text-2)}
+.set-main{flex:1;min-width:0;display:flex;flex-direction:column}
+.set-body{padding:24px;display:flex;flex-direction:column;gap:24px;font-size:13px}
+.set-body h2{font-size:18px;font-weight:600}
+.grp{display:flex;flex-direction:column;gap:4px}
+.grp-l{font-size:12px;font-weight:500;color:var(--a-text-2);padding:0 0 8px 2px}
+.grp-c{display:flex;flex-direction:column;gap:4px;padding:6px 12px;border-radius:8px;background:var(--a-fill)}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 0}
+.srow .val{display:inline-flex;gap:2px;padding:2px;border-radius:7px;background:var(--a-fill2)}
+.srow .val i{font-style:normal;font-size:12px;padding:3px 9px;border-radius:5px;color:var(--a-text-2)}
+.srow .val i[aria-checked=true]{background:var(--a-side);color:var(--a-text);box-shadow:0 1px 2px rgba(0,0,0,.14)}
+.sw{position:relative;flex:none;width:32px;height:18px;border-radius:9px;background:var(--a-fill2);border:1px solid var(--a-border)}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--a-text);opacity:.7}
+.sw[aria-checked=true]{background:var(--a-win);border-color:transparent}
+.sw[aria-checked=true]::after{transform:translateX(14px);background:#fff;opacity:1}
+.snote{font-size:11px;color:var(--a-text-2);padding:2px 0 4px}
+
+/* Editor */
+.ed{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--a-ed)}
+.ed-scroll{overflow:auto;font:13px/19px var(--a-mono);color:var(--a-text);user-select:text;tab-size:2}
+.ed-l{display:flex;height:19px;min-width:max-content}
+.ed-ln{position:sticky;left:0;z-index:1;flex:none;width:48px;text-align:right;padding-right:16px;font-size:11px;line-height:19px;color:var(--a-tert);background:var(--a-ed);user-select:none}
+.ed-ln.cur{color:var(--a-text-2)}
+.ed-c{white-space:pre;padding-right:56px}
+.ed-c.cur{background:var(--a-cur);box-shadow:inset 2px 0 var(--a-accent)}
+.app .tok-c{color:var(--a-cm);font-style:italic}.app .tok-n{color:var(--a-nm)}.app .tok-t{color:var(--a-ty)}.app .tok-k{color:var(--a-kw)}.app .tok-f{color:var(--a-fn)}.app .tok-s{color:var(--a-str)}.app .tok-p{color:var(--a-pr)}
+
+/* Markdown with a code block */
+.md{flex:1;min-width:0;min-height:0;overflow:hidden;background:var(--a-chat);color:var(--a-body);padding:22px 26px;font-size:15px;line-height:1.6}
+.md p{user-select:text}
+.md p+p{margin-top:14px}
+.md .chat-code{margin:14px 0;background:var(--a-code);border-color:var(--a-cb)}
+.mdt{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.mdt th,.mdt td{padding:6px 12px;border-bottom:1px solid var(--a-cb);text-align:left;white-space:nowrap}
+.mdt th{color:var(--a-c2);font-weight:500}
+.mdt-scroll{border:1px solid var(--a-cb);border-radius:10px;overflow:hidden;background:var(--a-code)}
+
+/* Simple lists for the small demos */
+.slist{padding:6px}
+.slist>div{display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;border-radius:7px;font-size:12.5px;white-space:nowrap;outline:none}
+.slist>div:hover{background:var(--a-hover)}
+.slist>div:focus-visible{outline:1px solid var(--a-icon);outline-offset:-1px}
+.slist b{font-weight:400;color:var(--a-text)}
+.slist span{margin-left:auto;color:var(--a-text-2);font-size:11px}
+.slist.big>div{height:36px;font-size:13.5px}
+
+/* ================= The prototype scrollbars ================= */
+.app> .qs{flex:1;min-height:0}
+.qs{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
+.qs> .qs-scroll{grid-area:1 / 1;min-width:0;min-height:0;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain;outline:none}
+.qs> .qs-scroll::-webkit-scrollbar{display:none}
+.qs.ax-x> .qs-scroll{overflow-x:auto;overflow-y:hidden}
+.qs.ax-both> .qs-scroll{overflow:auto}
+.qs.ax-x> .qs-scroll,.qs.ax-both> .qs-scroll{overscroll-behavior:auto;overscroll-behavior-x:contain}
+.qs.ax-x .z-y,.qs.ax-y .z-x{display:none}
+.qs-layer{position:absolute;inset:0;z-index:4;pointer-events:none;opacity:0;transition:opacity 350ms ease-in}
+.qs.is-live .qs-layer{opacity:1;transition-duration:80ms;transition-timing-function:ease-out}
+.qs[data-y="false"] .z-y,.qs[data-x="false"] .z-x{display:none}
+.qs-zone{position:absolute;pointer-events:none}
+.z-y{top:0;right:0;bottom:0;width:16px}
+.z-x{left:0;right:0;bottom:0;height:10px}
+.qs.is-live .qs-zone{pointer-events:auto}
+.qs.is-live .z-x{height:15px}
+.qs-thumb{position:absolute;display:block;border-radius:99px;background:var(--thumb);transition:width 120ms cubic-bezier(.2,.8,.2,1),height 120ms cubic-bezier(.2,.8,.2,1),background-color 120ms ease-out;will-change:transform}
+.t-y{top:0;right:3px;width:6px}
+.t-x{left:0;bottom:3px;height:6px}
+.qs.is-persist .qs-thumb,.qs.is-focus .qs-thumb{background:var(--thumb-p)}
+.qs.is-hover .qs-thumb{background:var(--thumb-h)}
+.qs.is-drag .qs-thumb{background:var(--thumb-a)}
+.qs.is-hover .t-y{width:11px}
+.qs.is-hover .t-x{height:11px}
+.app[data-mode=today] .qs-layer{display:none}
+.app[data-guides=true][data-mode=quiet] .qs[data-y="true"]::after{content:"";position:absolute;z-index:5;top:0;right:0;bottom:0;width:16px;background:repeating-linear-gradient(135deg,var(--guide) 0 3px,transparent 3px 8px);border-radius:0 0 8px 0;pointer-events:none}
+.app[data-guides=true][data-mode=quiet] .qs[data-x="true"]::before{content:"";position:absolute;z-index:5;left:0;right:0;bottom:0;height:10px;background:repeating-linear-gradient(135deg,var(--guide) 0 3px,transparent 3px 8px);border-radius:0 0 8px 0;pointer-events:none}
+
+/* Classic bar, drawn to match WebView2's default style */
+.qs-classic,.qs-corner{display:none;background:var(--c-track)}
+.app[data-mode=today] .qs[data-y="true"] .c-y{display:flex}
+.app[data-mode=today] .qs[data-x="true"] .c-x{display:flex}
+.app[data-mode=today] .qs[data-y="true"][data-x="true"] .qs-corner{display:block}
+.c-y{grid-area:1 / 2;flex-direction:column;width:17px;border-left:1px solid var(--c-line)}
+.c-x{grid-area:2 / 1;flex-direction:row;height:17px;border-top:1px solid var(--c-line)}
+.qs-corner{grid-area:2 / 2;width:17px;height:17px;border-left:1px solid var(--c-line);border-top:1px solid var(--c-line)}
+.cb{flex:none;width:17px;height:17px;background:center / 9px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 6.5l3-3 3 3' fill='none' stroke='%23a6a6a6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.app[data-theme-effective=light] .cb{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 6.5l3-3 3 3' fill='none' stroke='%234d4d4d' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.cb.down{transform:rotate(180deg)}.cb.left{transform:rotate(-90deg)}.cb.right{transform:rotate(90deg)}
+.ct{flex:1;position:relative}
+.c-y .ct{margin:0 1px}
+.c-x .ct{margin:1px 0}
+.cthumb{position:absolute;left:0;top:0;width:100%;height:100%;background:var(--c-thumb)}
+.qs-classic:hover .cthumb{background:var(--c-h)}
+.qs-classic:active .cthumb{background:var(--c-a)}
+body.qs-dragging{cursor:default;user-select:none!important}
+body.qs-dragging *{cursor:inherit!important}
+
+@media (max-width:960px){.callouts,.stats,.beats,.metrics,.mspec,.states,.paths,.decs,.stages{grid-template-columns:repeat(2,minmax(0,1fr))}.spec,.motion,.codeblock{grid-template-columns:minmax(0,1fr)}.spec .app-stage{position:static}}
+@media (max-width:680px){.callouts,.stats,.beats,.metrics,.mspec,.states,.paths,.decs,.stages,.two,.rules{grid-template-columns:minmax(0,1fr)}.sec{padding:56px 18px}.opener{padding:52px 18px 40px}.sec-head{grid-template-columns:36px minmax(0,1fr);gap:10px}.codeblock{grid-template-columns:minmax(0,1fr)}.brand em{display:none}.r3{grid-template-columns:minmax(0,1fr)}.facts div{grid-template-columns:104px minmax(0,1fr)}}
+@media (max-width:680px){.tbl thead{display:none}.tbl,.tbl tbody,.tbl tr,.tbl td{display:block;width:auto}.tbl tr{padding:12px 0;border-top:1px solid var(--line-soft)}.tbl tr:first-child{border-top:0}.tbl td{border:0;padding:2px 0}.tbl .tk .tok{white-space:normal;word-break:break-all}.tbl .sc{display:inline-block;margin-right:14px}.tbl .sc::before{content:attr(data-l) " ";font-size:12px;color:var(--ink-3)}.tbl .num{display:inline-block;margin:2px 0 6px}.tbl .num::before{content:"Count ";color:var(--ink-3)}.tbl .note{margin-top:4px;color:var(--ink-2)}.tbl .note::before{content:"What changes · ";color:var(--ink-3)}}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}.qs-layer,.qs-thumb,.arc,.tl-head{transition:none!important;animation:none!important}}
+</style>
+
+<a class="skip" href="#today">Skip to the prototype</a>
+<header class="top">
+  <div class="wrap top-in">
+    <span class="brand"><i class="pmark"><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg></i>PurePoint <em>Design proposal · Windows</em></span>
+    <nav class="top-nav" aria-label="Sections">
+      <a href="#today">Today</a><a href="#model">Model</a><a href="#anatomy">Anatomy</a><a href="#motion">Motion</a><a href="#states">States</a><a href="#rules">Rules</a><a href="#surfaces">Surfaces</a><a href="#build">Build</a><a href="#decisions">Decisions</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="wrap opener">
+  <p class="kicker">PurePoint for Windows · 4 December 2026 · proposal v1</p>
+  <h1>Quiet scrollbars</h1>
+  <p class="lede">PurePoint for Windows keeps a grey scrollbar beside every region that can scroll: 17 pixels of track and arrow buttons that never go away. macOS and Windows 11 solved this years ago with the same idea. Show nothing at rest. A slim capsule while you scroll. A full thumb when you reach for it. This canvas designs that for PurePoint and shows how little it takes to ship.</p>
+  <ul class="meta">
+    <li><b>Scope</b>apps/purepoint-windows (WebView2)</li>
+    <li><b>Status</b>For review</li>
+    <li><b>Author</b>Quiet Scrollbars, worktree agent</li>
+    <li><b>Branch</b>pu/windows-scroll</li>
+  </ul>
+</section>
+
+<section id="today" class="wrap sec">
+  <div class="sec-head"><span class="n">01</span><div><h2>Today: three bars that never leave</h2>
+    <p>The default window has a sidebar, a terminal, and Changes. Each region that can scroll reserves a 17&nbsp;px gutter with a flat thumb and two arrow buttons, whether or not you are scrolling. Switch to <b>Proposed</b> and scroll anywhere in the window.</p></div></div>
+  <div class="ctl" id="hero-ctl" aria-label="Prototype settings"></div>
+  <figure class="app-stage" id="hero-stage"><div class="app-viewport" data-w="1200" data-h="760" data-compact="700"><div class="app app-win" id="hero" style="width:1200px;height:760px"></div></div></figure>
+  <p class="cap">PurePoint for Windows at 1200 × 760. The tabs, rows and scrollers are live. The Today bars are drawn in-page to match WebView2’s default style; the Proposed bars are the controller described under <a href="#build">Path&nbsp;B</a>.</p>
+  <div class="callouts" id="co-today">
+    <div class="co"><span class="k">1</span><div><b>17 px gutter, always.</b><p>Content ends 17 px short of the edge in every scrollable region. The moment a transcript grows past its pane, the text reflows to make room.</p></div></div>
+    <div class="co"><span class="k">2</span><div><b>Six arrow buttons at rest.</b><p>Three regions, two buttons each. Apple retired scroller arrows in macOS 10.14. They have no place in a window full of terminals.</p></div></div>
+    <div class="co"><span class="k">3</span><div><b>Light bar, dark terminal.</b><p>The scrollbar follows the app theme, not the surface under it. In the light theme a bright grey column sits beside every terminal.</p></div></div>
+  </div>
+  <div class="callouts" id="co-quiet" hidden>
+    <div class="co"><span class="k">1</span><div><b>Nothing at rest.</b><p>Content runs to the edge. No gutter, no track, no arrows. A pane that starts scrolling keeps its width.</p></div></div>
+    <div class="co"><span class="k">2</span><div><b>A 6 px capsule while you scroll.</b><p>It appears on the first tick of the wheel or trackpad and fades about a second after you stop.</p></div></div>
+    <div class="co"><span class="k">3</span><div><b>11 px when you reach for it.</b><p>Move the pointer to the edge and the thumb grows into something you can grab. Drag it, or click above and below to page.</p></div></div>
+  </div>
+  <div class="stats">
+    <div class="stat"><b>51 <i>→</i> 0</b><span>pixels of scrollbar chrome at rest, across three regions</span></div>
+    <div class="stat"><b>6 <i>→</i> 0</b><span>arrow buttons on screen</span></div>
+    <div class="stat"><b>17 <i>→</i> 0</b><span>pixels of layout shift when a pane starts to scroll</span></div>
+  </div>
+</section>
+
+<section id="model" class="wrap sec">
+  <div class="sec-head"><span class="n">02</span><div><h2>Two platforms, one model</h2>
+    <p>Apple’s overlay scroller and Microsoft’s Fluent scrollbar describe the same behaviour in different words. Borrow the model whole, then hold the native bar to Apple’s numbers.</p></div></div>
+  <div class="two">
+    <div class="pcard plat">
+      <div class="plat-h"><svg viewBox="0 0 16 16" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.6"/><path d="M5.5 14h5M8 11.5V14"/></svg><h3>macOS · overlay scroller</h3></div>
+      <p class="sub">Measured with NSScroller on the Mac that drew this canvas.</p>
+      <dl class="facts">
+        <div><dt>Hidden at rest</dt><dd><q>The scroll view itself has no appearance, but it can display a translucent scroll indicator that typically appears after people begin scrolling.</q><span class="src">Apple, Human Interface Guidelines</span></dd></div>
+        <div><dt>6 pt capsule</dt><dd>The overlay knob is 6 pt wide and sits 3 pt in from the edge.</dd></div>
+        <div><dt>11 pt on reach</dt><dd>The legacy knob is 11 pt wide. The overlay knob grows to it under the pointer.</dd></div>
+        <div><dt>No track, no arrows</dt><dd>AppKit deprecated scroller arrows in 10.14: <q>Scroller arrows are not used anymore.</q></dd></div>
+        <div><dt>About one second</dt><dd>The thumb fades this long after scrolling stops.</dd></div>
+      </dl>
+    </div>
+    <div class="pcard plat">
+      <div class="plat-h"><svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M1.5 2.5h6v6h-6zM8.5 2.5h6v6h-6zM1.5 9.5h6v6h-6zM8.5 9.5h6v6h-6z"/></svg><h3>Windows 11 · Fluent scrollbar</h3></div>
+      <p class="sub">Microsoft’s ScrollViewer guidance, which WebView2’s Fluent overlay style follows.</p>
+      <dl class="facts">
+        <div><dt>Hidden at rest</dt><dd><q>Hidden when no user action.</q><span class="src">WebView2 team, on the Fluent overlay style</span></dd></div>
+        <div><dt>Panning indicator</dt><dd><q>When the region is scrolled without manipulating the scrollbar directly … the panning indicator appears, displaying the current scroll position.</q></dd></div>
+        <div><dt>Morphs on reach</dt><dd><q>When the mouse or pen cursor moves over the panning indicator, it morphs into the traditional scrollbar.</q></dd></div>
+        <div><dt>16 px overlay</dt><dd><q>Overlaid as 16px on top of the content.</q> Keep interactive content out of it.</dd></div>
+        <div><dt>Follows the page</dt><dd>WebView2 tints it light or dark from the page’s <code>color-scheme</code>. PurePoint already sets it.</dd></div>
+      </dl>
+    </div>
+  </div>
+  <div class="beats" aria-hidden="true">
+    <div class="beat"><div class="bx"><i style="top:14px;width:58%"></i><i style="top:30px;width:74%"></i><i style="top:46px;width:52%"></i><i style="top:62px;width:68%"></i><i style="top:78px;width:44%"></i></div><b>Rest</b><span>Nothing. Content owns the edge.</span></div>
+    <div class="beat"><div class="bx"><i style="top:14px;width:58%"></i><i style="top:30px;width:74%"></i><i style="top:46px;width:52%"></i><i style="top:62px;width:68%"></i><i style="top:78px;width:44%"></i><u></u></div><b>Scroll</b><span>A 6 px capsule, resting tone.</span></div>
+    <div class="beat"><div class="bx reach"><i style="top:14px;width:58%"></i><i style="top:30px;width:74%"></i><i style="top:46px;width:52%"></i><i style="top:62px;width:68%"></i><i style="top:78px;width:44%"></i><u></u><svg class="ptr" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 1l8 5.2-4.6.6L3.4 11z" fill="currentColor"/></svg></div><b>Reach</b><span>11 px, ready to grab.</span></div>
+  </div>
+  <p class="pull">Apple calls it an overlay scroller. Microsoft calls it a panning indicator. Both are the same three beats: rest, scroll, reach.</p>
+</section>
+
+<section id="anatomy" class="wrap sec">
+  <div class="sec-head"><span class="n">03</span><div><h2>Anatomy: one capsule, three numbers</h2>
+    <p>Six pixels at rest, eleven when you reach for it, three from the edge. Turn on <b>Guides</b> in the controls to see the strip that answers the pointer.</p></div></div>
+  <div class="spec">
+    <div>
+      <figure class="app-stage" style="padding:16px"><div class="app-viewport" data-w="352" data-h="440"><div class="app flat" id="specimen" style="width:352px;height:440px"></div></div></figure>
+      <p class="cap">A live list. Scroll it, hover its right edge, drag the thumb, or Tab into it.</p>
+    </div>
+    <div>
+      <svg class="xsec" viewBox="0 0 320 212" role="img" aria-label="Cross-section of the trailing edge: at rest a 6 pixel capsule sits 3 pixels from the edge inside a 16 pixel strip; on reach it is 11 pixels wide">
+        <defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="currentColor" stroke-width="1" opacity=".26"/></pattern></defs>
+        <text class="xl" x="0" y="10">At rest · while scrolling</text>
+        <rect class="xbody" x="0" y="24" width="228" height="64" rx="8"/>
+        <rect class="xstrip" x="228" y="24" width="64" height="64" rx="0 8 8 0"/>
+        <rect class="xthumb" x="256" y="34" width="24" height="44" rx="12"/>
+        <line class="xline" x1="236" y1="48" x2="254" y2="48"/>
+        <text class="xd" x="232" y="51.5" text-anchor="end">6 px</text>
+        <line class="xline" x1="280" y1="84" x2="292" y2="84"/>
+        <text class="xd" x="286" y="80.5" text-anchor="middle">3</text>
+        <line class="xline" x1="228" y1="100" x2="292" y2="100"/><line class="xline" x1="228" y1="96" x2="228" y2="104"/><line class="xline" x1="292" y1="96" x2="292" y2="104"/>
+        <text class="xd" x="228" y="116">16 px reach</text>
+        <text class="xl" x="0" y="132">On reach · pointer in the strip</text>
+        <rect class="xbody" x="0" y="140" width="228" height="64" rx="8"/>
+        <rect class="xstrip" x="228" y="140" width="64" height="64" rx="0 8 8 0"/>
+        <rect class="xthumb" x="236" y="150" width="44" height="44" rx="22" style="opacity:.5"/>
+        <line class="xline" x1="216" y1="164" x2="234" y2="164"/>
+        <text class="xd" x="212" y="167.5" text-anchor="end">11 px</text>
+        <line class="xline" x1="280" y1="200" x2="292" y2="200"/>
+        <text class="xd" x="286" y="196.5" text-anchor="middle">3</text>
+      </svg>
+      <div class="metrics">
+        <div class="m"><b>6 px</b><span>Thumb at rest. macOS measures 6 pt.</span></div>
+        <div class="m"><b>11 px</b><span>Thumb while hovered or dragged.</span></div>
+        <div class="m"><b>3 px</b><span>Inset from every edge.</span></div>
+        <div class="m"><b>16 px</b><span>Reach: the strip that reveals and holds the thumb.</span></div>
+        <div class="m"><b>32 px</b><span>Shortest thumb, so it stays grabbable in a 10,000-line scrollback.</span></div>
+        <div class="m"><b>10 px</b><span>Reach of horizontal thumbs, so the last line of code stays selectable.</span></div>
+      </div>
+      <h3 style="margin-top:28px">Tokens</h3>
+      <p style="margin-top:6px;font-size:14px;color:var(--ink-2)">Proposed additions to <code>tokens.css</code>. Path&nbsp;A uses the runtime’s own colours; these belong to Path&nbsp;B and to any surface we tint ourselves.</p>
+      <table class="tbl" style="margin-top:12px">
+        <thead><tr><th>Token</th><th>Light chrome</th><th>Dark chrome</th><th>Terminal, any theme</th></tr></thead>
+        <tbody id="tok-rows"></tbody>
+      </table>
+      <p style="margin-top:14px;font-size:14px;line-height:1.55;color:var(--ink-2)">Hover, drag and persistent tones clear 3&nbsp;:&nbsp;1 against every surface in the app; the tightest is hover on the light sidebar at 3.17&nbsp;:&nbsp;1. The resting tone sits near 2&nbsp;:&nbsp;1 on purpose. It is feedback on motion, not a control anyone has to identify.</p>
+    </div>
+  </div>
+</section>
+
+<section id="motion" class="wrap sec">
+  <div class="sec-head"><span class="n">04</span><div><h2>Motion: in fast, out on a delay</h2>
+    <p>The thumb appears the moment content moves and leaves about a second after you stop. It never moves on its own. An agent streaming output never makes it blink.</p></div></div>
+  <div class="motion">
+    <div>
+      <figure class="app-stage" style="padding:14px"><div class="app-viewport" data-w="240" data-h="230"><div class="app flat" id="motion-box" style="width:240px;height:230px"></div></div></figure>
+      <p class="cap" style="padding:0 4px"><button class="btn pri mplay" id="motion-play" type="button">Play a scroll</button></p>
+    </div>
+    <div class="pcard">
+      <div class="timeline" aria-hidden="true">
+        <div class="tl-in"><b>input</b> · the first tick of the wheel</div>
+        <div class="tl-track"><i id="tl-0" style="width:3%"></i><i id="tl-1" style="width:49%"></i><i id="tl-2" style="width:35%"></i><i id="tl-3" style="width:13%"></i></div>
+        <div class="tl-head" id="tl-head"></div>
+        <div class="tl-lab"><span style="width:3%">·</span><span style="width:49%">scroll</span><span style="width:35%">hold</span><span>fade</span></div>
+      </div>
+      <div class="tl-ph" aria-hidden="true"><b data-ph="0">Appear · 80 ms</b><b data-ph="1">Scroll · stays</b><b data-ph="2">Hold · 900 ms</b><b data-ph="3">Leave · 350 ms</b><b data-ph="4">Hidden</b></div>
+      <div class="mspec">
+        <div class="m"><b>80 ms</b><span>Fade in, ease-out. Fast enough to feel instant.</span></div>
+        <div class="m"><b>900 ms</b><span>Grace after the last scroll. macOS feels about the same.</span></div>
+        <div class="m"><b>350 ms</b><span>Fade out, ease-in. Slow enough to notice leaving.</span></div>
+        <div class="m"><b>120 ms</b><span>6 → 11 px when the pointer reaches the strip.</span></div>
+        <div class="m"><b>160 ms</b><span>Back to 6 px when it leaves.</span></div>
+        <div class="m"><b>0 ms</b><span>With Reduce motion: shown or hidden, nothing between.</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="states" class="wrap sec">
+  <div class="sec-head"><span class="n">05</span><div><h2>Six states, one shape</h2>
+    <p>The capsule changes width and tone. Nothing else about it ever changes.</p></div></div>
+  <div class="states" id="state-grid"></div>
+</section>
+
+<section id="rules" class="wrap sec">
+  <div class="sec-head"><span class="n">06</span><div><h2>Twelve rules for every scroller</h2>
+    <p>The app’s stylesheets hold 38 scroll containers that show a bar; xterm.js and CodeMirror add two more. These are the rules all of them follow.</p></div></div>
+  <div class="rules" id="rule-grid"></div>
+  <div class="r3">
+    <div>
+      <div class="app-viewport" data-w="380" data-h="250"><div class="app flat qs-on-dark" id="stream" style="width:380px;height:250px"></div></div>
+    </div>
+    <div>
+      <h3>Rule 3 in practice</h3>
+      <p style="margin-top:8px;font-size:14.5px;line-height:1.55;color:var(--ink-2)">Stream output with the view pinned to the end. The text moves, the capsule never appears. Scroll up yourself and it shows, then leaves on schedule.</p>
+      <div class="btnrow"><button class="btn pri" id="stream-btn" type="button">Stream 40 lines</button><button class="btn" id="stream-up" type="button">Scroll up 240 px</button></div>
+      <p class="status" id="stream-status">Pinned to the end · thumb hidden</p>
+    </div>
+  </div>
+</section>
+
+<section id="surfaces" class="wrap sec">
+  <div class="sec-head"><span class="n">07</span><div><h2>Every surface, covered</h2>
+    <p>The rules read the same everywhere. What changes is what sits under the thumb, and what has to step out of its way.</p></div></div>
+  <table class="tbl">
+    <thead><tr><th>Where</th><th>Count</th><th>Scrollers</th><th>What changes</th></tr></thead>
+    <tbody>
+      <tr><td class="w"><b>Lists and navigation</b></td><td class="num">9</td><td class="list">sidebar outline, file tree, project rows, Changes and Files, diff navigator, Agents hub, Point Guard history, remote folders, connection log</td><td class="note">Rows yield the trailing 16 px only while the thumb is live.</td></tr>
+      <tr><td class="w"><b>Reading</b></td><td class="num">10</td><td class="list">agent transcript, Point Guard transcript, channel timeline, review list, diff list, schedule list, Agents detail, update notes, welcome stage, stacked court</td><td class="note">Long content, short thumbs. Streaming follows Rule 3.</td></tr>
+      <tr><td class="w"><b>Forms and sheets</b></td><td class="num">6</td><td class="list">Settings, Schedule sheet, Agents sheet, Point Guard sheet, time grid, month grid</td><td class="note">Short panels. The thumb shows, then leaves.</td></tr>
+      <tr><td class="w"><b>Menus and popovers</b></td><td class="num">5</td><td class="list">model menu, two completion lists, queue list, approval diff</td><td class="note">Small scrollers inside a transcript. The wheel stays in the popover until it ends.</td></tr>
+      <tr><td class="w"><b>Code and tables</b></td><td class="num">6</td><td class="list">chat code blocks, tables, approval command, tool output, attachments</td><td class="note">The 6 px capsule along the bottom edge, 10 px reach.</td></tr>
+      <tr><td class="w"><b>Inputs and mixed</b></td><td class="num">2</td><td class="list">channel composer, tool output (both axes)</td><td class="note">The composer grows instead of scrolling wherever it can.</td></tr>
+      <tr><td class="w"><b>Hidden on purpose</b></td><td class="num">2</td><td class="list">pane tab strip, command palette</td><td class="note">Wheel, trackpad and drag only. Unchanged.</td></tr>
+      <tr><td class="w"><b>Third-party</b></td><td class="num">2</td><td class="list">xterm.js viewport, CodeMirror scroller</td><td class="note">Native bars today. Path A covers both at once.</td></tr>
+    </tbody>
+  </table>
+  <div class="stages">
+    <div class="pcard"><h3>Settings</h3><div class="app-viewport stg" data-w="700" data-h="520"><div class="app app-win" id="stg-settings" style="width:700px;height:520px"></div></div><p style="margin-top:12px;font-size:13.5px;line-height:1.5;color:var(--ink-2)">The 680 × 480 panel as it opens over a dimmed window. The pane scrolls; the segmented sidebar never moves.</p></div>
+    <div class="pcard"><h3>Editor</h3><div class="app-viewport stg" data-w="640" data-h="420"><div class="app flat" id="stg-editor" style="width:640px;height:420px"></div></div><p style="margin-top:12px;font-size:13.5px;line-height:1.5;color:var(--ink-2)">Both axes scroll: two capsules and an empty corner. In Today, two 17 px bars and a square tile.</p></div>
+    <div class="pcard" style="grid-column:1 / -1"><h3>Code block in a reply</h3><div class="app-viewport stg" data-w="860" data-h="500"><div class="app flat" id="stg-code" style="width:860px;height:500px"></div></div><p style="margin-top:12px;font-size:13.5px;line-height:1.5;color:var(--ink-2)">The horizontal capsule lives under the block’s padding, so the last line stays selectable. Hover the block or scroll it sideways.</p></div>
+  </div>
+</section>
+
+<section id="build" class="wrap sec">
+  <div class="sec-head"><span class="n">08</span><div><h2>How we ship it</h2>
+    <p>WebView2 already contains this scrollbar. Tauri exposes it as one builder call. The design work is knowing when the native bar is enough, and what to do when it is not.</p></div></div>
+  <div class="paths">
+    <div class="pcard path a"><span class="tag">Recommended first step</span><h3>Path A · Turn on the native Fluent overlay</h3>
+      <p>One builder call gives every scroller in the app the Fluent overlay: the 38 in our stylesheets, xterm.js and CodeMirror. Microsoft maintains it with the runtime, so it keeps up with Windows.</p>
+      <p>Then ship the layout half of this design with it: the Rule 6 clearances and the Rule 7 paddings are a few lines of CSS.</p>
+      <p class="needs"><b>Needs</b> WebView2 Runtime 125.0.2535.41 or newer (the Evergreen bootstrapper installs a far newer one), and the same value for every webview on a data directory. The app has one.</p></div>
+    <div class="pcard path"><h3>Path B · Draw our own thumb</h3>
+      <p>If the native bar misses a rule, hide it with <code>scrollbar-width: none</code>, as the tab strip already does, and draw the capsule this canvas runs: a wrapper per scroller, input listeners instead of scroll events, a ResizeObserver for content, a transform-driven thumb.</p>
+      <p>Every rule is guaranteed, including Rule 3 and the tokens. We then own keyboard access, forced colours and the edge cases.</p>
+      <p class="needs"><b>Cost</b> About one small module in <code>ui/src/views</code>, plus a test per rule.</p></div>
+    <div class="pcard path off"><span class="tag" style="background:var(--ink-3)">Rejected</span><h3>Path C · Re-tint the classic bar</h3>
+      <p><code>scrollbar-color</code> with <code>scrollbar-width: thin</code> changes the shade of grey. The gutter, the arrows and the permanence stay, and those are the problem.</p>
+      <p class="needs"><b>Why not</b> It treats the symptom Jono can see and keeps the one he can feel: content that shifts when a pane starts to scroll.</p></div>
+  </div>
+  <div class="codeblock">
+    <div>
+<pre class="code" id="path-a-code"></pre>
+      <p class="cap">The whole of Path A, read from Tauri 2.11.6’s source. <code>create_main_window</code> builds the window at <code>apps/purepoint-windows/src-tauri/src/lib.rs</code>. It was not compiled in this session; the host is a Mac.</p>
+    </div>
+    <div class="note"><b>The one constraint.</b> Keep CSS off the scrollbars. WebView2 applies scrollbar CSS on top of the native style, and a <code>::-webkit-scrollbar</code> size or a <code>scrollbar-color</code> or <code>scrollbar-width</code> value other than <code>auto</code> opts that region out of the overlay. A WebView2 tracker report shows it bringing the classic bar back on runtime 121. Today the app has two intentional hides, the tab strip and the palette. Leave it at that.</div>
+  </div>
+  <h3 style="margin-top:44px">Device acceptance for Path A</h3>
+  <p style="margin-top:6px;font-size:14.5px;line-height:1.55;color:var(--ink-2);max-width:70ch">This canvas runs on macOS. WebView2’s bar has to be judged on Windows 11, in both states of Settings › Accessibility › Visual effects › <b>Always show scrollbars</b>. Any miss maps to a rule that Path B guarantees.</p>
+  <ol class="check">
+    <li>Nothing at rest in the sidebar, a transcript, the diff list and Settings. <i>R1</i></li>
+    <li>A slim capsule while scrolling, with no gutter and no reflow when a transcript first overflows. <i>R1 R4</i></li>
+    <li>The thumb grows under the pointer, drags, and pages when clicked above or below. <i>States</i></li>
+    <li>A light thumb over the dark terminal and editor in the light theme. <i>R5</i></li>
+    <li>Output streaming at the end of a terminal does not keep the thumb on screen. <i>R3</i></li>
+    <li>If arrow buttons appear, they appear only while hovered. <i>Decision 2</i></li>
+    <li>With Always show scrollbars on: a persistent slim thumb, never the classic bar. <i>R10</i></li>
+    <li>Reduce motion and High Contrast behave. <i>R11</i></li>
+    <li>The tab strip and the command palette stay without bars. <i>R8</i></li>
+  </ol>
+</section>
+
+<section id="decisions" class="wrap sec">
+  <div class="sec-head"><span class="n">09</span><div><h2>Four decisions</h2></div></div>
+  <div class="decs">
+    <div class="pcard dc"><p class="q">1 · Turn Path A on now?</p><p>One line, reversible, and already supported by the Tauri version we pin. The layout clearances can land in the same change.</p><p class="rec"><b>Recommend</b> yes, behind the device check above.</p></div>
+    <div class="pcard dc"><p class="q">2 · Arrows on hover?</p><p>If the native bar shows arrow buttons while hovered, they are the platform’s own. Accepting them keeps the bar fully native; removing them means Path B.</p><p class="rec"><b>Recommend</b> accept them if they appear only during hover.</p></div>
+    <div class="pcard dc"><p class="q">3 · Who decides persistence?</p><p>Windows ships with Always show scrollbars on. Follow it with a persistent 6 px thumb, or keep transient scrollbars and offer our own switch?</p><p class="rec"><b>Recommend</b> follow Windows. It is an accessibility setting, and the quiet style holds either way.</p></div>
+    <div class="pcard dc"><p class="q">4 · A PurePoint setting for scrollbars?</p><p>An Appearance row: When scrolling, or Always. It is cheap once Path B exists.</p><p class="rec"><b>Recommend</b> not yet. Ship the default, add the row when someone asks.</p></div>
+  </div>
+</section>
+</main>
+
+<footer class="wrap foot">
+  <h3>Verified in this session</h3>
+  <ul>
+    <li>The Windows app sets no scrollbar style. Its CSS touches scrollbars twice, both to hide them: <code>panegrid.css</code> on the tab strip and <code>palette.css</code> on the list. 38 other containers scroll with WebView2’s default bar.</li>
+    <li>Tauri 2.11.6 and wry 0.55.1, the versions in the app’s <code>Cargo.lock</code>, expose <code>scroll_bar_style</code> and pass <code>COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY</code> to WebView2’s environment options. Tauri’s docs name runtime 125.0.2535.41 as the minimum.</li>
+    <li>macOS numbers come from <code>NSScroller</code> on this machine: overlay scroller 17 pt wide, knob 6 pt, inset 3 pt, legacy knob 11 pt.</li>
+    <li><code>tokens.css</code> already sets <code>color-scheme</code>, which WebView2 needs to tint the native bar.</li>
+  </ul>
+  <h3>Not verified</h3>
+  <ul>
+    <li>How WebView2’s Fluent overlay looks and behaves inside PurePoint: exact thumb size, arrow buttons, and what it does when Windows has Always show scrollbars on. That needs a Windows machine.</li>
+    <li>The Path A call was read from source, not compiled. The Today bars are a CSS simulation of the default style, not a screenshot.</li>
+  </ul>
+  <h3>Sources</h3>
+  <ul>
+    <li>Apple, Human Interface Guidelines, <a href="https://developer.apple.com/design/human-interface-guidelines/scroll-views" target="_blank" rel="noopener">Scroll views</a></li>
+    <li>Microsoft, Windows apps design, <a href="https://learn.microsoft.com/en-us/windows/apps/design/controls/scroll-controls" target="_blank" rel="noopener">Scroll controls</a></li>
+    <li>Microsoft, <a href="https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions8" target="_blank" rel="noopener">ICoreWebView2EnvironmentOptions8::ScrollBarStyle</a></li>
+    <li>WebView2Feedback <a href="https://github.com/MicrosoftEdge/WebView2Feedback/pull/4073" target="_blank" rel="noopener">#4073</a> (the API proposal), <a href="https://github.com/MicrosoftEdge/WebView2Feedback/issues/2796" target="_blank" rel="noopener">#2796</a>, <a href="https://github.com/MicrosoftEdge/WebView2Feedback/issues/4131" target="_blank" rel="noopener">#4131</a> (the CSS override report)</li>
+    <li>MDN, <a href="https://developer.mozilla.org/en-US/docs/Web/CSS/::-webkit-scrollbar" target="_blank" rel="noopener"><code>::-webkit-scrollbar</code></a>, and Chrome for Developers, <a href="https://developer.chrome.com/docs/css-ui/scrollbar-styling" target="_blank" rel="noopener">Scrollbar styling</a></li>
+  </ul>
+  <p class="by">Quiet Scrollbars, PurePoint worktree agent, 4 December 2026 · branch <code>pu/windows-scroll</code> · canvas snapshot in <code>docs/design/mockups/quiet-scrollbars/</code></p>
+</footer>
+
+<div class="dock" id="dock" hidden></div>
+
+<script>
+/* ---------- small helpers ---------- */
+const esc = s => String(s).replace(/[&<>]/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[m]));
+const ICON = {
+  side:'<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>',
+  folder:'<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11z"/>',
+  branch:'<circle cx="4.5" cy="4.5" r="1.7"/><circle cx="4.5" cy="11.5" r="1.7"/><circle cx="11.5" cy="6.5" r="1.7"/><path d="M4.5 6.2v3.6M9.8 7.2c-2.6 0-3.4 1.2-4.6 2.3"/>',
+  chat:'<path d="M13.5 8a5.5 5.5 0 0 1-8.2 4.8L2.5 13.5l.8-2.6A5.5 5.5 0 1 1 13.5 8z"/>',
+  diff:'<path d="M3 2.5v11M3 6h5M6 10h5"/><path d="M9.5 8.5l2 2 2-2"/>',
+  plus:'<path d="M8 3.5v9M3.5 8h9"/>',
+  split:'<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M8 3v10"/>',
+  check:'<path d="M3.5 8.5l3 3 6-6.5"/>',
+  chev:'<path d="M6 4l4 4-4 4"/>',
+  mon:'<rect x="2" y="3" width="12" height="8.5" rx="1.2"/><path d="M6 13.5h4"/>',
+  doc:'<path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/>',
+  x:'<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  send:'<path d="M8 13V3M4.5 6.5L8 3l3.5 3.5"/>',
+  copy:'<rect x="5" y="5" width="8" height="8" rx="1.2"/><path d="M10.5 5V3.5A.5.5 0 0 0 10 3H3.5a.5.5 0 0 0-.5.5V10a.5.5 0 0 0 .5.5H5"/>',
+  shield:'<path d="M8 2.5l5 2v4c0 2.8-2.2 4.6-5 5.5-2.8-.9-5-2.7-5-5.5v-4z"/>',
+  bolt:'<path d="M9 2.5L4 9h4l-1 4.5L12 7H8z"/>'
+};
+const ic = (n, s = 14) => `<svg viewBox="0 0 16 16" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
+const POINT = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.9"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></svg>';
+const CAP = { min:'<svg viewBox="0 0 10 10" width="10" height="10" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1 5.5h8"/></svg>',
+  max:'<svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7"/></svg>',
+  x:'<svg viewBox="0 0 10 10" width="10" height="10" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>' };
+
+/* A scroller with both scrollbar skins. The controller finds the parts by class. */
+function qs(inner, o = {}) {
+  const axes = o.axes === 'both' ? ['y','x'] : [o.axes || 'y'];
+  const classic = axes.map(a => `<div class="qs-classic c-${a}" aria-hidden="true"><i class="cb ${a === 'y' ? 'up' : 'left'}"></i><div class="ct"><i class="cthumb"></i></div><i class="cb ${a === 'y' ? 'down' : 'right'}"></i></div>`).join('') + (axes.length > 1 ? '<i class="qs-corner" aria-hidden="true"></i>' : '');
+  const layer = `<div class="qs-layer" aria-hidden="true">${axes.map(a => `<div class="qs-zone z-${a}"><i class="qs-thumb t-${a}"></i></div>`).join('')}</div>`;
+  return `<div class="qs ax-${o.axes || 'y'} ${o.cls || ''}" data-min="${o.min || 32}"${o.persist ? ' data-persist="always"' : ''}><div class="qs-scroll ${o.scrollCls || ''}">${inner}</div>${classic}${layer}</div>`;
+}
+
+/* ---------- sample content ---------- */
+const SIDE = [
+  ['machine','Jono’s Studio Mac','green','12 agents'],
+  ['project','purepoint','','9'],
+  ['worktree','main','','main'],
+  ['agent','Ada Lovelace','run','running'],
+  ['agent','Grace Hopper','done','Review merged'],
+  ['worktree','wt-c1l6fb2e','','pu/quiet-scrollbars'],
+  ['agent','Tony Irving','work','Designing', 1],
+  ['agent','Marie Curie','run','13s'],
+  ['worktree','wt-9d21a7c0','','pu/engine-fix'],
+  ['agent','Alan Turing','idle','idle · 2h'],
+  ['agent','Katherine Johnson','err','exit 1'],
+  ['project','pagespace','','5'],
+  ['worktree','main','','main'],
+  ['agent','Edsger Dijkstra','run','Compacting'],
+  ['agent','Barbara Liskov','done','Done'],
+  ['agent','Donald Knuth','run','48s'],
+  ['worktree','wt-7f3e2b10','','pu/canvas-fix'],
+  ['agent','Radia Perlman','work','Streaming · 3m'],
+  ['project','tow-drone','','2'],
+  ['worktree','main','','main'],
+  ['agent','Margaret Hamilton','run','1m 02s'],
+  ['agent','Maurice Wilkes','idle','idle · 1d'],
+  ['machine','Build Box (linux)','yellow','4 agents'],
+  ['project','purepoint','','4'],
+  ['worktree','ci-runner','','ci/windows-app'],
+  ['agent','Linus Torvalds','done','CI green'],
+  ['agent','Adele Goldberg','run','Building'],
+  ['agent','Niklaus Wirth','idle','idle · 4h']
+];
+const TERM = [
+  ['y','● Welcome to PurePoint'],
+  ['d','  /help for help, /status for your current setup'],
+  ['',''],
+  ['u','> windows purepoint has ugly always visible scroll wheels. apple handles'],
+  ['u','  this much better. we should look into how to make the scroll bars less'],
+  ['u','  jarring and prettier. design it in a pagespace canvas'],
+  ['',''],
+  ['','● I’ll start with how the Windows app draws scrollbars today.'],
+  ['',''],
+  ['b','⏺ Read'],
+  ['d','  ⎿  41 lines  docs/design/rules.md'],
+  ['b','⏺ Search'],
+  ['d','  ⎿  12 results  apps/purepoint-windows/ui/src  for  scrollbar'],
+  ['d','     views/panegrid/panegrid.css  .pane-tab-strip { scrollbar-width: none; }'],
+  ['d','     views/palette/palette.css    .palette-list { scrollbar-width: none; }'],
+  ['',''],
+  ['','  Nothing styles scrollbars today except two intentional hides.'],
+  ['','  WebView2 draws its classic bar in the other 38 places.'],
+  ['',''],
+  ['b','⏺ Bash'],
+  ['d','  ⎿  grep -rn "scroll_bar_style" ~/.cargo/registry/src'],
+  ['g','     tauri-2.11.6/src/webview/mod.rs'],
+  ['d','       pub fn scroll_bar_style(mut self, style: ScrollBarStyle) -> Self'],
+  ['g','     wry-0.55.1/src/webview2/mod.rs'],
+  ['d','       ScrollBarStyle::FluentOverlay => COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY'],
+  ['',''],
+  ['','  Tauri 2.11 already exposes the fix as one builder call.'],
+  ['',''],
+  ['b','⏺ Write'],
+  ['d','  ⎿  640 lines  docs/design/mockups/quiet-scrollbars/quiet-scrollbars.html'],
+  ['',''],
+  ['','● The canvas is up. Three bars become none at rest. A 6 px capsule'],
+  ['','  shows while you scroll and grows to 11 px when you reach for it.'],
+  ['',''],
+  ['b','⏺ Bash'],
+  ['d','  ⎿  pagespace pages replace-lines <id> --start 1 --file quiet-scrollbars.html'],
+  ['g','     Replaced 640 lines in "Windows — Quiet scrollbars"'],
+  ['',''],
+  ['y','✻ Simmering…  ·  14m 12s  ·  ↑ 61.2k tokens  ·  ↓ 48.9k tokens'],
+  ['',''],
+  ['b','⏺ Read'],
+  ['d','  ⎿  25 lines  docs/design/philosophy.md'],
+  ['',''],
+  ['','  Content over chrome. The terminal, the agent state, the diff: that is'],
+  ['','  what matters. A scrollbar that is never on screen is the shortest way'],
+  ['','  to make it disappear into the background.'],
+  ['',''],
+  ['u','> looks good. keep going'],
+  ['','']
+];
+const RUST = `// create_main_window(), src-tauri/src/lib.rs
+tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+    .scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)
+    .build()?;`;
+const LIB_DIFF = [
+  ['ctx','57','57','    if let Some(args) = automation::browser_args('],
+  ['ctx','58','58','        std::env::var("TAURI_WEBVIEW_AUTOMATION").ok().as_deref(),'],
+  ['ctx','59','59','        std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")'],
+  ['ctx','60','60','            .ok()'],
+  ['ctx','61','61','            .as_deref(),'],
+  ['ctx','62','62','    ) {'],
+  ['ctx','63','63','        config.additional_browser_args = Some(args);'],
+  ['ctx','64','64','    }'],
+  ['del','65','','    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;'],
+  ['add','','65','    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?'],
+  ['add','','66','        .scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)'],
+  ['add','','67','        .build()?;'],
+  ['ctx','66','68','    Ok(())'],
+  ['ctx','67','69','}']
+];
+const TOKEN_DIFF = [
+  ['ctx','120','120','  --pp-settings-width: 680px; /* PurePointTheme.settingsWidth */'],
+  ['add','','121',''],
+  ['add','','122','  /* Quiet scrollbars: the overlay thumb on every surface that can scroll. */'],
+  ['add','','123','  --pp-scrollbar-strip: 16px; /* Pointer reach at the trailing edge. */'],
+  ['add','','124','  --pp-scrollbar-thumb-width: 6px; /* At rest. */'],
+  ['add','','125','  --pp-scrollbar-thumb-reach: 11px; /* Hovered or dragged. */'],
+  ['add','','126','  --pp-scrollbar-inset: 3px;'],
+  ['add','','127','  --pp-scrollbar-thumb-min: 32px;'],
+  ['add','','128','  --pp-scrollbar-thumb: rgba(0, 0, 0, 0.28);'],
+  ['add','','129','  --pp-scrollbar-thumb-hover: rgba(0, 0, 0, 0.44);'],
+  ['add','','130','  --pp-scrollbar-thumb-active: rgba(0, 0, 0, 0.56);'],
+  ['add','','131','  --pp-scrollbar-thumb-persistent: rgba(0, 0, 0, 0.5);'],
+  ['add','','132','  --pp-scrollbar-delay: 900ms; /* Fades this long after the last scroll. */'],
+  ['add','','133','  --pp-scrollbar-fade-in: 80ms;'],
+  ['add','','134','  --pp-scrollbar-fade-out: 350ms;'],
+  ['add','','135','  --pp-scrollbar-reach: 120ms; /* 160ms back. */'],
+  ['add','','136','  --pp-scrollbar-reach-x: 10px; /* Horizontal thumbs keep the last line selectable. */'],
+  ['add','','137',''],
+  ['add','','138',''],
+  ['ctx','121','139','  --pp-settings-sidebar-width: 180px; /* PurePointTheme.settingsSidebarWidth */']
+];
+const CHATCSS_DIFF = [
+  ['ctx','515','515','.agent-chat-plan-aside {'],
+  ['ctx','516','516','  position: sticky;'],
+  ['ctx','517','517','  top: 0;'],
+  ['ctx','518','518','  flex: 0 0 250px;'],
+  ['ctx','519','519','  align-self: flex-start;'],
+  ['add','','520','  /* R6: the sticky panel keeps the scrollbar strip clear. */'],
+  ['add','','521','  margin-inline-end: 16px;'],
+  ['ctx','520','522','}']
+];
+const DOC_DIFF = [
+  ['add','','','# Quiet scrollbars'],
+  ['add','','',''],
+  ['add','','','Status: proposal, 2026-12-04. Canvas: Windows — Quiet scrollbars.'],
+  ['add','','',''],
+  ['add','','','## Decision'],
+  ['add','','',''],
+  ['add','','','PurePoint for Windows uses overlay scrollbars on every surface that can'],
+  ['add','','','scroll. Nothing is shown at rest. A 6 px capsule appears on scroll and fades'],
+  ['add','','','0.9 s after the last input. The thumb grows to 11 px under the pointer.'],
+  ['add','','',''],
+  ['add','','','## Rules'],
+  ['add','','',''],
+  ['add','','','Twelve rules live in the canvas. The short version: show on intent,'],
+  ['add','','','stay silent while work streams, and keep the trailing 16 px clear.']
+];
+const FILES = [
+  ['M','#d4a300','apps/purepoint-windows/src-tauri/src/','lib.rs','+3 −1','rs', LIB_DIFF],
+  ['M','#d4a300','ui/src/theme/','tokens.css','+18 −0','css', TOKEN_DIFF],
+  ['M','#d4a300','ui/src/views/chat/','agentChat.css','+2 −0','css', CHATCSS_DIFF],
+  ['A','#34c759','docs/design/mockups/quiet-scrollbars/','quiet-scrollbars.html','+640 −0',null, null],
+  ['A','#34c759','docs/design/','quiet-scrollbars.md','+15 −0',null, null],
+  ['A','#34c759','docs/design/mockups/quiet-scrollbars/','README.md','+31 −0',null, null]
+];
+const ED = [
+  [1,'/*',1],[2,' * PurePoint design tokens, ported from apps/purepoint-macos/purepoint-macos/Theme/ (WIN-5.8).',1],[3,' *',1],
+  [4,' * Light values sit on :root; dark overrides apply under [data-theme=\'dark\'] (set by themeStore.ts) and,',1],
+  [5,' * before the store runs or when the preference is "system", under prefers-color-scheme: dark.',1],
+  [6,' * The two dark blocks must stay identical; tokens.test.ts checks them against the Swift sources.',1],
+  [7,' * Naming and value rules: see tokens.ts. Comments name the Swift token each property ports.',1],[8,' */',1],
+  [9,':root {',0],[10,'  color-scheme: light;',0],[11,'  --pp-font-ui: \'Segoe UI Variable\', \'Segoe UI\', system-ui, sans-serif;',0],
+  [12,'  --pp-font-mono: \'Cascadia Mono\', Consolas, monospace;',0],[13,'',0],
+  [14,'  /* PurePointTheme.swift: metrics (pt -> px) */',1],[15,'  --pp-nav-row-height: 28px; /* PurePointTheme.navRowHeight */',0],
+  [16,'  --pp-sidebar-row-height: 26px; /* PurePointTheme.sidebarRowHeight */',0],[17,'  --pp-status-dot-size: 6px; /* PurePointTheme.statusDotSize */',0],
+  [18,'  --pp-padding: 8px; /* PurePointTheme.padding */',0],[19,'  --pp-footer-height: 42px; /* PurePointTheme.footerHeight */',0],
+  [20,'  --pp-tree-indent: 16px; /* PurePointTheme.treeIndent */',0],[21,'  --pp-sidebar-min-width: 200px; /* PurePointTheme.sidebarMinWidth */',0],
+  [22,'  --pp-sidebar-ideal-width: 240px; /* PurePointTheme.sidebarIdealWidth */',0],[23,'  --pp-sidebar-max-width: 320px; /* PurePointTheme.sidebarMaxWidth */',0],
+  [24,'  --pp-window-min-width: 1000px; /* PurePointTheme.windowMinWidth */',0],[25,'  --pp-window-min-height: 640px; /* PurePointTheme.windowMinHeight */',0],
+  [26,'  --pp-window-default-width: 1000px; /* PurePointTheme.windowDefaultWidth */',0],[27,'  --pp-window-default-height: 700px; /* PurePointTheme.windowDefaultHeight */',0],
+  [28,'  --pp-settings-width: 680px; /* PurePointTheme.settingsWidth */',0],[29,'  --pp-settings-height: 480px; /* PurePointTheme.settingsHeight */',0],
+  [30,'',0],[31,'  /* Quiet scrollbars (design: Windows — Quiet scrollbars). Path B reads these; Path A uses the runtime’s colours. */',1],
+  [32,'  --pp-scrollbar-strip: 16px; /* Pointer reach at the trailing edge. Fluent overlays 16 px; AppKit’s scroller is 17 pt wide. */',0],
+  [33,'  --pp-scrollbar-thumb-width: 6px; /* At rest. Measured on an overlay NSScroller knob. */',0],
+  [34,'  --pp-scrollbar-thumb-reach: 11px; /* Hovered or dragged: the width of AppKit’s legacy knob. */',0],
+  [35,'  --pp-scrollbar-inset: 3px;',0],[36,'  --pp-scrollbar-thumb-min: 32px; /* Keeps the thumb grabbable in a 10,000-line scrollback. */',0],
+  [37,'  --pp-scrollbar-thumb: rgba(0, 0, 0, 0.28);',0],[38,'  --pp-scrollbar-thumb-hover: rgba(0, 0, 0, 0.44);',0],
+  [39,'  --pp-scrollbar-thumb-active: rgba(0, 0, 0, 0.56);',0],[40,'  --pp-scrollbar-thumb-persistent: rgba(0, 0, 0, 0.5); /* Keyboard focus, Always show. */',0],
+  [41,'  --pp-scrollbar-delay: 900ms; /* The thumb fades this long after the last scroll. */',0],
+  [42,'  --pp-scrollbar-fade-in: 80ms;',0],[43,'  --pp-scrollbar-fade-out: 350ms;',0],[44,'  --pp-scrollbar-reach: 120ms;',0],
+  [45,'  --pp-scrollbar-reach-x: 10px; /* Horizontal thumbs keep the last line selectable. */',0],
+  [46,'}',0],[47,'',0],[48,':root[data-theme=\'dark\'] {',0],[49,'  color-scheme: dark;',0],
+  [50,'  --pp-scrollbar-thumb: rgba(255, 255, 255, 0.3);',0],[51,'  --pp-scrollbar-thumb-hover: rgba(255, 255, 255, 0.46);',0],
+  [52,'  --pp-scrollbar-thumb-active: rgba(255, 255, 255, 0.6);',0],[53,'  --pp-scrollbar-thumb-persistent: rgba(255, 255, 255, 0.5);',0],
+  [54,'}',0],[55,'',0],[56,'/* Terminal panes (WIN-7.3): the pane fills its slot on the terminal background. */',1],
+  [57,'.terminal-pane {',0],[58,'  position: relative;',0],[59,'  flex: 1;',0],[60,'  min-width: 0;',0],[61,'  min-height: 0;',0],
+  [62,'  overflow: hidden;',0],[63,'  background: var(--pp-terminal-background);',0],[64,'}',0],[65,'',0],
+  [66,'/* The pane tab strip scrolls by wheel, trackpad and drag only (R8). */',1],[67,'.pane-tab-strip {',0],
+  [68,'  display: flex;',0],[69,'  min-width: 40px;',0],[70,'  overflow-x: auto;',0],[71,'  scrollbar-width: none;',0],[72,'}',0]
+];
+const TS = `// ui/src/views/shared/quietScrollbar/controller.ts (sketch for Path B). Revealing follows input, never the scroll event.
+const DELAY = 900;
+
+// An app that pins a view to its end while output streams sets scrollTop dozens of times a second. None of that is input.
+export function onScrollInput(scroller: HTMLElement, reason: 'wheel' | 'key' | 'pointer' | 'jump' = 'wheel'): void {
+  const bar = bars.get(scroller);
+  if (!bar || !scrollable(scroller)) return;
+  bar.layer.classList.add('is-live');                                                   // fade in, 80 ms ease-out
+  clearTimeout(bar.hideTimer);
+  bar.hideTimer = setTimeout(() => bar.layer.classList.remove('is-live'), DELAY);       // 900 ms after the last input
+}`;
+const ROWS = [['Sidebar outline','26 px rows'],['Agent transcript','streaming'],['Review list','virtualized'],['Changes','sticky headers'],['Settings','680 × 480'],['Schedule','week grid'],['File tree','lazy'],['Channel timeline','newest last'],['Terminal','10,000 lines'],['Editor','both axes'],['Code block','horizontal'],['Diff navigator','300 px'],['Point Guard history','rail'],['Command palette','hidden'],['Machines','daemon state'],['Release notes','update dialog']];
+
+/* ---------- syntax colouring (enough for a mock) ---------- */
+function hl(code, lang) {
+  const KW = lang === 'css' ? new Set() : new Set(['const','let','function','return','if','else','new','import','from','export','type','interface','class','true','false','async','await','pub','fn','use','mut','impl','match','mod']);
+  const TY = new Set(['Some','None','Ok','Err','String','Vec','Option','Result','HTMLElement']);
+  return code.split('\n').map(line => {
+    let out = '', prev = '';
+    for (const m of line.matchAll(/(\/\/.*|\/\*[\s\S]*?\*\/)|(#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?\b)|(--[\w-]+)|([A-Za-z_-][\w-]*)|("[^"]*"|'[^']*')|(\s+)|(.)/g)) {
+      let cls = '';
+      if (m[1]) cls = 'c';
+      else if (m[2]) cls = 'n';
+      else if (m[3]) cls = 't';
+      else if (m[4]) {
+        const id = m[4], rest = line.slice(m.index + m[0].length);
+        cls = KW.has(id) ? 'k' : TY.has(id) || /^[A-Z]/.test(id) ? 't' : /^\s*\(/.test(rest) ? 'f' : lang === 'css' && /^\s*:/.test(rest) && !/[\w)-]$/.test(prev) ? 'p' : '';
+      } else if (m[5]) cls = 's';
+      out += cls ? `<span class="tok-${cls}">${esc(m[0])}</span>` : esc(m[0]);
+      if (!m[6]) prev = m[0];
+    }
+    return out;
+  }).join('\n');
+}
+
+/* ---------- pieces of the window ---------- */
+const sideHTML = () => {
+  const g = { machine: ic('mon'), project: ic('folder'), worktree: ic('branch') };
+  const st = { run: '<i class="dot g"></i>', work: '<i class="arc"></i>', done: `<span class="ok">${ic('check', 11)}</span>`, err: '<i class="ring r"></i>', idle: '<i class="ring"></i>' };
+  const d = { machine: 0, project: 1, worktree: 2, agent: 3 };
+  return SIDE.map(([kind, name, x, note, sel]) => `<div class="sb-row" data-kind="${kind}" style="--depth:${d[kind]}"${sel ? ' aria-selected="true"' : ''}><span class="sb-g">${kind === 'agent' ? st[x] : g[kind] + (x ? `<i class="sb-badge" data-c="${x}"></i>` : '')}</span><span class="sb-name">${name}</span><span class="sb-note">${note}</span></div>`).join('');
+};
+const sidebar = () => `<aside class="sidebar">
+  <div class="sb-brand" aria-current="page"><span class="lg">${POINT}</span>PurePoint</div>
+  <nav class="sb-nav"><div aria-current="page">${ic('shield')}Point Guard</div><div>${ic('folder')}Projects</div></nav>
+  ${qs(sideHTML(), { scrollCls: 'sb-outline' })}
+  <div class="sb-foot"><span>${ic('bolt', 13)}Point Guard</span><span class="sp"></span><span>New agent<span style="color:var(--a-icon)">Ctrl·N</span></span></div>
+</aside>`;
+const termHTML = () => TERM.map(([c, t]) => `<span class="tl ${c}">${esc(t)}</span>`).join('');
+const row = ([k, o, n, t], lang) => k === 'hunk' ? '<div class="hunk">···</div>' : `<div class="dl ${k}"><i>${o}</i><i>${n}</i><code>${lang ? hl(t, lang) : esc(t)}</code></div>`;
+const irow = ([k, o, n, t], lang) => `<div class="ic ${k}"><i>${o}</i><b>${k === 'add' ? '+' : k === 'del' ? '−' : ''}</b><code>${lang ? hl(t, lang) : esc(t)}</code></div>`;
+const reviewHTML = () => FILES.map(([s, color, dir, name, counts, lang, diff]) => `<div class="card"><div class="card-h"><span class="ico ${s === 'A' ? 'a' : ''}">${ic(s === 'A' ? 'plus' : 'diff', 13)}</span><span class="dir">${dir}</span><span class="f">${name}</span><span class="sp"></span><span class="st ${s === 'A' ? 'a' : ''}">${s === 'A' ? 'added' : 'modified'}</span><span class="ad">${counts.split(' ')[0]}</span><span class="de">${counts.split(' ')[1]}</span></div>${(diff || [['ctx','','',lang ? '' : '1,204 lines. Open the file to review it here.']]).map(r => row(r, lang)).join('')}</div>`).join('');
+const changesHTML = () => FILES.map(([s, , dir, name, counts, lang, diff], i) => `<div class="wf-sec"><div class="wf-h"><i class="wf-st ${s === 'A' ? 'a' : ''}">${ic(s === 'A' ? 'plus' : 'diff', 10)}</i><span class="sp">${dir}<span class="nm">${name}</span></span><span class="cnt"><span class="ad">${counts.split(' ')[0]}</span>&nbsp;<span class="de">${counts.split(' ')[1]}</span></span></div>${diff && i < 3 ? `<div class="wf-body">${diff.map(r => irow(r, lang)).join('')}</div>` : ''}</div>`).join('');
+const chatHTML = () => `<div class="chat">
+  <div class="chat-head"><div><div class="chat-title">Tony Irving</div><div class="chat-sub">purepoint · wt-c1l6fb2e · pu/quiet-scrollbars</div></div><span class="sp"></span><span class="chat-pill"><i></i>Working · 14:12</span><span class="chat-cost">$0.42</span></div>
+  ${qs(`<div class="chat-cols"><div class="chat-col">
+    <div class="chat-user"><div>windows purepoint has ugly always visible scroll wheels. apple handles this much better. we should look into how to make the scroll bars less jarring and prettier. design it in a pagespace canvas</div></div>
+    <p class="chat-p">I’ll start with how the Windows app draws scrollbars today.</p>
+    <div class="chat-tool">${ic('chev', 10)}<b>Read</b> 41 lines · docs/design/rules.md</div>
+    <p class="chat-p">Nothing styles scrollbars today except two intentional hides. WebView2 draws its classic bar everywhere else: a 17 px gutter with arrow buttons beside every region that can scroll.</p>
+    <div class="chat-code"><div class="chat-code-h">${ic('doc', 12)} lib.rs<span class="sp"></span><span class="cp">${ic('copy', 12)} Copy</span></div><div class="chat-code-b">${hl(RUST, 'rs')}</div></div>
+    <p class="chat-p">Tauri 2.11 exposes WebView2’s Fluent overlay as one builder call. I’ll design the target in a PageSpace canvas, then judge the native bar against it on a Windows machine.</p>
+    <div class="chat-tool">${ic('chev', 10)}<b>Edited</b> ui/src/theme/tokens.css <span class="ad">+18</span></div>
+    <div class="chat-code"><div class="chat-code-h">tokens.css<span class="sp"></span><span class="cp">${ic('copy', 12)} Copy</span></div><div class="chat-code-b pad0">${TOKEN_DIFF.map(r => row(r, 'css')).join('')}</div></div>
+    <p class="chat-p">Three rules carry most of the change: nothing at rest, a 6 px capsule while scrolling, and 11 px when the pointer reaches the edge. The thumb takes its tone from the surface under it, so the terminal gets a light one in the light theme.</p>
+  </div></div>`, { scrollCls: 'chat-scroll' })}
+  <div class="chat-comp"><div>Message Tony Irving…<span class="chat-send">${ic('send', 16)}</span></div></div>
+</div>`;
+const tabs = (active = 'terminal') => `
+  <div class="tabbar" role="tablist" aria-label="Panes">
+    <div class="tab" role="tab" aria-selected="${active === 'terminal'}" data-pane="terminal"><span>${POINT}</span><span>Tony Irving</span><span class="x">${ic('x', 12)}</span></div>
+    <div class="tab" role="tab" aria-selected="${active === 'chat'}" data-pane="chat">${ic('chat')}<span>Agent chat</span><span class="x">${ic('x', 12)}</span></div>
+    <div class="tab" role="tab" aria-selected="${active === 'review'}" data-pane="review">${ic('diff')}<span>Review</span><span class="badge">6</span><span class="x">${ic('x', 12)}</span></div>
+    <span class="tab-plus">${ic('plus')}</span>
+    <span class="tab-acts"><b>${ic('split')}</b><b>${ic('side')}</b></span>
+  </div>`;
+const panes = () => `
+  <div class="pane-body">
+    <div class="tabpane" data-pane="terminal">${qs(termHTML(), { cls: 'qs-on-dark term', scrollCls: 'term-scroll' })}</div>
+    <div class="tabpane" data-pane="chat" hidden>${chatHTML()}</div>
+    <div class="tabpane" data-pane="review" hidden>${qs(reviewHTML(), { cls: 'rv', scrollCls: 'rv-scroll' })}</div>
+  </div>`;
+const windowBody = () => `<div class="wb">${sidebar()}
+  <div class="detail">
+    <div class="dhead"><span class="ico">${ic('side')}</span><span class="ico">${ic('branch')}</span><b>wt-c1l6fb2e</b><span class="chip">pu/quiet-scrollbars</span><span class="sp"></span>
+      <span class="dbtn">${ic('doc', 13)}Files</span><span class="dbtn">${ic('chat', 13)}Channel</span><span class="dbtn">${ic('diff', 13)}Review</span><span class="dbtn">${ic('plus', 13)}New</span></div>
+    <div class="workspace">
+      <section class="pane">${tabs()}${panes()}</section>
+      <div class="ws-resizer"></div>
+      <aside class="ws-side"><div class="ws-head"><span aria-selected="true">Changes</span><span>Files</span><span>Point Guard</span><span class="ct">6 files</span></div>${qs(changesHTML(), { scrollCls: 'ws-scroll' })}</aside>
+    </div>
+  </div></div>`;
+const titleband = () => `<div class="tb"><span class="tb-tg">${ic('side', 14)}</span><nav class="tb-menu">${['File','View','Navigation','Panes','Tabs','Help'].map(m => `<span>${m}</span>`).join('')}</nav><span class="tb-drag"></span><span class="tb-cap"><b>${CAP.min}</b><b>${CAP.max}</b><b class="x">${CAP.x}</b></span></div>`;
+const listHTML = (big, focusEvery) => ROWS.map(([a, b], i) => `<div${focusEvery && i % focusEvery === 0 ? ' tabindex="0"' : ''}><b>${a}</b><span>${b}</span></div>`).join('');
+
+/* Settings */
+const sw = on => `<i class="sw" aria-checked="${on}"></i>`;
+const seg3 = (on) => `<span class="val">${['Light','Dark','System'].map(v => `<i aria-checked="${v === on}">${v}</i>`).join('')}</span>`;
+const settingsPane = () => `<h2>Appearance</h2>
+  <div class="grp"><span class="grp-l">Theme</span><div class="grp-c">
+    <div class="srow">Appearance${seg3('System')}</div><div class="srow">Use system accent colour${sw(false)}</div>
+    <div class="snote">PurePoint follows the Windows app theme unless you choose one here.</div></div></div>
+  <div class="grp"><span class="grp-l">Window</span><div class="grp-c">
+    <div class="srow">Show workspace sidebar${sw(true)}</div><div class="srow">Workspace sidebar mode<span class="val"><i aria-checked="true">Changes</i><i aria-checked="false">Files</i><i aria-checked="false">Point Guard</i></span></div>
+    <div class="srow">Confirm before closing a running agent${sw(true)}</div></div></div>
+  <div class="grp"><span class="grp-l">Terminal</span><div class="grp-c">
+    <div class="srow">Font<span class="val"><i aria-checked="true">Cascadia Mono 13</i></span></div><div class="srow">Scrollback<span class="val"><i aria-checked="true">10,000 lines</i></span></div>
+    <div class="srow">Copy on select${sw(true)}</div></div></div>
+  <div class="grp"><span class="grp-l">Editor</span><div class="grp-c">
+    <div class="srow">Show line numbers${sw(true)}</div><div class="srow">Word wrap<span class="val"><i aria-checked="true">Off</i><i aria-checked="false">On</i></span></div></div></div>
+  <div class="grp"><span class="grp-l">Notifications</span><div class="grp-c">
+    <div class="srow">An agent finishes${sw(true)}</div><div class="srow">An agent needs attention${sw(true)}</div><div class="srow">Play a sound${sw(false)}</div></div></div>`;
+const settingsHTML = () => `<div class="ovl"><div class="panel" role="dialog" aria-label="Settings">
+  <div class="set-side"><h3>Settings</h3>${['General','Appearance','Terminal','Editor','Key Bindings','Point Guard','Machines','Updates'].map((s, i) => `<span${i === 1 ? ' aria-current="true"' : ''}>${s}</span>`).join('')}<span class="ver">PurePoint 0.11.1</span></div>
+  <div class="set-main">${qs(settingsPane(), { scrollCls: 'set-body' })}</div></div></div>`;
+const editorHTML = () => `<div class="ed"><div class="tabbar"><div class="tab" aria-selected="true"><span class="badge">css</span><span>tokens.css</span><span class="x">${ic('x', 12)}</span></div><div class="tab" aria-selected="false"><span class="badge">rs</span><span>lib.rs</span><span class="x">${ic('x', 12)}</span></div><span class="tab-plus">${ic('plus')}</span></div>
+  ${qs(ED.map(([n, t, c]) => `<div class="ed-l"><span class="ed-ln${n === 33 ? ' cur' : ''}">${n}</span><span class="ed-c${n === 33 ? ' cur' : ''}">${c ? `<span class="tok-c">${esc(t) || ' '}</span>` : hl(t, 'css') || ' '}</span></div>`).join(''), { axes: 'both', scrollCls: 'ed-scroll' })}</div>`;
+const codeHTML = () => `<div class="md"><p>Path B listens for input instead of scroll events. That is what keeps Rule 3 true while a view is pinned to its end:</p>
+  ${qs(`<div class="chat-code-b">${hl(TS, 'ts')}</div>`, { axes: 'x', cls: 'code-x', scrollCls: 'chat-code-b pad0' })}
+  <p>And the token table from the design:</p>
+  ${qs(`<table class="mdt"><thead><tr><th>Token</th><th>Light</th><th>Dark</th><th>Axis</th><th>Origin</th><th>Notes</th><th>Source</th></tr></thead><tbody>
+<tr><td>--pp-scrollbar-strip</td><td>16px</td><td>16px</td><td>vertical</td><td>Fluent ScrollViewer</td><td>Overlaid as 16px on top of the content</td><td>Windows 11 guidance</td></tr>
+<tr><td>--pp-scrollbar-thumb-width</td><td>6px</td><td>6px</td><td>both</td><td>NSScroller, overlay knob</td><td>Measured on macOS with NSScroller</td><td>3 px inset from the edge</td></tr>
+<tr><td>--pp-scrollbar-thumb-reach</td><td>11px</td><td>11px</td><td>both</td><td>NSScroller, legacy knob</td><td>Hovered or dragged</td><td>120 ms out, 160 ms back</td></tr>
+<tr><td>--pp-scrollbar-reach-x</td><td>10px</td><td>10px</td><td>horizontal</td><td>PurePoint</td><td>Keeps the last line of code selectable</td><td>Rule 7</td></tr>
+</tbody></table>`, { axes: 'x', cls: 'code-x', scrollCls: 'mdt-scroll', min: 48 })}</div>`;
+
+/* ---------- the prototype scrollbar controller ---------- */
+const AX = {
+  y: { c: 'clientHeight', s: 'scrollHeight', p: 'scrollTop', dim: 'height', T: 'translateY', reach: 16 },
+  x: { c: 'clientWidth', s: 'scrollWidth', p: 'scrollLeft', dim: 'width', T: 'translateX', reach: 10 }
+};
+const KEYS = new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End',' ']);
+const QS = (() => {
+  const all = new Set();
+  let ro, mo;
+  const pinned = c => c.persist || STATE.persist;
+  function measure(c) {
+    let any = false;
+    for (const a of c.axes) {
+      const A = AX[a], s = c.s, client = s[A.c], content = s[A.s], max = content - client, on = max > 1;
+      c.on[a] = on; c.el.dataset[a] = on;
+      if (!on) { c.geo[a] = null; continue; }
+      any = true;
+      const track = client - 6, len = Math.max(c.min, track * client / content), t = max ? s[A.p] / max : 0;
+      c.geo[a] = { at: 3 + (track - len) * t, len };
+      const th = c.thumb[a];
+      th.style[A.dim] = len + 'px'; th.style.transform = `${A.T}(${(3 + (track - len) * t).toFixed(2)}px)`;
+      const b = client - 34, l = Math.max(17, b * client / content), ct = c.cth[a];
+      if (ct) { ct.style[A.dim] = l + 'px'; ct.style.transform = `${A.T}(${((b - l) * t).toFixed(2)}px)`; }
+    }
+    if (c.any !== any) { c.any = any; c.el.dataset.scrollable = any; if (!any) { c.live = false; c.hover = false; c.el.classList.remove('is-live','is-hover'); } }
+    if (any && pinned(c)) show(c);
+  }
+  function show(c) { if (!c.any) return; clearTimeout(c.timer); c.live = true; c.el.classList.add('is-live'); }
+  function arm(c) { clearTimeout(c.timer); c.timer = setTimeout(() => { if (c.hover || c.drag || c.focus || pinned(c)) return; c.live = false; c.el.classList.remove('is-live','is-hover'); }, 900); }
+  function user(el) { const c = el.__qs; if (!c) return; show(c); arm(c); queue(c); }
+  function queue(c) { if (c.raf) return; c.raf = requestAnimationFrame(() => { c.raf = 0; measure(c); }); }
+  function local(c, e) { const r = c.s.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * c.s.clientWidth, y: (e.clientY - r.top) / r.height * c.s.clientHeight }; }
+  function strip(c, p) {
+    if (c.on.y && p.x >= c.s.clientWidth - AX.y.reach) return 'y';
+    if (c.on.x && p.y >= c.s.clientHeight - AX.x.reach) return 'x';
+    return null;
+  }
+  function init(el) {
+    const s = el.querySelector(':scope > .qs-scroll');
+    if (!s) return;
+    const c = { el, s, axes: [...el.querySelectorAll(':scope > .qs-layer .qs-zone')].map(z => z.classList.contains('z-y') ? 'y' : 'x'),
+      zone: {}, thumb: {}, cth: {}, on: {}, geo: {}, hover: false, drag: null, focus: false, live: false, any: false, timer: 0, raf: 0, tw: 0,
+      min: +el.dataset.min || 32, persist: el.dataset.persist === 'always' };
+    for (const a of c.axes) { c.thumb[a] = el.querySelector(`.t-${a}`); c.cth[a] = el.querySelector(`.c-${a} .cthumb`); }
+    el.__qs = c; all.add(c);
+    if (c.persist) el.classList.add('is-persist');
+    const quiet = () => STATE.mode === 'quiet';
+    el.addEventListener('wheel', () => { if (quiet()) user(el); }, { passive: true, capture: true });
+    el.addEventListener('keydown', e => { if (quiet() && KEYS.has(e.key)) user(el); }, true);
+    el.addEventListener('scroll', () => queue(c), { passive: true, capture: true });
+    el.addEventListener('pointermove', e => {
+      if (!quiet()) return;
+      if (c.drag) { dragTo(c, e); return; }
+      const h = strip(c, local(c, e));
+      if (!!h !== c.hover) { c.hover = !!h; c.el.classList.toggle('is-hover', c.hover); if (c.hover) show(c); else arm(c); }
+    });
+    el.addEventListener('pointerleave', () => { if (c.drag) return; c.hover = false; c.el.classList.remove('is-hover'); arm(c); });
+    el.addEventListener('pointerdown', e => {
+      if (!quiet() || e.button !== 0 || !c.live) return;
+      const p = local(c, e), a = strip(c, p);
+      if (!a) return;
+      e.preventDefault();
+      const g = c.geo[a], v = a === 'y' ? p.y : p.x;
+      if (v >= g.at && v <= g.at + g.len) {
+        c.drag = { a, off: v - g.at }; c.el.classList.add('is-drag'); document.body.classList.add('qs-dragging');
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+        clearTimeout(c.timer);
+      } else {
+        const before = v < g.at, k = a === 'y' ? 'scrollTop' : 'scrollLeft', size = a === 'y' ? 'clientHeight' : 'clientWidth';
+        c.s[k] += (before ? -1 : 1) * c.s[size] * 0.9; user(el);
+      }
+    });
+    const up = e => { if (!c.drag) return; c.drag = null; c.el.classList.remove('is-drag'); document.body.classList.remove('qs-dragging'); try { el.releasePointerCapture(e.pointerId); } catch (_) {} arm(c); };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    el.addEventListener('focusin', () => { c.focus = true; c.el.classList.add('is-focus'); show(c); });
+    el.addEventListener('focusout', e => { if (!el.contains(e.relatedTarget)) { c.focus = false; c.el.classList.remove('is-focus'); arm(c); } });
+    ro.observe(s); if (s.firstElementChild) ro.observe(s.firstElementChild);
+    mo.observe(s, { childList: true, subtree: true, characterData: true });
+    queue(c);
+  }
+  function dragTo(c, e) {
+    const a = c.drag.a, A = AX[a], p = local(c, e), v = (a === 'y' ? p.y : p.x) - c.drag.off;
+    c.s[A.p] = (v - 3) / (c.s[A.c] - 6 - c.geo[a].len) * (c.s[A.s] - c.s[A.c]);
+  }
+  ro = new ResizeObserver(es => { const seen = new Set(); for (const e of es) { const el = e.target.closest ? e.target.closest('.qs') : null; if (el && el.__qs && !seen.has(el)) { seen.add(el); queue(el.__qs); } } });
+  mo = new MutationObserver(es => { const seen = new Set(); for (const e of es) { const el = e.target.nodeType === 1 ? e.target.closest('.qs') : e.target.parentElement && e.target.parentElement.closest('.qs'); if (el && el.__qs && !seen.has(el)) { seen.add(el); queue(el.__qs); } } });
+  return { init, user, queue,
+    refresh() { all.forEach(queue); },
+    setPersist(on) { all.forEach(c => { c.el.classList.toggle('is-persist', on); if (on) show(c); else arm(c); }); }
+  };
+})();
+document.addEventListener('click', e => {
+  const b = e.target.closest('.cb');
+  if (!b) return;
+  const c = b.closest('.qs').__qs, v = b.classList.contains('up') || b.classList.contains('left'), y = b.classList.contains('up') || b.classList.contains('down');
+  c.s[y ? 'scrollTop' : 'scrollLeft'] += v ? -48 : 48; QS.queue(c);
+});
+
+/* ---------- prototype state, controls, theme, scaling ---------- */
+const STATE = { mode: 'today', theme: 'auto', persist: false, guides: false };
+let touched = false;
+const resolveTheme = () => STATE.theme === 'auto' ? (document.documentElement.classList.contains('dark') ? 'dark' : 'light') : STATE.theme;
+function apply() {
+  const t = resolveTheme();
+  document.querySelectorAll('.app').forEach(a => {
+    a.dataset.mode = a.dataset.lock === 'quiet' ? 'quiet' : STATE.mode;
+    a.dataset.themeEffective = t; a.dataset.guides = STATE.guides;
+  });
+  QS.setPersist(STATE.persist);
+  document.getElementById('co-today').hidden = STATE.mode !== 'today';
+  document.getElementById('co-quiet').hidden = STATE.mode !== 'quiet';
+  document.querySelectorAll('.seg[data-k]').forEach(g => { g.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(typeof STATE[g.dataset.k] === 'boolean' ? (b.dataset.v === 'always') === STATE[g.dataset.k] : b.dataset.v === STATE[g.dataset.k]))); if (g.dataset.k === 'persist') g.classList.toggle('off', STATE.mode !== 'quiet'); });
+  document.querySelectorAll('.ctl-btn[data-k]').forEach(b => b.setAttribute('aria-pressed', STATE[b.dataset.k]));
+  requestAnimationFrame(QS.refresh);
+}
+function controls(host) {
+  host.innerHTML = `<span class="ctl-l">Scrollbar</span><div class="seg" data-k="mode" role="group" aria-label="Scrollbar style"><button type="button" data-v="today">Today</button><button type="button" data-v="quiet">Proposed</button></div>
+    <span class="ctl-l">Theme</span><div class="seg" data-k="theme" role="group" aria-label="Theme"><button type="button" data-v="auto">Auto</button><button type="button" data-v="light">Light</button><button type="button" data-v="dark">Dark</button></div>
+    <span class="ctl-l">Show</span><div class="seg" data-k="persist" role="group" aria-label="When to show"><button type="button" data-v="scroll">When scrolling</button><button type="button" data-v="always">Always</button></div>
+    <button type="button" class="ctl-btn" data-k="guides" aria-pressed="false">Guides</button>
+    <button type="button" class="ctl-btn" data-act="demo">Scroll demo</button>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const g = b.closest('.seg');
+  if (g) { touched = true; const k = g.dataset.k; STATE[k] = k === 'persist' ? b.dataset.v === 'always' : b.dataset.v; apply(); }
+  else if (b.dataset.k === 'guides') { touched = true; STATE.guides = !STATE.guides; apply(); }
+  else if (b.dataset.act === 'demo') { touched = true; demo(); }
+});
+function fitAll() {
+  document.querySelectorAll('.app-viewport').forEach(v => {
+    const a = v.firstElementChild, w = v.clientWidth; if (!a || !w) return;
+    const compact = v.dataset.compact && w < 600, W = compact ? +v.dataset.compact : +v.dataset.w, sc = Math.min(1, w / W);
+    if (a.dataset.compact !== String(!!compact)) a.dataset.compact = !!compact;
+    a.style.transform = `scale(${sc})`;
+    const h = Math.round(+v.dataset.h * sc) + 'px'; if (v.style.height !== h) v.style.height = h;
+  });
+}
+const fitRO = new ResizeObserver(fitAll);
+
+/* ---------- the staged demos ---------- */
+function tween(el, by = 260, ms = 1000) {
+  const c = el.__qs; if (!c || el.offsetParent === null) return;
+  const s = c.s, max = s.scrollHeight - s.clientHeight; if (max < 2) return;
+  cancelAnimationFrame(c.tw);
+  const from = s.scrollTop, to = s.scrollTop < max / 2 ? Math.min(max, from + by) : Math.max(0, from - by), t0 = performance.now();
+  const tick = now => { const k = Math.min(1, (now - t0) / ms), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; s.scrollTop = from + (to - from) * e; QS.user(el); if (k < 1) c.tw = requestAnimationFrame(tick); };
+  c.tw = requestAnimationFrame(tick);
+}
+const heroScrollers = () => [...document.querySelectorAll('#hero .qs')].filter(q => q.offsetParent !== null);
+function demo() { heroScrollers().forEach((q, i) => setTimeout(() => tween(q, 280, 1000), i * 260)); }
+
+const STATES = [
+  ['Hidden', 'No input, no pointer at the edge. Content owns the full width.', ''],
+  ['Scrolling', '6 px, resting tone. Wheel, trackpad, keys, or a jump you asked for.', 'Scroll the list with the wheel or trackpad.'],
+  ['Hover', '11 px, hover tone. The pointer is in the strip at the trailing edge.', 'Move the pointer to the right edge of the list.'],
+  ['Drag', '11 px, active tone. Holds until release; the delay starts after.', 'Grab the thumb and drag. Click above or below it to page.'],
+  ['Keyboard', 'Focus inside the scroller keeps the thumb on, in the persistent tone.', 'Tab into the list, then press ↓ or Page Down.'],
+  ['Always show', 'For people who want position on screen. Persistent tone, same capsule.', 'It never fades. Hover it and it still grows.']
+];
+function buildStates() {
+  document.getElementById('state-grid').innerHTML = STATES.map(([name, what, how], i) => `<div class="st">
+    <div class="app-viewport" data-w="300" data-h="150"><div class="app flat" data-lock="quiet" style="width:300px;height:150px">${qs(listHTML(false, name === 'Keyboard' ? 4 : 0), { scrollCls: 'slist', persist: name === 'Always show', min: 28 })}</div></div>
+    <b>${name}</b><p>${what}</p><p class="how${how ? '' : ' ghost'}">${how || '·'}</p></div>`).join('');
+}
+
+/* Motion */
+let motionRaf = 0;
+function playMotion() {
+  const box = document.querySelector('#motion-box .qs'), c = box.__qs, s = c.s, max = s.scrollHeight - s.clientHeight;
+  cancelAnimationFrame(motionRaf); s.scrollTop = 0; const t0 = performance.now(), to = Math.min(240, max), head = document.getElementById('tl-head');
+  const ph = document.querySelectorAll('.tl-ph b'), seg = id => document.getElementById(id);
+  const set = i => { ph.forEach((b, k) => b.classList.toggle('on', k === i)); [0,1,2,3].forEach(k => seg('tl-' + k).classList.toggle('on', i === k)); };
+  const frame = now => {
+    const t = now - t0;
+    if (t < 80) set(0);
+    else if (t < 1480) { const k = (t - 80) / 1400, e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; s.scrollTop = to * e; QS.user(box); set(1); }
+    else if (t < 2380) set(2);
+    else if (t < 2730) set(3);
+    else set(4);
+    head.style.left = (Math.min(1, t / 2730) * 100).toFixed(2) + '%';
+    if (t < 3100) motionRaf = requestAnimationFrame(frame);
+  };
+  motionRaf = requestAnimationFrame(frame);
+}
+
+/* Rule 3 */
+const STREAM_LINES = ['⏺ Read','  ⎿  88 lines  docs/product/windows-app.md','⏺ Bash','  ⎿  cargo fmt -- --check','⏺ Search','  ⎿  7 results  ui/src/views  for  overflow','  ⎿  views/diff/diff.css:269  .diff-list-scroll { overflow-y: auto; }','⏺ Write','  ⎿  42 lines  docs/design/quiet-scrollbars.md','','● R6 is the one that needs care: sticky headers keep their trailing 16 px clear.','⏺ Bash','  ⎿  git diff --stat','','  6 files changed, 709 insertions(+), 3 deletions(-)'];
+function buildStream() {
+  document.getElementById('stream').innerHTML = `<div class="tb" style="height:28px"><span class="tb-menu">${['File','View','Panes'].map(m => `<span>${m}</span>`).join('')}</span></div>${qs(`<span class="tl y">● Welcome to PurePoint</span>\n<span class="tl d">  pinned to the end · output streams below</span>`, { cls: 'qs-on-dark term', scrollCls: 'term-scroll', min: 28 })}`;
+}
+let streamTimer = 0;
+function stream() {
+  clearInterval(streamTimer);
+  const box = document.querySelector('#stream .qs'), c = box.__qs, s = c.s, out = document.getElementById('stream-status');
+  let n = 0; out.textContent = 'Streaming · pinned to the end · thumb hidden';
+  streamTimer = setInterval(() => {
+    const atEnd = s.scrollHeight - s.scrollTop - s.clientHeight < 4;
+    s.firstElementChild.insertAdjacentHTML('beforeend', `<span class="tl ${n % 5 === 0 ? 'b' : n % 7 === 0 ? 'g' : 'd'}">${esc(STREAM_LINES[n % STREAM_LINES.length])}</span>`);
+    if (atEnd) s.scrollTop = s.scrollHeight;
+    if (++n === 40) { clearInterval(streamTimer); out.textContent = 'Done · 40 lines appended · thumb never appeared'; }
+  }, 45);
+}
+
+/* ---------- assemble ---------- */
+function build() {
+  const hero = document.getElementById('hero');
+  hero.innerHTML = titleband() + windowBody();
+  document.getElementById('stg-settings').innerHTML = settingsHTML();
+  document.getElementById('stg-editor').innerHTML = editorHTML();
+  document.getElementById('stg-code').innerHTML = codeHTML();
+  document.getElementById('specimen').innerHTML = qs(listHTML(true, 5), { cls: 'slist-holder', scrollCls: 'slist big', persist: false });
+  document.getElementById('motion-box').innerHTML = qs(listHTML(false), { scrollCls: 'slist', min: 28 });
+  buildStream();
+  buildStates();
+  const tok = [['thumb', 'rest', '#ececec', '#aaaaaa', '#1f1f21', '#626264', '#1c1c1f', '#606062', '0.28 · 0.30'],
+    ['thumb-hover', 'hover', '#ececec', '#848484', '#1f1f21', '#868687', '#1c1c1f', '#848486', '0.44 · 0.46'],
+    ['thumb-active', 'drag', '#ececec', '#686868', '#1f1f21', '#a5a5a6', '#1c1c1f', '#a4a4a5', '0.56 · 0.60'],
+    ['thumb-persistent', 'keyboard · always', '#ececec', '#767676', '#1f1f21', '#8f8f90', '#1c1c1f', '#8e8e8f', '0.50 · 0.50']];
+  const swatch = (bg, fg) => `<span class="sfc" style="background:${bg}"><i style="background:${fg}"></i></span>`;
+  document.getElementById('tok-rows').innerHTML = tok.map(r => `<tr><td class="tk"><span class="tok">--pp-scrollbar-${r[0]}</span><br><span style="font-size:12px;color:var(--ink-3)">${r[1]} · alpha light / dark ${r[8]}</span></td><td class="sc" data-l="Light chrome">${swatch(r[2], r[3])}</td><td class="sc" data-l="Dark chrome">${swatch(r[4], r[5])}</td><td class="sc" data-l="Terminal, any theme">${swatch(r[6], r[7])}</td></tr>`).join('');
+  document.getElementById('path-a-code').innerHTML = hl(RUST, 'rs');
+  document.getElementById('rule-grid').innerHTML = [
+    ['Nothing at rest', 'No gutter, track or arrows. A pane that starts scrolling keeps its width.'],
+    ['Show on intent', 'Wheel, trackpad, keyboard, an autoscrolling selection, or a jump the user asked for: Jump to latest, a click in the diff navigator, go to line.'],
+    ['Stay silent while work streams', 'Output appended below the viewport does not reveal the thumb, even when the view follows it. A working agent never makes the scrollbar blink.'],
+    ['Leave on time', 'Fade 0.9 s after the last scroll, or as soon as the pointer leaves. A drag holds the thumb until release.'],
+    ['Tone follows the surface', 'Dark thumb on light chrome, light thumb on the terminal and the editor. Never the accent colour: scroll position is not status.'],
+    ['Keep the 16 px strip clear', 'Buttons, counts and sticky headers stay out of the trailing 16 px. The thumb may cover text there for a second. Never a control.'],
+    ['Horizontal is the same capsule', '6 px along the bottom edge of code blocks and tables, with a 10 px reach so the last line stays selectable. A vertical wheel over it still scrolls the transcript.'],
+    ['One list, one bar', 'The pane tab strip and the command palette keep their hidden scrollbars. Where both axes scroll, the corner stays empty: no square tile.'],
+    ['No track', 'The thumb alone tells you where you are. A track adds a grey column and no information.'],
+    ['Always-show stays quiet', 'When Windows asks to always show scrollbars, keep the 6 px thumb on screen. Persistent, never classic.'],
+    ['Reduced motion and high contrast', 'With Reduce motion the thumb appears and leaves at once. In forced colours it takes the system text colour and stays visible.'],
+    ['Keyboard users see position', 'While focus is inside a scroller, the thumb stays on in the persistent tone.']
+  ].map((r, i) => `<div class="rule"><span class="rn">R${i + 1}</span><div><b>${r[0]}</b><p>${r[1]}</p></div></div>`).join('');
+  controls(document.getElementById('hero-ctl')); controls(document.getElementById('dock'));
+}
+function wire() {
+  document.addEventListener('click', e => {
+    const tab = e.target.closest('.tab[data-pane]');
+    if (!tab || tab.closest('#stg-editor')) return;
+    const bar = tab.parentElement;
+    bar.querySelectorAll('.tab').forEach(t => t.setAttribute('aria-selected', t === tab));
+    bar.parentElement.querySelectorAll('.tabpane').forEach(p => { p.hidden = p.dataset.pane !== tab.dataset.pane; });
+    const shown = bar.parentElement.querySelector(`.tabpane:not([hidden]) .qs`);
+    if (shown) requestAnimationFrame(() => QS.user(shown));
+  });
+  document.getElementById('motion-play').addEventListener('click', playMotion);
+  document.getElementById('stream-btn').addEventListener('click', stream);
+  document.getElementById('stream-up').addEventListener('click', () => {
+    const box = document.querySelector('#stream .qs'); box.__qs.s.scrollBy({ top: -240 }); QS.user(box);
+    document.getElementById('stream-status').textContent = 'You scrolled · thumb shown, fading 0.9 s from now';
+  });
+  new IntersectionObserver(es => { document.getElementById('dock').hidden = es[0].isIntersecting; }).observe(document.getElementById('hero-ctl'));
+  new MutationObserver(apply).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  if (window.parent === window) {
+    const mq = matchMedia('(prefers-color-scheme: dark)'), follow = () => document.documentElement.classList.toggle('dark', mq.matches);
+    follow(); mq.addEventListener('change', follow);
+  }
+  let peeked = false;
+  const io = new IntersectionObserver(es => {
+    if (!es.some(e => e.isIntersecting) || peeked) return;
+    peeked = true; io.disconnect();
+    setTimeout(() => { if (!touched) { STATE.mode = 'quiet'; apply(); demo(); } }, 2800);
+  });
+  io.observe(document.getElementById('hero-stage'));
+}
+build();
+document.querySelectorAll('.qs').forEach(QS.init);
+document.querySelectorAll('.app-viewport').forEach(v => fitRO.observe(v));
+fitAll(); wire(); apply();
+setTimeout(demo, 900);
+</script>
