@@ -16,6 +16,10 @@ import UIKit
 ///   edit and cursor move. While `completionOpen`, Return/Tab, the arrows and Escape go to
 ///   `onCompletionKey` instead of the text.
 /// - `controller` lets the host replace a trigger with the chosen row, insert text and focus.
+/// - `isFocused` (the pane has focus) makes the text view the first responder when the pane gains
+///   focus or the composer appears in it, and never while the pane merely stays focused, so an
+///   answer typed into an approval card keeps the keyboard. A composer asks before SwiftUI has
+///   put it in a window; that ask waits for one instead of being lost.
 ///
 /// The view grows with its text from one line up to `maxHeight`, then scrolls.
 struct ChatComposerTextView {
@@ -41,9 +45,34 @@ struct ChatComposerTextView {
     static let fontSize: CGFloat = 15
 }
 
-nonisolated enum ChatComposerFocus {
+/// The composer's keyboard focus. It is asked for when the pane gains focus or a composer
+/// appears in a focused pane, and not again while the pane stays focused: an answer typed into
+/// an approval card in the same pane keeps the keyboard.
+nonisolated struct ChatComposerFocus: Equatable, Sendable {
+    /// Whether the pane was focused the last time it was noted.
+    private(set) var paneWasFocused = false
+    /// The pane is focused and the composer has not taken keyboard focus yet.
+    private(set) var isPending = false
+
+    /// Whether a pane that is now `paneFocused` has just gained focus.
     static func shouldRequest(previousPaneFocus: Bool, paneFocused: Bool) -> Bool {
         paneFocused && !previousPaneFocus
+    }
+
+    /// Notes that the pane's focus is now `paneFocused`. True while the composer should ask for
+    /// keyboard focus: the pane just gained it, or an earlier ask is still open because the text
+    /// view was not in a window yet. Losing pane focus closes an open ask.
+    mutating func paneFocusChanged(to paneFocused: Bool) -> Bool {
+        let gained = Self.shouldRequest(previousPaneFocus: paneWasFocused, paneFocused: paneFocused)
+        paneWasFocused = paneFocused
+        if gained { isPending = true }
+        if !paneFocused { isPending = false }
+        return isPending
+    }
+
+    /// The composer is its window's first responder, so the open ask is answered.
+    mutating func keyboardFocusTaken() {
+        isPending = false
     }
 }
 
@@ -125,6 +154,9 @@ extension ChatComposerTextView: NSViewRepresentable {
         textView.setAccessibilityRole(.textArea)
         context.coordinator.textView = textView
         controller?.coordinator = context.coordinator
+        textView.onMovedToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.viewMovedToWindow()
+        }
         return scrollView
     }
 
@@ -158,21 +190,35 @@ extension ChatComposerTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ChatComposerTextView
-        private var previousPaneFocus = false
+        private var focusState = ChatComposerFocus()
         weak var textView: NSTextView?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
 
         func updatePaneFocus() {
-            let paneFocused = parent.isFocused
-            let shouldRequest = ChatComposerFocus.shouldRequest(
-                previousPaneFocus: previousPaneFocus, paneFocused: paneFocused)
-            previousPaneFocus = paneFocused
-            if shouldRequest {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.parent.isFocused else { return }
-                    self.focus()
-                }
+            guard focusState.paneFocusChanged(to: parent.isFocused) else { return }
+            requestPaneFocus()
+        }
+
+        /// The text view joined a window, so an ask that waited for one can be answered.
+        func viewMovedToWindow() {
+            guard focusState.isPending else { return }
+            requestPaneFocus()
+        }
+
+        /// Out of SwiftUI's update and AppKit's view-hierarchy changes.
+        private func requestPaneFocus() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.focusState.paneFocusChanged(to: self.parent.isFocused) else { return }
+                self.takePaneFocus()
+            }
+        }
+
+        /// The ask stays open while the text view has no window to take focus in.
+        private func takePaneFocus() {
+            guard let textView, let window = textView.window else { return }
+            if window.firstResponder === textView || window.makeFirstResponder(textView) {
+                focusState.keyboardFocusTaken()
             }
         }
 
@@ -274,6 +320,13 @@ extension ChatComposerTextView: NSViewRepresentable {
 /// The macOS text view, handing pasted and dropped images to the composer.
 final class ImageAcceptingTextView: NSTextView {
     var onImages: (([URL]) -> Void)?
+    /// Reports that the view joined a window.
+    var onMovedToWindow: (() -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onMovedToWindow?() }
+    }
 
     override func paste(_ sender: Any?) {
         let pasteboard = NSPasteboard.general
@@ -380,6 +433,9 @@ extension ChatComposerTextView: UIViewRepresentable {
         }
         context.coordinator.textView = textView
         controller?.coordinator = context.coordinator
+        textView.onMovedToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.viewMovedToWindow()
+        }
         return textView
     }
 
@@ -413,8 +469,15 @@ extension ChatComposerTextView: UIViewRepresentable {
     final class KeyedTextView: UITextView {
         var onKey: ((ChatComposerKey, ChatComposerModifiers) -> Bool)?
         var onImages: (([URL]) -> Void)?
+        /// Reports that the view joined a window.
+        var onMovedToWindow: (() -> Void)?
         var completionOpen = false
         var handlesEscape = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { onMovedToWindow?() }
+        }
 
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
             if action == #selector(paste(_:)), onImages != nil, UIPasteboard.general.hasImages { return true }
@@ -482,21 +545,35 @@ extension ChatComposerTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate, UITextDropDelegate {
         var parent: ChatComposerTextView
-        private var previousPaneFocus = false
+        private var focusState = ChatComposerFocus()
         weak var textView: KeyedTextView?
 
         init(parent: ChatComposerTextView) { self.parent = parent }
 
         func updatePaneFocus() {
-            let paneFocused = parent.isFocused
-            let shouldRequest = ChatComposerFocus.shouldRequest(
-                previousPaneFocus: previousPaneFocus, paneFocused: paneFocused)
-            previousPaneFocus = paneFocused
-            if shouldRequest {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.parent.isFocused else { return }
-                    self.focus()
-                }
+            guard focusState.paneFocusChanged(to: parent.isFocused) else { return }
+            requestPaneFocus()
+        }
+
+        /// The text view joined a window, so an ask that waited for one can be answered.
+        func viewMovedToWindow() {
+            guard focusState.isPending else { return }
+            requestPaneFocus()
+        }
+
+        /// Out of SwiftUI's update and UIKit's view-hierarchy changes.
+        private func requestPaneFocus() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.focusState.paneFocusChanged(to: self.parent.isFocused) else { return }
+                self.takePaneFocus()
+            }
+        }
+
+        /// The ask stays open while the text view has no window to show the keyboard in.
+        private func takePaneFocus() {
+            guard let textView, textView.window != nil else { return }
+            if textView.isFirstResponder || textView.becomeFirstResponder() {
+                focusState.keyboardFocusTaken()
             }
         }
 
