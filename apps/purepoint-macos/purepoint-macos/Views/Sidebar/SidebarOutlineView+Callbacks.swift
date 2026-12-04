@@ -21,10 +21,12 @@ extension SidebarOutlineView {
         let hub = appState.agentsHubState
         vc.onShowCommandPalette = { project, sel, includeSwarms in
             if project.isMachineHome {
+                #if os(macOS)
                 let machine = appState.machine(for: project)
                 if !project.isRemote || machine != nil {
                     MachineHomeLauncher.show(machine: machine, appState: appState, settings: settingsState)
                 }
+                #endif
                 return
             }
             let destination = project.worktreePaletteDestination(selection: sel)
