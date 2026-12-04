@@ -25,6 +25,7 @@
 import { sendProjectRegistration } from './machineStateOpenProject';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { AgentStatusReport, Request, Response, WorktreeEntry } from '../protocol';
+import { createsWorktree } from '../model/agentVariant';
 import type { CommandPaletteResult } from '../model/commandPalette';
 import { lastPathComponent, projectKey, projectKeyId } from '../model/projectKey';
 import type { ProjectSnapshot, SidebarSelection, WorktreeDestination } from '../model/sidebarItem';
@@ -857,7 +858,7 @@ export class ProjectState {
           agent: result.variant.id,
           prompt: result.prompt ?? '',
           name: result.name,
-          isWorktree: result.variant.kind === 'worktree',
+          isWorktree: createsWorktree(result.variant),
           selection,
         });
         return;
@@ -884,7 +885,10 @@ export class ProjectState {
         }
         return;
       case 'createWorktree':
-        this.createWorktree(result.name, parentWorktreeId);
+        // Only Child Worktree creates under the selection. Worktree creates at the project level
+        // even while a worktree is selected, which is where the selection is left after creating
+        // one or spawning into it.
+        this.createWorktree(result.name, result.nested ? parentWorktreeId : null);
         return;
       case 'openFilePane':
       case 'addProject':

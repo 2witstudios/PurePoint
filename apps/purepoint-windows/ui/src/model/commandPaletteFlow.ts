@@ -2,6 +2,7 @@
 // apps/purepoint-macos/purepoint-macos/Views/CommandPalette/CommandPalettePanel.swift, without the
 // AppKit views (WIN-6.6), so CommandPaletteNamingTests run headless. The palette view (WIN-7.5)
 // renders `phase`, binds `name` / `prompt` to its fields and forwards Enter and Escape here.
+import { createsWorktree } from './agentVariant';
 import {
   type CommandPaletteItem,
   type CommandPaletteResult,
@@ -93,15 +94,18 @@ export class CommandPaletteFlow {
     let result: CommandPaletteResult | null;
     switch (item.kind) {
       case 'builtIn':
-        result =
-          item.variant.kind === 'worktree'
-            ? { kind: 'createWorktree', name: nameOrNull }
-            : {
-                kind: 'spawnBuiltIn',
-                variant: item.variant,
-                prompt: promptOrNull,
-                name: nameOrNull,
-              };
+        result = createsWorktree(item.variant)
+          ? {
+              kind: 'createWorktree',
+              name: nameOrNull,
+              nested: item.variant.kind === 'childWorktree',
+            }
+          : {
+              kind: 'spawnBuiltIn',
+              variant: item.variant,
+              prompt: promptOrNull,
+              name: nameOrNull,
+            };
         break;
       case 'agentDef':
         result = { kind: 'spawnAgentDef', def: item.def, prompt: promptOrNull, name: nameOrNull };

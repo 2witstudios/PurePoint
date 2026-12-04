@@ -38,7 +38,8 @@ extension SidebarOutlineView {
                     agents: hub.agents,
                     swarms: includeSwarms ? hub.swarms : [],
                     preferredOrder: settingsState.commandPaletteOrder,
-                    worktreeSubtitle: destination.subtitle
+                    worktreeSubtitle: destination.subtitle,
+                    childWorktreeSubtitle: destination.childSubtitle
                 )
 
                 CommandPalettePanel.show(

@@ -8,7 +8,17 @@ struct AgentVariant: Identifiable {
     let promptPlaceholder: String
     let kind: Kind
 
-    enum Kind { case agent, terminal, worktree }
+    enum Kind { case agent, terminal, worktree, childWorktree }
+
+    /// The item creates a worktree instead of launching something into the selected one.
+    var createsWorktree: Bool { kind == .worktree || kind == .childWorktree }
+
+    /// The same item, saying where it will create.
+    func withSubtitle(_ subtitle: String) -> AgentVariant {
+        AgentVariant(
+            id: id, displayName: displayName, icon: icon, subtitle: subtitle,
+            promptPlaceholder: promptPlaceholder, kind: kind)
+    }
 
     // MARK: - Built-in Variants
 
@@ -58,6 +68,17 @@ struct AgentVariant: Identifiable {
         kind: .worktree
     )
 
+    /// A child of the selected worktree. The palette offers it only while a worktree is selected;
+    /// like `worktree` it creates a checkout and never spawns, so its id is never sent.
+    static let childWorktree = AgentVariant(
+        id: "claude",
+        displayName: "Child Worktree",
+        icon: "arrow.triangle.branch",
+        subtitle: "Child of the selected worktree",
+        promptPlaceholder: "Enter prompt...",
+        kind: .childWorktree
+    )
+
     /// Agents the user added in Settings › Agents; `AgentConfigState` keeps this current.
     static var addedAgents: [AgentVariant] = []
 
@@ -69,5 +90,7 @@ struct AgentVariant: Identifiable {
     }
 
     static var allVariants: [AgentVariant] { [claude, codex, opencode] + addedAgents + [terminal] }
-    static var variantsWithWorktree: [AgentVariant] { allVariants + [worktree] }
+    /// Both worktree actions. `Worktree` always creates at the project level; `Child Worktree`
+    /// needs a selected worktree, so `CommandPaletteItem.buildItems` offers it only with one.
+    static var variantsWithWorktree: [AgentVariant] { allVariants + [worktree, childWorktree] }
 }

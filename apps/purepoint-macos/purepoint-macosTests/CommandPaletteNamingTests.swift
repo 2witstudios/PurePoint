@@ -147,4 +147,78 @@ struct CommandPaletteNamingTests {
         vc.selectItem(.swarm(SwarmDefinition(name: "team")))
         #expect(results.count == 2)
     }
+
+    /// The palette offered while a worktree is selected.
+    private func nestedPalette() -> [CommandPaletteItem] {
+        CommandPaletteItem.buildItems(
+            builtInVariants: AgentVariant.variantsWithWorktree, agents: [], swarms: [],
+            worktreeSubtitle: "Create in PurePoint", childWorktreeSubtitle: "Create under pu/integration")
+    }
+
+    private func searchControls(_ vc: CommandPaletteViewController) throws -> (NSTextField, NSTableView) {
+        let views = descendants(vc.view)
+        let field = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable && !$0.isBezeled })
+        let table = try #require(views.compactMap { $0 as? NSTableView }.first)
+        return (field, table)
+    }
+
+    /// Whether the name step names `destination` above its field.
+    private func namesDestination(_ vc: CommandPaletteViewController, _ destination: String) -> Bool {
+        descendants(vc.view).compactMap { $0 as? NSTextField }.contains {
+            !$0.isEditable && $0.stringValue == destination
+        }
+    }
+
+    @Test func typingWorktreeInsideAWorktreeCreatesATopLevelWorktree() throws {
+        let vc = CommandPaletteViewController()
+        vc.setItems(nestedPalette())
+        let (search, table) = try searchControls(vc)
+        let (name, prompt) = try controls(vc)
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+
+        search.stringValue = "worktree"
+        vc.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        // Both worktree actions match. Enter takes Worktree, which creates at the project level
+        // wherever the selection is, so creating several in a row never nests them.
+        #expect(table.numberOfRows == 2)
+        _ = vc.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:)))
+        #expect(namesDestination(vc, "Create in PurePoint"))
+        #expect(!name.isHidden)
+        #expect(prompt.enclosingScrollView?.isHidden == true)
+
+        name.stringValue = "slice"
+        enterName(vc, name)
+        guard case .createWorktree(let submittedName, let nested) = try #require(results.first) else {
+            Issue.record("Expected the Worktree choice to create a worktree")
+            return
+        }
+        #expect(results.count == 1)
+        #expect(submittedName == "slice")
+        #expect(!nested)
+    }
+
+    @Test func choosingChildWorktreeNamesItUnderTheSelectedWorktree() throws {
+        let vc = CommandPaletteViewController()
+        let (name, prompt) = try controls(vc)
+        var results: [CommandPaletteResult] = []
+        vc.onSelect = { results.append($0) }
+        let child = try #require(nestedPalette().first { $0.displayName == "Child Worktree" })
+
+        vc.selectItem(child)
+        #expect(!name.isHidden)
+        #expect(prompt.enclosingScrollView?.isHidden == true)
+        // The step says what it will create under before anything is sent.
+        #expect(namesDestination(vc, "Create under pu/integration"))
+
+        name.stringValue = "slice"
+        enterName(vc, name)
+        guard case .createWorktree(let submittedName, let nested) = try #require(results.first) else {
+            Issue.record("Expected the Child Worktree choice to create a worktree")
+            return
+        }
+        #expect(results.count == 1)
+        #expect(submittedName == "slice")
+        #expect(nested)
+    }
 }

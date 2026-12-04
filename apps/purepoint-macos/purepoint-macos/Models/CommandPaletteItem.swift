@@ -124,7 +124,7 @@ enum CommandPaletteItem: Identifiable {
 
     var isIndividualLaunch: Bool {
         switch self {
-        case .builtIn(let variant): variant.kind != .worktree
+        case .builtIn(let variant): !variant.createsWorktree
         case .agentDef: true
         case .swarm, .files, .browser, .file, .addProject: false
         }
@@ -139,7 +139,7 @@ enum CommandPaletteItem: Identifiable {
     /// The worktree-style name field should be shown in the prompt phase.
     var showsNameField: Bool {
         switch self {
-        case .builtIn(let v): v.kind == .worktree
+        case .builtIn(let v): v.createsWorktree
         case .agentDef, .swarm, .files, .browser, .file, .addProject: false
         }
     }
@@ -148,12 +148,16 @@ enum CommandPaletteItem: Identifiable {
     /// Worktree items only need a name, not a prompt.
     var showsPromptField: Bool {
         switch self {
-        case .builtIn(let v): v.kind != .worktree
+        case .builtIn(let v): !v.createsWorktree
         case .agentDef: true
         case .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
+    /// - Parameters:
+    ///   - worktreeSubtitle: Where **Worktree** creates, which is always the project level.
+    ///   - childWorktreeSubtitle: Where **Child Worktree** creates under. Nil means no worktree
+    ///     is selected, so there is nothing to create a child under and the item is not offered.
     static func buildItems(
         builtInVariants: [AgentVariant],
         agents: [AgentDefinition],
@@ -161,15 +165,18 @@ enum CommandPaletteItem: Identifiable {
         includeFiles: Bool = false,
         files: [PaletteFileEntry] = [],
         preferredOrder: [String] = [],
-        worktreeSubtitle: String? = nil
+        worktreeSubtitle: String? = nil,
+        childWorktreeSubtitle: String? = nil
     ) -> [CommandPaletteItem] {
-        let builtIns = builtInVariants.map { variant in
-            guard variant.kind == .worktree, let worktreeSubtitle else {
-                return CommandPaletteItem.builtIn(variant)
+        let builtIns = builtInVariants.compactMap { variant -> CommandPaletteItem? in
+            switch variant.kind {
+            case .childWorktree:
+                return childWorktreeSubtitle.map { .builtIn(variant.withSubtitle($0)) }
+            case .worktree:
+                return .builtIn(worktreeSubtitle.map { variant.withSubtitle($0) } ?? variant)
+            case .agent, .terminal:
+                return .builtIn(variant)
             }
-            return .builtIn(AgentVariant(
-                id: variant.id, displayName: variant.displayName, icon: variant.icon, subtitle: worktreeSubtitle,
-                promptPlaceholder: variant.promptPlaceholder, kind: variant.kind))
         }
         let agentItems =
             agents
@@ -196,7 +203,9 @@ enum CommandPaletteResult {
     case spawnBuiltIn(variant: AgentVariant, prompt: String?, name: String?)
     case spawnAgentDef(def: AgentDefinition, prompt: String?, name: String?)
     case runSwarm(def: SwarmDefinition)
-    case createWorktree(name: String?)
+    /// `nested` creates the worktree under the worktree the palette captured when it opened.
+    /// Otherwise the worktree is created at the project level.
+    case createWorktree(name: String?, nested: Bool)
     /// Show the file navigator in the pane, optionally opened on `path`.
     case openFilePane(path: String?)
     case openBrowserPane

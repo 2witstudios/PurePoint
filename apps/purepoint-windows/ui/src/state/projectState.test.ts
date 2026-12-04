@@ -578,15 +578,16 @@ describe('ProjectState', () => {
       },
     );
     expect(swarms).toEqual([`${root}:full`]);
-    project.handlePaletteResult({ kind: 'createWorktree', name: null }, null);
-    project.handlePaletteResult(
-      { kind: 'createWorktree', name: 'child' },
-      { kind: 'worktree', id: 'wt-parent', projectId: root },
-    );
+    // A worktree is selected for both named worktrees; only the explicit child action nests.
+    const selected = { kind: 'worktree', id: 'wt-parent', projectId: root } as const;
+    project.handlePaletteResult({ kind: 'createWorktree', name: null, nested: false }, null);
+    project.handlePaletteResult({ kind: 'createWorktree', name: 'slice', nested: false }, selected);
+    project.handlePaletteResult({ kind: 'createWorktree', name: 'child', nested: true }, selected);
     project.handlePaletteResult({ kind: 'openFilePane', path: null }, null);
-    await until(() => requests.length === 2);
+    await until(() => requests.length === 3);
     expect(requests[0]).toEqual({ type: 'create_worktree', project_root: root, name: null });
-    expect(requests[1]).toEqual({
+    expect(requests[1]).toEqual({ type: 'create_worktree', project_root: root, name: 'slice' });
+    expect(requests[2]).toEqual({
       type: 'nested_worktree',
       project_root: root,
       parent_worktree_id: 'wt-parent',

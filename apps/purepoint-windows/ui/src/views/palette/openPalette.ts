@@ -101,20 +101,26 @@ async function loadHub(hub: AgentsHubState, projectRoots: readonly string[]): Pr
   }
 }
 
+/** Swift `ProjectState.worktreePaletteDestination`: where the palette's worktree actions create. */
+interface WorktreePaletteDestination {
+  /** Where Worktree creates, which is always the project level. */
+  readonly subtitle: string;
+  /** Where Child Worktree creates under; null when no worktree is selected, so it is not offered. */
+  readonly childSubtitle: string | null;
+}
+
 function projectItems(
   app: AppState,
   hub: AgentsHubState,
   includeWorktree: boolean,
   includeSwarms: boolean,
-  worktreeDestination: string,
+  worktreeDestination: WorktreePaletteDestination,
 ): CommandPaletteItem[] {
   const variants = includeWorktree ? variantsWithWorktree(added(app)) : allVariants(added(app));
   return buildItems({
-    builtInVariants: variants.map((variant) =>
-      variant.kind === 'worktree'
-        ? { ...variant, subtitle: `Create under ${worktreeDestination}` }
-        : variant,
-    ),
+    builtInVariants: variants,
+    worktreeSubtitle: worktreeDestination.subtitle,
+    childWorktreeSubtitle: worktreeDestination.childSubtitle,
     agents: hub.agents.map(agentDefInfo),
     swarms: includeSwarms ? hub.swarms.map(swarmDefInfo) : [],
     preferredOrder: palettePreferences().commandPaletteOrder,
@@ -221,10 +227,12 @@ function showForProject(
 ): void {
   const hub = agentsHubStateFor(app);
   const parent = project.worktreeParentForSelection(selection);
-  const destination =
-    parent === null
-      ? project.projectName
-      : (project.worktrees.find(({ id }) => id === parent)?.branch ?? parent);
+  // Worktree always creates at the project level; only Child Worktree uses the selected worktree.
+  const branch = project.worktrees.find(({ id }) => id === parent)?.branch;
+  const destination: WorktreePaletteDestination = {
+    subtitle: `Create in ${project.projectName}`,
+    childSubtitle: parent === null ? null : `Create under ${branch ?? parent}`,
+  };
   void requestPaletteOpen(async () => {
     await loadHub(hub, app.libraryProjectRoots);
     showPalette({

@@ -178,7 +178,8 @@ struct SidebarFooter: View {
                 agents: hub.agents,
                 swarms: hub.swarms,
                 preferredOrder: settingsState.commandPaletteOrder,
-                worktreeSubtitle: destination.subtitle
+                worktreeSubtitle: destination.subtitle,
+                childWorktreeSubtitle: destination.childSubtitle
             )
 
             CommandPalettePanel.show(
