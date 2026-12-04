@@ -621,8 +621,16 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         send(text: draft, files: attachments, mode: mode, fromDraft: true)
     }
     /// Sends a Point Guard play's prompt, leaving any half-typed draft in place.
-    func submit(play text: String) {
-        guard canSendPlay, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    func submit(play text: String, within scope: WriteScope? = nil) {
+        if let scope, writeScope != scope {
+            error = "Point Guard access or conversation changed before this play was sent. Run the play again."
+            return
+        }
+        guard canSendPlay else {
+            if scope != nil { error = "Point Guard got busy. Run the play again once it's free." }
+            return
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         send(text: text, files: [], mode: "send", fromDraft: false)
     }
     private func send(text: String, files: [PiComposerAttachment], mode: String, fromDraft: Bool) {

@@ -289,6 +289,37 @@ final class PointGuardPresentationTests: XCTestCase {
         XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scopeB))
     }
 
+    @MainActor func testGivenSavedPlayLookupShouldRejectAnExpiredWriteScope() throws {
+        let suite = "point-guard-play-scope-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = PiChatModel(defaults: defaults, recoveryDirectory: directory)
+        model.updatePointGuardChatGrant("send")
+        try model.apply(snapshot(session: "A", revision: 1))
+        model.connected = true
+
+        let priorGrant = try XCTUnwrap(model.writeScope)
+        model.updatePointGuardChatGrant("read")
+        model.updatePointGuardChatGrant("send")
+        XCTAssertTrue(model.canSendPlay)
+        model.submit(play: "Late saved prompt", within: priorGrant)
+        XCTAssertTrue(model.submissions.isEmpty)
+        XCTAssertTrue(model.error?.contains("Run the play again") == true)
+
+        model.error = nil
+        let priorConnection = try XCTUnwrap(model.writeScope)
+        model.disconnect()
+        model.connected = true
+        XCTAssertTrue(model.canSendPlay)
+        model.submit(play: "Late saved prompt", within: priorConnection)
+        XCTAssertTrue(model.submissions.isEmpty)
+        XCTAssertTrue(model.error?.contains("Run the play again") == true)
+    }
+
     @MainActor func testGivenGrantChangesWhilePersistingShouldRequireExplicitResubmission() async throws {
         let suite = "point-guard-confirmed-save-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

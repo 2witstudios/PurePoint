@@ -424,9 +424,9 @@ struct PiPointGuardChatView: View {
         if model.submissions.last?.id != previous { awaitingReply = revision }
     }
 
-    /// Runs a play in the session it was clicked in; a session switched in the meantime drops it.
+    /// Runs a play under the session and write scope active when it was clicked.
     private func runPlay(_ play: PointGuardPlay, in session: String?) {
-        guard session != nil, model.snapshot?.sessionId == session else { return }
+        guard session != nil, model.snapshot?.sessionId == session, let scope = model.writeScope else { return }
         followOutput = true
         guard case .saved(let name) = play.source else { return sendFromCourt { model.submit(play: play.prompt) } }
         guard !fetchingPlay else { return }
@@ -439,12 +439,7 @@ struct PiPointGuardChatView: View {
                     model.error = "The saved prompt \u{201C}\(name)\u{201D} is empty, so there's nothing to send."
                     return
                 }
-                guard model.snapshot?.sessionId == session else { return }
-                guard model.canSendPlay else {
-                    model.error = "Point Guard got busy. Run the play again once it's free."
-                    return
-                }
-                sendFromCourt { model.submit(play: prompt.body) }
+                sendFromCourt { model.submit(play: prompt.body, within: scope) }
                 return
             }
             let prompts = await appState.pointGuardPrompts()
