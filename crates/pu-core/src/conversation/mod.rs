@@ -1,16 +1,13 @@
 //! PurePoint's conversation interface and the CLI read projection.
 //!
-//! ACP and the shared conversation contract come from the pinned adapter.
+//! The protocol drivers and shared conversation contract come from BYO Agent Kit.
 //! PurePoint hosts the processes and owns persistence.
 
-pub mod claude;
-pub mod codex;
 pub mod driver;
 pub mod input;
 #[cfg(test)]
 mod replay;
 
-pub use byo_agent_kit::conversation::acp;
 pub use byo_agent_kit::conversation::{
     Account, Attachment, CONVERSATION_SCHEMA_VERSION, Capabilities, CodexSandbox, CommandKind,
     Conversation, Cost, Decision, Delivery, DeliveryState, Driver, DriverError, DriverKind, Effect,
@@ -22,6 +19,7 @@ pub use byo_agent_kit::conversation::{
     SenderSource, SessionCommand, SessionInfo, SessionInfoUpdate, Snapshot, SteerOutcome, Thread,
     TokenCounts, ToolCategory, Turn, TurnStatus, Usage, UserMessage, WebResult, version_parts,
 };
+pub use byo_agent_kit::conversation::{acp, claude, codex};
 
 /// The version of each built-in agent that its chat mode was last run
 /// against. An older install may work; it is not known to.
