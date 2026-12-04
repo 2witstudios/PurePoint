@@ -7,6 +7,7 @@ import UserNotifications
 @MainActor final class AgentControlModel: ObservableObject {
     typealias Request = @MainActor (String, [String: Any]) async throws -> JSONValue
     @Published private(set) var workspaceManagement = false
+    private var homeGrants: [String: String] = [:]
     @Published private(set) var workspaceSupported = false
     /// Whether the bridge can save a machine's project order.
     @Published private(set) var projectOrderSupported = false
@@ -263,6 +264,7 @@ import UserNotifications
     func receive(_ envelope: WireEnvelope) {
         if envelope.type == "permissions" {
             workspaceManagement = envelope.workspaceManagement ?? false
+            applyHomeGrants(envelope.machineHomes ?? [:])
             workspaceSupported = (try? envelope.workspace?["management"].decode(Bool.self)) ?? false
             projectOrderSupported = (try? envelope.workspace?["projectOrder"].decode(Bool.self)) ?? false
             localWorktreeRemovalSupported = (try? envelope.workspace?["removeWorktreeLocal"].decode(Bool.self)) ?? false
@@ -279,11 +281,27 @@ import UserNotifications
 
     private func applyWorkspacePermission(_ data: JSONValue) {
         workspaceManagement = (try? data["workspaceManagement"].decode(Bool.self)) ?? false
+        applyHomeGrants((try? data["machineHomes"].decode([String: String].self)) ?? [:])
         workspaceSupported = (try? data["workspace"]["management"].decode(Bool.self)) ?? false
         projectOrderSupported = (try? data["workspace"]["projectOrder"].decode(Bool.self)) ?? false
         localWorktreeRemovalSupported = (try? data["workspace"]["removeWorktreeLocal"].decode(Bool.self)) ?? false
         scopedWorkspaceInventorySupported = (try? data["workspace"]["scopedInventory"].decode(Bool.self)) ?? false
     }
+    private func applyHomeGrants(_ grants: [String: String]) {
+        guard grants != homeGrants else { return }
+        homeGrants = grants
+        machines = machines.map { filterHome($0) }
+        storeInventoryCache()
+    }
+
+    private func filterHome(_ machine: AgentMachine) -> AgentMachine {
+        var result = machine
+        let scope = homeGrants[machine.id]
+        result.agents.removeAll { $0.id.hasPrefix("ag-home-") && ($0.projectRoot == nil || $0.projectRoot != scope) }
+        if result.machineHome?.id != scope { result.machineHome = nil }
+        return result
+    }
+
     var canManage: Bool { connected && permission == .control && workspaceManagement && workspaceSupported }
     var bridgeIdentity: String { host }
     func catalog(machine: String, project: String) async throws -> WorkspaceCatalog {
@@ -373,8 +391,10 @@ import UserNotifications
               let index = machines.firstIndex(where: { $0.id == machine }),
               machines[index].online,
               let projects = machines[index].registeredProjects,
-              projects.contains(where: { $0.id == project && $0.available }) else { return false }
+              (machines[index].machineHome?.id == project && machines[index].machineHome?.available == true
+                || projects.contains(where: { $0.id == project && $0.available })) else { return false }
         let status = machines[index].metadataStatus
+        if machines[index].machineHome?.id == project { return true }
         if machines[index].complete, status == "complete" { return true }
         guard scopedWorkspaceInventorySupported, status == "partial" || status == "complete",
               !inventoryInFlight else { return false }
@@ -462,7 +482,7 @@ import UserNotifications
                     return AgentMachine(
                         id: machine.id, name: machine.name, online: machine.online, protocolVersion: machine.protocolVersion,
                         screenMayBeInexact: machine.screenMayBeInexact, error: machine.error, complete: false,
-                        agents: cached.agents, registeredProjects: cached.registeredProjects, worktrees: cached.worktrees,
+                        agents: cached.agents, registeredProjects: cached.registeredProjects, machineHome: cached.machineHome, worktrees: cached.worktrees,
                         metadataStatus: machine.metadataStatus ?? "offline", metadataError: machine.metadataError ?? machine.error)
 
                 }
@@ -484,7 +504,7 @@ import UserNotifications
                 }
                 return result
             }.map { machine in
-                let machine = Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine)
+                let machine = filterHome(Self.withoutProjects(projectsRemovedDuringRefresh[machine.id] ?? [], in: machine))
                 // Fetched across a reorder: its project order may predate it, so keep the one on screen.
                 guard orderRevision != projectOrderRevision || projectOrdersPending > 0,
                       let shown = prior.first(where: { $0.id == machine.id })?.registeredProjects?.map(\.id),

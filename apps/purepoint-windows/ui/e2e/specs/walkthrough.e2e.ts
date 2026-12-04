@@ -300,7 +300,7 @@ describe('Parity walkthrough', () => {
     const first = await fixture.spawnWorktreeTerminal(WORKTREE);
     await expect(worktreeRow(WORKTREE)).toBeDisplayed({ wait: 30_000 });
     await expect(agentRow(first)).toBeExisting({ wait: 30_000 });
-    await expect($('[role="tree"][aria-label="Projects"]')).toBeDisplayed();
+    await expect($('[role="tree"][aria-label="Environments"]')).toBeDisplayed();
 
     await projectRow('e2e-project').click({ button: 'right' });
     expect((await menuTitles()).at(-1)).toBe('Remove Project…');
@@ -539,7 +539,8 @@ describe('Parity walkthrough', () => {
     await expect(byText('Add walkthrough files', 'span')).toBeDisplayed({ wait: 15_000 });
   });
 
-  it('13 opens the command palette', async () => {
+  it('13 opens the project command palette', async () => {
+    await projectRow('e2e-project').click();
     await focusMain();
     await browser.keys(['Control', 'Shift', 'n']);
     await expect(palette()).toBeDisplayed({ wait: 15_000 });

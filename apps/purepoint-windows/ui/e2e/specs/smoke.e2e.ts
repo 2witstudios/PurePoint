@@ -30,7 +30,7 @@ describe('PurePoint smoke', () => {
 
   it('lists the fixture project from the daemon', async () => {
     const projectRoot = fixtureEnv('PU_E2E_PROJECT_ROOT');
-    await expect($('[role="tree"][aria-label="Projects"]')).toBeExisting();
+    await expect($('[role="tree"][aria-label="Environments"]')).toBeExisting();
     const item = projectRow(basename(projectRoot));
     await expect(item).toBeDisplayed();
     await expect(item).toHaveAttribute('data-kind', 'project');

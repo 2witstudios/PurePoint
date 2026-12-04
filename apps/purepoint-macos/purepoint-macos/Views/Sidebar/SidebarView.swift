@@ -61,35 +61,19 @@ struct SidebarView: View {
                     Image(systemName: "folder")
                         .foregroundStyle(Color(nsColor: Theme.sidebarProjectIcon))
                 }
-                .accessibilityLabel("Open Projects")
-                .help("Open Projects")
+                .accessibilityLabel("Open Environments")
+                .help("Open Environments")
                 .padding(.horizontal, 8)
                 .padding(.top, 4)
                 Spacer(minLength: 0)
-            } else if appState.isLoaded || !appState.machines.isEmpty {
-                Text("Projects")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color(nsColor: Theme.sidebarSecondaryText))
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: PurePointTheme.sidebarRowHeight)
-                    .padding(.horizontal, 10)
+            } else {
                 SidebarOutlineView(
                     selection: $selection,
                     appState: appState,
                     registry: registry,
                     viewCache: viewCache,
-                    compact: width < SidebarWidth.compactThreshold,
                     onOutlineViewReady: onOutlineViewReady
                 )
-            } else {
-                VStack {
-                    Spacer()
-                    Text("No project open")
-                        .font(PurePointTheme.smallFont)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                }
             }
         }
         .safeAreaInset(edge: .bottom) {

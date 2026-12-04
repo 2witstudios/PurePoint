@@ -176,8 +176,8 @@ export interface SidebarOutlineCallbacks {
   readonly onToggleMachineConnection?: (machineId: string) => void;
   /** A machine's Start Daemon (Swift `machine.startDaemon()`). */
   readonly onStartDaemon?: (machineId: string) => void;
-  /** A machine row's add button: choose a folder on it to open as a project. */
-  readonly onOpenRemoteProject?: (machineId: string) => void;
+  /** A machine row’s add button opens its Home palette. */
+  readonly onShowMachinePalette?: (machineId: string) => void;
   readonly onKillWorktreeAgents?: (projectId: string, worktreeId: string) => void;
   readonly onKillAllProjectAgents?: (projectId: string) => void;
   /** Hide on This PC: a remote project leaves this PC's sidebar only. */
@@ -401,7 +401,7 @@ function CellActions({ node, tabIndex, onAdd, onStartDaemon }: CellActionsProps)
   ) {
     return (
       <AddButton
-        label={node.kind === 'machine' ? 'Open Remote Project' : 'Add'}
+        label={node.kind === 'machine' ? 'Open Machine Launcher' : 'Add'}
         tabIndex={tabIndex}
         onClick={() => {
           onAdd(node);
@@ -755,7 +755,7 @@ export function SidebarOutlineViewController({
   /** Open the palette for the clicked row, even if another project is selected. */
   const add = (node: SidebarNode) => {
     if (node.kind === 'machine') {
-      callbacks.onOpenRemoteProject?.(node.machine.id);
+      callbacks.onShowMachinePalette?.(node.machine.id);
     } else if (node.kind === 'project') {
       callbacks.onShowCommandPalette?.(node.project.projectId, null, true);
     } else if (node.kind === 'worktree' || node.kind === 'workspace') {
@@ -1053,7 +1053,7 @@ export function SidebarOutlineViewController({
         ref={scroller}
         className="sidebar-outline"
         role="tree"
-        aria-label="Projects"
+        aria-label="Environments"
         tabIndex={0}
         aria-activedescendant={
           selectedKey !== null && selectedIndex !== null && selectedIndex >= 0

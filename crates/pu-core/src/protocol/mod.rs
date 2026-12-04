@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -103,6 +103,19 @@ pub enum Request {
         project_roots: Vec<String>,
     },
     Health,
+    /// Negotiate the authenticated daemon account's durable Home workspace.
+    OpenMachineHome,
+    /// Spawn request for Home. The inner Spawn must have an empty project scope.
+    SpawnMachineHome {
+        scope: String,
+        request_id: String,
+        launch: Box<Request>,
+    },
+    /// Initialize Git if needed, then explicitly register the selected folder.
+    AddProject {
+        project_root: String,
+        scope: String,
+    },
     Init {
         project_root: String,
     },
@@ -821,6 +834,11 @@ pub enum Response {
         projects: Vec<String>,
         agent_count: usize,
     },
+    MachineHome {
+        scope: String,
+        cwd: String,
+        available: bool,
+    },
     InitResult {
         created: bool,
     },
@@ -1158,6 +1176,7 @@ impl Request {
             | Self::ChannelSend { project_root, .. }
             | Self::ChannelEdit { project_root, .. }
             | Self::ChannelReact { project_root, .. }
+            | Self::AddProject { project_root, .. }
             | Self::Init { project_root, .. }
             | Self::ReopenProject { project_root, .. }
             | Self::Spawn { project_root, .. }

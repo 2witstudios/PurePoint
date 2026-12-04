@@ -69,6 +69,10 @@ struct DetailView: View {
                 ScheduleView()
             }
 
+        case .environment(let machineId):
+            let machine = appState.machines.first { $0.id == machineId }
+            placeholderView(icon: "desktopcomputer", title: machine?.machine.name ?? appState.localMachineName)
+
         case .worktree(let id, let projectId):
             if let project = appState.projectState(forWorktreeId: id, inProject: projectId),
                 let wt = project.worktrees.first(where: { $0.id == id })

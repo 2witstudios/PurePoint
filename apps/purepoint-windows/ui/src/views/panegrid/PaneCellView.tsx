@@ -111,8 +111,30 @@ function PaneContent({
     app.store,
     () => content.kind === 'agent' && (app.agent(content.agentId)?.isChat ?? false),
   );
+  const endedTerminal = useStore(app.store, () => {
+    if (content.kind !== 'agent') return false;
+    const agent = app.agent(content.agentId);
+    return agent?.agentType === 'terminal' && agent.status === 'broken';
+  });
   switch (content.kind) {
-    case 'agent':
+    case 'agent': {
+      const project = app.projectStateForWorkspace(workspaceId);
+      if (endedTerminal && project?.isMachineHome === true) {
+        return (
+          <div className="pane-terminal-pending">
+            <p>Terminal ended</p>
+            <button
+              type="button"
+              disabled={project.isUnavailable || project.homeInfo?.available !== true}
+              onClick={() => {
+                project.reopenHomeTerminal(content.agentId);
+              }}
+            >
+              Reopen Terminal
+            </button>
+          </div>
+        );
+      }
       return known ? (
         isChat ? (
           <AgentChatPane
@@ -130,6 +152,7 @@ function PaneContent({
       ) : (
         <div className="pane-terminal-pending" data-testid="pane-terminal-pending" />
       );
+    }
     case 'pointGuard':
       return <PointGuardChatSurfaceView isFocused={isFocused} />;
     case 'file':

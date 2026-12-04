@@ -11,6 +11,7 @@ struct PaneCellView: View {
     let isFocused: Bool
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceRegistry.self) private var registry
+    @Environment(TerminalViewCache.self) private var terminalCache
     @Environment(\.titlebarClearance) private var titlebarClearance
 
     private var workspace: Workspace? { registry.workspace(id: workspaceId) }
@@ -56,6 +57,18 @@ struct PaneCellView: View {
                         agent: agent, workspaceProjectId: registry.projectRoot(forWorkspace: workspaceId),
                         isFocused: isFocused, onFocus: focus, onOpenFile: openFile)
                         .id(agent.id)
+                } else if agent.agentType == "terminal", !agent.status.isAlive,
+                    let home = appState.projectState(forWorkspace: workspaceId, registry: registry),
+                    home.isMachineHome
+                {
+                    VStack(spacing: 10) {
+                        Text("Terminal ended").foregroundStyle(.secondary)
+                        Button("Reopen Terminal") {
+                            terminalCache.remove(agentId: agent.id)
+                            home.reopenHomeTerminal(agent.id)
+                        }
+                        .disabled(home.isUnavailable || home.homeInfo?.available != true)
+                    }
                 } else {
                     TerminalContainerView(agent: agent, isFocused: isFocused, onFocus: focus)
                 }
@@ -125,7 +138,7 @@ struct PaneCellView: View {
             project.spawnAgentForSurface(
                 agent: def.agentType, prompt: prompt ?? def.inlinePrompt ?? "",
                 workspaceId: workspaceId, surfaceId: surfaceId, name: name, command: def.command)
-        case .runSwarm, .createWorktree:
+        case .runSwarm, .createWorktree, .addProject:
             break
         case .openFilePane(let path):
             registry.openFile(workspaceId: workspaceId, surfaceId: surfaceId, path: path)
@@ -207,7 +220,7 @@ private struct EmptyTabView: View {
                 builtInVariants: AgentVariant.allVariants,
                 agents: hub.agents,
                 swarms: [],
-                includeFiles: true,
+                includeFiles: state.projectState(forWorkspace: wsId, registry: reg)?.isMachineHome != true,
                 files: files,
                 preferredOrder: settingsState.commandPaletteOrder
             )

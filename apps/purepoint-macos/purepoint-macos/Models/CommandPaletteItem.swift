@@ -15,6 +15,7 @@ enum CommandPaletteItem: Identifiable {
     /// Opens the file navigator in a pane.
     case files
     case browser
+    case addProject
     /// Opens a specific file in a pane. Only offered once the user types a query.
     case file(PaletteFileEntry)
 
@@ -25,6 +26,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm(let s): "swarm:\(s.id)"
         case .files: "files"
         case .browser: "browser"
+        case .addProject: "add-project"
         case .file(let f): "file:\(f.absolutePath)"
         }
     }
@@ -36,6 +38,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm(let s): s.name
         case .files: "Files"
         case .browser: "Browser"
+        case .addProject: "Add Project…"
         case .file(let f): (f.relativePath as NSString).lastPathComponent
         }
     }
@@ -47,6 +50,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm: "person.3"
         case .files: "folder"
         case .browser: "globe"
+        case .addProject: "folder"
         case .file(let f): EditorLanguage.detect(from: (f.relativePath as NSString).lastPathComponent).icon
         }
     }
@@ -66,6 +70,7 @@ enum CommandPaletteItem: Identifiable {
             "\(s.totalAgents) agent\(s.totalAgents == 1 ? "" : "s") across \(s.worktreeCount) worktree\(s.worktreeCount == 1 ? "" : "s")"
         case .files: "Browse and edit files"
         case .browser: "Browse the web"
+        case .addProject: "Choose a folder on this machine"
         case .file(let f): f.relativePath
         }
     }
@@ -75,13 +80,13 @@ enum CommandPaletteItem: Identifiable {
         case .builtIn(let v): v.promptPlaceholder
         case .agentDef(let d):
             if d.template != nil { "Override prompt (optional)..." } else { "Enter prompt..." }
-        case .swarm, .files, .browser, .file: ""
+        case .swarm, .files, .browser, .file, .addProject: ""
         }
     }
 
     var categoryLabel: String? {
         switch self {
-        case .builtIn, .files, .browser: nil
+        case .builtIn, .files, .browser, .addProject: nil
         case .agentDef: "Agent"
         case .swarm: "Swarm"
         case .file: "File"
@@ -101,6 +106,8 @@ enum CommandPaletteItem: Identifiable {
             return "files file browser explorer navigator editor markdown"
         case .browser:
             return "browser web url page site"
+        case .addProject:
+            return "add project folder git initialize"
         case .file(let f):
             return f.relativePath
         }
@@ -111,7 +118,7 @@ enum CommandPaletteItem: Identifiable {
         switch self {
         case .builtIn: false
         case .agentDef(let d): d.inlinePrompt != nil
-        case .swarm, .files, .browser, .file: true
+        case .swarm, .files, .browser, .file, .addProject: true
         }
     }
 
@@ -119,7 +126,7 @@ enum CommandPaletteItem: Identifiable {
         switch self {
         case .builtIn(let variant): variant.kind != .worktree
         case .agentDef: true
-        case .swarm, .files, .browser, .file: false
+        case .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
@@ -133,7 +140,7 @@ enum CommandPaletteItem: Identifiable {
     var showsNameField: Bool {
         switch self {
         case .builtIn(let v): v.kind == .worktree
-        case .agentDef, .swarm, .files, .browser, .file: false
+        case .agentDef, .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
@@ -143,7 +150,7 @@ enum CommandPaletteItem: Identifiable {
         switch self {
         case .builtIn(let v): v.kind != .worktree
         case .agentDef: true
-        case .swarm, .files, .browser, .file: false
+        case .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
@@ -193,4 +200,5 @@ enum CommandPaletteResult {
     /// Show the file navigator in the pane, optionally opened on `path`.
     case openFilePane(path: String?)
     case openBrowserPane
+    case addProject
 }

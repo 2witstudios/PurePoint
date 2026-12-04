@@ -339,7 +339,7 @@ enum JSONValue: Codable, Sendable {
     var strings: [String] { if case .array(let x) = self { return x.compactMap(\.text) }; return [] }
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try JSONDecoder().decode(type, from: JSONEncoder().encode(self)) }
 }
-struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var workspace: JSONValue?; var chat: String? }
+struct WireEnvelope: Decodable, Sendable { let type: String; var id: String?; var ok: Bool?; var data: JSONValue?; var error: String?; var text: String?; var streamId: String?; var cols: Int?; var rows: Int?; var reason: String?; var terminals: String?; var workspaceManagement: Bool?; var machineHomes: [String: String]?; var workspace: JSONValue?; var chat: String? }
 /// Point Guard chat access the host derives from this phone's grants: View or Control reads,
 /// Control with Workspace management sends. The bridge enforces it; the app mirrors it.
 enum ChatGrant: String, Sendable {

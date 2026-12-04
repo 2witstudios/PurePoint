@@ -29,7 +29,9 @@ struct SidebarOutlineView: NSViewControllerRepresentable {
         vc.activeWorkspaceId = registry.activeWorkspaceId
 
         // Rebuild tree when data changes
-        vc.rebuildNodes(projects: appState.projects, machines: appState.machines)
+        vc.rebuildNodes(
+            projects: appState.projects, machines: appState.machines,
+            localName: appState.localMachineName, localHome: appState.localMachineHome)
 
         // Handle incoming programmatic selection (e.g., pendingSelectAgentId)
         vc.setCompact(compact)

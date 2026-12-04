@@ -256,3 +256,13 @@ Findings name the exact change: `MaxStartups` below 30 → `MaxStartups 30:<rate
 - **Server refusing logins**: sshd `MaxStartups` (default `10:30:100`) randomly drops unauthenticated connections once 10 are in progress, and fail2ban, sshguard and `ufw limit` (6 connections per 30 s) ban the client. ssh then fails before authentication; PurePoint reports it as such (MACH-018) and `pu doctor --machine` names the setting.
 - **Mux relay outlives its client**: a client that vanished without closing stdin (a killed `ssh.exe` whose sshd has not noticed yet) leaves the relay with no input; the 60 s input timeout ends it and its daemon connections.
 - **Slow or stalled links**: every remote file and git call runs off Swift's shared concurrency pool (a dedicated queue per git service and for host I/O), so a degraded machine cannot stall local projects.
+
+## Home sessions and Environments
+
+The desktop Environments sidebar starts with the current machine and then lists connected or saved SSH machines. Each machine groups its account's Home sessions above its registered projects. A machine's **+** and the New shortcut in that machine context open the same terminal and agent launcher at the signed-in account's home directory. Project and worktree rows keep their own launch targets.
+
+**Add Project…** in the machine launcher asks for a folder on that machine. An existing repository keeps its current history. A newly initialized Git repository gets an empty first commit so its first worktree can open without automatically staging files from the chosen folder. The registered project appears under the machine after Git and PurePoint initialization succeed.
+
+Home agent IDs, receipts and layouts belong to the authenticated daemon account and live in its private state beside the project registry. They are separate from the home directory used as the process's working directory. Registering or removing a project does not affect Home sessions. Restarting a client can reattach to a live terminal. Restarting the daemon preserves the agent records and provider-native chat session identifiers. A machine that cannot report its Home workspace must never fall back to the computer running the UI.
+
+Paired Apple clients receive Home sessions only after the owner grants the specific machine account under that device's access settings. For headless hosts, use `pu phone grant-home <device> on --machine-id <id>`. Omit the machine ID for the host account itself. Existing terminal and workspace permissions still determine what the device can do. Revoking the Home grant closes its terminal streams and fences pending Home requests. A saved grant belongs to the original account workspace even if the SSH entry is later pointed at a different host.

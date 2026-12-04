@@ -9,6 +9,7 @@ mod definitions;
 mod fs_ops;
 mod helpers;
 mod inventory;
+mod machine_home;
 mod point_guard;
 mod pty_operations;
 pub(crate) mod workspace_context;
@@ -98,6 +99,8 @@ pub struct Engine {
     project_registry_updates: Arc<Mutex<()>>,
     /// `$HOME` at startup. It, its ancestors and `/` are never projects.
     home: Option<std::path::PathBuf>,
+    machine_home: OnceCell<machine_home::MachineHome>,
+    home_launch_admission: Mutex<()>,
     start_time: Instant,
     pty_host: NativePtyHost,
     sessions: Arc<Mutex<HashMap<String, AgentHandle>>>,
@@ -253,6 +256,8 @@ impl Engine {
             project_registry_path: None,
             project_registry_updates: Arc::new(Mutex::new(())),
             home: pu_core::paths::home_dir().ok(),
+            machine_home: OnceCell::new(),
+            home_launch_admission: Mutex::new(()),
             start_time: Instant::now(),
             pty_host: NativePtyHost::new(),
             sessions: Arc::new(Mutex::new(HashMap::new())),
@@ -616,6 +621,19 @@ impl Engine {
                 Err(response) => response,
             },
             Request::Health => self.handle_health().await,
+            Request::OpenMachineHome => self.handle_open_machine_home().await,
+            Request::SpawnMachineHome {
+                scope,
+                request_id,
+                launch,
+            } => {
+                self.handle_spawn_machine_home(&scope, &request_id, *launch)
+                    .await
+            }
+            Request::AddProject {
+                project_root,
+                scope,
+            } => self.add_git_project(&project_root, &scope).await,
             Request::Init { project_root } => self.open_project(&project_root, false).await,
             Request::ReopenProject { project_root } => self.open_project(&project_root, true).await,
 
@@ -678,43 +696,8 @@ impl Engine {
                 agent_id,
             } => self.handle_status(&project_root, agent_id.as_deref()).await,
             Request::SpawnShell { cwd } => self.handle_spawn_shell(&cwd).await,
-            Request::Spawn {
-                project_root,
-                prompt,
-                agent,
-                name,
-                base,
-                root,
-                worktree,
-                command,
-                no_auto,
-                extra_args,
-                plan_mode,
-                no_trigger,
-                trigger,
-                placement,
-                mode,
-                prefer_chat: _,
-            } => {
-                self.handle_spawn(SpawnParams {
-                    project_root,
-                    prompt,
-                    agent_type: agent,
-                    name,
-                    base,
-                    parent_worktree_id,
-                    root,
-                    worktree,
-                    terminal_command: command,
-                    no_auto,
-                    extra_args,
-                    plan_mode,
-                    no_trigger,
-                    trigger,
-                    placement,
-                    mode,
-                })
-                .await
+            request @ Request::Spawn { .. } => {
+                self.dispatch_spawn(request, parent_worktree_id).await
             }
             Request::CreateWorktree {
                 project_root,
@@ -1235,6 +1218,53 @@ impl Engine {
         }
     }
 
+    async fn dispatch_spawn(
+        &self,
+        request: Request,
+        parent_worktree_id: Option<String>,
+    ) -> Response {
+        let Request::Spawn {
+            project_root,
+            prompt,
+            agent,
+            name,
+            base,
+            root,
+            worktree,
+            command,
+            no_auto,
+            extra_args,
+            plan_mode,
+            no_trigger,
+            trigger,
+            placement,
+            mode,
+            prefer_chat: _,
+        } = request
+        else {
+            unreachable!("spawn variant checked by dispatcher");
+        };
+        self.handle_spawn(SpawnParams {
+            project_root,
+            prompt,
+            agent_type: agent,
+            name,
+            base,
+            parent_worktree_id,
+            root,
+            worktree,
+            terminal_command: command,
+            no_auto,
+            extra_args,
+            plan_mode,
+            no_trigger,
+            trigger,
+            placement,
+            mode,
+        })
+        .await
+    }
+
     async fn handle_health(&self) -> Response {
         let sessions = self.sessions.lock().await;
         Response::HealthReport {
@@ -1249,7 +1279,36 @@ impl Engine {
         }
     }
 
+    async fn add_git_project(&self, root: &str, scope: &str) -> Response {
+        match self.open_machine_home().await {
+            Ok(home) if home.scope == scope => {}
+            Ok(_) => {
+                return Self::inventory_error(
+                    "HOME_SCOPE_CHANGED",
+                    "refresh the machine and select the project folder again".into(),
+                );
+            }
+            Err(error) => return error,
+        }
+        if !Path::new(root).is_absolute() || !Path::new(root).is_dir() {
+            return Self::inventory_error(
+                "INVALID_PROJECT_FOLDER",
+                "select an existing project folder".into(),
+            );
+        }
+        self.open_project_with_git(root, true, true).await
+    }
+
     async fn open_project(&self, root: &str, explicit: bool) -> Response {
+        self.open_project_with_git(root, explicit, false).await
+    }
+
+    async fn open_project_with_git(
+        &self,
+        root: &str,
+        explicit: bool,
+        initialize_git: bool,
+    ) -> Response {
         // An open cannot create a manifest before startup checks for the
         // legacy removal marker. A guarded root must finish its old removal
         // before either registration path can touch the checkout.
@@ -1260,6 +1319,10 @@ impl Engine {
         }
         if !explicit && let Some(error) = self.project_removed(root) {
             return error;
+        }
+        if initialize_git && let Err(error) = crate::git::initialize_project(Path::new(root)).await
+        {
+            return Self::inventory_error("GIT_INIT_FAILED", error.to_string());
         }
         let response = self.handle_init(root).await;
         if matches!(response, Response::InitResult { .. })
@@ -1344,11 +1407,12 @@ impl Engine {
 
     async fn handle_get_config(&self, project_root: &str) -> Response {
         let pr = project_root.to_string();
+        let cwd = self.root_agent_cwd(project_root).to_owned();
         let env = self.agent_env().await;
         tokio::task::spawn_blocking(move || {
             let root = Path::new(&pr);
             match config::load_config_strict(root) {
-                Ok(cfg) => config_to_report(&cfg, root, &env),
+                Ok(cfg) => config_to_report(&cfg, Path::new(&cwd), &env),
                 Err(e) => Response::Error {
                     code: e.code().into(),
                     message: e.to_string(),

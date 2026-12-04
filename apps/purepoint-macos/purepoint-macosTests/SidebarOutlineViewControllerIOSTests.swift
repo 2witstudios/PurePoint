@@ -164,9 +164,9 @@ struct SidebarOutlineViewControllerIOSTests {
         let machine = MachineState(machine: Machine(name: "studio", sshHost: "me@studio"), appState: nil, registry: nil)
         controller.rebuildNodes(projects: [], machines: [machine])
 
-        #expect(visibleIds(controller) == [SidebarNode.rowKey("section", "MACHINES"), SidebarNode.machineKey(machine.id)])
+        #expect(visibleIds(controller) == [SidebarNode.rowKey("section", "ENVIRONMENTS"), SidebarNode.machineKey(machine.id)])
         let header = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 0, section: 0)))
-        #expect(header.accessibilityLabel == "Machines")
+        #expect(header.accessibilityLabel == "Environments")
         let row = try #require(controller.outlineView.cellForItem(at: IndexPath(item: 1, section: 0)))
         #expect(row.accessibilityLabel?.hasPrefix("studio (me@studio): ") == true)
         #expect(row.accessibilityCustomActions?.map(\.name) == ["Connect", "Connection Log", "Remove Machine"])
@@ -309,13 +309,13 @@ struct SidebarOutlineViewControllerIOSTests {
         #expect(controller.handleArrowKey(.left))
         #expect(reported.last == .project(project.projectId))
 
-        // Down passes the worktree, then skips the MACHINES title to reach the machine row.
+        // Down passes the worktree, then skips the ENVIRONMENTS title to reach the machine row.
         #expect(controller.handleArrowKey(.down))
         #expect(controller.handleArrowKey(.down))
         let selected = try #require(controller.outlineView.indexPathsForSelectedItems?.first)
         #expect(visibleIds(controller)[selected.item] == SidebarNode.machineKey(machine.id))
-        // A machine row reports no selection; Return acts on it instead.
-        #expect(reported.last == .worktree("0", projectId: project.projectId))
+        // The machine selection identifies the launcher’s destination.
+        #expect(reported.last == .environment(machine.id))
     }
 
     @Test func givenReturnOnARowThatIsNotAMachineShouldLeaveTheKeyUnhandled() throws {

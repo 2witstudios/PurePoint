@@ -18,6 +18,14 @@ final class AppState {
     var projects: [ProjectState] = []
     /// Machines reachable over SSH, each with the projects its daemon has registered.
     var machines: [MachineState] = []
+    private(set) var localMachineHome: ProjectState?
+    var localMachineName: String {
+        #if os(macOS)
+        Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        #else
+        "This device"
+        #endif
+    }
     /// Folder-backed daemon state for Point Guard, kept out of the project sidebar.
     private var pointGuardProjects: [String: ProjectState] = [:]
     /// Ownership survives project promotion and lazy workspace restoration.
@@ -33,7 +41,7 @@ final class AppState {
 
     /// Every project the app follows: local, Point Guard folders, and each machine's.
     private var managedProjects: [ProjectState] {
-        localManagedProjects + remoteProjects
+        localManagedProjects + remoteProjects + machines.compactMap(\.homeWorkspace) + [localMachineHome].compactMap { $0 }
     }
 
     var remoteProjects: [ProjectState] { machines.flatMap(\.projects) }
@@ -45,7 +53,8 @@ final class AppState {
     /// triggers, agent settings) talk to the local daemon only.
     #if os(macOS)
     var activeLocalProjectRoot: String? {
-        guard let activeProjectRoot, !ProjectKey(id: activeProjectRoot).isRemote else {
+        guard let activeProjectRoot, !ProjectKey(id: activeProjectRoot).isRemote,
+            activeProjectRoot != localMachineHome?.projectId else {
             return projects.first?.projectRoot
         }
         return activeProjectRoot
@@ -430,8 +439,29 @@ final class AppState {
         Task { [weak self] in
             // The daemon holds the project list, so it runs even before any project opens.
             try? await DaemonLifecycle.ensureDaemon()
+            _ = try? await self?.discoverLocalMachineHome()
             await subscription.start { [weak self] roots in self?.applyLocalProjects(roots) }
         }
+    }
+    #endif
+
+    #if os(macOS)
+    func discoverLocalMachineHome() async throws -> ProjectState {
+        let info = try await DaemonEndpoint.local.makeClient().machineHome()
+        if let current = localMachineHome, current.projectRoot == info.scope {
+            current.homeInfo = info
+            return current
+        }
+        if let old = localMachineHome {
+            old.stopWatching()
+            registry?.forgetProject(old.projectId)
+        }
+        let workspace = ProjectState(projectRoot: info.scope, service: service, registry: registry)
+        workspace.homeInfo = info
+        workspace.appState = self
+        localMachineHome = workspace
+        workspace.startWatching()
+        return workspace
     }
     #endif
 
@@ -641,6 +671,9 @@ final class AppState {
             }
         case .project(let root), .channel(let root):
             activeProjectRoot = root
+        case .environment(let machineId):
+            activeProjectRoot = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
+                ?? (machineId == nil ? localMachineHome?.projectId : nil)
         case nil, .nav:
             break  // keep last known project
         }
@@ -935,6 +968,8 @@ final class AppState {
         Task {
             do {
                 guard try await DaemonLifecycle.replaceDaemon(ifNotRunning: enginePath) else { return }
+                let home = try? await discoverLocalMachineHome()
+                home?.startWatching()
                 // Resume watching with the new daemon without registering any folders.
                 for project in localManagedProjects {
                     if !projects.contains(where: { $0 === project }) {
@@ -1020,6 +1055,7 @@ extension AppState {
     func fileRoot(forWorkspace workspaceId: String, registry: WorkspaceRegistry) -> String? {
         guard let projectId = registry.projectRoot(forWorkspace: workspaceId) else { return nil }
         let project = projectState(forId: projectId)
+        guard project?.isMachineHome != true else { return nil }
         if let worktreeId = registry.workspace(id: workspaceId)?.container.worktreeId,
             let path = project?.worktrees.first(where: { $0.id == worktreeId })?.path
         {

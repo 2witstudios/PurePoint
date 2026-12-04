@@ -270,6 +270,7 @@ export async function serve(
       permission: () => principal(identity.credential)?.terminals ?? "off",
       management: () =>
         principal(identity.credential)?.workspaceManagement === true,
+      homeGrants: () => principal(identity.credential)?.machineHomes ?? {},
       chat: () => chatLevel(principal(identity.credential)),
       ledger: workspaceLedger,
       send: (data) => send(ws, data),

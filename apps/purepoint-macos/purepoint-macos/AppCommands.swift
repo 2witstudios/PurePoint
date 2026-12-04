@@ -266,6 +266,9 @@ struct AppCommands: Commands {
     // MARK: - Command Palette
 
     private func showNewAgentPalette() {
+        #if os(macOS)
+        if appState.showEnvironmentPaletteIfSelected(settings: settingsState) { return }
+        #endif
         if registry.activeWorkspace?.isPointGuard == true || appState.activeSidebarSelection == .nav(.dashboard) {
             appState.newPointGuardTab()
             return

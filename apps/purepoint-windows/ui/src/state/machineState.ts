@@ -59,6 +59,8 @@ import { ProjectState, type ProjectEnvironment, type ProjectStateOwner } from '.
 import type { RemoteLayoutSaver } from './remoteLayoutSaver';
 import type { WorkspaceRegistry } from './workspaceRegistry';
 
+import { type MachineHome, addGitProject, readMachineHome } from './machineHome.ts';
+
 /** What a machine reaches in AppState (Swift's `weak var appState`). */
 export interface MachineStateOwner extends ProjectStateOwner {
   readonly registry: WorkspaceRegistry | null;
@@ -173,6 +175,7 @@ function setUserDisconnected(id: string, value: boolean, storage: AppStorage | n
 }
 
 export class LiveMachineState implements MachineState {
+  homeWorkspace: ProjectState | null = null;
   readonly store: StoreApi<MachineStateFields>;
   readonly client: DaemonRequester;
 
@@ -308,6 +311,7 @@ export class LiveMachineState implements MachineState {
       hiddenCountRevision: s.hiddenCountRevision,
       hasLoadedProjects: s.hasLoadedProjects,
       projects: s.projects.map((project) => project.snapshot()),
+      home: this.homeWorkspace?.snapshot() ?? null,
     };
   }
 
@@ -422,6 +426,7 @@ export class LiveMachineState implements MachineState {
     this.stopRefreshing();
     const begin = () => {
       this.refreshStart = null;
+      void this.discoverHome().catch(() => undefined);
       void this.refreshProjects();
       this.refreshTimer = setInterval(() => {
         void this.refreshProjects();
@@ -560,10 +565,41 @@ export class LiveMachineState implements MachineState {
     );
   }
 
-  private makeProject(root: string): ProjectState {
+  async discoverHome(): Promise<ProjectState> {
+    if (!isDaemonRunning(this.state))
+      throw new Error(`Connect ${this.machine.name} to use Home sessions.`);
+    const generation = this.connectionGeneration;
+    const info = await readMachineHome(this.client);
+    if (generation !== this.connectionGeneration || !isDaemonRunning(this.state)) {
+      throw new Error('The machine connection changed. Open the launcher again.');
+    }
+    if (this.homeWorkspace?.projectRoot === info.scope) {
+      this.homeWorkspace.homeInfo = info;
+      if (this.homeWorkspace.isUnavailable) {
+        this.homeWorkspace.isUnavailable = false;
+        this.homeWorkspace.startWatching();
+      }
+      return this.homeWorkspace;
+    }
+    if (this.homeWorkspace !== null) this.forget(this.homeWorkspace);
+    const home = this.makeProject(info.scope, info);
+    this.homeWorkspace = home;
+    home.startWatching();
+    this.owner.machineChanged();
+    return home;
+  }
+
+  async addGitProject(root: string, scope: string): Promise<void> {
+    await addGitProject(this.client, scope, root);
+    this.unhideProject(root);
+    await this.refreshProjects();
+  }
+
+  private makeProject(root: string, homeInfo?: MachineHome): ProjectState {
     const project = new ProjectState({
       projectRoot: root,
       machineId: this.id,
+      ...(homeInfo === undefined ? {} : { homeInfo }),
       client: this.client,
       service: new DaemonWorkspaceService(this.client),
       registry: this.owner.registry,
@@ -617,6 +653,15 @@ export class LiveMachineState implements MachineState {
    */
   removeAllProjects(keepingUnsaved: boolean): RemoteLayoutSaver[] {
     const savers: RemoteLayoutSaver[] = [];
+    if (this.homeWorkspace !== null) {
+      if (keepingUnsaved) {
+        this.markUnavailable(this.homeWorkspace);
+      } else {
+        const saver = this.forget(this.homeWorkspace);
+        if (saver !== null) savers.push(saver);
+        this.homeWorkspace = null;
+      }
+    }
     const kept: ProjectState[] = [];
     for (const project of this.projects) {
       if (keepingUnsaved && this.hasUnsavedTabs(project)) {

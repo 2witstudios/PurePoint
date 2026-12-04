@@ -31,6 +31,9 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     protocolVersion = 10,
     catalogKeys = ["custom"],
     presetType = "custom";
+  let homeGrant = null;
+  let reportedHome = "/private/state/home";
+  const homeAgents = [];
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on("close", () => sockets.delete(socket));
@@ -58,7 +61,19 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
         events.emit(r.type, r);
         if (r.type === "health")
           send({ type: "health_report", protocol_version: protocolVersion });
-        else if (r.type === "inventory") {
+        else if (r.type === "open_machine_home")
+          send({ type: "machine_home", scope: reportedHome, cwd: "/home/account", available: true });
+        else if (r.type === "spawn_machine_home") {
+          homeAgents.push({
+            id: "ag-home-first", name: "Home Terminal", project_root: r.scope,
+            agent_type: "terminal", state: "running", worktree_id: null,
+          });
+          send({ type: "spawn_result", agent_id: "ag-home-first", worktree_id: null });
+        } else if (r.type === "inventory") {
+          if (r.project_root === reportedHome) {
+            send({ type: "inventory", project_root: r.project_root, complete: true, agents: homeAgents });
+            continue;
+          }
           if (holdMetadata) continue;
           if (partial && r.kind === "worktrees")
             send({ type: "error", message: "old daemon" });
@@ -206,6 +221,7 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
       identity: { deviceId },
       permission: () => terminals,
       management: () => management,
+      homeGrant: (id) => id === "local" ? homeGrant : null,
       ledger,
       daemons,
     });
@@ -217,6 +233,8 @@ async function fixture(t, { branchDeleted = true, worktreeRemovalError } = {}) {
     agents,
     ledger,
     connect,
+    grantHome(scope) { homeGrant = scope; },
+    reportHome(scope) { reportedHome = scope; },
     catalog(keys, type = "custom") {
       catalogKeys = keys;
       presetType = type;
@@ -1672,4 +1690,38 @@ test("removed directory with a manifest error returns a retryable failure withou
       .map((r) => r.type),
     ["delete_worktree_local"],
   );
+});
+
+test("given a paired Home grant, should fence launch by the exact machine and account", async (t) => {
+  const f = await fixture(t);
+  const paired = f.connect();
+  const request = {
+    op: "workspace.terminal", operationId: "home-first", machine: "local",
+    projectId: "/private/state/home", target: "root",
+  };
+  assert.equal((await paired.request(request)).state, "failed");
+  assert.equal(f.requests.some((r) => r.type === "spawn_machine_home"), false);
+
+  f.grantHome(request.projectId);
+  const result = await paired.request({ ...request, operationId: "home-authorized" });
+  assert.equal(result.state, "succeeded");
+  assert.equal(result.detail.agentId, "ag-home-first");
+  const sent = f.requests.find((r) => r.type === "spawn_machine_home");
+  assert.equal(sent.scope, request.projectId);
+  assert.equal(sent.launch.project_root, "");
+
+  const current = await paired.request({ ...request, op: "workspace.inventory" });
+  assert.equal(current.project.isMachineHome, true);
+  assert.deepEqual(current.agents.map((agent) => agent.id), ["ag-home-first"]);
+  assert.deepEqual(current.worktrees, []);
+
+  f.reportHome("/private/state/different-home");
+  assert.equal((await paired.request({ ...request, operationId: "home-repointed" })).state, "failed");
+  f.grantHome(null);
+  await assert.rejects(paired.request({
+    op: "workspace.operation", operationId: "home-authorized",
+  }), /Home grant removed/);
+  await assert.rejects(paired.request({ ...request, operationId: "home-authorized" }), /Home grant removed/);
+  await assert.rejects(paired.request({ ...request, op: "workspace.inventory" }), /registered available project/i);
+  assert.equal(f.requests.filter((r) => r.type === "spawn_machine_home").length, 1);
 });

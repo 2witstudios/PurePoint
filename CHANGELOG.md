@@ -5,6 +5,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 ## [Unreleased]
 
 ### Added
+- Start agents and terminals in your Home folder on this computer or a connected machine, with no Git project required. Find them under their machine in **Environments**, use the machine’s **+** to launch a session or add a Git project, or run `pu --home spawn` from the CLI. Paired iPhone and iPad devices can access Home when the owner grants it for that machine.
 - Create nested worktrees from Cmd+N or the sidebar plus. Child worktrees start at their parent branch and appear below it on connected clients. Use `pu worktree-base` for the child PR target. Existing projects need the one-time `pu migrate-worktrees` conversion.
 - Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.
 - Use `pu send --steer` or the chat composer's send options to steer Codex or ask Claude to interrupt and send next. The receipt reports whether the message joined the turn, went into the queue, or has an uncertain outcome.

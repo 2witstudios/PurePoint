@@ -15,7 +15,11 @@
 
 import type { SidebarSelection } from '../../model/sidebarItem.ts';
 import type { AppState } from '../../state/appState.ts';
-import { type CommandPaletteRequest, openCommandPalette } from '../palette/openPalette.ts';
+import {
+  type CommandPaletteRequest,
+  openCommandPalette,
+  showMachinePalette,
+} from '../palette/openPalette.ts';
 import { useMachineSheets } from './machineSheets.ts';
 import type {
   SidebarOutlineCallbacks,
@@ -103,8 +107,8 @@ export function wireCallbacks(
       app.machines.find((candidate) => candidate.machine.id === machineId)?.startDaemon();
     },
 
-    onOpenRemoteProject: (machineId) => {
-      useMachineSheets.getState().openFolderPicker(machineId);
+    onShowMachinePalette: (machineId) => {
+      showMachinePalette(app, machineId);
     },
 
     onKillWorktreeAgents: (projectId, worktreeId) => {

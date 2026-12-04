@@ -84,7 +84,7 @@ describe('Machines', () => {
 
   it('given the folder picker, should open a project on the machine', async () => {
     const machine = machineRow('local');
-    const add = machine.$('button[aria-label="Open Remote Project"]');
+    const add = machine.$('button[aria-label="Open Machine Launcher"]');
     const settings = '.sidebar-footer button[aria-label="Settings"]';
     const focusFooter = () =>
       browser.execute(
@@ -103,6 +103,12 @@ describe('Machines', () => {
     await focusFooter();
     await machine.moveTo();
     await add.click();
+    const palette = $('[data-testid="command-palette"]');
+    await expect(palette).toBeDisplayed();
+    await expect(palette.$('span=Terminal')).toBeDisplayed();
+    await expect(palette.$('span=Worktree')).not.toBeExisting();
+    await palette.$('span=Add Project…').doubleClick();
+    await expect(palette).not.toBeExisting();
     const picker = $('[data-testid="remote-folder-picker"]');
     await expect(picker).toBeDisplayed();
     // It starts at the machine user's home, listing folders through the machine's daemon.
@@ -122,6 +128,36 @@ describe('Machines', () => {
     await expect(machineRow('local')).toHaveAttribute('aria-label', 'local (fakehost): 1 project', {
       wait: 30_000,
     });
+  });
+
+  it('given a focused remote machine, should launch a Home terminal with the new agent shortcut', async () => {
+    await machineRow('local').click();
+    await browser.keys(['Control', 'Shift', 'n']);
+    const palette = $('[data-testid="command-palette"]');
+    await expect(palette.$('.palette-scope')).toHaveText(expect.stringContaining('local / Home'));
+    await palette.$('span=Terminal').doubleClick();
+    await expect(palette.$('textarea[aria-label="Prompt"]')).toBeFocused();
+    await browser.keys(['Enter']);
+    await expect(palette).not.toBeExisting({ wait: 15_000 });
+
+    let homeAgentId = '';
+    await browser.waitUntil(
+      async () => {
+        const { stdout } = await remote.pu(['--home', 'status', '--json'], remoteHome);
+        homeAgentId = /"id"\s*:\s*"(ag-home-[^"]+)"/.exec(stdout)?.[1] ?? '';
+        return homeAgentId !== '';
+      },
+      { timeout: 30_000, timeoutMsg: 'remote Home session did not appear' },
+    );
+    await expect(agentRow(homeAgentId)).toBeExisting({ wait: 30_000 });
+    await expect(
+      $(`[data-testid="terminal-pane"][data-agent-id="${homeAgentId}"] .xterm`),
+    ).toBeDisplayed();
+    expect(existsSync(join(remoteHome, '.git'))).toBe(false);
+    expect(existsSync(join(remoteHome, '.pu', 'manifest.json'))).toBe(false);
+
+    const { stdout: localStatus } = await local.pu(['--home', 'status', '--json']);
+    expect(localStatus).not.toContain(homeAgentId);
   });
 
   it('given an agent on the machine, should stream its terminal over the relay', async () => {

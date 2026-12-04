@@ -126,7 +126,10 @@ export interface ProjectStateFields {
   readonly isUnavailable: boolean;
 }
 
+import { type MachineHome, spawnHomeRequest } from './machineHome.ts';
+
 export interface ProjectStateOptions {
+  readonly homeInfo?: MachineHome;
   readonly projectRoot: string;
   /** The machine that owns the project; null for this PC. */
   readonly machineId?: string | null;
@@ -182,6 +185,7 @@ export class ProjectState {
   /** Remote projects write their layout through their machine; quit and disconnect flush it. */
   readonly remoteLayoutSaver: RemoteLayoutSaver | null;
   readonly channel: ChannelState;
+  homeInfo: MachineHome | null;
 
   registry: WorkspaceRegistry | null;
   owner: ProjectStateOwner | null = null;
@@ -214,6 +218,7 @@ export class ProjectState {
 
   constructor(options: ProjectStateOptions) {
     this.projectRoot = options.projectRoot;
+    this.homeInfo = options.homeInfo ?? null;
     this.machineId = options.machineId ?? null;
     this.projectId = projectKeyId(projectKey(this.projectRoot, this.machineId));
     this.client = options.client ?? localDaemonClient;
@@ -254,8 +259,12 @@ export class ProjectState {
     return this.machineId !== null;
   }
 
+  get isMachineHome(): boolean {
+    return this.homeInfo !== null;
+  }
+
   get projectName(): string {
-    return lastPathComponent(this.projectRoot);
+    return this.isMachineHome ? 'Home' : lastPathComponent(this.projectRoot);
   }
 
   get rootAgents(): readonly AgentModel[] {
@@ -363,7 +372,7 @@ export class ProjectState {
         (id) => id,
         () => null,
       );
-      this.channel.startBackground();
+      if (!this.isMachineHome) this.channel.startBackground();
       this.startSubscriptions();
       // Resume from the snapshot taken after init, not after a fixed delay: a slow first load
       // would otherwise resume against the agents from before init and leave new ones paused.
@@ -379,7 +388,7 @@ export class ProjectState {
         this.logBackground(error, `loading ${root} after opening it`);
         return;
       }
-      if (!keepsSuspendedAgents) this.resumeSuspendedAgents();
+      if (!keepsSuspendedAgents && !this.isMachineHome) this.resumeSuspendedAgents();
     })();
   }
 
@@ -394,7 +403,7 @@ export class ProjectState {
     this.resubscribeTask = null;
     this.store.setState({ hasLoadedWorktrees: false });
     this.startRemoteLayoutRestore();
-    this.channel.startBackground();
+    if (!this.isMachineHome) this.channel.startBackground();
     // Status and grid stream from the machine's daemon, like a local project's.
     this.startSubscriptions();
     void (async () => {
@@ -668,10 +677,12 @@ export class ProjectState {
       mode: spawnMode(),
     } as const;
     this.sendDaemonRequest(
-      this.withWorktreeParent(
-        request,
-        options.isWorktree ? this.worktreeParentForSelection(options.selection) : null,
-      ),
+      this.isMachineHome
+        ? this.scopedSpawn(request)
+        : this.withWorktreeParent(
+            request,
+            options.isWorktree ? this.worktreeParentForSelection(options.selection) : null,
+          ),
       (response) => {
         if (response.type !== 'spawn_result') return;
         if (this.owner?.projectState(this.projectId) != null) {
@@ -680,6 +691,18 @@ export class ProjectState {
         this.owner?.setPendingSelectAgentId(response.agent_id);
       },
     );
+  }
+
+  reopenHomeTerminal(agentId: string): void {
+    if (!this.isMachineHome) return;
+    this.sendDaemonRequest(
+      { type: 'resume', project_root: this.projectRoot, agent_id: agentId },
+      () => {},
+    );
+  }
+
+  private scopedSpawn(launch: Extract<Request, { type: 'spawn' }>): Request {
+    return this.isMachineHome ? spawnHomeRequest(this.projectRoot, launch) : launch;
   }
 
   /**
@@ -703,7 +726,7 @@ export class ProjectState {
     const spawnWorktree = containerWorktreeId(workspace.container);
 
     registry.reserveSurface(root, workspaceId, surfaceId);
-    const request: Request = {
+    const request = this.scopedSpawn({
       type: 'spawn',
       project_root: this.projectRoot,
       prompt: options.prompt,
@@ -714,7 +737,7 @@ export class ProjectState {
       command: options.command ?? null,
       placement: { workspace: workspaceId, surface: surfaceId },
       mode: spawnMode(),
-    };
+    });
 
     // Another app showing this project must see the new tab before the agent appears, or it has
     // nowhere to put it: write the layout first.
@@ -852,6 +875,7 @@ export class ProjectState {
         this.createWorktree(result.name, parentWorktreeId);
         return;
       case 'openFilePane':
+      case 'addProject':
       case 'openBrowserPane':
         return; // Only offered by pane-targeted palettes, which handle it themselves.
     }

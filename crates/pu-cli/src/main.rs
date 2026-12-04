@@ -22,6 +22,9 @@ struct Cli {
     /// Route a command to this project; overrides PU_PROJECT_ROOT and cwd
     #[arg(long, global = true, value_name = "ROOT")]
     project: Option<String>,
+    /// Use the selected daemon account's Home workspace, without a Git project
+    #[arg(long, global = true, conflicts_with = "project")]
+    home: bool,
     /// Connect to a specific daemon socket
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<std::path::PathBuf>,
@@ -58,19 +61,19 @@ enum Commands {
         #[arg(short, long)]
         name: Option<String>,
         /// Base branch
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "home")]
         base: Option<String>,
         /// Spawn in project root (no worktree)
         #[arg(long, conflicts_with = "worktree")]
         root: bool,
         /// Add to existing worktree
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "home")]
         worktree: Option<String>,
         /// Create a child of this worktree ID on the selected project and machine
-        #[arg(long, value_name = "ID", conflicts_with_all = ["root", "worktree", "top_level"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["root", "worktree", "top_level", "home"])]
         parent_worktree: Option<String>,
         /// Create a top-level worktree even when running in a managed worktree
-        #[arg(long, conflicts_with_all = ["root", "worktree"])]
+        #[arg(long, conflicts_with_all = ["root", "worktree", "home"])]
         top_level: bool,
         /// Use a saved prompt template by name
         #[arg(long, conflicts_with = "file")]
@@ -97,7 +100,7 @@ enum Commands {
         #[arg(long)]
         no_trigger: bool,
         /// Bind an idle trigger to this agent (name of trigger in .pu/triggers/)
-        #[arg(long, conflicts_with = "no_trigger")]
+        #[arg(long, conflicts_with_all = ["no_trigger", "home"])]
         trigger: Option<String>,
         /// Run the agent as a chat the daemon drives, with no terminal
         #[arg(long, conflicts_with = "terminal")]
@@ -136,7 +139,7 @@ enum Commands {
     /// Show workspace status
     Status {
         /// Summarize every registered project, independent of cwd
-        #[arg(long, conflicts_with_all = ["agent", "project"])]
+        #[arg(long, conflicts_with_all = ["agent", "project", "home"])]
         global: bool,
         /// Show single agent status
         #[arg(long)]
@@ -1043,6 +1046,16 @@ async fn async_main() {
         std::thread::spawn(skill::ensure_plugin_current);
     }
 
+    if cli.home {
+        match commands::spawn::machine_home_scope(&socket).await {
+            Ok(scope) => commands::set_project_override(scope),
+            Err(error) => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // A command's own exit status (`pu wait`), applied after the forward closes.
     let mut exit_code = 0;
     let result = match cli.command {
@@ -1102,6 +1115,7 @@ async fn async_main() {
                 no_trigger,
                 trigger,
                 mode,
+                cli.home,
                 json,
             )
             .await

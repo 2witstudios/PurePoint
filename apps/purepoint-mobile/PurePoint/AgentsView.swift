@@ -190,12 +190,18 @@ struct WorkspaceTarget: Identifiable, Equatable {
     let projectName: String
     var worktree: String? = nil
     var branch: String? = nil
+    var isMachineHome = false
     var id: String { WorkspaceLocation.key([host, machine, project, worktree ?? ""]) }
     var path: String { [machineName, projectName, branch ?? "root"].joined(separator: " · ") }
 
     static func forAgent(_ agent: ControlledAgent, machine: AgentMachine, host: String) -> Self? {
-        guard let project = agent.projectRoot,
-              let registered = machine.registeredProjects?.first(where: { $0.id == project && $0.available })
+        guard let project = agent.projectRoot else { return nil }
+        if let home = machine.machineHome, home.id == project {
+            guard home.available, agent.worktreeId == nil else { return nil }
+            return Self(host: host, machine: machine.id, machineName: machine.name,
+                        project: project, projectName: "Home", isMachineHome: true)
+        }
+        guard let registered = machine.registeredProjects?.first(where: { $0.id == project && $0.available })
         else { return nil }
         let worktree = machine.worktrees?.first { $0.projectId == project && $0.id == agent.worktreeId && $0.status == "active" }
         guard agent.worktreeId == nil || worktree != nil else { return nil }
@@ -430,7 +436,8 @@ struct AgentManagement: ViewModifier {
     }
     static func request(_ kind: String, _ entry: AgentShortcut, model: AgentControlModel, name: String? = nil) -> QuickLaunch? {
         guard let project = entry.agent.projectRoot else { return nil }
-        let projectName = entry.machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
+        let projectName = entry.machine.machineHome?.id == project ? "Home"
+            : entry.machine.registeredProjects?.first { $0.id == project }?.name ?? URL(fileURLWithPath: project).lastPathComponent
         let branch = entry.machine.worktrees?.first { $0.projectId == project && $0.id == entry.agent.worktreeId }?.branch
         return QuickLaunch(id: UUID().uuidString, host: entry.scope.host, machine: entry.machine.id, machineName: entry.machine.name, project: project, projectName: projectName, worktree: entry.agent.worktreeId, branch: branch, kind: kind, label: entry.agent.displayName, name: name?.trimmingCharacters(in: .whitespacesAndNewlines), agentId: entry.agent.id)
     }
@@ -652,7 +659,7 @@ struct HomeView: View {
                 pointGuardRow
                 notices
                 if model.permission != .off {
-                    sectionHeader("MACHINES")
+                    sectionHeader("ENVIRONMENTS")
                     ForEach(model.machines) { machine in machineTree(machine) }
                     if model.machines.isEmpty && !model.loading && model.connected {
                         Text("No machines. Pull to refresh, or register a project with pu on your computer.").font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
@@ -671,7 +678,7 @@ struct HomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $launchTarget) { target in
             LaunchDialog(model: model, actions: actions, target: target, open: openAgent,
-                         newWorktree: { creatingWorktree = target })
+                         newWorktree: target.isMachineHome ? nil : { creatingWorktree = target })
         }
         .modifier(AgentManagement(model: model, actions: actions, renaming: $renaming, stopping: $stopping, creatingWorktree: $creatingWorktree, open: openAgent))
         .sheet(item: $reordering) { machine in ProjectOrderSheet(model: model, actions: actions, machine: machine) }
@@ -772,6 +779,13 @@ struct HomeView: View {
             Text(machine.name).font(.subheadline.weight(.semibold)).lineLimit(1)
             Spacer()
             Text(!model.connected ? "Unavailable" : machine.online ? "Online" : "Offline").font(.caption).foregroundStyle(WorkspaceSidebarPalette.secondaryText)
+            if let home = machine.machineHome {
+                plusButton("New in Home on \(machine.name)") {
+                    launchTarget = WorkspaceTarget(
+                        host: model.bridgeIdentity, machine: machine.id, machineName: machine.name,
+                        project: home.id, projectName: "Home", isMachineHome: true)
+                }.disabled(!online || !home.available)
+            }
         }.padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle()).onTapGesture { toggle(machineKey) }
         .contextMenu {
             Button("Reorder Projects…", systemImage: "arrow.up.arrow.down") { reordering = machine }
@@ -785,6 +799,12 @@ struct HomeView: View {
             }
             if machine.metadataStatus != nil && machine.metadataStatus != "complete" {
                 NoticeBanner(text: machine.metadataError ?? "Project metadata incomplete. Refresh to retry.").padding(.leading, 28).padding(.bottom, 4)
+            }
+            if let home = machine.machineHome {
+                ForEach(machine.agents.filter { $0.projectRoot == home.id }) { agent in
+                    agentRow(machine, agent, indent: 42)
+                }
+                startingRows(machine: machine.id, project: home.id, worktree: nil, indent: 42)
             }
             ForEach(machine.registeredProjects ?? []) { project in projectTree(machine, project, online: online) }
             if machine.registeredProjects == nil {

@@ -152,6 +152,9 @@ struct SidebarFooter: View {
     }
 
     private func showCommandPalette() {
+        #if os(macOS)
+        if appState.showEnvironmentPaletteIfSelected(settings: settingsState) { return }
+        #endif
         if selection == .nav(.dashboard) || appState.registry?.activeWorkspace?.isPointGuard == true {
             appState.newPointGuardTab()
             return

@@ -13,7 +13,15 @@ extension SidebarOutlineViewController {
         case .worktree, .workspace:
             guard let project = owningProject(for: node) else { return }
             onShowCommandPalette?(project, SidebarTree.selection(for: node), false)
-        case .machine, .sectionHeader:
+        case .localMachine:
+            #if os(macOS)
+            onShowMachinePalette?(nil)
+            #endif
+        case .machine(let machine):
+            #if os(macOS)
+            if machine.state.isDaemonRunning { onShowMachinePalette?(machine) }
+            #endif
+        case .sectionHeader:
             break
         }
     }

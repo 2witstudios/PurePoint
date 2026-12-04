@@ -27,6 +27,7 @@ enum SidebarNavItem: String, CaseIterable, Identifiable {
 /// a pane to reappear as its own row: there is no representation for such a row.
 enum SidebarSelection: Hashable {
     case nav(SidebarNavItem)
+    case environment(UUID?)  // nil for the local machine
     case workspace(String)
     case worktree(String, projectId: String? = nil)
     case channel(String)  // ProjectKey.id
@@ -40,9 +41,10 @@ class SidebarNode {
         case project(ProjectState)
         case worktree(WorktreeModel)
         case workspace(Workspace)
-        /// The "Machines" section title below the local projects.
+        /// The Environments section title.
         case sectionHeader(String)
         case machine(MachineState)
+        case localMachine(name: String, home: ProjectState?)
     }
 
     let kind: Kind
@@ -75,13 +77,14 @@ class SidebarNode {
         case .worktree(let w): return w.id
         case .workspace(let w): return w.id
         case .sectionHeader(let title): return "section:" + title.uppercased()
-        case .machine(let m): return "machine-node:" + m.machine.id.uuidString.lowercased()
+        case .machine(let m): return Self.machineID(m.machine.id)
+        case .localMachine: return Self.machineID(nil)
         }
     }
 
     var isExpandable: Bool {
         switch kind {
-        case .project, .worktree, .machine: return true
+        case .project, .worktree, .machine, .localMachine: return true
         case .workspace, .sectionHeader: return false
         }
     }
@@ -90,7 +93,13 @@ class SidebarNode {
         switch kind {
         case .project, .worktree: return true
         case .workspace(let workspace): return !workspace.agentIds.isEmpty
-        case .machine, .sectionHeader: return false
+        #if os(macOS)
+        case .localMachine: return true
+        case .machine(let machine): return machine.state.isDaemonRunning
+        #else
+        case .localMachine, .machine: return false
+        #endif
+        case .sectionHeader: return false
         }
     }
 }
@@ -138,7 +147,11 @@ extension SidebarNode {
         rowKey("machine", machineId.uuidString.lowercased())
     }
 
-    /// The Machines section title.
+    static func machineID(_ machineId: UUID?) -> String {
+        "machine-node:" + (machineId?.uuidString.lowercased() ?? "local")
+    }
+
+    /// The Environments section title.
     static func sectionHeaderNode(_ title: String) -> SidebarNode {
         SidebarNode(kind: .sectionHeader(title), rowKey: rowKey("section", title.uppercased()))
     }

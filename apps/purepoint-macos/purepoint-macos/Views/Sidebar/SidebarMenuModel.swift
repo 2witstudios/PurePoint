@@ -41,7 +41,7 @@ enum SidebarMenus {
         case .worktree(let worktree): return worktreeMenu(worktree)
         case .project(let project): return projectMenu(project)
         case .machine(let machine): return machineMenu(machine)
-        case .sectionHeader: return []
+        case .sectionHeader, .localMachine: return []
         }
     }
 

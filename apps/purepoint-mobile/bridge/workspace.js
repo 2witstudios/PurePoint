@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { daemonRequest, inventoryAgent } from "./daemon.js";
+import { grantedHome, readHomeAgents } from "./machine-home.js";
 
 export const workspaceFeatures = Object.freeze({
   version: 1,
@@ -252,6 +254,7 @@ export function workspaceConnection({
   identity,
   permission,
   management,
+  homeGrant = (_machineId) => null,
   ledger,
   daemons,
 }) {
@@ -265,8 +268,10 @@ export function workspaceConnection({
     )
       fail("permission", "Current device grant does not allow this operation");
   };
-  const visible = (record) => {
+  const visible = (record, homeBinding) => {
     allowed(false);
+    if (homeBinding && homeGrant(homeBinding.machine) !== homeBinding.scope)
+      fail("permission", "Home grant removed");
     return permission() === "control" && management()
       ? record
       : {
@@ -277,6 +282,17 @@ export function workspaceConnection({
         };
   };
   const registeredProject = async (machine, r, signal, check) => {
+    if (homeGrant(machine.id) === r.projectId) {
+      const home = await grantedHome(machine, homeGrant, { signal }, check);
+      if (!home || ![
+        "workspace.inventory", "workspace.catalog", "workspace.rename", "workspace.stop",
+        "workspace.spawn", "workspace.terminal",
+      ].includes(r.op))
+        fail("target", "Operation requires a registered Git project or granted Home workspace");
+      if (!home.available && !["workspace.inventory", "workspace.rename", "workspace.stop"].includes(r.op))
+        fail("target", "Home is unavailable");
+      return { id: home.scope, name: "Home", available: home.available, isMachineHome: true };
+    }
     const { projects } = await readInventory(machine, "projects", { signal });
     check();
     const project = projects.find((p) => p.project_root === r.projectId);
@@ -292,6 +308,13 @@ export function workspaceConnection({
     check();
     const project = await registeredProject(machine, r, signal, check);
     if (r.op === "workspace.removeProject") return { machine, project };
+    if (project.isMachineHome) {
+      const [agents, health] = await Promise.all([
+        readHomeAgents(machine, { scope: project.id }, { signal }, check),
+        daemonRequest(machine.socket, { type: "health" }, { signal }),
+      ]);
+      return { machine, project, worktrees: [], agents, health };
+    }
 
     // A scoped read can inspect a directory even after it leaves the registry.
     // Keep the global membership check separate from the worktree and agent reads.
@@ -334,7 +357,7 @@ export function workspaceConnection({
       fail("target", "Every project must be registered on this machine");
     return { machine, project: null };
   };
-  const catalog = async (machine, projectId, signal, check) => {
+  const catalog = async (machine, projectId, signal, check, isHome = false) => {
     const config = await daemonRequest(
       machine.socket,
       { type: "get_config", project_root: projectId },
@@ -356,6 +379,7 @@ export function workspaceConnection({
       name: a.name,
       available: a.available,
     }));
+    if (isHome) return { agents, presets: [], terminalAvailable: config.terminal_available, complete: true };
     let presets = [],
       complete = true;
     try {
@@ -403,19 +427,22 @@ export function workspaceConnection({
     if (r.op === "workspace.operation") {
       if (!validOperation(r.operationId))
         fail("invalid", "Operation ID required");
+      const receipt = ledger.get(key);
       return visible(
-        ledger.get(key)?.result ?? {
+        receipt?.result ?? {
           operationId: r.operationId,
           state: "unknown",
           message:
             "No process-lifetime record; do not resend. Refresh inventory and review before a new launch.",
         },
+        receipt?.homeBinding,
       );
     }
     const mutation = !["workspace.catalog", "workspace.inventory"].includes(
       r.op,
     );
     allowed(mutation);
+    const homeScope = homeGrant(r.machine) === r.projectId ? r.projectId : null;
     let entry;
     if (mutation) {
       if (!validOperation(r.operationId))
@@ -442,12 +469,13 @@ export function workspaceConnection({
             "duplicate",
             "Operation in flight; query workspace.operation with the same operationId",
           );
-        return visible(existing.result);
+        return visible(existing.result, existing.homeBinding);
       }
       if (ledger.size >= 2048)
         fail("capacity", "Operation ledger full; no mutation dispatched");
       entry = {
         payload,
+        homeBinding: homeScope === null ? null : { machine: r.machine, scope: homeScope },
         result: { operationId: r.operationId, state: "pending" },
       };
       ledger.set(key, entry);
@@ -457,6 +485,8 @@ export function workspaceConnection({
     let dispatched = false;
     const check = () => {
       allowed(mutation);
+      if (homeScope !== null && homeGrant(r.machine) !== homeScope)
+        fail("permission", "Home grant removed");
       if (abort.signal.aborted) fail("permission", "Operation fenced");
     };
     try {
@@ -464,7 +494,7 @@ export function workspaceConnection({
         r.op === "workspace.reorderProjects" ? resolveOrder : resolve
       )(r, abort.signal, check);
       if (r.op === "workspace.catalog") {
-        const choices = await catalog(machine, project.id, abort.signal, check);
+        const choices = await catalog(machine, project.id, abort.signal, check, project.isMachineHome);
         await registeredProject(machine, r, abort.signal, check);
         return choices;
       }
@@ -582,6 +612,8 @@ export function workspaceConnection({
           ...(r.base ? { base: r.base } : {}),
         };
       } else {
+        if (project.isMachineHome && r.target !== "root")
+          fail("target", "Home launches start at the machine account’s root");
         if (
           ![
             "root",
@@ -607,7 +639,7 @@ export function workspaceConnection({
           fail("invalid", "Root/new target cannot include existing worktree");
         if (r.target === "newWorktree" && !bounded(r.name, 80))
           fail("invalid", "New worktree name required");
-        const choices = await catalog(machine, project.id, abort.signal, check);
+        const choices = await catalog(machine, project.id, abort.signal, check, project.isMachineHome);
         let prompt = "",
           agent = "terminal";
         if (r.op === "workspace.spawn") {
@@ -680,6 +712,13 @@ export function workspaceConnection({
       }
       if (project && r.op !== "workspace.removeProject")
         await registeredProject(machine, r, abort.signal, check);
+      if (project?.isMachineHome && ipc.type === "spawn") {
+        ipc = {
+          type: "spawn_machine_home", scope: project.id,
+          request_id: createHash("sha256").update(key).digest("hex"),
+          launch: { ...ipc, project_root: "" },
+        };
+      }
       check();
       dispatched = true;
       const reply = await daemonRequest(machine.socket, ipc, {
@@ -711,7 +750,7 @@ export function workspaceConnection({
             reply.error ??
             "The daemon could not remove the worktree directory.",
         };
-        return visible(entry.result);
+        return visible(entry.result, entry.homeBinding);
       }
       if (
         r.op === "workspace.removeProject" &&
@@ -784,7 +823,7 @@ export function workspaceConnection({
       abort.abort();
       pending.delete(abort);
     }
-    return visible(entry.result);
+    return visible(entry.result, entry.homeBinding);
   };
   return {
     request,

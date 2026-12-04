@@ -508,6 +508,36 @@ describe('CommandPaletteHost', () => {
     },
   );
 
+  it('uses local Home for New Agent when no workspace or environment is selected', async () => {
+    const app = new AppState({
+      client: {
+        send(request): Promise<Response> {
+          if (request.type === 'open_machine_home') {
+            return Promise.resolve({
+              type: 'machine_home',
+              scope: '/private/machine-home',
+              cwd: '/users/example',
+              available: true,
+            });
+          }
+          return Promise.resolve({ type: 'ok' });
+        },
+      },
+      startProject: () => {},
+      storage: null,
+    });
+    app.openProject('/fixture/project');
+    app.updateActiveProject(null);
+    render(<CommandPaletteHost />);
+
+    showNewAgentPalette(app);
+
+    await screen.findByText('This machine / Home · /users/example');
+    expect(screen.getByText('Terminal', { exact: true })).toBeInTheDocument();
+    expect(screen.getByText('Add Project…')).toBeInTheDocument();
+    expect(screen.queryByText('Worktree', { exact: true })).toBeNull();
+  });
+
   it('shows the presented palette, dismisses it on a click outside and after a choice', () => {
     const onSelect = vi.fn();
     render(<CommandPaletteHost />);

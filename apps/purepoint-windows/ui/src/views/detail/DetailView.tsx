@@ -45,6 +45,11 @@ function SelectedContent({ selection }: { selection: SidebarSelection }) {
   const registry = app.registry;
 
   switch (selection.kind) {
+    case 'environment': {
+      const name = app.machines.find((machine) => machine.machine.id === selection.id)?.machine
+        .name;
+      return <ScreenPlaceholder icon="desktopcomputer" title={name ?? 'This machine'} />;
+    }
     // Every workspace renders as a grid; a one-pane workspace is a grid of one.
     case 'workspace': {
       if (registry === null) {

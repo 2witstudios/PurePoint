@@ -410,6 +410,10 @@ impl Engine {
             return error;
         }
         let root_path = Path::new(&project_root);
+        let root_cwd = match self.verify_root_agent_cwd(&project_root).await {
+            Ok(cwd) => cwd,
+            Err(error) => return error,
+        };
 
         if let Err(error) = self.read_manifest_async(&project_root).await {
             return Self::error_response(&error);
@@ -445,10 +449,7 @@ impl Engine {
         let mut argument_reason = None;
         let health = if !terminal_only && asked != Some(AgentMode::Terminal) {
             match Self::prepare_chat_command(&agent_cfg, &agent_type, no_auto, &extra_args) {
-                Ok(_) => Some(
-                    self.agent_health(&agent_type, &agent_cfg, &project_root)
-                        .await,
-                ),
+                Ok(_) => Some(self.agent_health(&agent_type, &agent_cfg, root_cwd).await),
                 Err(Response::Error { code, message }) if mode == Some(AgentMode::Chat) => {
                     return Response::Error {
                         code,
@@ -569,7 +570,13 @@ impl Engine {
             (None, None)
         };
 
-        let agent_id = pu_core::id::agent_id();
+        // Home IDs use a distinct namespace so a pairing bridge can fence
+        // conversation operations before forwarding an unscoped agent request.
+        let agent_id = if self.is_machine_home(&project_root) {
+            format!("ag-home-{}", pu_core::id::session_id())
+        } else {
+            pu_core::id::agent_id()
+        };
         let creating_new_worktree = !root && worktree.is_none();
         let agent_name = if creating_new_worktree {
             // Worktree spawns require a user-provided name (becomes the branch slug)
@@ -763,7 +770,7 @@ impl Engine {
                     .to_string_lossy()
                     .to_string()
             } else {
-                project_root.to_string()
+                root_cwd.to_owned()
             };
             (dir, wt_id)
         } else {
