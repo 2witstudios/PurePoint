@@ -49,6 +49,7 @@ export interface ProjectRenderState {
   readonly channelUnread: number;
   readonly isUnavailable: boolean;
   readonly layoutError: string | null;
+  readonly worktreeMigrationRequired: boolean;
   readonly liveRootAgentCount: number;
   readonly projectRoot: string;
   readonly rootWorkspaces: readonly WorkspaceRenderState[];
@@ -91,6 +92,7 @@ function projectRenderState(
     channelUnread: project.channelUnread,
     isUnavailable: project.isUnavailable,
     layoutError: projectIsRemote(project) ? project.layoutError : null,
+    worktreeMigrationRequired: project.worktreeMigrationRequired === true,
     liveRootAgentCount: project.rootAgents.filter(isAgentAlive).length,
     projectRoot: project.projectId,
     rootWorkspaces: workspaces
@@ -580,29 +582,35 @@ function presentProject(project: ProjectSnapshot, hasChildren: boolean): Sidebar
   const unreadCount = project.channelUnread;
   const prominent = projectIsProminent(hasChildren, unreadCount);
   const layoutError = projectIsRemote(project) ? project.layoutError : null;
-  const availability = project.isUnavailable
-    ? ', unavailable'
-    : layoutError === null
-      ? ''
-      : ', ' + layoutError;
+  const migration = 'Worktree migration required';
   const unread = unreadCount > 0 ? `, ${String(unreadCount)} unread channel messages` : '';
+  const details = project.isUnavailable
+    ? 'unavailable'
+    : project.worktreeMigrationRequired === true
+      ? migration
+      : layoutError;
   const status = project.isUnavailable
     ? {
         notes: [{ text: 'Unavailable', tone: 'quiet' }] as const,
         tooltip:
           "The machine's daemon is unreachable. Unsaved file tabs are kept until it is back.",
       }
-    : layoutError === null
-      ? {}
-      : {
-          warning: 'Layout error',
-          tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
-        };
+    : project.worktreeMigrationRequired === true
+      ? {
+          warning: migration,
+          tooltip: migration + '. Select this project for upgrade instructions.',
+        }
+      : layoutError === null
+        ? {}
+        : {
+            warning: 'Layout error',
+            tooltip: layoutError + ' Retrying; choose Retry Layout to try now.',
+          };
   return rowPresentation(title, 'project', {
     nameSize: 13,
     nameIsMedium: prominent,
     unreadCount,
-    accessibilityLabel: title + availability + unread,
+    accessibilityLabel: title + (details === null ? '' : ', ' + details) + unread,
     ...status,
   });
 }

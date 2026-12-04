@@ -492,6 +492,17 @@ describe('SidebarOutlineViewController', () => {
     }
   });
 
+  it('flags the project that needs worktree migration until it refreshes', () => {
+    const project = makeSidebarProject('/tmp/legacy', 0, { worktreeMigrationRequired: true });
+    const view = renderOutline({ projects: [project] });
+    const row = requireRow(projectKey(project));
+    expect(within(row).getByLabelText('Worktree migration required')).toBeInTheDocument();
+    expect(row).toHaveAttribute('title', expect.stringContaining('upgrade instructions'));
+
+    view.update({ projects: [{ ...project, worktreeMigrationRequired: false }] });
+    expect(within(row).queryByLabelText('Worktree migration required')).not.toBeInTheDocument();
+  });
+
   it('shows a remote layout error until the project becomes unavailable', () => {
     const layoutError = 'Could not read the layout';
     const project = { ...makeProject('/tmp/remote-project'), layoutError };

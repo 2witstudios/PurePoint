@@ -29,11 +29,22 @@ struct ProjectDetailView: View {
                 .frame(width: 200)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
-            if let message = project.worktreeMigrationMessage {
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
+            if project.worktreeMigrationMessage != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Worktree migration required", systemImage: "exclamationmark.triangle")
+                        .font(.headline)
+                    Text("On the project host, use PurePoint v0.14 or newer and the current CLI. Open a terminal in the primary project checkout.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Preview with `pu migrate-worktrees`. Review the preview, then run `pu migrate-worktrees --apply`.")
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("With the current CLI, add `--all` to both commands to migrate every registered project on this host. If saved agent recovery requires a relaunch, do it once after finishing all affected projects.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Check Again") { project.refresh() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
                 Divider()
             }
             if selectedTab == .channel {

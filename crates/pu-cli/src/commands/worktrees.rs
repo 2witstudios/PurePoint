@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pu_core::canon::{canonicalize, same_path};
-use pu_core::manifest;
+use pu_core::error::PuError;
 use pu_core::protocol::{InventoryKind, Request, Response};
+use pu_core::{manifest, paths};
 
 use crate::{client, commands, daemon_ctrl, error::CliError, output};
 
@@ -215,22 +216,143 @@ fn verify_pr_branches(
     Ok(())
 }
 
-pub fn migrate(apply: bool, parent: Vec<String>, json: bool) -> Result<(), CliError> {
+pub fn migrate(all: bool, apply: bool, parent: Vec<String>, json: bool) -> Result<(), CliError> {
+    if all {
+        return migrate_registered_projects(apply, json);
+    }
+
     let overrides = migration_overrides(parent)?;
-    // Unlike normal operations, locating a v1 checkout must not deserialize
-    // its manifest as v2.
+    // Locating a v1 checkout must not deserialize its manifest as v2.
     let report = manifest::migrate_worktrees(
         Path::new(&commands::project_root_string()?),
         apply,
         &overrides,
     )
-    .map_err(|error| CliError::Other(error.to_string()))?;
-    if json {
-        println!("{}", serde_json::to_string(&report)?);
-    } else {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+    .map_err(CliError::WorkspaceManifest)?;
+    print_migration_report(&report, json)?;
+    if report.applied {
+        migration_applied();
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum MigrationRegistry {
+    Current {
+        registered: Vec<PathBuf>,
+        #[serde(default)]
+        removed: Vec<PathBuf>,
+        #[serde(default)]
+        legacy_pending: Vec<PathBuf>,
+    },
+    Legacy(Vec<PathBuf>),
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectMigration {
+    project_root: PathBuf,
+    #[serde(flatten)]
+    outcome: MigrationOutcome,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum MigrationOutcome {
+    Report(manifest::WorktreeMigrationReport),
+    Failed { error: String },
+}
+
+fn migrate_registered_projects(apply: bool, json: bool) -> Result<(), CliError> {
+    let registry = paths::project_registry_path(&paths::daemon_socket_path()?);
+    let (registered, excluded) = match std::fs::read(&registry) {
+        Ok(bytes) => match serde_json::from_slice(&bytes)? {
+            MigrationRegistry::Current {
+                registered,
+                mut removed,
+                legacy_pending,
+            } => {
+                removed.extend(legacy_pending);
+                (registered, removed)
+            }
+            MigrationRegistry::Legacy(registered) => (registered, Vec::new()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let home = canonicalize(paths::home_dir()?)?;
+    let home_state = paths::machine_home_state_path(&registry);
+    let home_state = canonicalize(&home_state).unwrap_or(home_state);
+    let excluded: Vec<_> = excluded
+        .into_iter()
+        .map(|root| canonicalize(&root).unwrap_or(root))
+        .collect();
+    let mut seen = Vec::<PathBuf>::new();
+    let mut results = Vec::new();
+    let mut applied = false;
+    let mut failed = false;
+    for registered_root in registered {
+        if !registered_root.is_absolute() {
+            continue;
+        }
+        let root = canonicalize(&registered_root);
+        let project_root = root.as_ref().unwrap_or(&registered_root).clone();
+        if project_root.parent().is_none()
+            || home.starts_with(&project_root)
+            || project_root.starts_with(&home_state)
+            || excluded.iter().any(|root| same_path(root, &project_root))
+            || seen.iter().any(|root| same_path(root, &project_root))
+        {
+            continue;
+        }
+        seen.push(project_root.clone());
+        let outcome = match root
+            .map_err(PuError::from)
+            .and_then(|root| manifest::migrate_worktrees(&root, apply, &BTreeMap::new()))
+        {
+            Ok(report) => {
+                applied |= report.applied;
+                MigrationOutcome::Report(report)
+            }
+            Err(PuError::NotInitialized) => continue,
+            Err(error) => {
+                failed = true;
+                MigrationOutcome::Failed {
+                    error: error.to_string(),
+                }
+            }
+        };
+        results.push(ProjectMigration {
+            project_root,
+            outcome,
+        });
+    }
+    print_migration_report(&results, json)?;
+    if applied {
+        migration_applied();
+    }
+    if failed {
+        return Err(CliError::Other(
+            "worktree migration failed for one or more projects".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn print_migration_report(report: &impl serde::Serialize, json: bool) -> Result<(), CliError> {
+    if json {
+        println!("{}", serde_json::to_string(report)?);
+    } else {
+        println!("{}", serde_json::to_string_pretty(report)?);
+    }
+    Ok(())
+}
+
+fn migration_applied() {
+    eprintln!(
+        "Migration applied. Refresh affected projects in PurePoint. If saved agent sessions or held messages need startup recovery, relaunch PurePoint and its daemon once after finishing all migrations."
+    );
 }
 
 fn migration_overrides(parent: Vec<String>) -> Result<BTreeMap<String, Option<String>>, CliError> {

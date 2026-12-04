@@ -103,6 +103,7 @@ export interface ProjectSnapshot {
   readonly worktrees: readonly WorktreeModel[];
   /** False until the project's first snapshot has been read. */
   readonly hasLoadedWorktrees: boolean;
+  readonly worktreeMigrationRequired?: boolean;
   readonly isUnavailable: boolean;
   /** `project.channel.unreadCount`. */
   readonly channelUnread: number;

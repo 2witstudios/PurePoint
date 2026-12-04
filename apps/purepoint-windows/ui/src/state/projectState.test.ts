@@ -462,6 +462,52 @@ describe('ProjectState', () => {
     ).toBe(false);
   });
 
+  it('keeps migration guidance until an existing project refreshes successfully', async () => {
+    let migrated = false;
+    const {
+      project,
+      requests,
+      owner: o,
+    } = setup((request) =>
+      request.type === 'status' && migrated
+        ? status([], [worktreeEntry('existing', [])])
+        : { type: 'error', code: 'MANIFEST_MIGRATION_REQUIRED', message: 'v1 manifest' },
+    );
+    project.startWatching();
+    await until(() => project.snapshot().worktreeMigrationRequired === true);
+    expect(o.toasts).toEqual([]);
+    migrated = true;
+    project.handleManifestChanged();
+    await until(() => project.hasLoadedWorktrees);
+    expect(project.snapshot().worktreeMigrationRequired).toBe(false);
+    expect(project.worktrees.map((worktree) => worktree.id)).toEqual(['existing']);
+    expect(requests.some((request) => request.type === 'init')).toBe(false);
+  });
+
+  it('retries a pending project registration after migration without closing the project', async () => {
+    let migrated = false;
+    const {
+      project,
+      requests,
+      owner: o,
+    } = setup((request) => {
+      if (!migrated) {
+        return { type: 'error', code: 'MANIFEST_MIGRATION_REQUIRED', message: 'v1 manifest' };
+      }
+      return request.type === 'init' ? { type: 'init_result', created: false } : status();
+    });
+    project.startWatching('legacy');
+    await until(() => project.snapshot().worktreeMigrationRequired === true);
+    expect(project.isRegistering).toBe(true);
+    expect(o.toasts).toEqual([]);
+    migrated = true;
+    project.handleManifestChanged();
+    await until(() => project.hasLoadedWorktrees);
+    expect(project.snapshot().worktreeMigrationRequired).toBe(false);
+    expect(project.isRegistering).toBe(false);
+    expect(requests.filter((request) => request.type === 'init')).toHaveLength(2);
+  });
+
   it('refreshes on a manifest change', async () => {
     let agents = [report('ag-1')];
     const { project } = setup((request) =>

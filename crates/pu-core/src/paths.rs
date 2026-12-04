@@ -71,6 +71,12 @@ pub fn project_registry_path(socket: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
+pub fn machine_home_state_path(registry: &Path) -> PathBuf {
+    let mut path = registry.as_os_str().to_os_string();
+    path.push(".home");
+    PathBuf::from(path)
+}
+
 pub fn daemon_log_path() -> Result<PathBuf, std::io::Error> {
     Ok(global_pu_dir()?.join("daemon.log"))
 }

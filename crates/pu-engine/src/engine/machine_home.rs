@@ -32,9 +32,7 @@ struct LaunchReceipt {
 impl Engine {
     fn machine_home_state(&self) -> Option<PathBuf> {
         let registry = self.project_registry_path.as_ref()?;
-        let mut path = registry.as_os_str().to_owned();
-        path.push(".home");
-        Some(path.into())
+        Some(pu_core::paths::machine_home_state_path(registry))
     }
 
     pub(super) async fn open_machine_home(&self) -> Result<&MachineHome, Response> {
