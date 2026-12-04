@@ -320,21 +320,24 @@ extension ChatDomainTests {
                              body: .tool(name: "read", category: "read", title: "read", input: "", output: "Fixture notes")),
             ConversationItem(id: "assistant", turnId: "one", status: .completed, body: .assistantMessage(text: reply)),
         ]
+        var referenceSnapshot = try JSONDecoder().decode(ConversationSnapshot.self, from: Data("""
+            {"agent_id":"fixture-agent","revision":1,"thread":{"driver":"fixture"},
+             "capabilities":{"interrupt":true,"attachments":true},"items":[],"requests":[],
+             "session":{"title":"Fixture"}}
+            """.utf8))
+        referenceSnapshot.items = reference
         let comparison = HStack(spacing: 1) {
             pointGuard(model).frame(width: 390)
-            AgentChatView(isEmpty: false) {
-                AgentChatHeaderBar(title: "Fixture", subtitle: "Agent chat", snapshot: nil, phoneLayout: true)
-            } transcript: {
-                AgentChatTranscript(followKey: 0) {
-                    AgentChatTranscriptItems(items: reference, context: AgentChatTranscriptContext(agentName: "Agent"))
+            AgentChatScreenContent(
+                snapshot: referenceSnapshot, draft: .constant(""),
+                actions: AgentChatActions(send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in }),
+                agentName: "Agent", codeHighlighter: .treeSitter, phoneLayout: true) {
+                    AgentChatTranscript(followKey: 0) {
+                        AgentChatTranscriptItems(
+                            items: reference, context: AgentChatTranscriptContext(agentName: "Agent"))
+                    }
                 }
-            } composer: {
-                AgentChatComposerBox(
-                    snapshot: nil, draft: .constant(""), agentName: "Agent",
-                    actions: AgentChatActions(send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in }),
-                    composerDraft: AgentChatComposerDraft())
-            }
-            .frame(width: 390)
+                .frame(width: 390)
         }
         try await capturePointGuard(comparison, width: 781, name: "Bundled Pi Point Guard (left) and ordinary chat (right)",
                                     expectedMarkdownDocuments: 2)
