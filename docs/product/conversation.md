@@ -13,7 +13,7 @@ Research and the comparison with T3 Code: `docs/research/unified-conversation-ad
 ```
 agent's own program (claude, codex, opencode, …), signed in as usual
    ↕  newline-delimited JSON over stdin/stdout
-driver  (pure state machine, selected by pu-core; byo-agent-kit supplies ACP)
+driver  (pure state machine from BYO Agent Kit, selected by pu-core)
    →  Event  →  Conversation reducer  →  Snapshot
 chat host  (pu-engine/src/chat.rs): process, pipes, persistence
    →  conversation_get / conversation_subscribe / conversation_poll  →  CLI and apps

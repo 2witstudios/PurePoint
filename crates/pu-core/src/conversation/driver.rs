@@ -6,16 +6,17 @@ pub use byo_agent_kit::conversation::driver::{
     CodexSandbox, Driver, DriverError, Effect, GoalSource, NativeSession, OpenOptions,
     PermissionMode, PreparedAttachment, SendIds,
 };
-pub(super) use byo_agent_kit::conversation::driver::{
-    GoalCommand, Turns, content_text, native_goal, pretty, replace_diff, scoped, session_commands,
-    slash_command, str_at,
-};
 
 /// Construct the driver for the configured protocol.
 pub fn open(kind: DriverKind, options: OpenOptions) -> Box<dyn Driver> {
     match kind {
         DriverKind::Claude => Box::new(super::claude::ClaudeDriver::new(options)),
-        DriverKind::Codex => Box::new(super::codex::CodexDriver::new(options)),
+        DriverKind::Codex => Box::new(super::codex::CodexDriver::with_client_info(
+            options,
+            "purepoint",
+            "PurePoint",
+            env!("CARGO_PKG_VERSION"),
+        )),
         DriverKind::Acp => Box::new(super::acp::AcpDriver::with_client_info(
             options,
             "purepoint",
@@ -92,27 +93,30 @@ mod tests {
     }
 
     #[test]
-    fn given_an_acp_session_should_initialize_with_purepoint_client_info() {
-        // given
-        let mut driver = open(DriverKind::Acp, OpenOptions::default());
+    fn given_a_session_with_client_identity_should_initialize_as_purepoint() {
+        for kind in [DriverKind::Acp, DriverKind::Codex] {
+            // given
+            let mut driver = open(kind, OpenOptions::default());
 
-        // when
-        let frames = driver.start();
+            // when
+            let frames = driver.start();
 
-        // then
-        let client_info = frames.iter().find_map(|effect| match effect {
-            Effect::Write(frame) if frame["method"] == "initialize" => {
-                frame.pointer("/params/clientInfo")
-            }
-            _ => None,
-        });
-        assert_eq!(
-            client_info,
-            Some(&json!({
-                "name": "purepoint",
-                "title": "PurePoint",
-                "version": env!("CARGO_PKG_VERSION"),
-            }))
-        );
+            // then
+            let client_info = frames.iter().find_map(|effect| match effect {
+                Effect::Write(frame) if frame["method"] == "initialize" => {
+                    frame.pointer("/params/clientInfo")
+                }
+                _ => None,
+            });
+            assert_eq!(
+                client_info,
+                Some(&json!({
+                    "name": "purepoint",
+                    "title": "PurePoint",
+                    "version": env!("CARGO_PKG_VERSION"),
+                })),
+                "{kind:?} should preserve the host's identity",
+            );
+        }
     }
 }
