@@ -15,6 +15,7 @@ All notable changes to PurePoint are documented here. Format follows [Keep a Cha
 - `pu doctor` and Settings › Agents show, for each agent, whether it is installed, its version, whether it is signed in and whether it can open as a chat. PurePoint checks with quick commands such as `--version` and never starts a session to find out.
 - Managed agents get inspectable workspace context with their name, ID, project, collaboration commands and browser basics where available. Managed bulk bench actions leave the invoking agent running.
 - Rich chat displays the roster name for known agent IDs in the conversation’s project. Code, commands, and saved messages keep their original text.
+- Drop files or pictures anywhere in a rich chat pane. Drag a file from the right Files sidebar or a file pane to paste its path into the draft before sending.
 - A chat turn shows as "Starting" until the agent has taken your message. A turn that fails because the agent is not signed in, or has reached its usage limit, says so and, for a limit, when it resets if the agent reports it.
 - Stop always ends a chat turn. A stop pressed before the agent has taken the message is passed on as soon as it has, and an agent that has not stopped after ten seconds has its program stopped; the next message continues the same session.
 - Every approval a chat agent asks for can be declined, including for agents that offer only ways to allow.

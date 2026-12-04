@@ -247,11 +247,12 @@ final class AgentChatComposerDraft {
     var attachments: [AgentChatPendingAttachment] = []
     var mentions: [String] = []
     private(set) var isSending = false
+    var isImportingDrop = false
 
     func canSend(text: String, includesAttachments: Bool) -> Bool {
         let selected = includesAttachments ? attachments : []
         let uploaded = selected.compactMap(\.uploaded)
-        return !isSending && AgentChatSendRule.canSend(
+        return !isSending && !isImportingDrop && AgentChatSendRule.canSend(
             text: text, attachmentCount: uploaded.count, hasUnreadyAttachments: uploaded.count < selected.count)
     }
 

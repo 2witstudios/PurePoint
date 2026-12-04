@@ -30,7 +30,7 @@ struct AgentChatPane: View {
             controls: conversation,
             agentName: agentLabel, project: place.project, branch: place.branch,
             codeHighlighter: .treeSitter, isFocused: isFocused,
-            welcomeBanner: banner, onSignIn: signIn
+            dropHost: place.workspace?.host.identity, welcomeBanner: banner, onSignIn: signIn
         ) {
             AgentChatTranscript(
                 followKey: conversation.snapshot?.revision ?? 0,

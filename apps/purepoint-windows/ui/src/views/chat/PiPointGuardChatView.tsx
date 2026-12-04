@@ -134,6 +134,7 @@ export function PiPointGuardChatView(props: PiPointGuardChatViewProps) {
     <AcpPointGuardChat
       chat={session.chat}
       selection={selected}
+      endpoint={endpoint}
       compact={compact}
       expanded={expanded}
       onToggle={

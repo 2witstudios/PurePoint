@@ -72,6 +72,7 @@ struct FilePaneView: View {
             if let file = editor.currentFile {
                 Image(systemName: file.language.icon).foregroundStyle(.secondary)
                 Text(file.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    .chatFileDrag(path: file.id, host: host.identity)
                 if file.isDirty {
                     Circle().fill(Color.orange).frame(width: 6, height: 6).help("Unsaved changes")
                 }

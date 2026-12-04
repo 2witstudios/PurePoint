@@ -14,6 +14,9 @@ struct AgentChatComposerBox: View {
     let agentName: String
     let actions: AgentChatActions
     let composerDraft: AgentChatComposerDraft
+    let controller: ChatComposerController
+    let add: ([URL]) -> Void
+    let onFileDrop: (([ChatComposerFileDrop.Item]) -> Void)?
     var isFocused = false
     var maxTextHeight: CGFloat = 200
 
@@ -23,7 +26,6 @@ struct AgentChatComposerBox: View {
     @State private var selection = 0
     @State private var files: [ConversationFileEntry]?
     @State private var prompts: [ConversationSavedPrompt]?
-    @State private var controller = ChatComposerController()
     @State private var focused = false
     @State private var hoveredRow: String?
 
@@ -84,6 +86,7 @@ struct AgentChatComposerBox: View {
                 onFocusChange: { focused = $0 },
                 mentionRanges: AgentChatMentions.ranges(in: draft, chosen: composerDraft.mentions),
                 onImages: showsAttach && !composerDraft.isSending ? { add($0) } : nil,
+                onFileDrop: onFileDrop,
                 isEditable: !composerDraft.isSending,
                 onEscape: {
                     guard !composerDraft.isSending, draft.isEmpty, gating.stop else { return false }
@@ -368,29 +371,6 @@ struct AgentChatComposerBox: View {
         .foregroundStyle(AgentChatControlsStyle.codeText)
         .padding(.leading, 4).padding(.trailing, 6).padding(.vertical, 4)
         .background(AgentChatTheme.chip, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
-    }
-
-    /// Adds picked, pasted or dropped images and uploads each at once (REQ-CHATUI-039).
-    private func add(_ urls: [URL]) {
-        guard showsAttach, !composerDraft.isSending, let upload = actions.upload else { return }
-        for url in urls {
-            let pending = AgentChatPendingAttachment(name: url.lastPathComponent, localURL: url)
-            composerDraft.attachments.append(pending)
-            let id = pending.id
-            Task {
-                let state: AgentChatPendingAttachment.State
-                do {
-                    let data = try await Task.detached { try Data(contentsOf: url, options: .mappedIfSafe) }.value
-                    let mime = AgentChatSendRule.mime(forFileName: url.lastPathComponent)
-                    state = .uploaded(try await upload(url.lastPathComponent, mime, data))
-                } catch {
-                    state = .failed
-                }
-                if let index = composerDraft.attachments.firstIndex(where: { $0.id == id }) {
-                    composerDraft.attachments[index].state = state
-                }
-            }
-        }
     }
 
     // MARK: - Send
