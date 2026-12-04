@@ -205,6 +205,14 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/mobile-derived" \
             -resultBundlePath "$RUNNER_TEMP/mobile-diagnostics/tests.xcresult" \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM=""
+      - name: Export Point Guard comparison images
+        run: |
+          diagnostics="$RUNNER_TEMP/mobile-diagnostics"
+          xcrun xcresulttool export attachments \
+            --path "$diagnostics/tests.xcresult" \
+            --test-id 'ChatDomainTests' \
+            --output-path "$diagnostics/point-guard-previews"
+          test "$(find "$diagnostics/point-guard-previews" -type f -name '*.png' | wc -l)" -eq 3
       - name: Export managed chat acceptance screenshots
         if: always()
         continue-on-error: true
@@ -323,6 +331,14 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
 
+      - name: Export Point Guard comparison images
+        run: |
+          diagnostics="$RUNNER_TEMP/macos-diagnostics"
+          xcrun xcresulttool export attachments \
+            --path "$diagnostics/tests.xcresult" \
+            --test-id 'PointGuardPresentationTests' \
+            --output-path "$diagnostics/point-guard-previews"
+          test "$(find "$diagnostics/point-guard-previews" -type f -name '*.png' | wc -l)" -eq 2
       - name: Retain macOS failure diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -360,7 +376,28 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/ipad-derived" \
             CODE_SIGNING_ALLOWED=NO \
             DEVELOPMENT_TEAM=""
-      - name: Retain iPad failure diagnostics
+      - name: Capture iPad Point Guard and ordinary chat
+        run: |
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/ipad-simulators.json"
+          simulator_id=$(python3 -c 'import json, os; data = json.load(open(os.environ["RUNNER_TEMP"] + "/ipad-simulators.json")); print(next(device["udid"] for runtime, devices in sorted(data["devices"].items(), reverse=True) if "iOS" in runtime for device in devices if device["name"].startswith("iPad") and device["isAvailable"]))')
+          xcodebuild test-without-building \
+            -project apps/purepoint-macos/purepoint-macos.xcodeproj \
+            -scheme purepoint-ipad \
+            -destination "platform=iOS Simulator,id=$simulator_id" \
+            -derivedDataPath "$RUNNER_TEMP/ipad-derived" \
+            -resultBundlePath "$RUNNER_TEMP/ipad-diagnostics/point-guard.xcresult" \
+            -only-testing:purepoint-ipadTests/PointGuardPresentationTests \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM=""
+      - name: Export Point Guard comparison images
+        run: |
+          diagnostics="$RUNNER_TEMP/ipad-diagnostics"
+          xcrun xcresulttool export attachments \
+            --path "$diagnostics/point-guard.xcresult" \
+            --test-id 'PointGuardPresentationTests' \
+            --output-path "$diagnostics/point-guard-previews"
+          test "$(find "$diagnostics/point-guard-previews" -type f -name '*.png' | wc -l)" -eq 4
+      - name: Retain iPad test and build diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

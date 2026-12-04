@@ -103,11 +103,7 @@ struct AgentChatComposerBox: View {
             HStack(spacing: 6) {
                 if showsAttach {
                     ChatImagePickerButton(onPick: add) {
-                        Image(systemName: "plus").font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(AgentChatTheme.textSecondary)
-                            .frame(width: 34, height: 34)
-                            .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatControlsStyle.outline))
-                            .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+                        AgentChatComposerAttachmentIcon()
                     }
                     .buttonStyle(.plain)
                     .menuIndicator(.hidden)
@@ -157,14 +153,7 @@ struct AgentChatComposerBox: View {
             }
         }
         .disabled(composerDraft.isSending)
-        .padding(.top, AgentChatTheme.space16).padding(.bottom, 10)
-        .padding(.leading, 18).padding(.trailing, 14)
-        .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius20))
-        .overlay {
-            RoundedRectangle(cornerRadius: AgentChatTheme.radius20)
-                .strokeBorder(focused ? AgentChatTheme.accent.opacity(0.45) : AgentChatTheme.borderStrong)
-        }
-        .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+        .agentChatComposerSurface(focused: focused)
     }
 
     @ViewBuilder
@@ -185,19 +174,13 @@ struct AgentChatComposerBox: View {
         switch gating.trailingButton(hasContent: hasContent) {
         case .stop:
             Button(action: actions.interrupt) {
-                Image(systemName: "stop.fill").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AgentChatTheme.background)
-                    .frame(width: 36, height: 36)
-                    .background(AgentChatTheme.textPrimary, in: Circle())
+                AgentChatComposerActionIcon(stop: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Stop \(agentName)")
         case .send:
             Button(action: send) {
-                Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(canSend ? AgentChatControlsStyle.onAccent : AgentChatTheme.textTertiary)
-                    .frame(width: 36, height: 36)
-                    .background(canSend ? AgentChatTheme.accent : AgentChatTheme.chip, in: Circle())
+                AgentChatComposerActionIcon(enabled: canSend)
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -504,5 +487,52 @@ struct AgentChatQueue: View {
                 .accessibilityLabel("Remove queued message")
             }
         }
+    }
+}
+
+extension View {
+    func agentChatComposerSurface(focused: Bool) -> some View {
+        self
+            .padding(.top, AgentChatTheme.space16).padding(.bottom, 10)
+            .padding(.leading, 18).padding(.trailing, 14)
+            .background(AgentChatTheme.raised, in: RoundedRectangle(cornerRadius: AgentChatTheme.radius20))
+            .overlay {
+                RoundedRectangle(cornerRadius: AgentChatTheme.radius20)
+                    .strokeBorder(focused ? AgentChatTheme.accent.opacity(0.45) : AgentChatTheme.borderStrong)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+    }
+}
+
+struct AgentChatComposerAttachmentIcon: View {
+    var importing = false
+
+    var body: some View {
+        Group {
+            if importing {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: "plus").font(.system(size: 16, weight: .medium))
+            }
+        }
+        .foregroundStyle(AgentChatTheme.textSecondary)
+        .frame(width: 34, height: 34)
+        .overlay(RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatControlsStyle.outline))
+        .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
+    }
+}
+
+struct AgentChatComposerActionIcon: View {
+    var stop = false
+    var enabled = true
+
+    var body: some View {
+        Image(systemName: stop ? "stop.fill" : "arrow.up")
+            .font(.system(size: stop ? 13 : 16, weight: stop ? .semibold : .bold))
+            .foregroundStyle(stop ? AgentChatTheme.background :
+                enabled ? AgentChatControlsStyle.onAccent : AgentChatTheme.textTertiary)
+            .frame(width: 36, height: 36)
+            .background(stop ? AgentChatTheme.textPrimary :
+                enabled ? AgentChatTheme.accent : AgentChatTheme.chip, in: Circle())
     }
 }

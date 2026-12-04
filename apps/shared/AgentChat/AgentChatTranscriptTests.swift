@@ -752,3 +752,30 @@ final class AgentChatFollowStateTests: XCTestCase {
         XCTAssertEqual(AgentChatFollowState.distanceFromBottom(contentHeight: 300, viewportHeight: 400, offsetY: 0), 0)
     }
 }
+
+
+final class PiChatPresentationTests: XCTestCase {
+    func testGivenPiEditsWithoutFileTargetsShouldSummarizeToolCalls() {
+        let items = [
+            PiChatPresentation.tool(id: "first", name: "edit", state: "finished", text: "Changed the first file"),
+            PiChatPresentation.tool(id: "second", name: "edit", state: "finished", text: "Changed the second file"),
+        ]
+
+        XCTAssertEqual(AgentChatActivity.summary(items), "Used 2 tools")
+    }
+
+    func testGivenPiRowsShouldKeepTheNativeTextToolIdentityAndError() {
+        let items = PiChatPresentation.message(id: "user", role: "user", text: "Read the fixture", error: nil)
+            + [PiChatPresentation.tool(id: "read-with-hyphens", name: "read", state: "running", text: "partial")]
+            + PiChatPresentation.message(id: "reply", role: "assistant", text: "**Done**", error: "Provider disconnected")
+
+        XCTAssertEqual(items.map(\.id), ["message:user", "tool:read-with-hyphens", "message:reply", "error:reply"])
+        XCTAssertEqual(items.map(\.status), [.completed, .running, .completed, .failed])
+        XCTAssertEqual(items.map(\.body), [
+            .userMessage(text: "Read the fixture"),
+            .tool(name: "read", category: "read", title: "read", input: "", output: "partial"),
+            .assistantMessage(text: "**Done**"),
+            .notice(level: "error", text: "Provider disconnected"),
+        ])
+    }
+}

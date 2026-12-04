@@ -23,11 +23,11 @@ struct AcpPointGuardChatView: View {
 
     private var label: String { selection.label ?? "Point Guard" }
     private var target: String { history ?? session }
-    private var canAct: Bool { history == nil && model.canActOnPointGuardAcp }
+    private var canAct: Bool { history == nil && model.canSendPointGuardChat }
 
     var body: some View {
         PointGuardConversationLayout(isExpanded: $showSidebar, compact: compact, tabBar: tabBar) {
-            if model.canActOnPointGuardAcp {
+            if model.canSendPointGuardChat {
                 Button("New Chat", systemImage: "square.and.pencil") { change(to: nil) }
                     .disabled(changing || conversation.snapshot?.isRunning == true)
             }
@@ -53,7 +53,7 @@ struct AcpPointGuardChatView: View {
                     HStack {
                         Button("Back to current") { self.history = nil }
                         Spacer()
-                        if model.canActOnPointGuardAcp {
+                        if model.canSendPointGuardChat {
                             Button("Resume conversation") { change(to: history) }.disabled(changing)
                         }
                     }

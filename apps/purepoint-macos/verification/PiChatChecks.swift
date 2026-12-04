@@ -124,7 +124,7 @@ extension ChatModel {
         precondition(!phone.recoverable.contains { $0.text == "Queued follow-up" })
         let recovery = model.recoverable.first { $0.text == "Queued follow-up" }!
         model.draft = "Newer draft"
-        model.restore(recovery)
+        model.restore(recovery, within: model.writeScope!)
         precondition(model.draft == "Newer draft\n\nQueued follow-up")
         model.draft = "/fixture-select"
         model.submit(mode: "send")

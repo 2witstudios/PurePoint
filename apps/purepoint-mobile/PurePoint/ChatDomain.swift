@@ -128,13 +128,13 @@ struct ComposerError: LocalizedError {
     var errorDescription: String? { message }
 }
 enum LocalRecoveryStore {
-    private static func url(_ name: String) throws -> URL {
-        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("PiMobile", isDirectory: true)
+    private static func url(_ name: String, directory: URL?) throws -> URL {
+        let base = try directory ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appendingPathComponent("PiMobile", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return base.appendingPathComponent(name + ".json")
     }
-    static func read<T: Decodable>(_ name: String, as type: T.Type) throws -> T? {
-        let file = try url(name)
+    static func read<T: Decodable>(_ name: String, as type: T.Type, directory: URL? = nil) throws -> T? {
+        let file = try url(name, directory: directory)
         guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
         guard size <= 40 * 1024 * 1024 else { throw ComposerError("Saved recovery exceeds the phone's storage limit. Keep it for recovery before continuing.") }
@@ -143,10 +143,10 @@ enum LocalRecoveryStore {
         return try JSONDecoder().decode(type, from: data)
     }
     static func load<T: Decodable>(_ name: String, as type: T.Type) -> T? { try? read(name, as: type) }
-    static func save<T: Encodable>(_ value: T, name: String) throws {
+    static func save<T: Encodable>(_ value: T, name: String, directory: URL? = nil) throws {
         let data = try JSONEncoder().encode(value)
         guard data.count <= 40 * 1024 * 1024 else { throw ComposerError("Recovery storage is full. Restore or dismiss saved messages before sending more files.") }
-        let file = try url(name)
+        let file = try url(name, directory: directory)
         try data.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }

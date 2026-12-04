@@ -155,7 +155,7 @@ extension PiChatModel {
         confirmedModel.submit(mode: "send")
         let firstReceipt = confirmedModel.submissions[0]
         confirmedModel.dismissSubmission(firstReceipt.id)
-        confirmedModel.restore(firstReceipt)
+        confirmedModel.restore(firstReceipt, within: confirmedModel.writeScope!)
         precondition(confirmedModel.submissions.count == 1 && confirmedModel.draft.isEmpty, "Dismiss/restore cannot remove an in-flight receipt before confirmed persistence")
         confirmedModel.draft = "Second durable message"; confirmedModel.addAttachment(file)
         confirmedModel.submit(mode: "send")
