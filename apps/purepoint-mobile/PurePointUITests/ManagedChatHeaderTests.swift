@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 @MainActor
@@ -9,8 +10,9 @@ final class ManagedChatHeaderTests: XCTestCase {
     private var context: XCUIElement { app.staticTexts["managed-chat-context"] }
     private var meter: XCUIElement { app.descendants(matching: .any)["managed-chat-context-meter"].firstMatch }
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the iPhone managed chat header.")
         continueAfterFailure = false
     }
 
