@@ -428,7 +428,7 @@ final class PointGuardPresentationTests: XCTestCase {
         model.disconnect()
         model.restore(receipt, within: priorConnection)
         XCTAssertEqual(model.draft, "Draft A")
-        XCTAssertEqual(model.submissions.map(\.id), ["saved", "other"])
+        XCTAssertEqual(model.submissions.map(\.id), ["saved"])
 
         model.restore(receipt, within: try XCTUnwrap(model.writeScope))
         XCTAssertEqual(model.draft, "Draft A\n\nRecovered A")
