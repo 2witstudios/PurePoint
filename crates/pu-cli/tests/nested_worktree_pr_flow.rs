@@ -205,7 +205,8 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
         std::fs::write(&registry, &bytes).unwrap();
         bytes
     };
-    let registry_bytes = save_registry(&[&saved_roots[..], &[&broken]].concat());
+    // Report the failure first to prove the batch reaches later projects.
+    let registry_bytes = save_registry(&[&[&broken], &saved_roots[..]].concat());
     let batch = |home: &Path, apply: bool, success: bool, guidance_count: usize| {
         let mut command = pu_core::process::command(env!("CARGO_BIN_EXE_pu"));
         command.args(["migrate-worktrees", "--all", "--json"]);
@@ -244,12 +245,13 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
     };
     let preview = batch(&home, false, false, 0);
     assert_eq!(preview.as_array().unwrap().len(), 4);
-    assert_eq!(preview[3]["projectRoot"], broken.to_str().unwrap());
-    assert!(preview[3]["error"].is_string());
+    assert_eq!(preview[0]["projectRoot"], broken.to_str().unwrap());
+    assert!(preview[0]["error"].is_string());
     for (index, (root, _, _, _, manifest)) in projects.iter().take(2).enumerate() {
-        assert_eq!(preview[index]["projectRoot"], root.to_str().unwrap());
-        assert_eq!(preview[index]["applied"], false);
-        assert_eq!(preview[index]["worktrees"].as_array().unwrap().len(), 1);
+        let project = &preview[index + 1];
+        assert_eq!(project["projectRoot"], root.to_str().unwrap());
+        assert_eq!(project["applied"], false);
+        assert_eq!(project["worktrees"].as_array().unwrap().len(), 1);
         assert_eq!(
             std::fs::read(pu_core::paths::legacy_manifest_path(root)).unwrap(),
             *manifest
@@ -259,16 +261,15 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
             Response::Error { code, .. } if code == "MANIFEST_MIGRATION_REQUIRED"
         ));
     }
-    assert_eq!(preview[2]["alreadyMigrated"], true);
+    assert_eq!(preview[3]["alreadyMigrated"], true);
 
     let applied = batch(&home, true, false, 1);
     assert_eq!(applied.as_array().unwrap().len(), 4);
-    assert!(applied[3]["error"].is_string());
+    assert!(applied[0]["error"].is_string());
     assert_eq!(std::fs::read(&broken_manifest).unwrap(), b"invalid JSON");
     assert_eq!(std::fs::read(&registry).unwrap(), registry_bytes);
-    let registry_bytes = save_registry(&saved_roots);
     for (index, (root, id, _, _, original)) in projects.iter().take(2).enumerate() {
-        assert_eq!(applied[index]["applied"], true);
+        assert_eq!(applied[index + 1]["applied"], true);
         assert_eq!(
             std::fs::read(pu_core::paths::manifest_backup_path(root)).unwrap(),
             *original
@@ -282,6 +283,13 @@ async fn given_mixed_registered_projects_should_migrate_online_in_one_batch() {
     }
     let snapshot = |root: &Path| std::fs::read(pu_core::paths::manifest_path(root)).unwrap();
     let migrated = [snapshot(&projects[0].0), snapshot(&projects[1].0)];
+    let partial_retry = batch(&home, true, false, 0);
+    assert_eq!(partial_retry.as_array().unwrap().len(), 4);
+    assert!(partial_retry[0]["error"].is_string());
+    assert_eq!(partial_retry[1]["alreadyMigrated"], true);
+    assert_eq!(partial_retry[2]["alreadyMigrated"], true);
+
+    let registry_bytes = save_registry(&saved_roots);
     let retry = batch(&home, true, true, 0);
     assert_eq!(retry.as_array().unwrap().len(), 3);
     for (index, (root, _, checkout, head, original)) in projects.iter().enumerate() {
