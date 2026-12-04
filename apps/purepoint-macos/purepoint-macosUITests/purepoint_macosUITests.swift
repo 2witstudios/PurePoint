@@ -43,6 +43,29 @@ final class purepoint_macosUITests: XCTestCase {
     }
 
     @MainActor
+    func testDraggingSidebarDividerReleasesKeyboardFocus() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launchArguments += ["-PP_showSidebar", "YES"]
+        app.launch()
+        defer { app.terminate() }
+
+        let divider = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Resize sidebar")).firstMatch
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        let initialX = divider.frame.midX
+        let direction: CGFloat = initialX - app.windows.firstMatch.frame.minX > 160 ? -1 : 1
+        let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: direction * 35, dy: 0)))
+        let resizedX = divider.frame.midX
+        XCTAssertGreaterThan(abs(resizedX - initialX), 20)
+
+        // If the drag leaves the divider focused, this key resizes it again.
+        app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        XCTAssertEqual(divider.frame.midX, resizedX, accuracy: 1)
+    }
+
+    @MainActor
     private func exerciseChatChrome(active: Bool) throws {
         let app = XCUIApplication()
         app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString

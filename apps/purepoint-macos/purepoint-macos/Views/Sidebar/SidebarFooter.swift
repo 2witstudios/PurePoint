@@ -43,7 +43,12 @@ struct SidebarFooter: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
         .frame(minHeight: PurePointTheme.footerHeight)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 1)
+                .allowsHitTesting(false)
+        }
         .sheet(isPresented: $showAddMachine) {
             #if os(iOS) && DEBUG
             AddMachineSheet(flow: debugAddMachine.flow)

@@ -47,7 +47,10 @@ struct SidebarResizeHandle: View {
                     .onEnded { onCommit($0.translation.width) }
             )
             .onChange(of: dragging) { _, active in
-                if !active { onCancel() }
+                guard !active else { return }
+                // SwiftUI can focus the divider on mouse-down. Release it when the drag stops.
+                focused = false
+                onCancel()
             }
             .onTapGesture(count: 2, perform: onToggleRail)
             .focusable()
