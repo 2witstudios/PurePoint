@@ -43,6 +43,62 @@ final class purepoint_macosUITests: XCTestCase {
     }
 
     @MainActor
+    func testDraggingSidebarDividerReleasesKeyboardFocus() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
+        app.launchArguments += ["-PP_appearance", "light"]
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.staticTexts["agent-chat-welcome-title"].waitForExistence(timeout: 12))
+        let window = app.windows.firstMatch
+        let divider = window.descendants(matching: .any).matching(identifier: "sidebar-resize-handle").firstMatch
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+
+        func dividerCenter() -> XCUICoordinate {
+            divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        }
+
+        let initialX = divider.frame.midX
+        // Prove the keyboard event reaches the divider when it retains focus.
+        dividerCenter().click()
+        app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        XCTAssertEqual(divider.frame.midX, initialX + 10, accuracy: 1)
+
+        let start = dividerCenter()
+        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -105, dy: 0)))
+        let resizedX = divider.frame.midX
+        XCTAssertEqual(resizedX, initialX + 10 - 105, accuracy: 3)
+
+        // If the drag leaves the divider focused, this key resizes it again.
+        app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        XCTAssertEqual(divider.frame.midX, resizedX, accuracy: 1)
+
+        let footer = window.descendants(matching: .any).matching(identifier: "sidebar-footer").firstMatch
+        XCTAssertTrue(footer.waitForExistence(timeout: 5))
+        XCTAssertLessThan(footer.frame.width, 170)
+        try assertHorizontalSeparator(above: footer)
+    }
+
+    @MainActor
+    private func assertHorizontalSeparator(above footer: XCUIElement) throws {
+        let screenshot = footer.screenshot()
+        retain(screenshot, named: "Narrow sidebar footer")
+        let pixels = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+        let scale = CGFloat(pixels.pixelsHigh) / footer.frame.height
+        let paddingRow = Int(5 * scale)
+        for fraction in [0.2, 0.5, 0.8] {
+            let column = Int(Double(pixels.pixelsWide) * fraction)
+            let background = try XCTUnwrap(pixels.colorAt(x: column, y: paddingRow)?.usingColorSpace(.deviceRGB))
+            let topRows = try (0..<max(1, Int(3 * scale))).map { row in
+                try XCTUnwrap(pixels.colorAt(x: column, y: row)?.usingColorSpace(.deviceRGB))
+            }
+            XCTAssertTrue(topRows.contains { abs($0.redComponent - background.redComponent) > 0.03 },
+                          "Expected the separator across the top of the footer at column \(column)")
+        }
+    }
+
+    @MainActor
     private func exerciseChatChrome(active: Bool) throws {
         let app = XCUIApplication()
         app.launchEnvironment["PP_CHAT_CHROME_FIXTURE"] = UUID().uuidString
