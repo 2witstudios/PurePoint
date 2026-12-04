@@ -80,6 +80,7 @@ export function SidebarFooter({
       <button
         type="button"
         className="sidebar-footer-button"
+        data-action="settings"
         aria-label="Settings"
         title="Settings"
         onClick={() => {
@@ -91,6 +92,7 @@ export function SidebarFooter({
       <button
         type="button"
         className="sidebar-footer-button"
+        data-action="machine"
         aria-label="Add Machine"
         title="Add Machine…"
         onClick={() => {
@@ -99,7 +101,6 @@ export function SidebarFooter({
       >
         <Icon name="desktopcomputer" size={14} />
       </button>
-      <span className="sidebar-footer-spacer" />
       <button
         type="button"
         className="sidebar-footer-button"
@@ -110,7 +111,8 @@ export function SidebarFooter({
           appLifecycleHooks.openProject(app);
         }}
       >
-        <span>Open</span>
+        <Icon name="folder" size={14} className="sidebar-footer-icon" />
+        <span className="sidebar-footer-label">Open</span>
         <span className="sidebar-footer-shortcut">{openShortcut}</span>
       </button>
       <button
@@ -123,7 +125,8 @@ export function SidebarFooter({
           showFooterCommandPalette(app, selection, openPalette);
         }}
       >
-        <span>New</span>
+        <Icon name="plus" size={14} className="sidebar-footer-icon" />
+        <span className="sidebar-footer-label">New</span>
         <span className="sidebar-footer-shortcut">{newShortcut}</span>
       </button>
     </div>

@@ -98,6 +98,27 @@ struct SidebarOutlineViewControllerTests {
         #expect(controller.projectNodes[0].children.map(\.id) == ["wt-0", "wt-1"])
     }
 
+    @Test func givenWorktreeAddShouldOpenThePaletteForTheClickedRow() throws {
+        let (controller, _) = try makeSidebarController()
+        let firstProject = makeSidebarProject(root: "/tmp/sidebar-first", worktreeCount: 1)
+        let secondProject = makeSidebarProject(root: "/tmp/sidebar-second", worktreeCount: 1)
+        controller.rebuildNodes(projects: [firstProject, secondProject])
+        let node = try #require(controller.projectNodes[1].children.first)
+        let cell = try #require(
+            controller.outlineView(controller.outlineView, viewFor: nil, item: node) as? SidebarMacCell)
+        var opens: [(ProjectState, SidebarSelection?, Bool)] = []
+        controller.onShowCommandPalette = { opens.append(($0, $1, $2)) }
+
+        let add = try #require(cell.onAdd)
+        add()
+
+        #expect(opens.count == 1)
+        let (project, selection, includeNewWorktree) = try #require(opens.first)
+        #expect(project === secondProject)
+        #expect(selection == .worktree("wt-0"))
+        #expect(!includeNewWorktree)
+    }
+
     @Test func givenUnreadChannelChangesShouldRefreshProjectBadgeWithoutChildRows() async throws {
         let (controller, _) = try makeSidebarController()
         let root = "/tmp/sidebar-unread-\(UUID().uuidString)"

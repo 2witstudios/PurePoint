@@ -2,6 +2,15 @@ import SwiftUI
 
 struct SidebarView: View {
     @Binding var selection: SidebarSelection?
+    var width: CGFloat = SidebarWidth.ideal
+    var onOpenProjects: () -> Void = {}
+    private var rail: Bool { width < SidebarWidth.railPresentationThreshold }
+    private var showsProjectSelection: Bool {
+        switch selection {
+        case .nav, nil: false
+        default: true
+        }
+    }
     @Environment(AppState.self) private var appState
     @Environment(WorkspaceRegistry.self) private var registry
     @Environment(TerminalViewCache.self) private var viewCache
@@ -13,7 +22,7 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SidebarNavButton(isSelected: selection == .nav(.dashboard)) {
+            SidebarNavButton(isSelected: selection == .nav(.dashboard), centered: rail) {
                 selection = .nav(.dashboard)
             } label: {
                 HStack(spacing: 8) {
@@ -21,35 +30,54 @@ struct SidebarView: View {
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 16, height: 16)
-                    Text("Point Guard")
+                    if !rail { Text("Point Guard") }
                 }
             }
+            .accessibilityLabel("Point Guard")
+            .help("Point Guard")
             .padding(.horizontal, 8)
             .padding(.top, 8)
 
             // Nav items — fixed, non-scrollable
             VStack(spacing: 2) {
                 ForEach(SidebarNavItem.allCases.filter { $0 != .dashboard }) { item in
-                    SidebarNavButton(isSelected: selection == .nav(item)) {
+                    SidebarNavButton(isSelected: selection == .nav(item), centered: rail) {
                         selection = .nav(item)
                     } label: {
-                        Label(item.title, systemImage: item.icon)
+                        HStack(spacing: 8) {
+                            Image(systemName: item.icon)
+                            if !rail { Text(item.title) }
+                        }
                     }
+                    .accessibilityLabel(item.title)
+                    .help(item.title)
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
 
-            SidebarOutlineView(
-                selection: $selection,
-                appState: appState,
-                registry: registry,
-                viewCache: viewCache,
-                onOutlineViewReady: onOutlineViewReady
-            )
+            if rail {
+                SidebarNavButton(isSelected: showsProjectSelection, centered: true, action: onOpenProjects) {
+                    Image(systemName: "folder")
+                        .foregroundStyle(Color(nsColor: Theme.sidebarProjectIcon))
+                }
+                .accessibilityLabel("Open Environments")
+                .help("Open Environments")
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+                Spacer(minLength: 0)
+            } else {
+                SidebarOutlineView(
+                    selection: $selection,
+                    appState: appState,
+                    registry: registry,
+                    viewCache: viewCache,
+                    onOutlineViewReady: onOutlineViewReady
+                )
+            }
         }
         .safeAreaInset(edge: .bottom) {
-            SidebarFooter(selection: selection)
+            SidebarFooter(selection: selection, width: width)
         }
     }
 }
@@ -58,12 +86,13 @@ struct SidebarView: View {
 
 private struct SidebarNavButton<Title: View>: View {
     let isSelected: Bool
+    var centered = false
     let action: () -> Void
     @ViewBuilder let label: () -> Title
 
     var body: some View {
         Button(action: action, label: label)
-            .buttonStyle(SidebarButtonStyle(selected: isSelected))
+            .buttonStyle(SidebarButtonStyle(selected: isSelected, centered: centered))
     }
 }
 
@@ -71,13 +100,15 @@ struct SidebarButtonStyle: ButtonStyle {
     var selected = false
     var filled = false
     var navigation = true
+    var centered = false
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: navigation ? 13 : 12, weight: navigation ? .medium : .regular))
             .foregroundStyle(Color(nsColor: navigation ? Theme.sidebarText : Theme.sidebarSecondaryText))
-            .frame(maxWidth: navigation ? .infinity : nil, alignment: .leading)
+            .lineLimit(1)
+            .frame(maxWidth: navigation ? .infinity : nil, alignment: centered ? .center : .leading)
             .padding(.horizontal, navigation ? 8 : 6)
             .frame(height: navigation ? PurePointTheme.navRowHeight : 26)
             .background {

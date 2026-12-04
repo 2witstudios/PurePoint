@@ -6,6 +6,7 @@ import SwiftUI
 struct PointGuardSetupView: View {
     @ObservedObject var service: PointGuardServiceModel
     @ObservedObject var chat: PiChatModel
+    let homeMachines: [(id: String, name: String)]
     @State private var provider = ""
     @State private var model = ""
     @State private var response = ""
@@ -121,7 +122,6 @@ struct PointGuardSetupView: View {
         .onChange(of: service.auth["status"].text) { _, value in if value != "pending" { response = "" } }
         .sheet(isPresented: $showPhone) { PointGuardPhoneView(service: service, isPresented: $showPhone) }
     }
-    @Environment(AppState.self) private var appState: AppState?
 
     private func deviceHomeToggle(_ device: PiJSONValue, id: String, machineId: String, name: String, busy: Bool) -> some View {
         Toggle("Home on \(name)", isOn: Binding(
@@ -154,8 +154,8 @@ struct PointGuardSetupView: View {
             Text(PointGuardPhoneAccess.summary(terminals: level.terminals, workspaceManagement: level.workspaceManagement))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             deviceHomeToggle(device, id: id, machineId: "local", name: "this Mac", busy: busy)
-            ForEach(appState?.machines ?? []) { machine in
-                deviceHomeToggle(device, id: id, machineId: machine.id.uuidString.lowercased(), name: machine.machine.name, busy: busy)
+            ForEach(homeMachines, id: \.id) { machine in
+                deviceHomeToggle(device, id: id, machineId: machine.id, name: machine.name, busy: busy)
             }
         }
     }

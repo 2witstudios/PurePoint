@@ -6,40 +6,44 @@ struct SidebarFooter: View {
     let selection: SidebarSelection?
     @State private var showAddMachine = false
 
+    var width: CGFloat = SidebarWidth.ideal
+    private var iconOnly: Bool { width < 104 }
+
     var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                appState.showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
+        Group {
+            if width < 72 {
+                VStack(spacing: 4) {
+                    settingsButton
+                    machineButton
+                    openButton
+                    newButton
+                }
+            } else if width < SidebarWidth.compactThreshold {
+                VStack(spacing: 4) {
+                    HStack(spacing: 4) {
+                        settingsButton
+                        machineButton
+                    }
+                    HStack(spacing: 4) {
+                        openButton
+                        newButton
+                    }
+                }
+            } else {
+                HStack(spacing: 4) {
+                    settingsButton
+                    machineButton
+                    Spacer(minLength: 0)
+                    openButton
+                    newButton
+                }
             }
-            .buttonStyle(SidebarButtonStyle(navigation: false))
-            .help("Settings")
-            .accessibilityLabel("Settings")
-
-            Button {
-                showAddMachine = true
-            } label: {
-                Image(systemName: "desktopcomputer")
-            }
-            .buttonStyle(SidebarButtonStyle(navigation: false))
-            .help("Add Machine…")
-            .accessibilityLabel("Add Machine")
-
-            Spacer(minLength: 0)
-
-            Button(action: openProjectWithPicker) {
-                shortcutLabel("Open", shortcut: "⌘O")
-            }
-            .buttonStyle(SidebarButtonStyle(navigation: false))
-
-            Button(action: showCommandPalette) {
-                shortcutLabel("New", shortcut: "⌘N")
-            }
-            .buttonStyle(SidebarButtonStyle(filled: true, navigation: false))
         }
-        .padding(.horizontal, PurePointTheme.padding)
-        .frame(height: PurePointTheme.footerHeight)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .frame(minHeight: PurePointTheme.footerHeight)
+        .overlay(alignment: .top) { Divider() }
         .sheet(isPresented: $showAddMachine) {
             #if os(iOS) && DEBUG
             AddMachineSheet(flow: debugAddMachine.flow)
@@ -62,14 +66,55 @@ struct SidebarFooter: View {
         #endif
     }
 
-    private func shortcutLabel(_ title: String, shortcut: String) -> some View {
+    private var settingsButton: some View {
+        Button { appState.showSettings = true } label: {
+            Image(systemName: "gearshape")
+                .frame(maxWidth: iconOnly ? .infinity : nil)
+        }
+        .buttonStyle(SidebarButtonStyle(navigation: false))
+        .help("Settings")
+        .accessibilityLabel("Settings")
+    }
+
+    private var machineButton: some View {
+        Button { showAddMachine = true } label: {
+            Image(systemName: "desktopcomputer")
+                .frame(maxWidth: iconOnly ? .infinity : nil)
+        }
+        .buttonStyle(SidebarButtonStyle(navigation: false))
+        .help("Add Machine…")
+        .accessibilityLabel("Add Machine")
+    }
+
+    private var openButton: some View {
+        Button(action: openProjectWithPicker) {
+            actionLabel("Open", shortcut: "⌘O", icon: "folder")
+        }
+        .buttonStyle(SidebarButtonStyle(navigation: false))
+        .help("Open (⌘O)")
+        .accessibilityLabel("Open")
+    }
+
+    private var newButton: some View {
+        Button(action: showCommandPalette) {
+            actionLabel("New", shortcut: "⌘N", icon: "plus")
+        }
+        .buttonStyle(SidebarButtonStyle(filled: true, navigation: false))
+        .help("New (⌘N)")
+        .accessibilityLabel("New")
+    }
+
+    private func actionLabel(_ title: String, shortcut: String, icon: String) -> some View {
         HStack(spacing: 5) {
-            Text(title)
-            Text(shortcut).font(.system(size: 11))
+            if iconOnly {
+                Image(systemName: icon)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Text(title)
+                if width >= 238 { Text(shortcut).font(.system(size: 11)) }
+            }
         }
         .lineLimit(1)
-        .fixedSize()
-        .accessibilityLabel(title)
     }
 
     #if os(iOS) && DEBUG

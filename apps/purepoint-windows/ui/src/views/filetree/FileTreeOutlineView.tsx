@@ -84,6 +84,7 @@ export function FileTreeOutlineView({ fileTreeState, onFileSelected }: FileTreeO
         rows={rows}
         selectedPath={selectedPath}
         isLocal={host.isLocal}
+        hostIdentity={host.identity}
         canRename={host.rename !== null}
         actions={actions}
         onSelect={(path) => {

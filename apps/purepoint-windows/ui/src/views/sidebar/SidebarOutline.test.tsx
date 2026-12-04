@@ -432,7 +432,7 @@ describe('SidebarOutlineViewController', () => {
     const worktreeRow = requireRow(worktreeKey(project, 'wt-0'));
     expect(worktreeRow.querySelector('[data-symbol="arrow.triangle.branch"]')).not.toBeNull();
     expect(within(worktreeRow).getByText('branch-0')).toBeInTheDocument();
-    expect(worktreeRow).toHaveAttribute('title', 'pu/branch-0');
+    expect(worktreeRow).toHaveAttribute('title', expect.stringMatching(/ › pu\/branch-0$/));
     expect(worktreeRow).toHaveAccessibleName('pu/branch-0');
     toggle(worktreeKey(project, 'wt-0'));
     expect(worktreeRow).toHaveAccessibleName('pu/branch-0, 1 agent');
@@ -514,6 +514,7 @@ describe('SidebarOutlineViewController', () => {
     expect(within(row).getByText('Unavailable')).toBeInTheDocument();
     expect(within(row).queryByLabelText('Layout error')).not.toBeInTheDocument();
     expect(row).toHaveAccessibleName('remote-project, unavailable');
+    expect(row).toHaveAttribute('title', expect.stringContaining('studio › remote-project'));
   });
 
   it('counts panes and tabs on a workspace row', () => {

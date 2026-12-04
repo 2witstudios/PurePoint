@@ -113,10 +113,6 @@ struct SidebarMenuModelTests {
         #expect(drop(a.projectId, roots[4], 0) == nil)
     }
 
-    @Test func givenAWorktreeAddButtonShouldOfferANewAgentOrTerminal() {
-        #expect(titles(SidebarMenus.worktreeAddMenu) == ["New Agent", "New Terminal"])
-    }
-
     // MARK: - Confirmations
 
     @Test func givenDestructiveActionsShouldAskWithTheMacWording() {

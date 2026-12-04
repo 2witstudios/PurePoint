@@ -651,6 +651,11 @@ final class ProjectState: Identifiable {
 
     // MARK: - Resume
 
+    func reopenHomeTerminal(_ agentId: String) {
+        guard isMachineHome else { return }
+        sendDaemonCommand(.resume(projectRoot: projectRoot, agentId: agentId))
+    }
+
     private func resumeSuspendedAgents() {
         for agent in allAgents where agent.suspended {
             let name = agent.displayName

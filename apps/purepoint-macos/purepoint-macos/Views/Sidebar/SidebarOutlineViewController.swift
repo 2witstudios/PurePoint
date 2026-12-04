@@ -10,6 +10,7 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     let outlineView = SidebarKeyOutlineView()
 
     var projectNodes: [SidebarNode] = []
+    private var compact = false
     private var lastRenderState: SidebarRenderState?
 
     /// Callback when user clicks a row — maps to SidebarSelection.
@@ -18,9 +19,6 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     /// Callback for showing the command palette for a project+selection context.
     var onShowMachinePalette: ((MachineState?) -> Void)?
     var onShowCommandPalette: ((ProjectState, SidebarSelection?, Bool) -> Void)?
-
-    /// Callback for creating a terminal in a worktree.
-    var onAddTerminal: ((ProjectState, WorktreeModel) -> Void)?
 
     /// Callback for killing every agent in a workspace: (project, workspaceId).
     var onKillWorkspace: ((ProjectState, String) -> Void)?
@@ -91,6 +89,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.title = ""
+        column.minWidth = 0
+        column.resizingMask = .autoresizingMask
+        outlineView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outlineView.addTableColumn(column)
         outlineView.outlineTableColumn = column
         outlineView.headerView = nil
@@ -380,6 +381,20 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         onSelectionChanged?(selection)
     }
 
+    func setCompact(_ compact: Bool) {
+        guard self.compact != compact else { return }
+        self.compact = compact
+        outlineView.indentationPerLevel = compact ? 7 : SidebarRowLayout.indent
+        let rows = outlineView.rows(in: outlineView.visibleRect)
+        guard rows.location != NSNotFound else { return }
+        for row in rows.location..<NSMaxRange(rows) {
+            guard let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarMacCell,
+                  let node = outlineView.item(atRow: row) as? SidebarNode,
+                  !(editingTextField?.isDescendant(of: cell) ?? false) else { continue }
+            configure(cell, node: node, animateDisclosure: false)
+        }
+    }
+
     // MARK: - Cells
 
     private func configure(_ cell: SidebarMacCell, node: SidebarNode, animateDisclosure: Bool) {
@@ -397,16 +412,14 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         var actions: [NSAccessibilityCustomAction] = []
         switch node.kind {
         case .project(let project):
-            cell.onAdd = { [weak self, weak project] _ in
+            cell.onAdd = { [weak self, weak project] in
                 guard let self, let project else { return }
                 onShowCommandPalette?(project, nil, true)
             }
         case .worktree:
-            cell.onAdd = { [weak self, weak node] anchor in
-                guard let self, let node else { return }
-                let menu = NSMenu()
-                addItems(SidebarMenus.worktreeAddMenu, for: node, to: menu)
-                menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.maxX, y: anchor.bounds.maxY), in: anchor)
+            cell.onAdd = { [weak self, weak node] in
+                guard let node else { return }
+                self?.showWorktreeCommandPalette(for: node)
             }
         case .localMachine:
             cell.onAdd = { [weak self] _ in self?.onShowMachinePalette?(nil) }
@@ -427,10 +440,21 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
             }
         case .workspace, .sectionHeader: break
         }
+        var row = node.presentation(isExpanded: expanded)
+        if compact {
+            var path = [row.title]
+            var ancestor = outlineView.parent(forItem: node) as? SidebarNode
+            while let item = ancestor {
+                path.insert(item.presentation(isExpanded: true).title, at: 0)
+                ancestor = outlineView.parent(forItem: item) as? SidebarNode
+            }
+            row.includePath(path)
+        }
         cell.configure(
-            node.presentation(isExpanded: expanded), canDisclose: node.hasDisclosure, expanded: expanded,
+            row, canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
-            isWorkspace: node.workspaceState != nil)
+            isWorkspace: node.workspaceState != nil, compact: compact,
+            showGuide: compact && outlineView.parent(forItem: node) != nil)
     }
 
     /// Fills a menu from the shared entries; choosing an item performs its action on `node`.

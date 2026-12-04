@@ -218,10 +218,10 @@ describe('Hotkeys', () => {
 
     await press('Control', 'Shift', '\\');
     await expect($('aside.sidebar-column')).not.toBeExisting({ wait: 5000 });
-    // Focus Sidebar shows a hidden sidebar and focuses it.
+    // Focus Sidebar shows a hidden sidebar and puts keyboard focus in its project tree.
     await press('Control', 'Shift', '[');
     await expect($('aside.sidebar-column')).toBeExisting({ wait: 5000 });
-    await browser.waitUntil(() => activeMatches('aside.sidebar-column'), {
+    await browser.waitUntil(() => activeMatches('aside.sidebar-column [role="tree"]'), {
       timeoutMsg: 'Ctrl+Shift+[ did not focus the sidebar',
     });
     await press('Control', 'Shift', ']');

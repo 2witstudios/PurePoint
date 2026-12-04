@@ -10,7 +10,10 @@ struct SettingsPointGuardView: View {
 
             #if os(macOS)
             PointGuardBackendSettings(service: appState.pointGuardService)
-            PointGuardSetupView(service: appState.pointGuardService, chat: appState.pointGuardChat)
+            PointGuardSetupView(
+                service: appState.pointGuardService, chat: appState.pointGuardChat,
+                homeMachines: appState.machines.map { ($0.id.uuidString.lowercased(), $0.machine.name) }
+            )
             #else
             // The iPad pairs with a Mac's Point Guard instead of hosting one (IPAD-011).
             PointGuardSetupView(chat: appState.pointGuardChat)

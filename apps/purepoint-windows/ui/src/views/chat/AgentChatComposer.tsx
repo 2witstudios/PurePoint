@@ -6,9 +6,10 @@
 import { senderLabel, steeringLabel } from '../../model/conversation.ts';
 import {
   type ClipboardEvent,
-  type DragEvent,
+  type RefObject,
   type KeyboardEvent,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -39,6 +40,8 @@ import type {
   SessionCommand,
   TemplateInfo,
 } from '../../protocol';
+import { droppedFiles, readDroppedFile, typedLine } from '../../services/attachmentUpload';
+import { filePathDragType, readFilePathDrag } from '../../services/filePathDrag';
 import { isImageFile } from '../../services/attachmentImport.ts';
 import type { AgentConversation } from '../../state/agentConversation.ts';
 import { PlanChip } from './AgentChatPlan.tsx';
@@ -68,6 +71,10 @@ export interface AgentChatComposerProps {
   readonly running?: boolean;
   readonly followUpTurnId?: string | undefined;
   readonly attachments: ComposerAttachments | null;
+  readonly dropFrame: RefObject<HTMLDivElement | null>;
+  readonly dropScope: string;
+  readonly dropHost: string | null;
+  readonly uploadDroppedFile: ((bytes: Uint8Array, name: string) => Promise<string>) | undefined;
   readonly modeChip: ComposerChip | null;
   readonly modelChip: ComposerChip | null;
   readonly queued: readonly QueuedMessage[];
@@ -219,6 +226,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const [mentions, setMentions] = useState<string[]>([]);
   const [pending, setPending] = useState<PendingAttachment[]>([]);
   const [importing, setImporting] = useState(0);
+  const [dropError, setDropError] = useState('');
   const [sending, setSending] = useState(false);
   const submissionInFlight = useRef(false);
   const submissionVersion = useRef(0);
@@ -436,19 +444,109 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
     }
   };
 
-  const dropProps =
-    attachments === null
-      ? {}
-      : {
-          onDragOver: (event: DragEvent) => {
-            if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-          },
-          onDrop: (event: DragEvent) => {
-            if (event.dataTransfer.files.length === 0) return;
-            event.preventDefault();
-            void attach([...event.dataTransfer.files]);
-          },
-        };
+  const canDrop = useEffectEvent(
+    () => props.uploadDroppedFile !== undefined && !submissionInFlight.current && importing === 0,
+  );
+  const currentScope = useEffectEvent(() => props.dropScope);
+  const handleDrop = useEffectEvent(async (data: DataTransfer, inField: boolean) => {
+    const upload = props.uploadDroppedFile;
+    if (upload === undefined) return;
+    const scope = props.dropScope;
+    const isCurrent = () => scope === currentScope() && field.current !== null;
+    const original = field.current?.value;
+    const selection =
+      inField && field.current !== null
+        ? ([field.current.selectionStart, field.current.selectionEnd] as const)
+        : undefined;
+    const paths: string[] = [];
+    const errors: string[] = [];
+    setDropError('');
+    setImporting((count) => count + 1);
+    try {
+      if (data.types.includes(filePathDragType)) {
+        const file = readFilePathDrag(data);
+        if (file === null) errors.push('The dropped file path could not be read.');
+        else if (file.host !== props.dropHost) errors.push('This file is on a different machine.');
+        else paths.push(file.path);
+      } else {
+        // DataTransfer is readable only during the event. Keep the File objects before awaiting uploads.
+        const items = droppedFiles(data);
+        const files =
+          items.length > 0
+            ? items
+            : Array.from(data.files, (file) => ({ file, isDirectory: false }));
+        for (const { file, isDirectory } of files) {
+          if (!isCurrent()) break;
+          try {
+            if (!isDirectory && attachments !== null && isImageFile(file)) {
+              const prepared = await attachments.prepare(file);
+              const path = await attachments.upload(prepared);
+              if (isCurrent()) {
+                setPending((current) => [...current, { file: prepared, path }]);
+              }
+            } else {
+              paths.push(await upload(await readDroppedFile(file, isDirectory), file.name));
+            }
+          } catch (error: unknown) {
+            errors.push(
+              `${file.name}: ${error instanceof Error ? error.message : 'Import failed.'}`,
+            );
+          }
+        }
+      }
+      const input = field.current;
+      if (scope !== currentScope() || input === null) return;
+      if (paths.length > 0) {
+        const current = input.value;
+        const [start, end] =
+          current === original && selection !== undefined
+            ? selection
+            : [current.length, current.length];
+        const insertion = typedLine(paths);
+        edit(current.slice(0, start) + insertion + current.slice(end), start + insertion.length);
+        input.focus();
+      }
+      setDropError(errors.join(' '));
+    } finally {
+      setImporting((count) => count - 1);
+    }
+  });
+
+  const { dropFrame } = props;
+  useEffect(() => {
+    const pane = dropFrame.current;
+    if (pane === null) return;
+    const carriesFiles = (data: DataTransfer | null): data is DataTransfer =>
+      data !== null && (data.types.includes(filePathDragType) || data.types.includes('Files'));
+    const over = (event: DragEvent) => {
+      if (!carriesFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      const allowed = canDrop();
+      event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
+      if (allowed) pane.dataset.fileDrop = 'true';
+      else delete pane.dataset.fileDrop;
+    };
+    const leave = (event: DragEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !pane.contains(event.relatedTarget)) {
+        delete pane.dataset.fileDrop;
+      }
+    };
+    const drop = (event: DragEvent) => {
+      delete pane.dataset.fileDrop;
+      if (!carriesFiles(event.dataTransfer)) return;
+      event.preventDefault();
+      if (canDrop()) void handleDrop(event.dataTransfer, event.target === field.current);
+    };
+    pane.addEventListener('dragover', over);
+    pane.addEventListener('dragleave', leave);
+    pane.addEventListener('drop', drop);
+    return () => {
+      pane.removeEventListener('dragover', over);
+      pane.removeEventListener('dragleave', leave);
+      pane.removeEventListener('drop', drop);
+      delete pane.dataset.fileDrop;
+    };
+  }, [dropFrame]);
 
   const runs = mentionRuns(draft, mentions);
   const groupOffsets =
@@ -550,7 +648,12 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           )}
         </div>
       )}
-      <div className="agent-chat-composer" data-testid="agent-chat-composer" {...dropProps}>
+      <div className="agent-chat-composer" data-testid="agent-chat-composer">
+        {dropError !== '' && (
+          <div className="agent-chat-error" role="alert">
+            {dropError}
+          </div>
+        )}
         {pending.length > 0 && (
           <div className="agent-chat-attachments">
             {pending.map((entry) => (

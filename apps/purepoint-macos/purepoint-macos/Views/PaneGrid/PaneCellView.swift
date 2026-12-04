@@ -65,7 +65,7 @@ struct PaneCellView: View {
                         Text("Terminal ended").foregroundStyle(.secondary)
                         Button("Reopen Terminal") {
                             terminalCache.remove(agentId: agent.id)
-                            home.sendDaemonCommand(.resume(projectRoot: home.projectRoot, agentId: agent.id))
+                            home.reopenHomeTerminal(agent.id)
                         }
                         .disabled(home.isUnavailable || home.homeInfo?.available != true)
                     }

@@ -6,6 +6,14 @@ import Foundation
 
 @MainActor
 extension SidebarOutlineViewController {
+    func showWorktreeCommandPalette(for node: SidebarNode) {
+        guard case .worktree(let worktree) = node.kind,
+            let parent = SidebarTree.ancestors(where: { $0.rowKey == node.rowKey }, in: projectNodes).last,
+            case .project(let project) = parent.kind
+        else { return }
+        onShowCommandPalette?(project, .worktree(worktree.id), false)
+    }
+
     /// Runs a menu action chosen on a row.
     func perform(_ action: SidebarMenuAction, on node: SidebarNode) {
         switch (action, node.kind) {
@@ -57,14 +65,6 @@ extension SidebarOutlineViewController {
                 let index = appState.siblingProjects(of: project).firstIndex(where: { $0 === project })
             else { return }
             appState.moveProject(project, to: index + (action == .moveProjectUp ? -1 : 1))
-        case (.newAgentInWorktree, .worktree(let worktree)):
-            guard let project = findProject(forWorktreeId: worktree.id) else { return }
-            onShowCommandPalette?(project, .worktree(worktree.id), false)
-        case (.newTerminalInWorktree, .worktree(let worktree)):
-            guard let project = findProject(forWorktreeId: worktree.id),
-                let model = project.worktrees.first(where: { $0.id == worktree.id })
-            else { return }
-            onAddTerminal?(project, model)
         default:
             break
         }

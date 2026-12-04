@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/Sidebar/SidebarView.swift (WIN-7.2).
 //
 // The sidebar column: the Point Guard header (which doubles as the Dashboard button), the other
-// nav items, the Projects heading and outline (or "No project open"), and the footer.
+// nav items, the Environments outline, and the footer.
 
 import { useStore } from 'zustand';
 import {
@@ -40,19 +40,29 @@ export interface SidebarViewProps {
     selection: SidebarSelection | null,
     options?: SidebarSelectOptions,
   ) => void;
+  readonly rail?: boolean;
+  readonly onOpenProjects?: () => void;
   readonly expansionStore?: SidebarExpansionStoreApi;
 }
 
-export function SidebarView({ selection, onSelectionChange, expansionStore }: SidebarViewProps) {
+export function SidebarView({
+  selection,
+  onSelectionChange,
+  expansionStore,
+  rail = false,
+  onOpenProjects,
+}: SidebarViewProps) {
   const dashboard = sidebarSelection.nav('dashboard');
 
   return (
-    <nav className="sidebar-view" aria-label="Sidebar">
+    <nav className="sidebar-view" aria-label="Sidebar" data-rail={rail}>
       {/* App branding — doubles as the Dashboard button. */}
       <button
         type="button"
         className="sidebar-brand"
         data-testid="sidebar-nav-dashboard"
+        aria-label="Point Guard"
+        title="Point Guard"
         aria-current={selectionsEqual(selection, dashboard) ? 'page' : undefined}
         onClick={() => {
           onSelectionChange(dashboard);
@@ -72,6 +82,8 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
               key={item}
               className="sidebar-nav-button"
               data-testid={`sidebar-nav-${item}`}
+              aria-label={navItemTitle(item)}
+              title={navItemTitle(item)}
               aria-current={selectionsEqual(selection, row) ? 'page' : undefined}
               onClick={() => {
                 onSelectionChange(row);
@@ -84,11 +96,24 @@ export function SidebarView({ selection, onSelectionChange, expansionStore }: Si
         })}
       </div>
 
-      <SidebarOutlineView
-        selection={selection}
-        onSelectionChange={onSelectionChange}
-        {...(expansionStore === undefined ? {} : { expansionStore })}
-      />
+      {rail ? (
+        <button
+          className="sidebar-nav-button sidebar-projects-button"
+          type="button"
+          title="Open Environments"
+          aria-label="Open Environments"
+          data-current={selection !== null && selection.kind !== 'nav'}
+          onClick={onOpenProjects}
+        >
+          <Icon name="folder" size={16} />
+        </button>
+      ) : (
+        <SidebarOutlineView
+          selection={selection}
+          onSelectionChange={onSelectionChange}
+          {...(expansionStore === undefined ? {} : { expansionStore })}
+        />
+      )}
 
       <SidebarFooter selection={selection} />
       <MachineSheets />
