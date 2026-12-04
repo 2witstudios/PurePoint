@@ -4393,6 +4393,25 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A stand-in ACP agent that offers two models, opens on `a/one`, and
+/// confirms whichever model it is set to.
+#[cfg(all(test, unix))]
+pub(crate) const FAKE_ACP_MODEL: &str = r#"
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  models='[{"value":"a/one","name":"A one"},{"value":"b/two","name":"B two"}]'
+  case "$line" in
+    *'"initialize"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}" ;;
+    *'"session/new"'*|*'"session/load"'*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"ses_model\",\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"a/one\",\"options\":$models}]}}" ;;
+    *'"session/set_config_option"'*)
+      value=$(printf '%s\n' "$line" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"$value\",\"options\":$models}]}}" ;;
+  esac
+done
+"#;
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

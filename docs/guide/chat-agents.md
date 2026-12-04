@@ -112,6 +112,23 @@ agents:
 
 Agents added this way have not been tested by PurePoint. Check the agent's own documentation for the command that starts its ACP server.
 
+### Start on a model
+
+Set `model` on an agent to open its new chats on a model you choose, using the
+name the agent itself accepts (the chat's model picker lists them):
+
+```yaml
+agents:
+  opencode:
+    name: opencode
+    model: zai-coding-plan/glm-5.4
+```
+
+Each agent keeps its own default, so changing one does not change the others.
+A model set in the agent's `command` or `launchArgs` wins over `model` (launch
+args win over the command), and a conversation you already have keeps the model
+you picked in it; the setting starts new conversations.
+
 What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. Available models, modes and image upload appear as soon as the agent reports them. The model picker says **Model** until a current model is available.
 
 ## Good to know

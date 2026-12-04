@@ -31,6 +31,7 @@ relaunch. If recovery already ran, you're done.
 ## [Unreleased]
 
 ### Added
+- Set `model` on an agent in `.pu/config.yaml` to start its new chats on that model. Each agent keeps its own default, so changing one does not change the others; a model set in the agent's command or launch args still wins, and a conversation you already have keeps the model you picked in it. See `docs/guide/chat-agents.md`.
 - Start agents and terminals in your Home folder on this computer or a connected machine, with no Git project required. Find them under their machine in **Environments**, use the machine’s **+** to launch a session or add a Git project, or run `pu --home spawn` from the CLI. Paired iPhone and iPad devices can access Home when the owner grants it for that machine.
 - Create nested worktrees from Cmd+N or the sidebar plus. **Worktree** always creates a top-level worktree, so making several in a row keeps them as siblings. With a worktree selected, choose **Child Worktree** to create under it. Child worktrees start at their parent branch and appear below it on connected clients. Use `pu worktree-base` for the child PR target.
 - Ordinary Send can follow up during a managed Codex, supported Claude Code, or negotiated OpenCode or Pi ACP turn without stopping active tools. Ordinary `pu send` uses the same delivery policy. Choose **Queue for next turn** or use `pu send --queue` to wait for the current turn to finish.

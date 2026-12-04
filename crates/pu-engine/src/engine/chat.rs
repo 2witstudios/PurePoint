@@ -221,6 +221,12 @@ impl Engine {
         let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, bare_launch);
         configured.extend_from_slice(extra_args);
         let mut session = configured_session(kind, configured);
+        // A model named in the agent's command is as explicit as one in the
+        // launch args; the configured default applies only when neither names
+        // one. The command's flags precede the launch args on a terminal command
+        // line, so a launch-args model wins over a command model.
+        let command_model = configured_session(kind, args.clone()).model;
+        session.model = session.model.or(command_model);
         let cannot_translate = |arg: &str| Response::Error {
             code: "INVALID_ARGUMENT".into(),
             message: match arg.split('=').next() {
@@ -268,13 +274,17 @@ impl Engine {
                 return Err(cannot_translate(arg));
             }
             // The command's flags precede launchArgs and --agent-args in a terminal.
-            session.model = session.model.or(command_session.model);
             session.sandbox = session.sandbox.or(command_session.sandbox);
             if session.permission == PermissionMode::AgentDefault {
                 session.permission = command_session.permission;
             }
             args = std::mem::take(&mut command_session.rest);
         }
+
+        // The configured default is the last resort.
+        session.model = session
+            .model
+            .or_else(|| agent_cfg.chat_model().map(str::to_owned));
 
         // A custom command may already start the protocol server.
         if agent_cfg.driver.is_none() || args.is_empty() {
@@ -1807,13 +1817,13 @@ mod tests {
         (engine, pr, tmp)
     }
 
-    fn fake_chat_launch(pr: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
+    fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
         Request::Spawn {
             prefer_chat: Default::default(),
             mode,
             project_root: pr.into(),
             prompt: prompt.into(),
-            agent: "fake".into(),
+            agent: agent.into(),
             name: None,
             base: None,
             root: true,
@@ -1829,13 +1839,30 @@ mod tests {
     }
 
     async fn spawn(engine: &Engine, pr: &str, prompt: &str, mode: Option<AgentMode>) -> Response {
+        spawn_as(engine, pr, "fake", prompt, mode).await
+    }
+
+    async fn spawn_as(
+        engine: &Engine,
+        pr: &str,
+        agent: &str,
+        prompt: &str,
+        mode: Option<AgentMode>,
+    ) -> Response {
         engine
-            .handle_request(fake_chat_launch(pr, prompt, mode))
+            .handle_request(fake_chat_launch(pr, agent, prompt, mode))
             .await
     }
 
     async fn spawned(engine: &Engine, pr: &str, prompt: &str) -> String {
         match spawn(engine, pr, prompt, None).await {
+            Response::SpawnResult { agent_id, .. } => agent_id,
+            other => panic!("expected SpawnResult, got {other:?}"),
+        }
+    }
+
+    async fn spawned_as(engine: &Engine, pr: &str, agent: &str) -> String {
+        match spawn_as(engine, pr, agent, "", None).await {
             Response::SpawnResult { agent_id, .. } => agent_id,
             other => panic!("expected SpawnResult, got {other:?}"),
         }
@@ -2019,6 +2046,185 @@ mod tests {
         let chat = engine.chat(&agent_id).await.expect("a chat agent");
         assert_eq!(chat.launch().model.as_deref(), Some("fast/model"));
         assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
+    }
+
+    /// The config for one chat agent running `command`.
+    fn agent_yaml(agent: &str, driver: &str, command: &str, fields: &str) -> String {
+        format!(
+            "agents:\n  {agent}:\n    name: {agent}\n    command: {command}\n    driver: {driver}\n    mode: chat\n{fields}"
+        )
+    }
+
+    /// A project whose `fake` chat agent has `fields` added to its config.
+    async fn configured(driver: &str, fields: &str) -> (Engine, String, TempDir) {
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {}", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("fake", driver, &command, fields),
+        )
+        .unwrap();
+        (engine, pr, tmp)
+    }
+
+    /// The launch of the chat agent that `configured` set up, once spawned.
+    async fn launch_with(driver: &str, fields: &str) -> crate::chat::Launch {
+        let (engine, pr, _tmp) = configured(driver, fields).await;
+        let agent_id = spawned(&engine, &pr, "").await;
+        engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_default_model_should_launch_its_chat_on_it() {
+        // given / when
+        let launch = launch_with("acp", "    model: fast/model\n").await;
+
+        // then
+        assert_eq!(launch.model.as_deref(), Some("fast/model"));
+    }
+
+    #[tokio::test]
+    async fn given_claude_and_codex_chats_should_also_start_on_the_configured_model() {
+        // given / when / then — each driver hands the model to its agent its own way
+        for driver in ["claude", "codex"] {
+            let launch = launch_with(driver, "    model: fast/model\n").await;
+            assert_eq!(launch.model.as_deref(), Some("fast/model"), "{driver}");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_launch_args_that_set_a_model_should_win_over_the_configured_one() {
+        // given / when
+        let launch = launch_with(
+            "acp",
+            "    launchArgs: \"--model args/model\"\n    model: config/model\n",
+        )
+        .await;
+
+        // then
+        assert_eq!(launch.model.as_deref(), Some("args/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_command_that_sets_a_model_should_win_over_the_configured_one() {
+        // given — the command's flags come before the launch args in a terminal
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {} -m cmd/model", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("codex", "codex", &command, "    model: config/model\n"),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "codex").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("cmd/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_claude_command_that_sets_a_model_should_win_over_the_configured_one() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let command = format!(
+            "sh {} --model cmd/model",
+            tmp.path().join("agent.sh").display()
+        );
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("fake", "claude", &command, "    model: config/model\n"),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("cmd/model"));
+    }
+
+    #[tokio::test]
+    async fn given_launch_args_that_set_a_model_should_win_over_a_command_model() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {} -m cmd/model", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml(
+                "codex",
+                "codex",
+                &command,
+                "    launchArgs: \"--model args/model\"\n    model: config/model\n",
+            ),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "codex").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("args/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_blank_configured_model_should_leave_the_chat_on_the_agent_s_own_default() {
+        // given / when
+        let launch = launch_with("acp", "    model: \"\"\n").await;
+
+        // then
+        assert_eq!(launch.model, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_default_model_should_set_it_when_its_session_opens() {
+        // given — the agent opens on "a/one" and confirms whichever model it is set to
+        let (engine, pr, tmp) = configured("acp", "    model: b/two\n").await;
+        std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_MODEL).unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then — the model is set before anything is prompted
+        let opened = until(&engine, &agent_id, |s| {
+            s.session.current_model.as_deref() == Some("b/two")
+        })
+        .await;
+        assert!(opened.turn.is_none());
+        let frames = Engine::chat_store(Path::new(&pr), &agent_id).with_extension("frames.ndjson");
+        let frames = std::fs::read_to_string(frames).unwrap();
+        let sent: Vec<&str> = frames
+            .lines()
+            .filter(|line| line.starts_with("{\"dir\":\"out\""))
+            .filter(|line| line.contains("session/set_config_option"))
+            .collect();
+        assert_eq!(sent.len(), 1, "{frames}");
+        assert!(sent[0].contains("\"value\":\"b/two\""), "{frames}");
+        assert!(!frames.contains("session/prompt"), "{frames}");
+        engine.chat(&agent_id).await.unwrap().stop().await;
     }
 
     #[tokio::test]
@@ -2869,7 +3075,7 @@ done
             .handle_request(Request::SpawnMachineHome {
                 scope: scope.clone(),
                 request_id: "machine-home-chat".into(),
-                launch: Box::new(fake_chat_launch("", "list the files", None)),
+                launch: Box::new(fake_chat_launch("", "fake", "list the files", None)),
             })
             .await;
         let Response::SpawnResult { agent_id, .. } = reply else {

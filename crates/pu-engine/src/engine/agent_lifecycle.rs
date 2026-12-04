@@ -816,6 +816,7 @@ mod resume_command_tests {
             let config = pu_core::types::AgentConfig {
                 driver: Default::default(),
                 mode: Default::default(),
+                model: Default::default(),
                 name: kind.into(),
                 command: kind.into(),
                 prompt_flag: None,
@@ -867,6 +868,7 @@ mod resume_command_tests {
             let cfg = pu_core::types::AgentConfig {
                 driver: Default::default(),
                 mode: Default::default(),
+                model: Default::default(),
                 name: agent_type.into(),
                 command: format!(
                     "/bin/sh {} /usr/bin/printf %s\\n --configured shared",
@@ -945,6 +947,7 @@ mod resume_command_tests {
             let cfg = pu_core::types::AgentConfig {
                 driver: None,
                 mode: None,
+                model: None,
                 name: agent_type.into(),
                 command: format!(
                     "pwsh -NoProfile -File {} pwsh -NoProfile -File {} --configured shared",

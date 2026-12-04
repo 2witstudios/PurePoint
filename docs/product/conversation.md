@@ -108,7 +108,7 @@ agents:
     permission: ask        # ask | accept_edits | auto; chat agents start in this mode
 ```
 
-`model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy`, and the independently configured `sandbox` on `thread/start` or `thread/resume`. Codex chat keeps the configured sandbox on each turn and narrows it to read-only in Plan mode. ACP gets `session/set_config_option` for the model and mode after `session/new`. Unset, the agent's own default applies.
+`model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy`, and the independently configured `sandbox` on `thread/start` or `thread/resume`. Codex chat keeps the configured sandbox on each turn and narrows it to read-only in Plan mode. ACP gets `session/set_config_option` for the model and mode after `session/new`. A model named in the agent's `command` or launch args wins over `model`; launch args win over the command; a blank value is unset; a terminal agent gets no flag for it. Unset, the agent's own default applies. `model` starts new conversations: an existing one keeps the model its person chose.
 
 A spawn that names no mode uses the agent’s configured mode, then defaults to chat when `AgentHealth.chat` is `supported`. Automatic selection uses a terminal when chat support is unconfirmed. Explicit chat requests are refused if chat is unavailable. For a supported agent, `--terminal` and `--chat` override its configured mode. `--plan` selects native planning mode for a chat driver and retains the terminal agent’s plan launch behavior.
 
@@ -304,6 +304,7 @@ Chat redesign (protocol 17):
 |---|---|
 | A model or mode change while a turn runs | Claude and ACP apply it to the next model call as the agent decides; Codex holds it for the next `turn/start`. The chip shows the confirmed value for Claude and ACP and the staged selection for Codex. |
 | The agent refuses a model change, or the model's provider is not signed in | The change is reported as an error notice and the confirmed model is shown. A model that is listed but not signed in (OpenCode) fails the next turn as `auth`. |
+| The configured `model` is not one the agent offers | ACP: the agent refuses the change, the conversation shows a warning notice, and the agent keeps its own model. Codex: the thread fails to open and the conversation reports the error without retrying. Claude: the agent's own program rejects the model and reports it. Changing `model` affects new conversations only. |
 | An agent advertises images but the chosen model cannot read them (OpenCode) | The image is sent; the agent's own reply says so. The attachment control follows the driver capability, and Codex hides it for a model whose `inputModalities` has no `image`. |
 | An attachment upload is not finished when Send is pressed | The client sends only after `attach_file` returns the path; a missing path is refused by the daemon (`INVALID_STATE`). |
 | A mention names a file outside the agent's working directory | Sent as given; the agent decides whether to read it. |

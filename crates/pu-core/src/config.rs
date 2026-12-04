@@ -884,6 +884,35 @@ agents:
     }
 
     #[test]
+    fn given_a_launch_args_update_should_keep_the_agent_model() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(crate::paths::pu_dir(root)).unwrap();
+        let yaml = "defaultAgent: claude\nagents:\n  opencode:\n    name: opencode\n    command: opencode\n    model: zai-coding-plan/glm-5.4\n";
+        std::fs::write(crate::paths::config_path(root), yaml).unwrap();
+
+        // when — Settings saves the agent's launch args
+        update_agent_config(root, "opencode", args(Some(vec!["--verbose".to_string()]))).unwrap();
+
+        // then
+        let written = std::fs::read_to_string(crate::paths::config_path(root)).unwrap();
+        assert!(
+            written.contains("model: zai-coding-plan/glm-5.4"),
+            "{written}"
+        );
+        let reloaded = load_config(root);
+        assert_eq!(
+            reloaded.agents["opencode"].model.as_deref(),
+            Some("zai-coding-plan/glm-5.4")
+        );
+        assert_eq!(
+            reloaded.agents["opencode"].launch_args,
+            Some(vec!["--verbose".to_string()])
+        );
+    }
+
+    #[test]
     fn given_update_agent_config_should_write_launch_args_as_string() {
         let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
