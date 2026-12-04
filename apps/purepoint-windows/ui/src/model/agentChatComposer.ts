@@ -70,8 +70,6 @@ export interface ChatComposerTrigger {
   readonly range: TextRange;
 }
 
-const trailingPunctuation = /[.,;!?)\]}]/u;
-
 /**
  * Both triggers open at the start of a word. A second slash or backslash makes it a path.
  */
@@ -88,8 +86,10 @@ export function findComposerTrigger(text: string, cursor: number): ChatComposerT
     while (end < text.length && !/\s/u.test(text.charAt(end))) end += 1;
     if (/[/\\]/u.test(text.slice(start + 1, end))) return null;
     if (start === 0) return { kind: 'command', query, range };
-    while (end > start + 1 && trailingPunctuation.test(text.charAt(end - 1))) end -= 1;
-    if (cursor > end) return null;
+    if (/[^\p{L}\p{M}\p{N}_:-]/u.test(query)) return null;
+    // A colon can be typed as part of a namespaced skill. After the caret it can belong to prose.
+    const boundary = text.slice(cursor, end).search(/[^\p{L}\p{M}\p{N}_-]/u);
+    if (boundary >= 0) end = cursor + boundary;
     return { kind: 'skill', query, range: { start, end } };
   }
   if (first === '@') return { kind: 'mention', query, range };
@@ -111,7 +111,7 @@ export function applyComposerTrigger(
   if (trigger.kind === 'skill') {
     const next = text.charAt(range.end);
     if (next === ' ') range = { ...range, end: range.end + 1 };
-    if (trailingPunctuation.test(next)) insertion = replacement;
+    else if (next !== '') insertion = replacement;
   }
   const result = insertCompletion(text, range, insertion);
   return { text: result.text, cursor: result.caret };

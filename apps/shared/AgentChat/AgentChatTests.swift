@@ -59,6 +59,8 @@ final class AgentChatTriggerTests: XCTestCase {
         XCTAssertEqual(find("/rev")?.kind, .command)
         XCTAssertEqual(find("see /")?.kind, .skill)
         XCTAssertEqual(find("see /rev")?.query, "rev")
+        XCTAssertEqual(find("see /plugin:rev")?.query, "plugin:rev")
+        XCTAssertNil(find("see /rev,then"))
         XCTAssertEqual(find("see\n/rev")?.kind, .skill)
         XCTAssertNil(find("a/b"))
         XCTAssertNil(find("see /src/main.rs", 7), "the rest of the word identifies the path")
@@ -72,6 +74,16 @@ final class AgentChatTriggerTests: XCTestCase {
         let second = find(first.text, 22)!.applying("/simplify ", to: first.text)
         XCTAssertEqual(second.text, "Use /review, then /simplify on the diff")
         XCTAssertEqual(second.cursor, 28)
+    }
+
+    func testInlineSkillStopsBeforePunctuationEvenWhenMoreProseFollows() throws {
+        for tail in [",then continue", ": then continue", ":then continue", "—then continue"] {
+            let draft = "Use /rev" + tail
+            let trigger = try XCTUnwrap(find(draft, 8))
+            let completion = trigger.applying("/review ", to: draft)
+            XCTAssertEqual(completion.text, "Use /review" + tail)
+            XCTAssertEqual(completion.cursor, 11)
+        }
     }
 
     func testAtOpensAtTheStartOfAWord() {

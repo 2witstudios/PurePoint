@@ -96,8 +96,12 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
             let token = string.substring(with: NSRange(location: start + 1, length: end - start - 1))
             guard !token.contains("/"), !token.contains("\\") else { return nil }
             if start == 0 { return ChatComposerTrigger(kind: .command, query: query, range: range) }
-            while end > start + 1, isTrailingPunctuation(string.character(at: end - 1)) { end -= 1 }
-            guard cursor <= end else { return nil }
+            guard query.range(of: #"[^\p{L}\p{M}\p{N}_:-]"#, options: .regularExpression) == nil else { return nil }
+            // A colon can be typed as part of a namespaced skill. After the caret it can belong to prose.
+            let boundary = string.range(
+                of: #"[^\p{L}\p{M}\p{N}_-]"#, options: .regularExpression,
+                range: NSRange(location: cursor, length: end - cursor))
+            if boundary.location != NSNotFound { end = boundary.location }
             return ChatComposerTrigger(
                 kind: .skill, query: query, range: NSRange(location: start, length: end - start))
         case at: return ChatComposerTrigger(kind: .mention, query: query, range: range)
@@ -115,7 +119,7 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
             let next = string.character(at: NSMaxRange(range))
             if next == 32 {
                 replacedRange.length += 1
-            } else if Self.isTrailingPunctuation(next) {
+            } else {
                 insertion.removeLast()
             }
         }
@@ -125,11 +129,6 @@ nonisolated struct ChatComposerTrigger: Equatable, Sendable {
 
     private static let slash = UInt16(UInt8(ascii: "/"))
     private static let at = UInt16(UInt8(ascii: "@"))
-
-    private static func isTrailingPunctuation(_ unit: UInt16) -> Bool {
-        guard let scalar = Unicode.Scalar(unit) else { return false }
-        return ".,;!?)]}".unicodeScalars.contains(scalar)
-    }
 
     private static func isWhitespace(_ unit: UInt16) -> Bool {
         guard let scalar = Unicode.Scalar(unit) else { return false }

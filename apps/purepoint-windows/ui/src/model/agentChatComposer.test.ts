@@ -92,6 +92,8 @@ describe('findComposerTrigger', () => {
     expect(find('/rev')?.kind).toBe('command');
     expect(find('see /')).toEqual({ kind: 'skill', query: '', range: { start: 4, end: 5 } });
     expect(find('see /rev')?.query).toBe('rev');
+    expect(find('see /plugin:rev')?.query).toBe('plugin:rev');
+    expect(find('see /rev,then')).toBeNull();
     expect(find('see\n/rev')?.kind).toBe('skill');
     expect(find('see /src/main.rs', 7)).toBeNull();
     expect(find('a/b')).toBeNull();
@@ -113,6 +115,20 @@ describe('findComposerTrigger', () => {
       cursor: 28,
     });
   });
+
+  it.each([',then continue', ': then continue', ':then continue', '—then continue'])(
+    'preserves punctuation and the text after it in %s',
+    (tail) => {
+      const draft = `Use /rev${tail}`;
+      const trigger = find(draft, 8);
+      expect(trigger).not.toBeNull();
+      if (trigger === null) return;
+      expect(applyComposerTrigger(trigger, '/review', draft)).toEqual({
+        text: `Use /review${tail}`,
+        cursor: 11,
+      });
+    },
+  );
 
   it('given @ should open at the start of a word', () => {
     expect(find('@')).toEqual({ kind: 'mention', query: '', range: { start: 0, end: 1 } });
