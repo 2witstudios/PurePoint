@@ -28,9 +28,16 @@
 }
 
 .pp-qs {
+  display: flex;
   min-height: 0;
   min-width: 0;
   position: relative;
+}
+
+/* The scroller inside keeps its own class and CSS; it only has to be able to fill and shrink. */
+.pp-qs > * {
+  min-height: 0;
+  min-width: 0;
 }
 
 /* The layer: invisible at rest (R1), zones take no pointer events until it is live. */
