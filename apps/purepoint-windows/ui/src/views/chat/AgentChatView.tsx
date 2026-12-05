@@ -541,7 +541,6 @@ export function AgentChatView({
         cost={chatCost(snapshot)}
       />
       <div className="agent-chat-stage">
-        <QuietScrollLayer axis="y" />
         {welcome ? (
           <div className="agent-chat-welcome">
             <div className="agent-chat-welcome-ring">

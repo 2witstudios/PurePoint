@@ -4,7 +4,7 @@
 // sheet, segmented picker and stepper controls they use.
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { Icon } from '../../theme/Icon.tsx';
-import { QuietScroll, QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
+import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
 import { SF_SYMBOLS, type SfSymbolName } from '../../theme/icons.ts';
 
 export type BadgeTint = 'blue' | 'green' | 'orange' | 'purple' | 'gray';
@@ -131,29 +131,30 @@ export function MasterDetail<Item extends { id: string }>({
             </button>
           </div>
         ) : (
-          <ul className="hub-list-items" role="listbox" aria-label={title}>
-            <QuietScrollLayer axis="y" as="li" />
-            {items.map((item) => {
-              const selected = item.id === selectedId;
-              return (
-                <li key={item.id} role="presentation">
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    className={selected ? 'hub-row hub-row-selected' : 'hub-row'}
-                    data-testid="hub-row"
-                    data-id={item.id}
-                    onClick={() => {
-                      onSelect(item.id);
-                    }}
-                  >
-                    {row(item, selected)}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <QuietScroll className="hub-list-items-host" axis="y">
+            <ul className="hub-list-items" role="listbox" aria-label={title}>
+              {items.map((item) => {
+                const selected = item.id === selectedId;
+                return (
+                  <li key={item.id} role="presentation">
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      className={selected ? 'hub-row hub-row-selected' : 'hub-row'}
+                      data-testid="hub-row"
+                      data-id={item.id}
+                      onClick={() => {
+                        onSelect(item.id);
+                      }}
+                    >
+                      {row(item, selected)}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </QuietScroll>
         )}
       </div>
       <div className="hub-detail">
