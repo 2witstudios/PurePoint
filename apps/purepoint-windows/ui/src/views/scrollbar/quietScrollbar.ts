@@ -29,7 +29,7 @@
 // (a zero-height sticky element rendered as its first child, so the layer rides the scrollport and
 // no view needs a positioning wrapper), or takes `host` to place an absolutely positioned layer
 // over the scroller — for the scrollers that must not gain children (xterm's `.xterm`,
-// CodeMirror's `.cm-editor`). React wraps both in `useQuietScrollbar`.
+// CodeMirror's `.cm-editor`). React exposes both as `QuietScrollLayer` and `QuietScroll`.
 
 export type QuietScrollAxis = 'y' | 'x' | 'both';
 
