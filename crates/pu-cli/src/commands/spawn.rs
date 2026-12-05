@@ -17,6 +17,8 @@ pub async fn run(
     base: Option<String>,
     root: bool,
     worktree: Option<String>,
+    parent_worktree: Option<String>,
+    top_level: bool,
     template_name: Option<String>,
     file: Option<String>,
     command: Option<String>,
@@ -27,11 +29,29 @@ pub async fn run(
     no_trigger: bool,
     trigger: Option<String>,
     mode: Option<pu_core::types::AgentMode>,
+    home: bool,
     json: bool,
 ) -> Result<(), CliError> {
     daemon_ctrl::ensure_daemon(socket).await?;
 
-    let project_root = commands::project_root_string()?;
+    let infer_parent = !home
+        && parent_worktree.is_none()
+        && !root
+        && worktree.is_none()
+        && !top_level
+        && base.is_none()
+        && !crate::machine_target::is_remote();
+    let (project_root, inferred_parent) = tokio::task::spawn_blocking(move || {
+        let root = commands::worktrees::project()?;
+        let parent = if infer_parent {
+            commands::worktrees::current_worktree(&root)?
+        } else {
+            None
+        };
+        Ok::<_, CliError>((root, parent))
+    })
+    .await
+    .map_err(std::io::Error::other)??;
     let project_root_path = std::path::PathBuf::from(&project_root);
 
     // Parse --var KEY=VALUE pairs
@@ -39,7 +59,7 @@ pub async fn run(
 
     // A machine's templates live on that machine, so ask its daemon.
     let remote_template = match &template_name {
-        Some(name) if crate::machine_target::is_remote() => {
+        Some(name) if home || crate::machine_target::is_remote() => {
             Some(fetch_template(socket, &project_root, name).await?)
         }
         _ => None,
@@ -72,31 +92,72 @@ pub async fn run(
         None => vec![],
     };
 
-    let resp = client::send_request(
-        socket,
-        &Request::Spawn {
-            prefer_chat: Default::default(),
-            mode,
-            project_root,
-            prompt: final_prompt,
-            agent,
-            name,
-            base,
-            root,
-            worktree,
-            command: resolved_command,
-            no_auto,
-            extra_args,
-            plan_mode,
-            no_trigger,
-            trigger,
-            placement: None,
+    let spawn = Request::Spawn {
+        prefer_chat: Default::default(),
+        mode,
+        project_root: if home {
+            String::new()
+        } else {
+            project_root.clone()
         },
-    )
-    .await?;
+        prompt: final_prompt,
+        agent,
+        name,
+        base,
+        root,
+        worktree,
+        command: resolved_command,
+        no_auto,
+        extra_args,
+        plan_mode,
+        no_trigger,
+        trigger,
+        placement: None,
+    };
+    let request = if home {
+        Request::SpawnMachineHome {
+            scope: project_root,
+            request_id: pu_core::id::session_id(),
+            launch: Box::new(spawn),
+        }
+    } else {
+        match parent_worktree.or(inferred_parent) {
+            Some(parent_worktree_id) => Request::NestedWorktree {
+                project_root,
+                parent_worktree_id,
+                request: Box::new(spawn),
+            },
+            None => spawn,
+        }
+    };
+    let resp = match client::send_request(socket, &request).await? {
+        Response::Error { code, .. }
+            if code == "PARSE_ERROR" && matches!(&request, Request::NestedWorktree { .. }) =>
+        {
+            Response::Error {
+                code: "NOT_SUPPORTED".into(),
+                message: "Update the owning daemon to create nested worktrees.".into(),
+            }
+        }
+        response => response,
+    };
     let resp = output::check_response(resp, json)?;
     output::print_response(&resp, json)?;
     Ok(())
+}
+
+pub async fn machine_home_scope(socket: &Path) -> Result<String, CliError> {
+    daemon_ctrl::ensure_daemon(socket).await?;
+    match client::send_request(socket, &Request::OpenMachineHome).await? {
+        Response::MachineHome { scope, .. } => Ok(scope),
+        Response::Error { code, .. } if code == "PARSE_ERROR" => Err(CliError::Other(
+            "Update PurePoint on the selected machine to use its Home workspace.".into(),
+        )),
+        Response::Error { message, .. } => Err(CliError::Other(message)),
+        other => Err(CliError::Other(format!(
+            "unexpected machine Home response: {other:?}"
+        ))),
+    }
 }
 
 async fn fetch_template(

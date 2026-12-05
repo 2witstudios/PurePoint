@@ -87,6 +87,18 @@ struct ActiveProjectRoutingTests {
         #expect(state.activeProjectRoot == "/b")
     }
 
+    @Test func givenSharedWorktreeIdsShouldUseTheSelectedProjectScope() {
+        let state = AppState(service: StubWorkspaceService())
+        let first = makeProject(root: "/a", worktreeId: "wt-shared")
+        let second = makeProject(root: "/b", worktreeId: "wt-shared")
+        state.projects = [first, second]
+
+        state.updateActiveProject(for: .worktree("wt-shared", projectId: second.projectId))
+
+        #expect(state.activeProjectRoot == second.projectId)
+        #expect(state.projectState(forWorktreeId: "wt-shared", inProject: second.projectId) === second)
+    }
+
     @Test func projectSelectionSetsActiveProjectRoot() {
         let state = AppState(service: StubWorkspaceService())
         state.projects = [makeProject(root: "/a"), makeProject(root: "/b")]

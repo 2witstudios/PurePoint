@@ -20,7 +20,13 @@ import { join } from 'node:path';
 import { browser, $, $$, expect } from '@wdio/globals';
 import { DaemonFixture } from '../fixtures/daemon.ts';
 import { workspace } from '../fixtures/paths.ts';
-import { agentRow, agentRowSelector, projectRow, worktreeRow } from '../fixtures/sidebar.ts';
+import {
+  agentRow,
+  agentRowSelector,
+  launchTerminalFromWorktree,
+  projectRow,
+  worktreeRow,
+} from '../fixtures/sidebar.ts';
 
 interface Probe {
   agentId: string;
@@ -294,7 +300,7 @@ describe('Parity walkthrough', () => {
     const first = await fixture.spawnWorktreeTerminal(WORKTREE);
     await expect(worktreeRow(WORKTREE)).toBeDisplayed({ wait: 30_000 });
     await expect(agentRow(first)).toBeExisting({ wait: 30_000 });
-    await expect($('[role="tree"][aria-label="Projects"]')).toBeDisplayed();
+    await expect($('[role="tree"][aria-label="Environments"]')).toBeDisplayed();
 
     await projectRow('e2e-project').click({ button: 'right' });
     expect((await menuTitles()).at(-1)).toBe('Remove Project…');
@@ -316,12 +322,7 @@ describe('Parity walkthrough', () => {
     expect(worktreePath).not.toBe('');
 
     const before = await agentRowIds();
-    await worktreeRow(WORKTREE).moveTo();
-    await worktreeRow(WORKTREE).$('button[aria-label="Add"]').click();
-    expect(await menuTitles()).toEqual(['New Agent', 'New Terminal']);
-    await $(
-      '//*[@data-testid="sidebar-context-menu"]//*[@role="menuitem"][normalize-space()="New Terminal"]',
-    ).click();
+    await launchTerminalFromWorktree(WORKTREE);
     await browser.waitUntil(async () => (await agentRowIds()).some((id) => !before.includes(id)), {
       timeout: 30_000,
       timeoutMsg: 'New Terminal never added an agent row',
@@ -538,7 +539,8 @@ describe('Parity walkthrough', () => {
     await expect(byText('Add walkthrough files', 'span')).toBeDisplayed({ wait: 15_000 });
   });
 
-  it('13 opens the command palette', async () => {
+  it('13 opens the project command palette', async () => {
+    await projectRow('e2e-project').click();
     await focusMain();
     await browser.keys(['Control', 'Shift', 'n']);
     await expect(palette()).toBeDisplayed({ wait: 15_000 });
@@ -700,13 +702,13 @@ describe('Parity walkthrough', () => {
     await composer.click();
     await composer.setValue('Hello fixture');
     await browser.keys('Enter');
-    await expect($('[data-testid="pg-message-user"]')).toHaveText(
+    await expect($('[data-testid="agent-chat-user"]')).toHaveText(
       expect.stringContaining('Hello fixture'),
       { wait: 30_000 },
     );
     await browser.waitUntil(
       async () => {
-        const replies = await $$('[data-testid="pg-message-assistant"]');
+        const replies = await $$('[data-testid="agent-chat-section"]');
         const last = replies.at(-1);
         return (
           last !== undefined &&

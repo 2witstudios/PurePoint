@@ -35,6 +35,7 @@ struct FileTreeOutlineView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: FileTreeOutlineViewController, context: Context) {
         vc.isLocal = fileTreeState.isLocal
+        vc.hostIdentity = fileTreeState.host.identity
         vc.updateNodes(fileTreeState.rootNodes)
     }
 }

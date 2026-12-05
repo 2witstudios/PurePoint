@@ -626,6 +626,19 @@ export class PointGuardServiceState {
     this.markUpdating(id, false);
   }
 
+  async setHomeAccess(id: string, machineId: string, enabled: boolean): Promise<void> {
+    if (this.s.deviceUpdates.has(id)) return;
+    this.markUpdating(id, true);
+    try {
+      await this.request('devices.machineHome', { deviceId: id, machineId, enabled });
+      await this.refresh();
+    } catch (error) {
+      this.error = describeError(error);
+    } finally {
+      this.markUpdating(id, false);
+    }
+  }
+
   async revokeDevice(id: string): Promise<void> {
     if (this.s.deviceUpdates.has(id)) return;
     this.markUpdating(id, true);

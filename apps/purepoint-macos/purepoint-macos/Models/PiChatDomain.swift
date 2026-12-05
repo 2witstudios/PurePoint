@@ -52,23 +52,23 @@ struct PiComposerError: LocalizedError {
     var errorDescription: String? { message }
 }
 nonisolated enum PiLocalRecoveryStore {
-    private static func url(_ name: String) throws -> URL {
-        let base = try FileManager.default.url(
+    private static func url(_ name: String, directory: URL?) throws -> URL {
+        let base = try directory ?? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ).appendingPathComponent("PurePoint.PointGuard", isDirectory: true)
         try FileManager.default.createDirectory(
             at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return base.appendingPathComponent(name + ".json")
     }
-    static func load<T: Decodable>(_ name: String, as type: T.Type) -> T? {
-        guard let file = try? url(name), let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+    static func load<T: Decodable>(_ name: String, as type: T.Type, directory: URL? = nil) -> T? {
+        guard let file = try? url(name, directory: directory), let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
             size <= 40 * 1024 * 1024, let data = try? Data(contentsOf: file), data.count <= 40 * 1024 * 1024
         else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
-    static func save<T: Encodable>(_ value: T, name: String) throws {
+    static func save<T: Encodable>(_ value: T, name: String, directory: URL? = nil) throws {
         let data = try JSONEncoder().encode(value)
-        let file = try url(name)
+        let file = try url(name, directory: directory)
         try data.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
@@ -269,6 +269,7 @@ nonisolated struct PiHistory: Codable, Sendable { let sessionId: String; let tit
 nonisolated struct PiSubmission: Codable, Identifiable, Sendable {
     let id: String; let text: String; let sessionId: String; var status: String; var recoverable: Bool;
     var attachments: [PiComposerAttachment]? = nil
+    var originHost: String? = nil
 }
 // Receipts are deliberately independent of transcript rows: acceptance does not imply completion.
 nonisolated enum PiJSONValue: Codable, Sendable {

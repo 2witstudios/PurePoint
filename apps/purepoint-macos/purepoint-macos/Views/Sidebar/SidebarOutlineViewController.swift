@@ -10,16 +10,15 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
     let outlineView = SidebarKeyOutlineView()
 
     var projectNodes: [SidebarNode] = []
+    private var compact = false
     private var lastRenderState: SidebarRenderState?
 
     /// Callback when user clicks a row — maps to SidebarSelection.
     var onSelectionChanged: ((SidebarSelection?) -> Void)?
 
     /// Callback for showing the command palette for a project+selection context.
+    var onShowMachinePalette: ((MachineState?) -> Void)?
     var onShowCommandPalette: ((ProjectState, SidebarSelection?, Bool) -> Void)?
-
-    /// Callback for creating a terminal in a worktree.
-    var onAddTerminal: ((ProjectState, WorktreeModel) -> Void)?
 
     /// Callback for killing every agent in a workspace: (project, workspaceId).
     var onKillWorkspace: ((ProjectState, String) -> Void)?
@@ -90,6 +89,9 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.title = ""
+        column.minWidth = 0
+        column.resizingMask = .autoresizingMask
+        outlineView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outlineView.addTableColumn(column)
         outlineView.outlineTableColumn = column
         outlineView.headerView = nil
@@ -130,21 +132,23 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
     /// Rebuild the node tree from AppState projects, then a MACHINES section with each
     /// machine's projects nested under it.
-    func rebuildNodes(projects: [ProjectState], machines: [MachineState] = []) {
+    func rebuildNodes(
+        projects: [ProjectState], machines: [MachineState] = [], localName: String? = nil, localHome: ProjectState? = nil
+    ) {
         // Reloading mid-rename discards the cell holding the field editor, leaving it dead.
         // `lastRenderState` is untouched, so the next update after the edit rebuilds.
         guard editingTextField == nil else { return }
         let now = Date()
         let nextRenderState = SidebarRenderState.make(
             projects: projects, machines: machines, workspacesByProject: workspacesByProject,
-            activeWorkspaceId: activeWorkspaceId, now: now)
+            activeWorkspaceId: activeWorkspaceId, localName: localName, localHome: localHome, now: now)
         guard nextRenderState != lastRenderState else { return }
 
-        let oldSelectedId = selectedNodeId()
+        let oldSelectedKey = selectedNode()?.rowKey
         let scrollOrigin = scrollView.contentView.bounds.origin
 
         projectNodes = SidebarTree.build(
-            projects: projects, machines: machines, workspacesByProject: workspacesByProject, now: now)
+            projects: projects, machines: machines, workspacesByProject: workspacesByProject, localName: localName, localHome: localHome, now: now)
         lastRenderState = nextRenderState
         // Reloading drops every expansion AppKit knows about, and it may announce that as it
         // does. Neither that nor the replay below is the user opening or closing a row.
@@ -153,8 +157,8 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         restoreExpansionState()
         isRestoringExpansion = false
 
-        if let oldSelectedId {
-            selectNode(withId: oldSelectedId)
+        if let oldSelectedKey {
+            selectNode { $0.rowKey == oldSelectedKey }
         }
 
         scrollView.contentView.scroll(to: scrollOrigin)
@@ -191,21 +195,21 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         return expansion.closed
     }
 
-    private func selectedNodeId() -> String? {
+    private func selectedNode() -> SidebarNode? {
         let row = outlineView.selectedRow
-        guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarNode else { return nil }
-        return node.id
+        guard row >= 0 else { return nil }
+        return outlineView.item(atRow: row) as? SidebarNode
     }
 
     // MARK: - Programmatic Selection
 
     func selectNode(for selection: SidebarSelection?) {
-        guard let targetId = SidebarTree.targetId(for: selection) else {
+        guard let selection, SidebarTree.targetId(for: selection) != nil else {
             deselectAll()
             return
         }
 
-        selectNode(withId: targetId)
+        selectNode { SidebarTree.matches($0, selection: selection) }
     }
 
     private func deselectAll() {
@@ -214,20 +218,20 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         suppressSelectionCallback = false
     }
 
-    private func selectNode(withId targetId: String) {
-        if selectedNodeId() == targetId {
+    private func selectNode(where matches: (SidebarNode) -> Bool) {
+        if let node = selectedNode(), matches(node) {
             return
         }
 
         // A row inside a closed row has no row of its own yet, so its ancestors are opened
         // first — otherwise selecting a workspace inside a collapsed project would silently
         // find nothing.
-        for ancestor in ancestors(where: { $0.id == targetId }) {
+        for ancestor in ancestors(where: matches) {
             outlineView.expandItem(ancestor)
         }
 
         for row in 0..<outlineView.numberOfRows {
-            if let node = outlineView.item(atRow: row) as? SidebarNode, node.id == targetId {
+            if let node = outlineView.item(atRow: row) as? SidebarNode, matches(node) {
                 suppressSelectionCallback = true
                 outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
                 suppressSelectionCallback = false
@@ -377,6 +381,20 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         onSelectionChanged?(selection)
     }
 
+    func setCompact(_ compact: Bool) {
+        guard self.compact != compact else { return }
+        self.compact = compact
+        outlineView.indentationPerLevel = compact ? 7 : SidebarRowLayout.indent
+        let rows = outlineView.rows(in: outlineView.visibleRect)
+        guard rows.location != NSNotFound else { return }
+        for row in rows.location..<NSMaxRange(rows) {
+            guard let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarMacCell,
+                  let node = outlineView.item(atRow: row) as? SidebarNode,
+                  !(editingTextField?.isDescendant(of: cell) ?? false) else { continue }
+            configure(cell, node: node, animateDisclosure: false)
+        }
+    }
+
     // MARK: - Cells
 
     private func configure(_ cell: SidebarMacCell, node: SidebarNode, animateDisclosure: Bool) {
@@ -392,20 +410,14 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
 
         var machineColor: NSColor?
         var actions: [NSAccessibilityCustomAction] = []
-        switch node.kind {
-        case .project(let project):
-            cell.onAdd = { [weak self, weak project] _ in
-                guard let self, let project else { return }
-                onShowCommandPalette?(project, nil, true)
+        cell.onAdd = nil
+        if node.canAdd {
+            cell.onAdd = { [weak self, weak node] in
+                guard let node else { return }
+                self?.showCommandPalette(for: node)
             }
-        case .worktree:
-            cell.onAdd = { [weak self, weak node] anchor in
-                guard let self, let node else { return }
-                let menu = NSMenu()
-                addItems(SidebarMenus.worktreeAddMenu, for: node, to: menu)
-                menu.popUp(positioning: nil, at: NSPoint(x: anchor.bounds.maxX, y: anchor.bounds.maxY), in: anchor)
-            }
-        case .machine(let machine):
+        }
+        if case .machine(let machine) = node.kind {
             machineColor = machine.state.sidebarStatusColor
             actions = SidebarMenus.machineAccessibilityActions(machine).map { entry in
                 NSAccessibilityCustomAction(name: entry.name) { [weak self, weak node] in
@@ -414,12 +426,22 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
                     return true
                 }
             }
-        case .workspace, .sectionHeader: break
+        }
+        var row = node.presentation(isExpanded: expanded)
+        if compact {
+            var path = [row.title]
+            var ancestor = outlineView.parent(forItem: node) as? SidebarNode
+            while let item = ancestor {
+                path.insert(item.presentation(isExpanded: true).title, at: 0)
+                ancestor = outlineView.parent(forItem: item) as? SidebarNode
+            }
+            row.includePath(path)
         }
         cell.configure(
-            node.presentation(isExpanded: expanded), canDisclose: node.hasDisclosure, expanded: expanded,
+            row, canDisclose: node.hasDisclosure, expanded: expanded,
             animateDisclosure: animateDisclosure, machineColor: machineColor, additionalActions: actions,
-            isWorkspace: node.workspaceState != nil)
+            isWorkspace: node.workspaceState != nil, compact: compact,
+            showGuide: compact && outlineView.parent(forItem: node) != nil)
     }
 
     /// Fills a menu from the shared entries; choosing an item performs its action on `node`.

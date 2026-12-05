@@ -194,6 +194,13 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
                 *agent_count,
             );
         }
+        Response::MachineHome { cwd, available, .. } => {
+            if *available {
+                println!("{cwd}");
+            } else {
+                println!("Machine Home unavailable: {cwd}");
+            }
+        }
         Response::InitResult { created } => {
             system::print_init_result(*created);
         }

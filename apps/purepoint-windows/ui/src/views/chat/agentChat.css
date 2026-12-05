@@ -58,6 +58,15 @@
   font-size: 13px;
 }
 
+.agent-chat[data-file-drop]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 2px solid var(--ac-accent);
+  pointer-events: none;
+}
+
 /* Dark appearance: the design's own colours. */
 :root[data-theme='dark'] .agent-chat {
   --ac-body: #e4e4e8;

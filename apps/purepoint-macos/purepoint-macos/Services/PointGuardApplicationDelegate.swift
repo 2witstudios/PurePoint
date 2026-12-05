@@ -6,6 +6,9 @@ import AppKit
     weak var pointGuardService: PointGuardServiceModel?
     private var terminationPending = false
     func applicationWillFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if ChatChromeFixture.current != nil { return }
+        #endif
         // Install before launch-time notification responses, independently of window restoration.
         _ = AgentSignalNotifications.shared
         // Before any window or project can ask for the daemon; every daemon start

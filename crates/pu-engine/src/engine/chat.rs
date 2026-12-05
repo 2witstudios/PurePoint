@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pu_core::conversation::{
-    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, SendIds, Snapshot, TurnStatus,
+    CodexSandbox, Decision, DriverError, DriverKind, PermissionMode, Snapshot, TurnStatus,
     UserMessage,
 };
 use pu_core::protocol::Response;
@@ -221,6 +221,12 @@ impl Engine {
         let mut configured = Self::spawn_launch_args(agent_type, agent_cfg, bare_launch);
         configured.extend_from_slice(extra_args);
         let mut session = configured_session(kind, configured);
+        // A model named in the agent's command is as explicit as one in the
+        // launch args; the configured default applies only when neither names
+        // one. The command's flags precede the launch args on a terminal command
+        // line, so a launch-args model wins over a command model.
+        let command_model = configured_session(kind, args.clone()).model;
+        session.model = session.model.or(command_model);
         let cannot_translate = |arg: &str| Response::Error {
             code: "INVALID_ARGUMENT".into(),
             message: match arg.split('=').next() {
@@ -268,13 +274,17 @@ impl Engine {
                 return Err(cannot_translate(arg));
             }
             // The command's flags precede launchArgs and --agent-args in a terminal.
-            session.model = session.model.or(command_session.model);
             session.sandbox = session.sandbox.or(command_session.sandbox);
             if session.permission == PermissionMode::AgentDefault {
                 session.permission = command_session.permission;
             }
             args = std::mem::take(&mut command_session.rest);
         }
+
+        // The configured default is the last resort.
+        session.model = session
+            .model
+            .or_else(|| agent_cfg.chat_model().map(str::to_owned));
 
         // A custom command may already start the protocol server.
         if agent_cfg.driver.is_none() || args.is_empty() {
@@ -427,7 +437,8 @@ impl Engine {
     pub fn start_chat_recovery(self: &Arc<Self>) {
         let engine = self.clone();
         tokio::spawn(async move {
-            let roots = engine.registered_projects();
+            engine.restore_machine_home().await;
+            let roots = engine.agent_storage_roots();
             let running = tokio::task::spawn_blocking(move || {
                 roots
                     .into_iter()
@@ -482,7 +493,9 @@ impl Engine {
                 }
                 match intent {
                     Some(intent) => {
-                        if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await {
+                        if let Ok(session) = engine.load_chat(&agent_id, Some(intent)).await
+                            && let Ok(_activity) = engine.lock_chat(&session).await
+                        {
                             session.restore_process(intent).await;
                         }
                     }
@@ -536,27 +549,14 @@ impl Engine {
             .cloned()
     }
 
-    /// Find a chat agent's manifest entry in any registered project.
-    async fn find_chat_entry(
-        &self,
-        agent_id: &str,
-    ) -> Option<(String, AgentEntry, String, Option<String>)> {
-        let roots = self.registered_projects();
+    /// Find the registered project that owns the agent.
+    async fn find_chat_project(&self, agent_id: &str) -> Option<String> {
+        let roots = self.agent_storage_roots();
         let agent_id = agent_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            roots.into_iter().find_map(|root| {
-                let manifest = pu_core::manifest::read_manifest(Path::new(&root)).ok()?;
-                match manifest.find_agent(&agent_id)? {
-                    AgentLocation::Root(agent) => {
-                        Some((root.clone(), agent.clone(), root.clone(), None))
-                    }
-                    AgentLocation::Worktree { worktree, agent } => Some((
-                        root.clone(),
-                        agent.clone(),
-                        worktree.path.clone(),
-                        Some(worktree.id.clone()),
-                    )),
-                }
+            roots.into_iter().find(|root| {
+                pu_core::manifest::read_manifest(Path::new(root))
+                    .is_ok_and(|manifest| manifest.find_agent(&agent_id).is_some())
             })
         })
         .await
@@ -580,11 +580,32 @@ impl Engine {
         if restoring.is_none()
             && let Some(session) = self.live_chat(agent_id)
         {
+            let _activity = self.lock_chat(&session).await?;
             return Ok(session);
         }
-        let Some((project_root, entry, cwd, worktree_id)) = self.find_chat_entry(agent_id).await
-        else {
+        let Some(project_root) = self.find_chat_project(agent_id).await else {
             return Err(Self::agent_not_found(agent_id));
+        };
+        let _activity = self.lock_project(&project_root).await;
+        if let Some(error) = self.project_removed(&project_root) {
+            return Err(error);
+        }
+        // The initial lookup only establishes ownership. Reload under the lock
+        // to respect a suspension that completed while this request waited.
+        let manifest = self
+            .read_manifest_async(&project_root)
+            .await
+            .map_err(|error| Self::error_response(&error))?;
+        let (entry, cwd, worktree_id) = match manifest.find_agent(agent_id) {
+            Some(AgentLocation::Root(agent)) => (
+                agent,
+                self.verify_root_agent_cwd(&project_root).await?,
+                None,
+            ),
+            Some(AgentLocation::Worktree { agent, worktree }) => {
+                (agent, worktree.path.as_str(), Some(worktree.id.as_str()))
+            }
+            None => return Err(Self::agent_not_found(agent_id)),
         };
         if !entry.mode.is_chat() {
             return Err(not_chat(agent_id));
@@ -617,14 +638,7 @@ impl Engine {
             Vec::new()
         };
         let launch = self
-            .chat_launch(
-                &project_root,
-                agent_cfg,
-                &entry,
-                &cwd,
-                worktree_id.as_deref(),
-                &args,
-            )
+            .chat_launch(&project_root, agent_cfg, entry, cwd, worktree_id, &args)
             .await?;
         if let Some(intent) = restoring
             && (entry.suspended
@@ -668,6 +682,43 @@ impl Engine {
             stored,
             entry.trigger_name.is_some(),
         )
+    }
+
+    pub(super) async fn lock_chat(
+        &self,
+        session: &Arc<ChatSession>,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, Response> {
+        let activity = self.lock_project(&session.project_root).await;
+        if let Some(error) = self.project_removed(&session.project_root) {
+            return Err(error);
+        }
+        if !self
+            .live_chat(&session.agent_id)
+            .is_some_and(|current| Arc::ptr_eq(&current, session))
+        {
+            return Err(Self::agent_not_found(&session.agent_id));
+        }
+        Ok(activity)
+    }
+
+    pub(super) fn project_chats(&self, root: &str) -> Vec<Arc<ChatSession>> {
+        self.chats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|chat| pu_core::canon::same_path(&chat.project_root, root))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) async fn retire_project_chats(&self, root: &str) {
+        for chat in self.project_chats(root) {
+            chat.retire().await;
+            self.chats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&chat.agent_id);
+        }
     }
 
     /// Stop chat agents' processes, keeping their conversations.
@@ -868,7 +919,8 @@ impl Engine {
             text: text.to_owned(),
             ..Default::default()
         };
-        self.handle_conversation_message(agent_id, message).await
+        self.handle_conversation_message(agent_id, message, None)
+            .await
     }
 
     /// `conversation_send`: a message, with any attachments and mentions.
@@ -876,24 +928,20 @@ impl Engine {
         &self,
         agent_id: &str,
         message: UserMessage,
+        expected_session: Option<&str>,
     ) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
-            Err(e) => return e,
+        let (_activity, session) = match self.chat_for_activation(agent_id).await {
+            Ok(activation) => activation,
+            Err(error) => return error,
         };
-        let result = self.send_chat_message(&session, message).await;
+        self.wake_chat(&session).await;
+        let result = session
+            .submit_message_bound(message, expected_session)
+            .await;
         sent_or_error(agent_id, result.map(|ids| ids.turn_id))
     }
 
-    pub(super) async fn send_chat_message(
-        &self,
-        session: &Arc<ChatSession>,
-        message: UserMessage,
-    ) -> Result<SendIds, ChatError> {
-        self.wake_chat(session).await;
-        session.submit_message(message).await
-    }
-
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn handle_conversation_submit(
         &self,
         agent_id: &str,
@@ -902,6 +950,7 @@ impl Engine {
         sender_agent_id: Option<String>,
         ui: bool,
         mode: crate::chat::SubmitMode<'_>,
+        expected_session: Option<&str>,
     ) -> Response {
         use pu_core::conversation::{Sender, SenderSource};
         if self.sessions.lock().await.contains_key(agent_id) {
@@ -912,6 +961,10 @@ impl Engine {
             Err(error) => return error,
         };
         let mut fingerprint = message.submission_fingerprint(sender_agent_id.as_deref(), ui);
+        if let Some(session) = expected_session {
+            fingerprint.push_str(":session:");
+            fingerprint.push_str(session);
+        }
         if let crate::chat::SubmitMode::Steer { expected_turn } = mode {
             fingerprint.push_str(":steer");
             if let Some(turn) = expected_turn {
@@ -953,9 +1006,13 @@ impl Engine {
                 SenderSource::Cli
             }),
         });
+        let _activity = match self.lock_chat(&session).await {
+            Ok(activity) => activity,
+            Err(error) => return error,
+        };
         self.wake_chat(&session).await;
         match session
-            .submit_tracked(request_id, fingerprint, message, mode)
+            .submit_tracked_bound(request_id, fingerprint, message, mode, expected_session)
             .await
         {
             Ok(delivery) => Response::ConversationReceipt {
@@ -1017,8 +1074,8 @@ impl Engine {
         agent_id: &str,
         model: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.set_model(model).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.set_model(model).await),
             Err(e) => e,
         }
     }
@@ -1028,8 +1085,8 @@ impl Engine {
         agent_id: &str,
         mode: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.set_mode(mode).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.set_mode(mode).await),
             Err(e) => e,
         }
     }
@@ -1039,8 +1096,8 @@ impl Engine {
         agent_id: &str,
         queued_id: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.steer(queued_id).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.steer(queued_id).await),
             Err(e) => e,
         }
     }
@@ -1051,8 +1108,8 @@ impl Engine {
         queued_id: &str,
         expected_turn_id: Option<&str>,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => match session
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => match session
                 .steer_queued(queued_id, true, expected_turn_id)
                 .await
             {
@@ -1072,15 +1129,15 @@ impl Engine {
         agent_id: &str,
         queued_id: &str,
     ) -> Response {
-        match self.chat(agent_id).await {
-            Ok(session) => ok_or_error(session.unqueue(queued_id).await),
+        match self.chat_for_activation(agent_id).await {
+            Ok((_activity, session)) => ok_or_error(session.unqueue(queued_id).await),
             Err(e) => e,
         }
     }
 
     pub(super) async fn handle_conversation_compact(&self, agent_id: &str) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
+        let (_activity, session) = match self.chat_for_activation(agent_id).await {
+            Ok(activation) => activation,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
@@ -1088,12 +1145,21 @@ impl Engine {
     }
 
     pub(super) async fn handle_conversation_retry(&self, agent_id: &str) -> Response {
-        let session = match self.chat(agent_id).await {
-            Ok(session) => session,
+        let (_activity, session) = match self.chat_for_activation(agent_id).await {
+            Ok(activation) => activation,
             Err(e) => return e,
         };
         self.wake_chat(&session).await;
         sent_or_error(agent_id, session.retry().await)
+    }
+
+    async fn chat_for_activation(
+        &self,
+        agent_id: &str,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<ChatSession>), Response> {
+        let session = self.chat(agent_id).await?;
+        let activity = self.lock_chat(&session).await?;
+        Ok((activity, session))
     }
 
     /// A message to a benched chat agent puts it back in play.
@@ -1563,7 +1629,9 @@ impl Engine {
         for (name, agent_cfg) in cfg.agents.iter().filter(|(name, _)| *name != "terminal") {
             // A command the repository chose is run only when someone starts
             // that agent, never because a page asked how agents are doing.
-            let health = self.reported_health(name, agent_cfg, project_root).await;
+            let health = self
+                .reported_health(name, agent_cfg, self.root_agent_cwd(project_root))
+                .await;
             agents.push(health);
         }
         Response::AgentHealthReport { agents }
@@ -1749,31 +1817,52 @@ mod tests {
         (engine, pr, tmp)
     }
 
+    fn fake_chat_launch(pr: &str, agent: &str, prompt: &str, mode: Option<AgentMode>) -> Request {
+        Request::Spawn {
+            prefer_chat: Default::default(),
+            mode,
+            project_root: pr.into(),
+            prompt: prompt.into(),
+            agent: agent.into(),
+            name: None,
+            base: None,
+            root: true,
+            worktree: None,
+            command: None,
+            no_auto: false,
+            extra_args: vec![],
+            plan_mode: false,
+            no_trigger: false,
+            trigger: None,
+            placement: None,
+        }
+    }
+
     async fn spawn(engine: &Engine, pr: &str, prompt: &str, mode: Option<AgentMode>) -> Response {
+        spawn_as(engine, pr, "fake", prompt, mode).await
+    }
+
+    async fn spawn_as(
+        engine: &Engine,
+        pr: &str,
+        agent: &str,
+        prompt: &str,
+        mode: Option<AgentMode>,
+    ) -> Response {
         engine
-            .handle_request(Request::Spawn {
-                prefer_chat: Default::default(),
-                mode,
-                project_root: pr.into(),
-                prompt: prompt.into(),
-                agent: "fake".into(),
-                name: None,
-                base: None,
-                root: true,
-                worktree: None,
-                command: None,
-                no_auto: false,
-                extra_args: vec![],
-                plan_mode: false,
-                no_trigger: false,
-                trigger: None,
-                placement: None,
-            })
+            .handle_request(fake_chat_launch(pr, agent, prompt, mode))
             .await
     }
 
     async fn spawned(engine: &Engine, pr: &str, prompt: &str) -> String {
         match spawn(engine, pr, prompt, None).await {
+            Response::SpawnResult { agent_id, .. } => agent_id,
+            other => panic!("expected SpawnResult, got {other:?}"),
+        }
+    }
+
+    async fn spawned_as(engine: &Engine, pr: &str, agent: &str) -> String {
+        match spawn_as(engine, pr, agent, "", None).await {
             Response::SpawnResult { agent_id, .. } => agent_id,
             other => panic!("expected SpawnResult, got {other:?}"),
         }
@@ -1959,6 +2048,185 @@ mod tests {
         assert_eq!(chat.launch().permission, PermissionMode::AgentDefault);
     }
 
+    /// The config for one chat agent running `command`.
+    fn agent_yaml(agent: &str, driver: &str, command: &str, fields: &str) -> String {
+        format!(
+            "agents:\n  {agent}:\n    name: {agent}\n    command: {command}\n    driver: {driver}\n    mode: chat\n{fields}"
+        )
+    }
+
+    /// A project whose `fake` chat agent has `fields` added to its config.
+    async fn configured(driver: &str, fields: &str) -> (Engine, String, TempDir) {
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {}", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("fake", driver, &command, fields),
+        )
+        .unwrap();
+        (engine, pr, tmp)
+    }
+
+    /// The launch of the chat agent that `configured` set up, once spawned.
+    async fn launch_with(driver: &str, fields: &str) -> crate::chat::Launch {
+        let (engine, pr, _tmp) = configured(driver, fields).await;
+        let agent_id = spawned(&engine, &pr, "").await;
+        engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_default_model_should_launch_its_chat_on_it() {
+        // given / when
+        let launch = launch_with("acp", "    model: fast/model\n").await;
+
+        // then
+        assert_eq!(launch.model.as_deref(), Some("fast/model"));
+    }
+
+    #[tokio::test]
+    async fn given_claude_and_codex_chats_should_also_start_on_the_configured_model() {
+        // given / when / then — each driver hands the model to its agent its own way
+        for driver in ["claude", "codex"] {
+            let launch = launch_with(driver, "    model: fast/model\n").await;
+            assert_eq!(launch.model.as_deref(), Some("fast/model"), "{driver}");
+        }
+    }
+
+    #[tokio::test]
+    async fn given_launch_args_that_set_a_model_should_win_over_the_configured_one() {
+        // given / when
+        let launch = launch_with(
+            "acp",
+            "    launchArgs: \"--model args/model\"\n    model: config/model\n",
+        )
+        .await;
+
+        // then
+        assert_eq!(launch.model.as_deref(), Some("args/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_codex_command_that_sets_a_model_should_win_over_the_configured_one() {
+        // given — the command's flags come before the launch args in a terminal
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {} -m cmd/model", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("codex", "codex", &command, "    model: config/model\n"),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "codex").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("cmd/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_claude_command_that_sets_a_model_should_win_over_the_configured_one() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let command = format!(
+            "sh {} --model cmd/model",
+            tmp.path().join("agent.sh").display()
+        );
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml("fake", "claude", &command, "    model: config/model\n"),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("cmd/model"));
+    }
+
+    #[tokio::test]
+    async fn given_launch_args_that_set_a_model_should_win_over_a_command_model() {
+        // given
+        let (engine, pr, tmp) = project().await;
+        let command = format!("sh {} -m cmd/model", tmp.path().join("agent.sh").display());
+        std::fs::write(
+            Path::new(&pr).join(".pu/config.yaml"),
+            agent_yaml(
+                "codex",
+                "codex",
+                &command,
+                "    launchArgs: \"--model args/model\"\n    model: config/model\n",
+            ),
+        )
+        .unwrap();
+
+        // when
+        let agent_id = spawned_as(&engine, &pr, "codex").await;
+
+        // then
+        let launch = engine
+            .chat(&agent_id)
+            .await
+            .expect("a chat agent")
+            .launch()
+            .clone();
+        assert_eq!(launch.model.as_deref(), Some("args/model"));
+    }
+
+    #[tokio::test]
+    async fn given_a_blank_configured_model_should_leave_the_chat_on_the_agent_s_own_default() {
+        // given / when
+        let launch = launch_with("acp", "    model: \"\"\n").await;
+
+        // then
+        assert_eq!(launch.model, None);
+    }
+
+    #[tokio::test]
+    async fn given_an_agent_configured_with_a_default_model_should_set_it_when_its_session_opens() {
+        // given — the agent opens on "a/one" and confirms whichever model it is set to
+        let (engine, pr, tmp) = configured("acp", "    model: b/two\n").await;
+        std::fs::write(tmp.path().join("agent.sh"), crate::chat::FAKE_ACP_MODEL).unwrap();
+
+        // when
+        let agent_id = spawned(&engine, &pr, "").await;
+
+        // then — the model is set before anything is prompted
+        let opened = until(&engine, &agent_id, |s| {
+            s.session.current_model.as_deref() == Some("b/two")
+        })
+        .await;
+        assert!(opened.turn.is_none());
+        let frames = Engine::chat_store(Path::new(&pr), &agent_id).with_extension("frames.ndjson");
+        let frames = std::fs::read_to_string(frames).unwrap();
+        let sent: Vec<&str> = frames
+            .lines()
+            .filter(|line| line.starts_with("{\"dir\":\"out\""))
+            .filter(|line| line.contains("session/set_config_option"))
+            .collect();
+        assert_eq!(sent.len(), 1, "{frames}");
+        assert!(sent[0].contains("\"value\":\"b/two\""), "{frames}");
+        assert!(!frames.contains("session/prompt"), "{frames}");
+        engine.chat(&agent_id).await.unwrap().stop().await;
+    }
+
     #[tokio::test]
     async fn given_configured_codex_permissions_should_launch_chat_with_that_mode() {
         let (engine, project, temp) = project().await;
@@ -2113,6 +2381,7 @@ mod tests {
             .await;
         let attach = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "look".into(),
                 attachments: vec![pu_core::conversation::Attachment {
@@ -2172,6 +2441,7 @@ mod tests {
         // when
         let sent = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "and then this".into(),
                 attachments: vec![],
@@ -2399,6 +2669,7 @@ mod tests {
         // when
         let response = engine
             .handle_request(Request::ConversationSend {
+                expected_session_id: None,
                 agent_id: agent_id.clone(),
                 text: "again".into(),
                 attachments: vec![],
@@ -2774,6 +3045,65 @@ done
     }
 
     #[tokio::test]
+    async fn given_a_new_daemon_should_reopen_a_machine_home_chat_agent() {
+        let sandbox = TempDir::new().unwrap();
+        let home = sandbox.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let registry = sandbox.path().join("projects.json");
+        let run = || {
+            let mut engine = Engine::with_project_registry(registry.clone()).unwrap();
+            engine.home = Some(home.clone());
+            engine
+        };
+        let engine = run();
+        let Response::MachineHome { scope, .. } =
+            engine.handle_request(Request::OpenMachineHome).await
+        else {
+            panic!("expected Home workspace");
+        };
+        let script = sandbox.path().join("agent.sh");
+        std::fs::write(&script, crate::chat::FAKE_ACP).unwrap();
+        std::fs::write(
+            Path::new(&scope).join(".pu/config.yaml"),
+            format!(
+                "agents:\n  fake:\n    name: fake\n    command: sh {}\n    driver: acp\n    mode: chat\n",
+                script.display()
+            ),
+        )
+        .unwrap();
+        let reply = engine
+            .handle_request(Request::SpawnMachineHome {
+                scope: scope.clone(),
+                request_id: "machine-home-chat".into(),
+                launch: Box::new(fake_chat_launch("", "fake", "list the files", None)),
+            })
+            .await;
+        let Response::SpawnResult { agent_id, .. } = reply else {
+            panic!("{reply:?}");
+        };
+        assert!(agent_id.starts_with("ag-home-"));
+        allow(&engine, &agent_id).await;
+        let done = until(&engine, &agent_id, finished).await;
+        saved(&engine, &agent_id, &done).await;
+        engine
+            .shutdown(Duration::from_secs(5), Duration::from_secs(1))
+            .await;
+        drop(engine);
+
+        let restarted = run();
+        restarted.restore_machine_home().await;
+        let report = status(&restarted, &scope, &agent_id).await;
+        assert_eq!(report.status, pu_core::types::AgentStatus::Running);
+        let restored = conversation(&restarted, &agent_id).await;
+        assert_eq!(
+            restored.thread.native_session_id.as_deref(),
+            Some("ses_fake")
+        );
+        assert_eq!(restored.items.len(), 3);
+        assert!(std::fs::read_dir(&home).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
     async fn given_terminal_agent_should_refuse_an_explicit_chat() {
         // given
         let (engine, pr, _tmp) = project().await;
@@ -2873,6 +3203,7 @@ done
         let tracked_text = format!("{prefix}🙂{}", &text[515..]);
         let Response::ConversationReceipt { delivery, .. } = engine
             .handle_request(Request::ConversationSubmit {
+                expected_session_id: None,
                 follow_up: false,
                 follow_up_turn_id: None,
                 agent_id: agent_id.clone(),
@@ -2891,6 +3222,7 @@ done
             assert!(matches!(
                 engine
                     .handle_request(Request::ConversationSend {
+                        expected_session_id: None,
                         agent_id: agent_id.clone(),
                         text: text.clone(),
                         attachments: vec![],
@@ -3307,6 +3639,194 @@ done
         let done = until(&engine, &agent_id, finished).await;
         assert_eq!(done.turn.unwrap().status, TurnStatus::Completed);
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_send_compact_or_retry_waking_a_chat_should_hold_the_project_lock_until_done() {
+        let (engine, project, _fixture) = project().await;
+        let root = engine.registered_projects()[0].clone();
+        let agent_id = spawned(&engine, &project, "").await;
+        for request in [
+            Request::ConversationSend {
+                agent_id: agent_id.clone(),
+                text: "send".into(),
+                expected_session_id: Some("old session".into()),
+                attachments: vec![],
+                mentions: vec![],
+            },
+            Request::ConversationCompact {
+                agent_id: agent_id.clone(),
+            },
+            Request::ConversationRetry {
+                agent_id: agent_id.clone(),
+            },
+        ] {
+            assert!(matches!(
+                engine.handle_suspend(&root, SuspendTarget::Agent(agent_id.clone())).await,
+                Response::SuspendResult { suspended } if suspended == [agent_id.clone()]
+            ));
+            // Force wake_chat to yield while updating the suspension flag.
+            let path = pu_core::paths::manifest_lock_path(Path::new(&root));
+            let manifest_lock = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            fs4::FileExt::lock(&manifest_lock).unwrap();
+
+            let is_send = matches!(request, Request::ConversationSend { .. });
+            let activation = engine.handle_request(request);
+            tokio::pin!(activation);
+            std::future::poll_fn(|cx| {
+                use std::future::Future;
+                assert!(activation.as_mut().poll(cx).is_pending());
+                let removal_lock = engine.lock_project(&root);
+                tokio::pin!(removal_lock);
+                assert!(
+                    removal_lock.as_mut().poll(cx).is_pending(),
+                    "removal could overtake wake_chat"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            drop(manifest_lock);
+            let response = activation.await;
+            if is_send {
+                assert!(
+                    matches!(&response, Response::Error { code, message }
+                        if code == "INVALID_STATE" && message.contains("switched sessions")),
+                    "{response:?}"
+                );
+            }
+        }
+        engine.stop_all_chats(Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn given_a_removed_project_should_stop_chat_and_reject_stale_activation() {
+        let (engine, project, _fixture) = project().await;
+        let root = engine.registered_projects()[0].clone();
+        let agent_id = spawned(&engine, &project, "sleep").await;
+        let chat = engine.live_chat(&agent_id).unwrap();
+        let running = until(&engine, &agent_id, |snapshot| snapshot.is_running()).await;
+        saved(&engine, &agent_id, &running).await;
+
+        let remove = engine.handle_remove_project(&root, true);
+        let activation = engine.lock_chat(&chat);
+        let gate = engine.lock_project(&root).await;
+        tokio::pin!(remove, activation);
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(remove.as_mut().poll(cx).is_pending());
+            assert!(activation.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(gate);
+        let (removed, activation) = tokio::join!(remove, activation);
+        assert!(
+            matches!(&removed, Response::ProjectRemoved { removed: true, suspended, .. }
+            if suspended == std::slice::from_ref(&agent_id)),
+            "{removed:?}"
+        );
+        assert!(
+            matches!(activation, Err(Response::Error { code, .. }) if code == "PROJECT_REMOVED")
+        );
+        assert!(!chat.has_live_process().await);
+        assert!(chat.send("stale").await.is_err());
+        assert!(engine.live_chat(&agent_id).is_none());
+        assert!(Engine::chat_store(Path::new(&root), &agent_id).exists());
+    }
+
+    #[tokio::test]
+    async fn given_removal_queued_during_blank_chat_spawn_should_discard_the_early_launch() {
+        let (engine, project, tmp) = project().await;
+        let engine = std::sync::Arc::new(engine);
+        let root = engine.registered_projects()[0].clone();
+        let marker = tmp.path().join("provider-launched");
+        std::fs::write(
+            tmp.path().join("agent.sh"),
+            format!("touch '{}'; exec sleep 300\n", marker.display()),
+        )
+        .unwrap();
+
+        let manifest_path = pu_core::paths::manifest_path(Path::new(&root));
+        let manifest_lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(pu_core::paths::manifest_lock_path(Path::new(&root)))
+            .unwrap();
+        fs4::FileExt::lock(&manifest_lock).unwrap();
+        let status = engine.status_channels.lock().await;
+        let (waiting, reached_activity) = tokio::sync::oneshot::channel();
+        let (finished, finished_start) = tokio::sync::oneshot::channel();
+        *engine.early_chat_start_probe.lock().unwrap() = Some((waiting, finished));
+        let spawn = {
+            let engine = engine.clone();
+            tokio::spawn(async move { spawned(&engine, &project, "").await })
+        };
+        let session = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(chat) = engine.project_chats(&root).pop() {
+                    break chat;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // While Spawn owns project activity, queue removal before letting
+        // Spawn commit its manifest and schedule the detached early start.
+        let remove = engine.handle_prepared_request(Request::RemoveProject {
+            project_root: root.clone(),
+            suspend_agents: true,
+        });
+        tokio::pin!(remove);
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(remove.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(manifest_lock);
+        let project = Path::new(&root);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if pu_core::manifest::read_manifest(project)
+                    .is_ok_and(|m| m.find_agent(&session.agent_id).is_some())
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::write(&manifest_path, b"unreadable metadata").unwrap();
+
+        // Spawn still holds activity until status publication can finish.
+        // Observe the actual deferred task's first attempt to take that lock.
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), reached_activity)
+                .await
+                .unwrap()
+                .unwrap(),
+            "early launch must wait for project activity"
+        );
+        drop(status);
+        assert_eq!(spawn.await.unwrap(), session.agent_id);
+        assert!(matches!(
+            remove.await,
+            Response::ProjectRemoved { removed: true, .. }
+        ));
+        tokio::time::timeout(Duration::from_secs(5), finished_start)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!session.has_live_process().await);
+        assert!(!marker.exists());
+        assert_eq!(
+            std::fs::read(manifest_path).unwrap(),
+            b"unreadable metadata"
+        );
     }
 
     #[tokio::test]
@@ -4287,6 +4807,7 @@ sequence:
             async move {
                 let response = engine
                     .handle_request(Request::ConversationSubmit {
+                        expected_session_id: None,
                         agent_id: agent_id.clone(),
                         request_id: request_id.into(),
                         text: request_id.into(),

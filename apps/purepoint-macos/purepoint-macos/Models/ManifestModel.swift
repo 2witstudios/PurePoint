@@ -8,11 +8,20 @@ nonisolated struct ManifestModel: Codable, Sendable {
     let createdAt: String
     let updatedAt: String
 
+    private enum CodingKeys: String, CodingKey {
+        case version, projectRoot, agents, createdAt, updatedAt
+        case worktrees = "worktreesById"
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decode(Int.self, forKey: .version)
+        guard version == 2 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .version, in: container, debugDescription: "Expected PurePoint manifest version 2.")
+        }
         projectRoot = try container.decode(String.self, forKey: .projectRoot)
-        worktrees = try container.decodeIfPresent([String: WorktreeEntry].self, forKey: .worktrees) ?? [:]
+        worktrees = try container.decode([String: WorktreeEntry].self, forKey: .worktrees)
         agents = try container.decodeIfPresent([String: AgentEntry].self, forKey: .agents) ?? [:]
         createdAt = try container.decode(String.self, forKey: .createdAt)
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
@@ -25,6 +34,7 @@ nonisolated struct WorktreeEntry: Codable, Sendable {
     let path: String
     let branch: String
     let baseBranch: String?
+    let parentWorktreeId: String?
     let status: String
     let agents: [String: AgentEntry]
     let createdAt: String
@@ -34,7 +44,7 @@ nonisolated struct WorktreeEntry: Codable, Sendable {
     // matching Rust's #[serde(rename_all = "camelCase")] on types::WorktreeEntry.
     private enum CodingKeys: String, CodingKey {
         case id, name, path, branch, status, agents
-        case baseBranch, createdAt, mergedAt
+        case baseBranch, parentWorktreeId, createdAt, mergedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -44,6 +54,7 @@ nonisolated struct WorktreeEntry: Codable, Sendable {
         path = try container.decode(String.self, forKey: .path)
         branch = try container.decode(String.self, forKey: .branch)
         baseBranch = try container.decodeIfPresent(String.self, forKey: .baseBranch)
+        parentWorktreeId = try container.decodeIfPresent(String.self, forKey: .parentWorktreeId)
         status = try container.decode(String.self, forKey: .status)
         agents = try container.decodeIfPresent([String: AgentEntry].self, forKey: .agents) ?? [:]
         createdAt = try container.decode(String.self, forKey: .createdAt)

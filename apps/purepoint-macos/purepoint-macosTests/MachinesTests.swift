@@ -715,7 +715,7 @@ struct RemoteLayoutPersistenceTests {
             writes: [.success(HostFileStat(exists: true, isDirectory: false, size: 1, modifiedMs: 30))])
         let outcome = WorkspacePersistence.saveRemote(
             Data("{}".utf8), projectRoot: "/srv/app", host: host, expectedModifiedMs: 5)
-        #expect(host.writes.map(\.expectedModifiedMs) == [nil])
+        #expect(host.writes.map(\.expectedModifiedMs) == [-1])
         #expect(outcome == .written(modifiedMs: 30))
     }
 

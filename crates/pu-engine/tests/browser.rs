@@ -16,6 +16,7 @@ use pu_core::protocol::{
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 const PAGE: &str = r#"<!doctype html>
 <html><head><title>Fixture</title></head>
@@ -28,7 +29,11 @@ const PAGE: &str = r#"<!doctype html>
   <a href="/second">Next page</a>
 </body></html>"#;
 
-fn have_browser() -> bool {
+// Each fixture starts its own multi-process Chromium instance. Cap the live
+// fixtures so a small CI runner can start them within the production timeout.
+static BROWSER_TEST_SLOTS: Semaphore = Semaphore::const_new(2);
+
+async fn browser_test_permit() -> Option<SemaphorePermit<'static>> {
     let path = std::env::var_os("PATH");
     let explicit = std::env::var_os("PU_BROWSER");
     let found = pu_engine::browser::launch::find_browser(explicit.as_deref(), path.as_deref())
@@ -37,7 +42,15 @@ fn have_browser() -> bool {
         found || std::env::var_os("PU_BROWSER_REQUIRED").is_none(),
         "no Chromium browser installed on the test runner"
     );
-    found
+    if !found {
+        return None;
+    }
+    Some(
+        BROWSER_TEST_SLOTS
+            .acquire()
+            .await
+            .expect("browser test slots open"),
+    )
 }
 
 /// A tiny HTTP server: `/second` gets a second page, everything else `PAGE`.
@@ -160,10 +173,10 @@ fn browser(root: &str, op: BrowserOp) -> Request {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     let tmp = TempDir::new().unwrap();
     let sock = tmp.path().join("daemon.sock");
     let project = tmp.path().join("app");
@@ -515,10 +528,10 @@ async fn given_an_agent_and_a_viewer_should_share_one_live_tab() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")))
@@ -545,10 +558,10 @@ async fn given_an_unused_browser_should_stop_it_and_start_fresh_on_next_use() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
@@ -571,10 +584,10 @@ async fn given_an_open_whose_page_fails_to_load_should_leave_no_tab_behind() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_altgr_text_from_a_viewer_should_type_it_in_chromium() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_core::protocol::{BrowserKeyAction, modifiers};
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
@@ -635,10 +648,10 @@ async fn given_altgr_text_from_a_viewer_should_type_it_in_chromium() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
@@ -672,10 +685,10 @@ async fn given_the_last_tab_closed_should_open_again_on_a_fresh_browser() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_back_to_agents() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     let tmp = TempDir::new().unwrap();
     let sock = tmp.path().join("daemon.sock");
     let project = tmp.path().join("app");
@@ -798,10 +811,10 @@ async fn given_take_control_then_an_immediate_disconnect_should_hand_the_tab_bac
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewhere() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
@@ -888,10 +901,10 @@ async fn given_a_disabled_target_should_refuse_to_type_rather_than_type_elsewher
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
@@ -932,10 +945,10 @@ async fn given_a_ref_from_an_earlier_snapshot_of_the_same_page_should_refuse_it(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let manager = BrowserManager::new(Some(tmp.path().join("browser")));
@@ -971,10 +984,10 @@ async fn given_no_pane_watching_should_refuse_to_hand_the_tab_to_a_person() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     let tmp = TempDir::new().unwrap();
     let sock = tmp.path().join("daemon.sock");
     let project = tmp.path().join("app");
@@ -1060,10 +1073,10 @@ async fn given_a_pane_stream_should_act_only_on_the_tab_it_attached_to() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alone() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     use std::sync::atomic::AtomicBool;
     let tmp = TempDir::new().unwrap();
@@ -1112,10 +1125,10 @@ async fn given_a_pane_that_left_before_its_resize_turn_should_leave_the_size_alo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to_exit() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     for round in 0..5 {
         let tmp = TempDir::new().unwrap();
@@ -1184,10 +1197,10 @@ async fn given_shutdown_while_the_last_tab_closes_should_wait_for_the_browser_to
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn given_shutdown_during_a_launch_whose_exit_is_unconfirmed_should_keep_the_profile_locked() {
-    if !have_browser() {
+    let Some(_browser_permit) = browser_test_permit().await else {
         eprintln!("skipping: no Chromium browser on this machine (set PU_BROWSER)");
         return;
-    }
+    };
     use pu_engine::browser::{BrowserManager, Caller};
     let tmp = TempDir::new().unwrap();
     let base = tmp.path().join("browser");

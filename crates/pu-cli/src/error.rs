@@ -18,5 +18,8 @@ pub enum CliError {
     Json(#[from] serde_json::Error),
 
     #[error("{0}")]
+    WorkspaceManifest(pu_core::error::PuError),
+
+    #[error("{0}")]
     Other(String),
 }

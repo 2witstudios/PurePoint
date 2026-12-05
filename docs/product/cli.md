@@ -38,9 +38,10 @@ Key behaviors:
 | `pu status` | `--global`, `--agent <id>`, `--json` | Show project, global summary, or agent status |
 | `pu projects list` | `--global`, `--json` | List daemon-known projects |
 | `pu projects add [path]` | `--json` | Add a folder as a project, initializing it if needed; path defaults to `--project`, then cwd. Works with `--machine` given an absolute path |
-| `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project from the daemon for every device; files, including `.pu/`, are kept. Refuses while agents run unless `--suspend-agents` |
+| `pu projects remove [path]` | `--suspend-agents`, `--json` | Remove a project for every client of its owning daemon. Keeps the checkout, Git data and `.pu/`. Refuses while agents run unless `--suspend-agents` |
 | `pu agents list` | `--global`, `--state running\|suspended\|broken\|unknown`, `--json` | List agent instances with ownership |
 | `pu worktrees list` | `--global`, `--json` | List worktrees with ownership |
+| `pu migrate-worktrees` | `--all`, `--apply`, `--parent CHILD=PARENT`, `--json` | Preview or apply the worktree manifest conversion on the owning host |
 | `pu bench [agent_id]` | `--all`, `--json` | Suspend (bench) agents |
 | `pu play <agent_id>` | `--json` | Resume a benched agent |
 | `pu kill` | `--agent`, `--worktree`, `--all` (mutually exclusive), `--include-root` (requires `--all`), `--json` | Kill agent(s) |
@@ -134,10 +135,36 @@ Global summary and list commands ignore PU_PROJECT_ROOT unless --project is supp
 
 Validation: `crates/pu-cli/tests/global_inventory.rs` exercises real CLI processes and IPC from an unrelated cwd across two projects, root/worktree agents, scoped rejection, send/logs, bench/kill, standalone shells and registry restart. Engine inventory tests cover aliases, corrupt stores, invalid registrations, duplicate IDs, partial inventories and exited handles before reaping.
 
-The CLI verifies the daemon's protocol version before daemon commands (currently 17). An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified.
+The CLI verifies the daemon's wire protocol version before daemon commands. PurePoint release v0.14.0 shipped wire protocol 19 and introduced project manifest version 2. An older or newer protocol produces an explicit incompatibility error with restart guidance. The CLI leaves running daemons and their agents in place. A busy daemon reports BUSY until compatibility can be verified.
 
 
 Conversation reads (protocol 8): `Read { project_root, agent_id, limit, since?, session_id? }` returns `ReadResult` with runtime, exact session ID, source kind, normalized records, cursor and completeness indicators. See [Agent Conversation Reads](../product/agent-read.md). Resume uses exact recorded native identity; legacy unbound workers require `pu read AGENT --session ID`. No newest-session selection.
+
+### Removing and reopening projects
+
+`pu projects remove [path]` removes the project from the selected daemon's persistent registry. The removal survives daemon restart and client reconnect. A second removal reports `removed: false`. Use `pu projects add [path]`, `pu init`, or the updated app's Open Project to reopen it with the saved checkout, Git data, worktrees, layouts and `.pu/` data.
+
+Without `--suspend-agents`, live terminal and chat agents block removal. With it, resumable agents are suspended and sessions that cannot be saved are reported as stopped (`killed` in JSON). A missing or unreadable manifest remains as found. If a readable manifest cannot be written, removal fails before the agents are stopped. If the later registry write fails, the project stays registered and the error identifies any suspension or stops already performed. Retrying can complete removal.
+
+Protocol 18 uses `reopen_project` for explicit registration. A legacy `init` aimed at a removed root returns `PROJECT_REMOVED` with instructions to update and reopen. Project spawn and resume require explicit reopen after removal.
+
+### Migrating worktree manifests
+
+`pu migrate-worktrees` previews one project on its owning host. Select the project
+with the global `--project ROOT` flag or run from the project root. With
+`--all`, preview projects in the host's default local registry. Supply
+`--apply` to write the conversion after reviewing the preview and upgrading the
+host so that all remaining writers are compatible. Parent overrides apply to
+one project.
+
+The migration leaves daemon lifecycle to the operator. A compatible daemon can
+read the converted worktrees immediately. After an apply that converts any
+project, print one advisory to relaunch after the full host batch if saved agents
+or held messages need startup recovery. Previews and retries that convert no
+projects are silent about restart. An already-converted result confirms the
+manifest format. Any startup recovery still pending from an earlier conversion
+remains a one-time operator step after the batch. See
+[WT-003 and REQ-WT-004](worktree-management.md#wt-003-nested-worktrees-and-child-prs).
 
 ## Chat delivery receipts
 
@@ -181,3 +208,7 @@ See [Machines over SSH](machines.md) (MACH-003). Clients that cannot `ssh -L` a 
 `pu daemon proxy --mux` is the multiplexed relay the Windows app holds one of per machine (MACH-013; wire contract in [machines.md](machines.md), Multiplexed relay). It writes `PUMUX 1\n`, checks the client's `PUMUX 1\n`, then serves frames: each channel `open` connects to the daemon socket (`--socket` honoured) and fails with reason 1 when none answers, instead of exiting 69. Never starts a daemon; stdout carries only the hello and frames, diagnostics go to stderr. Exits 0 when stdin closes, 1 on a wrong client version, a protocol error, or 60 s with nothing received. Server and client are `pu_transport::mux` (`serve`, `MuxClient`).
 
 Validation: unit tests in `daemon_proxy.rs` relay 256 KiB both ways through an echo daemon, check half-close draining and daemon-side close; `crates/pu-cli/tests/daemon_proxy.rs` runs the real binary against a fake protocol daemon and the in-process `pu-engine` daemon (a `{"type":"health"}` line yields exactly the health response line) and against a missing socket (non-zero exit, empty stdout, no daemon started). For `--mux`, `crates/pu-transport/src/mux/` tests the codec bounds and a real client and server over in-memory pipes (200 concurrent channels, an 8 MiB round trip, an unread channel not blocking another, window overruns, channel limit, half-close, daemon close, and in virtual time a blackholed link ending in a ping timeout, a cut link, and the 60 s idle exit); `crates/pu-cli/tests/daemon_proxy.rs` runs the real `pu daemon proxy --mux` against the in-process daemon (four channels each get a health report), a missing daemon (`NoDaemon`, none started), a wrong client version (exit 1) and stdin closing (exit 0).
+
+### Machine Home scope
+
+`pu --home spawn --agent terminal` starts a managed terminal in the daemon account's home directory without Git. `pu --home status` lists Home sessions. Combine `--home` with `--machine <name>` to use the remote account's home directory instead. Session IDs work with the ordinary terminal and agent commands, and `--home` selects the Home scope for commands such as status, rename, bench and kill. Project `--root` remains the root of the selected project.

@@ -325,6 +325,36 @@ export function PointGuardSetupView({
   );
 }
 
+function HomeAccessToggle({
+  service,
+  deviceId,
+  device,
+  machineId,
+  label,
+  disabled,
+}: {
+  service: PointGuardServiceState;
+  deviceId: string;
+  device: JsonValue;
+  machineId: string;
+  label: string;
+  disabled: boolean;
+}) {
+  return (
+    <label>
+      <input
+        type="checkbox"
+        checked={text(field(field(device, 'machineHomes'), machineId)) !== null}
+        disabled={disabled}
+        onChange={(event) =>
+          void service.setHomeAccess(deviceId, machineId, event.currentTarget.checked)
+        }
+      />{' '}
+      Home on {label}
+    </label>
+  );
+}
+
 function DeviceRow({
   service,
   id,
@@ -370,6 +400,14 @@ function DeviceRow({
       <p className="pg-setup-caption">
         {phoneAccessSummary(levelTerminals(level), levelWorkspaceManagement(level))}
       </p>
+      <HomeAccessToggle
+        service={service}
+        deviceId={id}
+        device={device}
+        machineId="local"
+        label="this PC"
+        disabled={updating}
+      />
     </div>
   );
 }

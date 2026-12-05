@@ -81,6 +81,16 @@ pub enum PhoneAction {
         #[arg(long, value_parser = ["on", "off"])]
         workspace: Option<String>,
     },
+    /// Grant or revoke access to one machine account's Home sessions
+    GrantHome {
+        /// Device name or id prefix
+        device: String,
+        /// Machine registry ID, or local for this host
+        #[arg(long, default_value = "local")]
+        machine_id: String,
+        #[arg(value_parser = ["on", "off"])]
+        access: String,
+    },
     /// Rename a paired device
     Rename {
         /// Device name or id prefix
@@ -135,6 +145,20 @@ pub async fn run(action: PhoneAction) -> Result<(), CliError> {
             terminals,
             workspace,
         } => grant(&admin()?, &device, terminals, workspace),
+        PhoneAction::GrantHome {
+            device,
+            machine_id,
+            access,
+        } => {
+            let admin = admin()?;
+            let id = device_id(&admin, &device)?;
+            admin.call(json!({
+                "operation": "devices.machineHome", "deviceId": id,
+                "machineId": machine_id, "enabled": access == "on"
+            }))?;
+            println!("Home access for {machine_id}: {access}");
+            Ok(())
+        }
         PhoneAction::Rename { device, name } => {
             let admin = admin()?;
             let id = device_id(&admin, &device)?;
@@ -653,6 +677,7 @@ fn devices(admin: &Admin, as_json: bool) -> Result<(), CliError> {
                     "revokedAt": d["revokedAt"],
                     "terminals": d["terminals"],
                     "workspaceManagement": d["workspaceManagement"],
+                    "machineHomes": d["machineHomes"].as_object().map(|grants| grants.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
                     "chat": phone::chat_level(d),
                 })
             })

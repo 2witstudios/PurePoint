@@ -24,9 +24,15 @@ struct ChatView: View {
             HomeView(
                 model: model.agentControl, actions: actions,
                 pointGuardStatus: model.statusLabel, pointGuardTone: model.statusTone,
-                openPointGuard: { path = [.pointGuard] },
+                openPointGuard: {
+                    model.agentControl.cancelPendingAgentRestore()
+                    path = [.pointGuard]
+                },
                 openAgent: openAgent,
-                openConnections: { showConnection = true })
+                openConnections: {
+                    model.agentControl.cancelPendingAgentRestore()
+                    showConnection = true
+                })
             .navigationDestination(for: MobileRoute.self) { route in
                 switch route {
                 case .pointGuard:
@@ -57,7 +63,15 @@ struct ChatView: View {
         .onChange(of: model.selectionToken) { _, _ in
             presentedDialog = nil; showPhotos = false; showFiles = false; path = []
         }
-        .onChange(of: path) { _, _ in updateInventoryVisibility() }
+        .onReceive(model.agentControl.$selected) { selected in
+            if selected != nil && path.isEmpty && !showConnection { path = [.agent] }
+        }
+        .onChange(of: path) { previous, next in
+            if previous.last == .agent && next.last != .agent && model.agentControl.selected != nil {
+                model.agentControl.closeScreen()
+            }
+            updateInventoryVisibility()
+        }
         // Only a real background pauses; .inactive (Notification Center, sheets, app switcher) keeps the agent open.
         .onChange(of: scenePhase) { _, phase in guard phase != .inactive else { return }; model.setForeground(phase == .active); model.agentControl.setInventoryForeground(phase == .active) }
         .task {
@@ -75,7 +89,7 @@ struct ChatView: View {
     private func openAgent(_ machine: AgentMachine, _ agent: ControlledAgent) {
         let control = model.agentControl
         control.open(machine: machine, agent: agent, context: control.contextToken)
-        guard control.selected?.agent == agent.id else { return }
+        guard control.selected?.machine == machine.id && control.selected?.agent == agent.id else { return }
         if path.last != .agent { path = [.agent] }
     }
     private func openHistory() {
@@ -129,7 +143,7 @@ struct PointGuardScreen: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var importingAttachment = false
     @State private var confirmNew = false
-    @State private var attachmentSelection = 0
+    @State private var attachmentScope: ChatModel.WriteScope?
     @State private var following = true
     @State private var draggingTranscript = false
     @State private var transcriptBottom: CGFloat = 0
@@ -151,9 +165,19 @@ struct PointGuardScreen: View {
             if !model.chatGrant.canRead { chatLocked } else if showsCourt { court } else { transcript }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if model.chatGrant.canSend { composer } else if model.chatGrant.canRead { readOnlyNotice }
+            if model.chatGrant.canSend {
+                composer
+            } else if model.chatGrant.canRead {
+                VStack(alignment: .leading, spacing: AgentChatTheme.space8) {
+                    queuePreview
+                    readOnlyNotice
+                }
+                .agentChatColumn()
+                .padding(.bottom, AgentChatTheme.space8)
+            }
         }
-        .background(Theme.ground)
+        .background(AgentChatTheme.background)
+        .foregroundStyle(AgentChatTheme.textPrimary)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.ground, for: .navigationBar)
         .toolbar {
@@ -182,35 +206,49 @@ struct PointGuardScreen: View {
             Button("Keep working", role: .cancel) {}
         } message: { Text("Queued messages will be canceled and recoverable. Delegated workers keep running.") }
         .onChange(of: model.chatGrant) { _, _ in composerFocused = false }
-        .onChange(of: model.selectionToken) { _, _ in selectedPhoto = nil; importingAttachment = false; confirmNew = false }
+        .onChange(of: model.selectionToken) { _, _ in confirmNew = false }
+        .onChange(of: model.writeScope) { _, _ in
+            attachmentScope = nil; importingAttachment = false
+            showFiles = false; showPhotos = false; selectedPhoto = nil
+        }
         .photosPicker(isPresented: $showPhotos, selection: $selectedPhoto, matching: .images)
         .onChange(of: selectedPhoto) { _, item in
             guard let item else { return }
-            let token = attachmentSelection
-            guard model.isSelected(token) else { return }
-            Task {
-                importingAttachment = true
-                defer { if model.isSelected(token) { importingAttachment = false; selectedPhoto = nil } }
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else { throw ComposerError("This photo could not be opened.") }
-                    let file = try await Task.detached(priority: .userInitiated) { try AttachmentImport.image(data, name: "Photo.jpg") }.value
-                    guard model.isSelected(token) else { return }; model.addAttachment(file)
-                } catch { if model.isSelected(token) { model.error = error.localizedDescription } }
+            importWithScope {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw ComposerError("This photo could not be opened.")
+                }
+                return try await Task.detached(priority: .userInitiated) {
+                    try AttachmentImport.image(data, name: "Photo.jpg")
+                }.value
             }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.image, .plainText, .sourceCode, .json, .pdf], allowsMultipleSelection: false) { result in
-            let token = attachmentSelection
-            guard model.isSelected(token) else { return }
-            Task {
-                importingAttachment = true
-                defer { if model.isSelected(token) { importingAttachment = false } }
-                do {
-                    guard let url = try result.get().first else { return }
-                    let file = try await Task.detached(priority: .userInitiated) { try AttachmentImport.file(url) }.value
-                    guard model.isSelected(token) else { return }; model.addAttachment(file)
-                } catch {
-                    let failure = error as NSError
-                    if model.isSelected(token) && (failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError) { model.error = error.localizedDescription }
+            importWithScope {
+                guard let url = try result.get().first else { return nil }
+                return try await Task.detached(priority: .userInitiated) { try AttachmentImport.file(url) }.value
+            }
+        }
+    }
+
+    private func importWithScope(_ load: @escaping @MainActor () async throws -> ComposerAttachment?) {
+        guard let scope = attachmentScope, model.writeScope == scope else { return }
+        importingAttachment = true
+        Task {
+            defer {
+                if attachmentScope == scope {
+                    attachmentScope = nil; importingAttachment = false; selectedPhoto = nil
+                }
+            }
+            do {
+                if let file = try await load(), attachmentScope == scope {
+                    model.completeAttachmentImport(file, within: scope)
+                }
+            } catch {
+                guard attachmentScope == scope, model.writeScope == scope else { return }
+                let failure = error as NSError
+                if failure.domain != NSCocoaErrorDomain || failure.code != NSUserCancelledError {
+                    model.error = error.localizedDescription
                 }
             }
         }
@@ -221,7 +259,6 @@ struct PointGuardScreen: View {
         if let receipt = model.submissions.last, !receipt.recoverable, receipt.status != "Accepted" {
             parts.append(receipt.status == "Queued" ? "Queued · waiting for Point Guard" : receipt.status)
         }
-        if let queue = model.snapshot?.queue, !queue.isEmpty { parts.append("\(queue.count) message\(queue.count == 1 ? "" : "s") queued") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     private func newConversation() { let token = model.selectionToken; if model.busy { confirmNew = true } else { Task { if model.isSelected(token) { await model.changeSession(selection: token) } } } }
@@ -245,15 +282,23 @@ struct PointGuardScreen: View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottomTrailing) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(model.transcriptRows) { row in TranscriptRowView(row: row).equatable() }
-                        if model.busy { TypingIndicatorBubble() }
-                        ForEach(Array((model.snapshot?.notices ?? []).enumerated()), id: \.offset) { _, notice in Text(notice).font(.footnote).foregroundStyle(Theme.muted).textSelection(.enabled) }
+                    let items = model.transcriptRows.flatMap(\.chatItems)
+                        + (model.snapshot?.notices ?? []).enumerated().map { index, text in
+                            PiChatPresentation.notice(id: "notice:\(index)", text: text)
+                        }
+                    VStack(alignment: .leading, spacing: AgentChatTheme.space28) {
+                        AgentChatTranscriptItems(items: items, context: AgentChatTranscriptContext(agentName: "Point Guard"))
+                        if model.busy && !AgentChatTranscriptBuilder.showsLiveActivity(items) {
+                            AgentChatWorkingIndicator(agentName: "Point Guard")
+                        }
                         Color.clear.frame(height: 1).id("bottom")
                             .background(GeometryReader { geometry in
                                 Color.clear.preference(key: TranscriptBottomKey.self, value: geometry.frame(in: .global).maxY)
                             })
-                    }.frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity).padding(.horizontal, 14).padding(.vertical, 16)
+                    }
+                        .agentChatColumn(width: AgentChatTheme.transcriptWidth)
+                        .padding(.top, AgentChatTheme.space32)
+                        .padding(.bottom, AgentChatTheme.space16)
                         .background(GeometryReader { geometry in
                             Color.clear.preference(key: TranscriptHeightKey.self, value: geometry.size.height)
                         })
@@ -265,7 +310,7 @@ struct PointGuardScreen: View {
                     viewportBottom = bottom
                 }
                 .onPreferenceChange(TranscriptBottomKey.self) { bottom in
-                    guard bottom != 0 else { return } // LazyVStack may omit the offscreen sentinel.
+                    guard bottom != 0 else { return }
                     let previousBottom = transcriptBottom
                     transcriptBottom = bottom
                     // Resume only when scrolling back to the end, not while a flick
@@ -324,29 +369,57 @@ struct PointGuardScreen: View {
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 8)
         .accessibilityElement(children: .combine)
     }
+    @ViewBuilder private var queuePreview: some View {
+        if let queue = model.snapshot?.queue, !queue.isEmpty {
+            AgentChatQueue(
+                messages: queue.map {
+                    ConversationQueuedMessage(id: $0.id, text: $0.text, state: "held")
+                },
+                total: queue.count, maxHeight: 156)
+        }
+    }
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let offer = model.editorOffer {
                 HStack { Text("Extension offered a draft").font(.footnote); Spacer(); Button("Add to draft") { model.useEditorOffer() }; Button("Dismiss") { model.editorOffer = nil } }
                     .font(.footnote).padding(.horizontal, 8).accessibilityHint(String(offer.prefix(200)))
             }
-            if !model.recoverable.isEmpty {
-                DisclosureGroup("Recover messages (\(model.recoverable.count))") {
-                    ForEach(model.recoverable) { item in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(item.text).font(.callout).lineLimit(3).textSelection(.enabled)
-                            if let files = item.attachments, !files.isEmpty { Text(files.map(\.name).joined(separator: ", ")).font(.caption).foregroundStyle(Theme.muted) }
-                            Text(item.status).font(.caption).foregroundStyle(Theme.muted)
-                            HStack { Button("Restore to draft") { model.restore(item) }.foregroundStyle(Theme.accentText); Spacer(); Button("Dismiss") { model.dismissSubmission(item.id) }.foregroundStyle(Theme.muted) }.font(.footnote.weight(.semibold))
-                        }.padding(.vertical, 8)
+            let dismissible = model.dismissibleRecoveries
+            if !dismissible.isEmpty {
+                DisclosureGroup("Recover messages (\(dismissible.count))") {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(dismissible) { item in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(item.text).font(.callout).lineLimit(3).textSelection(.enabled)
+                                    if let files = item.attachments, !files.isEmpty {
+                                        Text(files.map(\.name).joined(separator: ", "))
+                                            .font(.caption).foregroundStyle(Theme.muted)
+                                    }
+                                    Text(item.status).font(.caption).foregroundStyle(Theme.muted)
+                                    HStack {
+                                        if model.canRestore(item), let scope = model.writeScope {
+                                            Button("Restore to draft") { model.restore(item, within: scope) }
+                                                .foregroundStyle(Theme.accentText)
+                                        }
+                                        Spacer()
+                                        Button("Dismiss") { model.dismissSubmission(item.id) }.foregroundStyle(Theme.muted)
+                                    }
+                                    .font(.footnote.weight(.semibold))
+                                }
+                                .padding(.vertical, 8)
+                            }
+                        }
                     }
+                    .frame(maxHeight: 156)
                 }
                 .font(.footnote.weight(.semibold)).tint(Theme.warning).foregroundStyle(Theme.warning)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             if let status = composerStatus { Text(status).font(.caption).foregroundStyle(Theme.muted).padding(.horizontal, 8) }
-            VStack(alignment: .leading, spacing: 8) {
+            queuePreview
+            VStack(alignment: .leading, spacing: AgentChatTheme.space12) {
                 if !model.attachments.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
@@ -356,47 +429,46 @@ struct PointGuardScreen: View {
                         }
                     }
                 }
-                TextField("Call it…", text: $model.draft, axis: .vertical)
-                    .font(.body).lineLimit(1...6).focused($composerFocused)
-                    .padding(.horizontal, 4).padding(.top, 3)
+                TextField(showsCourt ? "Call it…" : "Message Point Guard", text: $model.draft, axis: .vertical)
+                    .textFieldStyle(.plain).font(AgentChatTheme.bodyFont).lineLimit(1...6).focused($composerFocused)
+                    .frame(minHeight: 20)
                     .accessibilityLabel("Message draft")
                 HStack(spacing: 6) {
                     Menu {
-                        Button("Photos", systemImage: "photo") { composerFocused = false; attachmentSelection = model.selectionToken; showPhotos = true }
-                        Button("Files", systemImage: "doc") { composerFocused = false; attachmentSelection = model.selectionToken; showFiles = true }
+                        Button("Photos", systemImage: "photo") { composerFocused = false; attachmentScope = model.writeScope; showPhotos = true }
+                        Button("Files", systemImage: "doc") { composerFocused = false; attachmentScope = model.writeScope; showFiles = true }
                     } label: {
-                        Group { if importingAttachment { ProgressView() } else { Image(systemName: "plus").font(.body.weight(.medium)) } }.foregroundStyle(Theme.muted).frame(width: 40, height: 40)
-                    }.disabled(importingAttachment || model.attachments.count >= 4).accessibilityLabel("Add attachment")
+                        AgentChatComposerAttachmentIcon(importing: importingAttachment)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).menuIndicator(.hidden).disabled(importingAttachment || model.attachments.count >= 4).accessibilityLabel("Add attachment")
                     Spacer(minLength: 0)
                     if model.busy {
                         Menu {
                             Button("Steer now") { model.submit(mode: "steer"); following = true }
                             Button("After reply") { model.submit(mode: "after"); following = true }
                         } label: {
-                            Text("Steer").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accentText)
-                                .padding(.horizontal, 14).frame(minHeight: 36).background(Theme.accent.opacity(0.16), in: Capsule()).frame(minHeight: 44)
-                        }.disabled(!model.canSend || importingAttachment)
+                            Image(systemName: "chevron.down").font(AgentChatTheme.captionFont)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).menuIndicator(.hidden).disabled(!model.canSend || importingAttachment)
+                            .accessibilityLabel("Send options")
                         Button { let token = model.selectionToken; Task { _ = await model.stop(selection: token) } } label: {
-                            RoundedRectangle(cornerRadius: 2).fill(Theme.ground).frame(width: 12, height: 12)
-                                .frame(width: 40, height: 40).background(Theme.ink, in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.disabled(!model.connected || model.demo).accessibilityLabel("Stop")
+                            AgentChatComposerActionIcon(stop: true)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(!model.connected || model.demo).accessibilityLabel("Stop Point Guard")
                     } else {
                         let ready = model.canSend && !importingAttachment
                         Button { model.submit(mode: "send"); following = true } label: {
-                            Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 40, height: 40)
-                                .foregroundStyle(Theme.ground)
-                                .background(ready ? Theme.accent : Theme.ink.opacity(0.85), in: Circle())
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.disabled(!ready).accessibilityLabel("Send message")
+                            AgentChatComposerActionIcon(enabled: ready)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(!ready).accessibilityLabel("Send message")
                     }
                 }
                 if model.busy && !model.attachments.isEmpty { Text("Attachments are ready for your next message.").font(.caption).foregroundStyle(Theme.muted) }
             }
-            .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 10)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.09), lineWidth: 1) }
+            .agentChatComposerSurface(focused: composerFocused)
         }
-        .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 8)
+        .agentChatColumn()
+        .padding(.vertical, AgentChatTheme.space8)
     }
 }
 
@@ -621,73 +693,17 @@ struct AttachmentChip: View {
         }
     }
 }
-struct MessageView: View {
-    let message: ChatMessage
-    var body: some View {
-        if message.role == "user" {
-            ChatBubble(sender: .user, userFill: Theme.bubble, userForeground: Theme.ink) { Text(message.text).font(.body).lineSpacing(3).textSelection(.enabled) }.accessibilityElement(children: .combine).accessibilityLabel("You: \(message.text)")
-        } else if message.role == "toolResult" {
-            ToolGroupView(tools: [ToolActivity(id: message.id, name: message.activity ?? "Tool", state: message.error == nil ? "finished" : "failed", text: message.text + (message.error.map { "\n\n" + $0 } ?? ""))])
-        } else if message.role == "notice" {
-            Label { Text(message.text).font(.footnote).textSelection(.enabled) } icon: { Image(systemName: "text.alignleft") }.foregroundStyle(Theme.muted)
-        } else {
-            ChatBubble(sender: .assistant, assistantFill: .clear, assistantTrailingInset: 4) { VStack(alignment: .leading, spacing: 12) { RichText(text: message.text).equatable(); if let error = message.error { Text(error).font(.callout).foregroundStyle(Theme.danger).textSelection(.enabled) } } }
+extension TranscriptRow {
+    var chatItems: [ConversationItem] {
+        switch self {
+        case .message(let message):
+            return PiChatPresentation.message(id: message.id, role: message.role, text: message.text, error: message.error)
+        case .activity(let tools):
+            return tools.map { PiChatPresentation.tool(id: $0.id, name: $0.name, state: $0.state, text: $0.text) }
         }
     }
 }
-struct RichText: View, Equatable {
-    let text: String
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
-    var body: some View { ChatMarkdownView(text: text).equatable() }
-}
-struct ToolView: View {
-    let tool: ToolActivity
-    var body: some View {
-        DisclosureGroup {
-            Text(tool.text.isEmpty ? "No output" : tool.text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8).padding(.bottom, 4)
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(tool.name).font(.system(.footnote, design: .monospaced).weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
-                Text(tool.state == "finished" ? "Done" : tool.state.capitalized).font(.caption)
-            }.foregroundStyle(tool.state == "failed" ? Theme.danger : Theme.muted)
-        }.tint(Theme.muted).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-struct TranscriptRowView: View, Equatable {
-    let row: TranscriptRow
-    var body: some View {
-        switch row {
-        case .message(let message): MessageView(message: message)
-        case .activity(let tools): ToolGroupView(tools: tools)
-        }
-    }
-}
-struct ToolGroupView: View {
-    let tools: [ToolActivity]
-    @State private var expanded = false
-    private var running: Int { tools.filter { $0.state == "running" }.count }
-    private var failed: Int { tools.filter { $0.state == "failed" }.count }
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
-                    if index > 0 { Divider() }
-                    ToolView(tool: tool)
-                }
-            }.padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("\(tools.count) tool call\(tools.count == 1 ? "" : "s")").font(.system(.caption, design: .monospaced).weight(.medium))
-                if running > 0 { Text("Working").font(.caption) }
-                else if failed > 0 { Text("\(failed) failed").font(.caption).foregroundStyle(Theme.danger) }
-            }.foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .tint(Theme.muted)
-        .padding(.vertical, 2).frame(minHeight: 40)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityHint("Expand to inspect tool calls and their output")
-    }
-}
+
 #Preview { let model = ChatModel(); model.exploreDemo(); return ChatView(model: model) }
 
 // Geometry preferences support iOS 17 without treating streaming layout as a user scroll.

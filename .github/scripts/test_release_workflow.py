@@ -1,8 +1,12 @@
 """Release pipeline invariants: who holds which credential, and what code runs next to it."""
 
 import json
+import os
 import re
+import subprocess
+import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import yaml
@@ -273,6 +277,72 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for key in ("SURequireSignedFeed", "SUVerifyUpdateBeforeExtraction"):
             with self.subTest(key=key):
                 self.assertRegex(plist, rf"<key>{key}</key>\s*<true/>")
+
+    def test_worktree_upgrade_notice_comes_from_the_tagged_changelog(self):
+        version = self.jobs["version"]
+        checkout = next(step for step in steps(version) if step.get("name") == "Checkout release notes")
+        notes = next(step for step in steps(version) if step.get("id") == "notes")
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["if"], "github.event_name == 'push'")
+        self.assertEqual(notes["if"], checkout["if"])
+        self.assertEqual(version["outputs"]["upgrade_notes"], "${{ steps.notes.outputs.upgrade_notes }}")
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", notes["run"]],
+                           check=True, cwd=ROOT, env={**os.environ, "GITHUB_OUTPUT": str(output)})
+            first, *body, last = output.read_text().splitlines()
+            self.assertEqual(first, f"upgrade_notes<<{last}")
+        self.assertEqual(body[0], "## Upgrading from before v0.14.0")
+        notice = "\n".join(body)
+        self.assertIn("`pu migrate-worktrees --all`", notice)
+        self.assertIn("`pu migrate-worktrees --all --apply`", notice)
+        self.assertIn("once after the entire", notice)
+        self.assertIn("any pending recovery from the earlier conversion", notice)
+        self.assertNotIn("## [Unreleased]", notice)
+
+    def test_all_release_surfaces_receive_the_same_upgrade_notice(self):
+        source = "${{ needs.version.outputs.upgrade_notes }}"
+        publish = steps(self.jobs["publish"])
+        create, upload = publish[-2:]
+        self.assertEqual(create["env"]["UPGRADE_NOTES"], source)
+        self.assertIn('gh release create "$TAG" dist/*', create["run"])
+        self.assertIn('--notes "$UPGRADE_NOTES"', create["run"])
+        self.assertIn("--generate-notes", create["run"])
+        self.assertIn("gh release upload appcast", upload["run"])
+
+        windows = next(step for step in steps(self.jobs["sign-windows"])
+                       if "node scripts/sign-release-feed.mjs" in step.get("run", ""))
+        self.assertTrue(windows["env"]["PUREPOINT_RELEASE_NOTES"].startswith(source + "\n\n"))
+
+        macos = next(step for step in steps(self.jobs["sign-macos"])
+                     if step.get("name") == "Generate and sign appcast")
+        self.assertEqual(macos["env"]["UPGRADE_NOTES"], source)
+        notice = "## Upgrade\n\nRun `pu --project <folder> migrate-worktrees` after A & B."
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            signer = workspace / "sparkle/bin/sign_update"
+            signer.parent.mkdir(parents=True)
+            signer.write_text(
+                '#!/bin/bash\n'
+                'if [[ "$1" == "--verify" ]]; then cmp "$2" signed-input.xml; '
+                'else cp "$1" signed-input.xml; fi\n'
+            )
+            signer.chmod(0o755)
+            subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", macos["run"]],
+                check=True, cwd=workspace, env={
+                    **os.environ, "UPGRADE_NOTES": notice, "RUNNER_TEMP": directory,
+                    "VERSION": "0.14.0", "BUILD_NUMBER": "1400", "SPARKLE_ED25519_KEY": "stub-key",
+                    "ED_SIGNATURE": "fixture-signature", "LENGTH": "123",
+                },
+            )
+            appcast = workspace / "build/appcast/appcast.xml"
+            description = ET.parse(appcast).find("channel/item/description")
+            self.assertEqual(description.text, notice)
+            self.assertEqual(description.attrib, {
+                "{http://www.andymatuschak.org/xml-namespaces/sparkle}format": "markdown",
+            })
+            self.assertEqual(appcast.read_bytes(), (workspace / "signed-input.xml").read_bytes())
 
     def test_dmg_creation_failures_are_not_ignored(self):
         create = next(step["run"] for step in steps(self.jobs["sign-macos"]) if step.get("name") == "Create DMG")

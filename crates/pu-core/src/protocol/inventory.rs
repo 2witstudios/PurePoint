@@ -80,6 +80,12 @@ pub struct WorktreeInventoryEntry {
     pub name: String,
     pub path: String,
     pub branch: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub parent_worktree_id: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub base_branch: Option<String>,
     pub status: WorktreeStatus,
     pub agent_ids: Vec<String>,
 }

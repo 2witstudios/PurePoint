@@ -93,6 +93,7 @@ class CommandPalettePanel: NSPanel {
             builtInVariants: AgentVariant.allVariants, agents: [], swarms: []),
         usePointGuardNames: Bool = true,
         initialItem: CommandPaletteItem? = nil,
+        scopeLabel: String? = nil,
         onSelect: @escaping (CommandPaletteResult) -> Void
     ) -> CommandPalettePanel {
         if let existing = current, existing.isVisible {
@@ -111,6 +112,7 @@ class CommandPalettePanel: NSPanel {
             panel?.dismiss()
         }
         vc.usePointGuardNames = usePointGuardNames
+        vc.scopeLabel = scopeLabel
         _ = vc.view
         vc.setItems(items)
         panel.showRelativeTo(window: window)
@@ -126,6 +128,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     var onSelect: ((CommandPaletteResult) -> Void)?
     var onDismiss: (() -> Void)?
+    var scopeLabel: String?
 
     private enum Phase {
         case selection
@@ -199,6 +202,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
 
     private func setupSearchField() {
         searchField.placeholderString = "Type to filter..."
+        searchField.setAccessibilityIdentifier("command-palette-search")
         searchField.isBordered = false
         searchField.isBezeled = false
         searchField.focusRingType = .none
@@ -209,8 +213,21 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         searchField.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(searchField)
 
+        if let scopeLabel {
+            let label = NSTextField(labelWithString: scopeLabel)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingMiddle
+            label.translatesAutoresizingMaskIntoConstraints = false
+            containerView.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 9),
+                label.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
+                label.trailingAnchor.constraint(equalTo: searchField.trailingAnchor)
+            ])
+            searchField.toolTip = scopeLabel
+        }
         NSLayoutConstraint.activate([
-            searchField.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 16),
+            searchField.topAnchor.constraint(equalTo: containerView.topAnchor, constant: scopeLabel == nil ? 16 : 30),
             searchField.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
             searchField.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
             searchField.heightAnchor.constraint(equalToConstant: 24),
@@ -282,7 +299,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         ]
 
         NSLayoutConstraint.activate([
-            promptHeader.topAnchor.constraint(equalTo: containerView.topAnchor, constant: 16),
+            promptHeader.topAnchor.constraint(equalTo: containerView.topAnchor, constant: scopeLabel == nil ? 16 : 30),
             promptHeader.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 16),
             promptHeader.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -16),
 
@@ -444,7 +461,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         promptHint.isHidden = true
 
         focus(nameField)
-        resizePanelHeight(to: 150)
+        resizePanelHeight(to: scopeLabel == nil ? 150 : 164)
     }
 
     private func submitName() {
@@ -502,6 +519,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         prepareItemPhase(item: item)
 
         let showName = item.showsNameField
+        if showName { nameLabel.stringValue = item.subtitle }
         nameLabel.isHidden = !showName
         nameField.isHidden = !showName
         slugPreview.isHidden = !showName
@@ -538,7 +556,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             panelHeight = 170
         }
         focus(showName ? nameField : promptTextView)
-        resizePanelHeight(to: panelHeight)
+        resizePanelHeight(to: panelHeight + (scopeLabel == nil ? 0 : 14))
     }
 
     private func resizePanelHeight(to height: CGFloat, animate: Bool = true) {
@@ -551,7 +569,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
     }
 
     private func resizePanel(rowCount: Int) {
-        let headerHeight: CGFloat = 57
+        let headerHeight: CGFloat = scopeLabel == nil ? 57 : 71
         let rowsHeight = CGFloat(max(rowCount, 1)) * 44
         let bottomPadding: CGFloat = 8
         let panelHeight = min(headerHeight + rowsHeight + bottomPadding, 380)
@@ -624,6 +642,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
             case .swarm(let s): result = .runSwarm(def: s)
             case .files: result = .openFilePane(path: nil)
             case .browser: result = .openBrowserPane
+            case .addProject: result = .addProject
             case .file(let f): result = .openFilePane(path: f.absolutePath)
             case .builtIn: return
             }
@@ -645,8 +664,8 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         let result: CommandPaletteResult
         switch item {
         case .builtIn(let v):
-            if v.kind == .worktree {
-                result = .createWorktree(name: nameOrNil)
+            if v.createsWorktree {
+                result = .createWorktree(name: nameOrNil, nested: v.kind == .childWorktree)
             } else {
                 result = .spawnBuiltIn(variant: v, prompt: promptOrNil, name: nameOrNil)
             }
@@ -654,6 +673,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         case .swarm(let s): result = .runSwarm(def: s)
         case .files: result = .openFilePane(path: nil)
         case .browser: result = .openBrowserPane
+        case .addProject: result = .addProject
         case .file(let f): result = .openFilePane(path: f.absolutePath)
         }
         onSelect?(result)
@@ -801,7 +821,7 @@ class CommandPaletteViewController: NSViewController, NSTextFieldDelegate, NSTex
         promptHeightConstraint.constant = newHeight
 
         let panelHeight: CGFloat = 16 + 22 + 16 + newHeight + 12 + 16 + 16
-        resizePanelHeight(to: panelHeight, animate: false)
+        resizePanelHeight(to: panelHeight + (scopeLabel == nil ? 0 : 14), animate: false)
     }
 }
 

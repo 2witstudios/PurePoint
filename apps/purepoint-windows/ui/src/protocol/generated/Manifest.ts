@@ -5,7 +5,7 @@ import type { WorktreeEntry } from './WorktreeEntry';
 export type Manifest = {
   version: number;
   projectRoot: string;
-  worktrees: { [key in string]: WorktreeEntry };
+  worktreesById: { [key in string]: WorktreeEntry };
   agents: { [key in string]: AgentEntry };
   createdAt: string;
   updatedAt: string;

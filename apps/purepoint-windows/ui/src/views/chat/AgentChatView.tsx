@@ -59,6 +59,7 @@ import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** What the app around the pane provides: where the agent works and what the pane can open. */
 export interface AgentChatHost {
+  readonly machineIdentity?: string | null;
   readonly projectName?: string | null;
   readonly agentNames?: ReadonlyMap<string, string> | undefined;
   /** The worktree's branch; absent outside a worktree. */
@@ -144,6 +145,7 @@ export function AgentChatPane({
       return fileIndex(root);
     };
     return {
+      machineIdentity: project?.machineId == null ? 'local' : `machine:${project.machineId}`,
       projectName: project?.projectName ?? null,
       agentNames,
       branch: worktree?.branch ?? null,
@@ -476,6 +478,18 @@ export function AgentChatView({
       }
       onSent={follow}
       attachments={attachments}
+      dropFrame={frame}
+      dropScope={JSON.stringify([
+        agentId,
+        snapshot?.thread.native_session_id,
+        host.machineIdentity,
+      ])}
+      dropHost={host.machineIdentity === undefined ? 'local' : host.machineIdentity}
+      uploadDroppedFile={
+        client === null
+          ? undefined
+          : (bytes, name) => uploadAttachment(bytes, name, (request) => client.send(request))
+      }
       modeChip={modeChip}
       modelChip={modelChip}
       queued={snapshot?.queued ?? []}

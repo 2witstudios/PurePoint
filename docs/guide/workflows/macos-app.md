@@ -4,7 +4,7 @@ PurePoint's macOS app provides a graphical workspace for managing agents.
 
 ## Opening a project
 
-Launch PurePoint from Applications. Add a project directory. The app reads `.pu/manifest.json` to discover existing worktrees and agents.
+Launch PurePoint from Applications. Add a project directory. The app reads `.pu/manifest-v2.json` to discover existing worktrees and agents.
 
 Multiple projects can be open simultaneously, each with its own agents and worktrees.
 
@@ -30,6 +30,8 @@ Open with `Cmd+N`. Gives instant access to:
 - Saved swarms
 
 Pick one, name the worktree, enter a prompt, and spawn. Fuzzy search narrows the list.
+
+**Worktree** creates a top-level checkout from anywhere. To create a child, select a worktree or one of its agent workspace rows, or press `Cmd+N` inside its workspace, and choose **Child Worktree**. The row names the branch it starts from. Agent and Terminal commands still use the selected worktree or workspace. See [Nested worktrees and pull requests](nested-worktrees.md) for migration and review.
 
 In an empty pane, after **New Tab** or after splitting a pane, the create dialog also offers **Files** and **Browser**. Browser opens immediately in that tab and runs on the project's machine. The iPad app uses the same pane dialog.
 

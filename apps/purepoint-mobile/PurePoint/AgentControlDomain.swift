@@ -16,15 +16,17 @@ struct AgentMachine: Codable, Identifiable, Sendable {
     let screenMayBeInexact: Bool
     let error: String?
     let complete: Bool
-    let agents: [ControlledAgent]
+    var agents: [ControlledAgent]
 
     var registeredProjects: [WorkspaceProject]?
+    var machineHome: WorkspaceProject? = nil
     var worktrees: [WorkspaceWorktree]?
     var metadataStatus: String?
     var metadataError: String?
+    var projectListAuthoritative: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError
+        case id, name, online, protocolVersion, screenMayBeInexact, error, complete, agents, worktrees, metadataStatus, metadataError, projectListAuthoritative, machineHome
         case registeredProjects = "projects"
     }
 
@@ -378,8 +380,42 @@ struct WorkspaceWorktree: Codable, Identifiable, Sendable {
     let name: String
     let path: String
     let branch: String
+    var parentWorktreeId: String?
+    var baseBranch: String?
     let status: String
     let agentIds: [String]
+}
+
+struct WorkspaceWorktreeRow: Identifiable {
+    let worktree: WorkspaceWorktree
+    let ancestors: [String]
+    var id: String { worktree.id }
+
+    static func hierarchy(_ worktrees: [WorkspaceWorktree]) -> [Self] {
+        let ids = Set(worktrees.map(\.id))
+        let byParent = Dictionary(grouping: worktrees) { worktree in
+            worktree.parentWorktreeId.flatMap { ids.contains($0) ? $0 : nil }
+        }
+        var rows: [Self] = []
+        var shown: Set<String> = []
+        func append(_ worktree: WorkspaceWorktree, ancestors: [String]) {
+            guard shown.insert(worktree.id).inserted else { return }
+            rows.append(Self(worktree: worktree, ancestors: ancestors))
+            for child in byParent[worktree.id] ?? [] {
+                append(child, ancestors: ancestors + [worktree.id])
+            }
+        }
+        for worktree in byParent[nil] ?? [] { append(worktree, ancestors: []) }
+        // Keep entries visible even if a partial or malformed snapshot has a cycle.
+        for worktree in worktrees { append(worktree, ancestors: []) }
+        return rows
+    }
+}
+struct WorkspaceInventory: Decodable, Sendable {
+    let machine: String
+    let project: WorkspaceProject
+    let agents: [ControlledAgent]
+    let worktrees: [WorkspaceWorktree]
 }
 struct WorkspaceCatalog: Decodable, Sendable {
     struct Agent: Decodable, Identifiable, Sendable { let id: String; let name: String; let available: Bool }
@@ -389,6 +425,64 @@ struct WorkspaceCatalog: Decodable, Sendable {
     let terminalAvailable: Bool
     let complete: Bool
 }
+/// The project machine's saved panes in tree order, projected for compact navigation.
+struct AgentWorkspaceLayout: Decodable, Equatable, Sendable {
+    struct Selection: Equatable, Hashable, Sendable {
+        let leafId: Int
+        let surfaceId: Int
+    }
+
+    struct Pane: Decodable, Equatable, Identifiable, Sendable {
+        let leafId: Int
+        let activeTabId: Int?
+        let tabs: [Tab]
+        var id: Int { leafId }
+    }
+
+    struct Tab: Decodable, Equatable, Identifiable, Sendable {
+        let id: Int
+        let kind: String
+        let agentId: String?
+        let path: String?
+    }
+
+    let id: String
+    let focusedLeafId: Int
+    let canSplit: Bool
+    let panes: [Pane]
+
+    var selection: Selection? {
+        guard let focused = panes.first(where: { $0.leafId == focusedLeafId }),
+              let active = focused.activeTabId,
+              focused.tabs.contains(where: { $0.id == active })
+        else { return nil }
+        return Selection(leafId: focused.leafId, surfaceId: active)
+    }
+
+    func tab(at selection: Selection) -> Tab? {
+        panes.first(where: { $0.leafId == selection.leafId })?
+            .tabs.first(where: { $0.id == selection.surfaceId })
+    }
+
+    func location(ofAgent id: String) -> (pane: Pane, tab: Tab)? {
+        for pane in panes {
+            if let tab = pane.tabs.first(where: { $0.kind == "agent" && $0.agentId == id }) {
+                return (pane, tab)
+            }
+        }
+        return nil
+    }
+}
+
+struct AgentWorkspacePlacement: Codable, Equatable, Sendable {
+    enum Action: String, Codable, Sendable { case tab, splitBelow }
+
+    let workspaceId: String
+    let anchorAgentId: String
+    let leafId: Int
+    let action: Action
+}
+
 struct WorkspaceOperation: Codable, Sendable {
     struct Detail: Codable, Sendable { let agentId: String?; let worktreeId: String?; var projectIds: [String]? }
     let operationId: String
@@ -435,6 +529,31 @@ struct WorkspaceLocation: Equatable, Sendable {
     }
 }
 
+struct WorkspaceAgentDestination: Codable, Equatable, Sendable {
+    let host: String
+    let machine: String
+    let project: String
+    let worktree: String?
+    let agent: String
+
+    var scope: AgentScope { AgentScope(host: host, machine: machine, agent: agent) }
+
+    func matchingAgent(in machine: AgentMachine) -> ControlledAgent? {
+        guard machine.id == self.machine else { return nil }
+        return machine.agents.first { $0.id == agent && $0.projectRoot == project && $0.worktreeId == worktree }
+    }
+
+    func resolve(host: String, machines: [AgentMachine]) -> (AgentMachine, ControlledAgent)? {
+        guard self.host == host,
+              let machine = machines.first(where: { $0.id == self.machine }),
+              machine.online, machine.complete, machine.metadataStatus == "complete",
+              machine.registeredProjects?.contains(where: { $0.id == project && $0.available }) == true,
+              worktree == nil || machine.worktrees?.contains(where: { $0.id == worktree && $0.projectId == project }) == true,
+              let agent = matchingAgent(in: machine) else { return nil }
+        return (machine, agent)
+    }
+}
+
 struct WorkspaceNavigationMemory: Equatable, Sendable {
     var projectAnchors: [String: String] = [:]
     var workspaceAnchors: [String: String] = [:]
@@ -471,7 +590,8 @@ extension AgentInventory {
                 agents: machine.agents.filter { seenAgents.insert($0.id).inserted },
                 registeredProjects: machine.registeredProjects?.filter { seenProjects.insert($0.id).inserted },
                 worktrees: machine.worktrees?.filter { seenWorktrees.insert(WorkspaceLocation.key([$0.projectId, $0.id])).inserted },
-                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError)
+                metadataStatus: machine.metadataStatus, metadataError: machine.metadataError,
+                projectListAuthoritative: machine.projectListAuthoritative)
         })
     }
 }

@@ -73,6 +73,9 @@ Each entry in `agents` configures a specific agent type.
 | `promptFlag` | string | `null` | CLI flag for prompt injection (e.g., `"--prompt"`) |
 | `interactive` | bool | `true` | Whether the agent runs in an interactive PTY |
 | `launchArgs` | string, string[] or null | `null` | Extra CLI arguments; see resolution logic below |
+| `mode` | `chat` or `terminal` | unset | Whether a spawn that does not say opens this agent as a chat or a terminal |
+| `driver` | `claude`, `codex` or `acp` | built in per agent | Protocol used to drive a chat |
+| `model` | string or null | `null` | Model a chat agent starts on, as the agent itself names it (OpenCode uses `provider/model`, Claude `opus`); a model in `command` or `launchArgs` wins (launch args over the command), and a terminal agent gets no flag for it |
 
 ### Built-in agent defaults
 

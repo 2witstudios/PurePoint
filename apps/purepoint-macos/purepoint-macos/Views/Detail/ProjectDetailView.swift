@@ -29,6 +29,24 @@ struct ProjectDetailView: View {
                 .frame(width: 200)
             }.padding(.horizontal, 20).padding(.vertical, 14)
             Divider()
+            if project.worktreeMigrationMessage != nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Worktree migration required", systemImage: "exclamationmark.triangle")
+                        .font(.headline)
+                    Text("On the project host, use PurePoint v0.14 or newer and the current CLI. Open a terminal in the primary project checkout.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Preview with `pu migrate-worktrees`. Review the preview, then run `pu migrate-worktrees --apply`.")
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("With the current CLI, add `--all` to both commands to migrate every registered project on this host. If saved agent recovery requires a relaunch, do it once after finishing all affected projects.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Check Again") { project.refresh() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                Divider()
+            }
             if selectedTab == .channel {
                 ProjectChannelView(project: project)
             } else if showRootFiles {
@@ -45,7 +63,7 @@ struct ProjectDetailView: View {
                             Button { showRootFiles = true } label: { row(name: "Root checkout", branch: project.projectName, agents: project.rootAgents, summary: summaries[project.projectRoot], root: true) }.buttonStyle(.plain)
                             Divider().padding(.horizontal, 18)
                             ForEach(project.worktrees) { worktree in
-                                Button { selection = .worktree(worktree.id) } label: { row(name: worktree.name, branch: worktree.branch, agents: worktree.agents, summary: summaries[worktree.path]) }.buttonStyle(.plain)
+                                Button { selection = .worktree(worktree.id, projectId: project.projectId) } label: { row(name: worktree.name, branch: worktree.branch, agents: worktree.agents, summary: summaries[worktree.path]) }.buttonStyle(.plain)
                                 Divider().padding(.horizontal, 18)
                             }
                         }

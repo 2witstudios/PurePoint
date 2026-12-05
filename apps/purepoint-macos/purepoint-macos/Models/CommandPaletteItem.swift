@@ -15,6 +15,7 @@ enum CommandPaletteItem: Identifiable {
     /// Opens the file navigator in a pane.
     case files
     case browser
+    case addProject
     /// Opens a specific file in a pane. Only offered once the user types a query.
     case file(PaletteFileEntry)
 
@@ -25,6 +26,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm(let s): "swarm:\(s.id)"
         case .files: "files"
         case .browser: "browser"
+        case .addProject: "add-project"
         case .file(let f): "file:\(f.absolutePath)"
         }
     }
@@ -36,6 +38,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm(let s): s.name
         case .files: "Files"
         case .browser: "Browser"
+        case .addProject: "Add Project…"
         case .file(let f): (f.relativePath as NSString).lastPathComponent
         }
     }
@@ -47,6 +50,7 @@ enum CommandPaletteItem: Identifiable {
         case .swarm: "person.3"
         case .files: "folder"
         case .browser: "globe"
+        case .addProject: "folder"
         case .file(let f): EditorLanguage.detect(from: (f.relativePath as NSString).lastPathComponent).icon
         }
     }
@@ -66,6 +70,7 @@ enum CommandPaletteItem: Identifiable {
             "\(s.totalAgents) agent\(s.totalAgents == 1 ? "" : "s") across \(s.worktreeCount) worktree\(s.worktreeCount == 1 ? "" : "s")"
         case .files: "Browse and edit files"
         case .browser: "Browse the web"
+        case .addProject: "Choose a folder on this machine"
         case .file(let f): f.relativePath
         }
     }
@@ -75,13 +80,13 @@ enum CommandPaletteItem: Identifiable {
         case .builtIn(let v): v.promptPlaceholder
         case .agentDef(let d):
             if d.template != nil { "Override prompt (optional)..." } else { "Enter prompt..." }
-        case .swarm, .files, .browser, .file: ""
+        case .swarm, .files, .browser, .file, .addProject: ""
         }
     }
 
     var categoryLabel: String? {
         switch self {
-        case .builtIn, .files, .browser: nil
+        case .builtIn, .files, .browser, .addProject: nil
         case .agentDef: "Agent"
         case .swarm: "Swarm"
         case .file: "File"
@@ -101,6 +106,8 @@ enum CommandPaletteItem: Identifiable {
             return "files file browser explorer navigator editor markdown"
         case .browser:
             return "browser web url page site"
+        case .addProject:
+            return "add project folder git initialize"
         case .file(let f):
             return f.relativePath
         }
@@ -111,15 +118,15 @@ enum CommandPaletteItem: Identifiable {
         switch self {
         case .builtIn: false
         case .agentDef(let d): d.inlinePrompt != nil
-        case .swarm, .files, .browser, .file: true
+        case .swarm, .files, .browser, .file, .addProject: true
         }
     }
 
     var isIndividualLaunch: Bool {
         switch self {
-        case .builtIn(let variant): variant.kind != .worktree
+        case .builtIn(let variant): !variant.createsWorktree
         case .agentDef: true
-        case .swarm, .files, .browser, .file: false
+        case .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
@@ -132,8 +139,8 @@ enum CommandPaletteItem: Identifiable {
     /// The worktree-style name field should be shown in the prompt phase.
     var showsNameField: Bool {
         switch self {
-        case .builtIn(let v): v.kind == .worktree
-        case .agentDef, .swarm, .files, .browser, .file: false
+        case .builtIn(let v): v.createsWorktree
+        case .agentDef, .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
@@ -141,21 +148,36 @@ enum CommandPaletteItem: Identifiable {
     /// Worktree items only need a name, not a prompt.
     var showsPromptField: Bool {
         switch self {
-        case .builtIn(let v): v.kind != .worktree
+        case .builtIn(let v): !v.createsWorktree
         case .agentDef: true
-        case .swarm, .files, .browser, .file: false
+        case .swarm, .files, .browser, .file, .addProject: false
         }
     }
 
+    /// - Parameters:
+    ///   - worktreeSubtitle: Where **Worktree** creates, which is always the project level.
+    ///   - childWorktreeSubtitle: Where **Child Worktree** creates under. Nil means no worktree
+    ///     is selected, so there is nothing to create a child under and the item is not offered.
     static func buildItems(
         builtInVariants: [AgentVariant],
         agents: [AgentDefinition],
         swarms: [SwarmDefinition],
         includeFiles: Bool = false,
         files: [PaletteFileEntry] = [],
-        preferredOrder: [String] = []
+        preferredOrder: [String] = [],
+        worktreeSubtitle: String? = nil,
+        childWorktreeSubtitle: String? = nil
     ) -> [CommandPaletteItem] {
-        let builtIns = builtInVariants.map { CommandPaletteItem.builtIn($0) }
+        let builtIns = builtInVariants.compactMap { variant -> CommandPaletteItem? in
+            switch variant.kind {
+            case .childWorktree:
+                return childWorktreeSubtitle.map { .builtIn(variant.withSubtitle($0)) }
+            case .worktree:
+                return .builtIn(worktreeSubtitle.map { variant.withSubtitle($0) } ?? variant)
+            case .agent, .terminal:
+                return .builtIn(variant)
+            }
+        }
         let agentItems =
             agents
             .filter(\.availableInCommandDialog)
@@ -181,8 +203,11 @@ enum CommandPaletteResult {
     case spawnBuiltIn(variant: AgentVariant, prompt: String?, name: String?)
     case spawnAgentDef(def: AgentDefinition, prompt: String?, name: String?)
     case runSwarm(def: SwarmDefinition)
-    case createWorktree(name: String?)
+    /// `nested` creates the worktree under the worktree the palette captured when it opened.
+    /// Otherwise the worktree is created at the project level.
+    case createWorktree(name: String?, nested: Bool)
     /// Show the file navigator in the pane, optionally opened on `path`.
     case openFilePane(path: String?)
     case openBrowserPane
+    case addProject
 }

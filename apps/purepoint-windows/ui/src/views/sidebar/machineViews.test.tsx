@@ -77,7 +77,7 @@ describe('AddMachineSheet', () => {
 });
 
 describe('machine rows', () => {
-  it('given a stopped daemon, should offer Start Daemon; a running one, Open Remote Project', () => {
+  it('given a stopped daemon, should offer Start Daemon; a running one, Open Machine Launcher', () => {
     const onStartDaemon = vi.fn();
     const onOpenRemoteProject = vi.fn();
     const stopped = makeMachine('studio', {
@@ -93,12 +93,12 @@ describe('machine rows', () => {
         projects={[]}
         machines={[stopped, running]}
         onStartDaemon={onStartDaemon}
-        onOpenRemoteProject={onOpenRemoteProject}
+        onShowMachinePalette={onOpenRemoteProject}
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Start Daemon' }));
     expect(onStartDaemon).toHaveBeenCalledWith(stopped.id);
-    const open = screen.getAllByRole('button', { name: 'Open Remote Project' });
+    const open = screen.getAllByRole('button', { name: 'Open Machine Launcher' });
     expect(open).toHaveLength(1);
     fireEvent.click(open[0] as HTMLElement);
     expect(onOpenRemoteProject).toHaveBeenCalledWith(running.id);

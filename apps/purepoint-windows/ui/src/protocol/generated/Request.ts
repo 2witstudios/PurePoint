@@ -69,7 +69,11 @@ export type Request =
   | { type: 'resolve_agent'; agent_id: string; project_root?: string | null }
   | { type: 'reorder_projects'; project_roots: Array<string> }
   | { type: 'health' }
+  | { type: 'open_machine_home' }
+  | { type: 'spawn_machine_home'; scope: string; request_id: string; launch: Request }
+  | { type: 'add_project'; project_root: string; scope: string }
   | { type: 'init'; project_root: string }
+  | { type: 'reopen_project'; project_root: string }
   | {
       type: 'remove_project';
       project_root: string;
@@ -150,6 +154,10 @@ export type Request =
       agent_id: string;
       text: string;
       /**
+       * Bind to the displayed native ID. An empty string binds to no native ID.
+       */
+      expected_session_id?: string;
+      /**
        * Files uploaded with `attach_file`, sent only to an agent that
        * reports `attachments`.
        */
@@ -164,6 +172,7 @@ export type Request =
       agent_id: string;
       request_id: string;
       text: string;
+      expected_session_id?: string;
       /**
        * Prefer non-interrupting delivery to the running turn.
        */
@@ -182,6 +191,7 @@ export type Request =
       agent_id: string;
       request_id: string;
       text: string;
+      expected_session_id?: string;
       /**
        * A composer can bind the action to the turn the person saw.
        */
@@ -256,6 +266,7 @@ export type Request =
   | { type: 'rename'; project_root: string; agent_id: string; name: string }
   | { type: 'assign_trigger'; project_root: string; agent_id: string; trigger_name: string }
   | { type: 'create_worktree'; project_root: string; name?: string | null; base?: string | null }
+  | { type: 'nested_worktree'; project_root: string; parent_worktree_id: string; request: Request }
   | { type: 'delete_worktree'; project_root: string; worktree_id: string }
   | { type: 'delete_worktree_local'; project_root: string; worktree_id: string }
   | { type: 'list_templates'; project_root: string }

@@ -5,6 +5,7 @@ export type WorktreePulseEntry = {
   worktree_id: string;
   worktree_name: string;
   branch: string;
+  parent_worktree_id?: string | null;
   elapsed_seconds: number;
   agents: Array<AgentPulseEntry>;
   files_changed: number;

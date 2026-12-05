@@ -25,6 +25,7 @@ const DELIVERY_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn timeout_for(request: &Request) -> Duration {
     match request {
+        Request::SpawnMachineHome { launch, .. } => timeout_for(launch),
         Request::Input { submit: true, .. } => DELIVERY_TIMEOUT,
         Request::EvaluateHookGate { .. } => Duration::from_secs(315),
         // Plan mode prefixes its own instructions, so even a blank prompt is
@@ -32,6 +33,7 @@ fn timeout_for(request: &Request) -> Duration {
         Request::Spawn {
             prompt, plan_mode, ..
         } if *plan_mode || !prompt.trim().is_empty() => DELIVERY_TIMEOUT,
+        Request::NestedWorktree { request, .. } => timeout_for(request),
         _ => REQUEST_TIMEOUT,
     }
 }

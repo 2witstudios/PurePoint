@@ -75,6 +75,7 @@ function validate(state, pin) {
       device.name.length > 80 ||
       !Number.isSafeInteger(device.createdAt) ||
       (device.revokedAt != null && !Number.isSafeInteger(device.revokedAt)) ||
+      !validHomeGrants(device.machineHomes) ||
       (device.workspaceManagement !== undefined &&
         typeof device.workspaceManagement !== "boolean") ||
       (device.terminals !== undefined &&
@@ -87,6 +88,12 @@ function validate(state, pin) {
     hashes.add(device.credentialHash);
   }
 }
+const homeMachine = (id) => typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id);
+const homeScope = (scope) => typeof scope === "string" && scope.length > 0 && scope.length <= 4096 && !scope.includes("\0");
+const validHomeGrants = (grants) => grants === undefined ||
+  (grants != null && typeof grants === "object" && !Array.isArray(grants) &&
+    Object.entries(grants).every(([machine, scope]) => homeMachine(machine) && homeScope(scope)));
+
 /** One private durable writer. Unknown/legacy state never becomes remote authorization. */
 export async function openTrustStore({
   directory,
@@ -152,6 +159,8 @@ export async function openTrustStore({
     const managementFences = new Map(
       state.devices.map((d) => [d.deviceId, d.workspaceManagement === true]),
     );
+    const homeFences = new Map(state.devices.map((d) => [d.deviceId, { ...d.machineHomes }]));
+    const homeVersions = new Map();
     const managementVersions = new Map();
     const revocations = new Set();
     const permissionVersions = new Map();
@@ -254,6 +263,8 @@ export async function openTrustStore({
               clientId: device.clientId,
               workspaceManagement:
                 managementFences.get(device.deviceId) === true,
+              ...(Object.keys(homeFences.get(device.deviceId) ?? {}).length
+                ? { machineHomes: { ...homeFences.get(device.deviceId) } } : {}),
               terminals:
                 permissionFences.get(device.deviceId) ??
                 device.terminals ??
@@ -323,6 +334,8 @@ export async function openTrustStore({
         return state.devices.map(({ credentialHash, ...device }) => ({
           ...device,
           workspaceManagement: managementFences.get(device.deviceId) === true,
+          ...(Object.keys(homeFences.get(device.deviceId) ?? {}).length
+                ? { machineHomes: { ...homeFences.get(device.deviceId) } } : {}),
           terminals:
             permissionFences.get(device.deviceId) ?? device.terminals ?? "off",
         }));
@@ -351,6 +364,47 @@ export async function openTrustStore({
           await publish(file, next, assertHeld);
           assertHeld();
           state = next;
+          return {};
+        });
+      },
+      setMachineHome(deviceId, machineId, scope) {
+        if (!homeMachine(machineId) || (scope !== null && !homeScope(scope)))
+          return Promise.reject(new Error("Invalid Home grant"));
+        try {
+          active();
+        } catch (error) {
+          return Promise.reject(error);
+        }
+        if (!state.devices.some((d) => d.deviceId === deviceId && d.revokedAt == null))
+          return Promise.reject(new Error("Unknown paired device"));
+        const key = JSON.stringify([deviceId, machineId]);
+        const version = (homeVersions.get(key) ?? 0) + 1;
+        homeVersions.set(key, version);
+        const updated = (previous) => {
+          const grants = { ...previous };
+          if (scope === null) delete grants[machineId];
+          else Object.defineProperty(grants, machineId, { value: scope, enumerable: true });
+          return grants;
+        };
+        if (Object.hasOwn(homeFences.get(deviceId) ?? {}, machineId)) {
+          const previous = { ...homeFences.get(deviceId) };
+          delete previous[machineId];
+          homeFences.set(deviceId, previous);
+          trust.emit("permissions", deviceId);
+        }
+        return serialized(async () => {
+          const next = {
+            ...state,
+            devices: state.devices.map((d) => d.deviceId === deviceId
+              ? { ...d, machineHomes: updated(d.machineHomes) } : d),
+          };
+          await publish(file, next, assertHeld);
+          assertHeld();
+          state = next;
+          if (homeVersions.get(key) === version && !revocations.has(deviceId)) {
+            homeFences.set(deviceId, updated(homeFences.get(deviceId)));
+            trust.emit("permissions", deviceId);
+          }
           return {};
         });
       },

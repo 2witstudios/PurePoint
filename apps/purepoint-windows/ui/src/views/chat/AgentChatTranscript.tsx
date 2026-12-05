@@ -41,6 +41,9 @@ export interface TranscriptContext {
   readonly turn: Turn | undefined;
   readonly deliveriesByMessage?: Record<string, Delivery>;
   readonly now: number;
+  /** Bundled Pi already bounds output in the bridge. Preserve the entire delivered result. */
+  readonly fullToolOutput?: boolean;
+  readonly onToolDisclosureChange?: () => void;
   /** The directory the agent works in, for relative paths. */
   readonly root: string | null;
   /** Open a changed file in the app's editor. */
@@ -55,7 +58,7 @@ export interface TranscriptContext {
 
 // MARK: - Rows
 
-function ToolDetail({ item }: { item: Item }) {
+function ToolDetail({ item, fullOutput }: { item: Item; fullOutput: boolean }) {
   let text = '';
   if (item.type === 'reasoning') text = item.text;
   if (item.type === 'command') text = item.output;
@@ -71,7 +74,7 @@ function ToolDetail({ item }: { item: Item }) {
       {text.trim() !== '' && (
         <pre className="agent-chat-activity-output">
           <QuietScrollLayer axis="both" />
-          {text.slice(0, 8000)}
+          {fullOutput ? text : text.slice(0, 8000)}
         </pre>
       )}
       {item.type === 'command' && item.exit_code !== undefined && (
@@ -140,7 +143,7 @@ function ToolStep({
         item.type === 'file_change' ? (
           <FileTools item={item} context={context} disclosures={disclosures} />
         ) : (
-          <ToolDetail item={item} />
+          <ToolDetail item={item} fullOutput={context.fullToolOutput === true} />
         )
       ) : undefined}
     </AgentChatInlineTool>
@@ -496,6 +499,7 @@ function AgentSection({
   const disclosures: InlineToolDisclosures = {
     open,
     toggle: (id, fallbackOpen) => {
+      context.onToolDisclosureChange?.();
       setOpen((previous) => new Map(previous).set(id, !(previous.get(id) ?? fallbackOpen)));
     },
   };

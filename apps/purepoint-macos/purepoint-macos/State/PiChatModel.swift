@@ -12,6 +12,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
 @MainActor final class PiChatModel: ObservableObject {
     @Published var snapshot: PiSnapshot? {
         didSet {
+            if oldValue?.sessionId != snapshot?.sessionId || oldValue?.epoch != snapshot?.epoch {
+                writeRevision &+= 1
+            }
             if !projectingSnapshot, let snapshot {
                 transcriptRows = PiTranscriptRows.make(messages: snapshot.messages, tools: snapshot.tools)
             } else if snapshot == nil {
@@ -40,7 +43,10 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
     }
     @Published var conversations: [PiConversation] = []
-    @Published var browsing: PiHistory?
+    @Published var browsing: PiHistory? {
+        didSet { if browsing == nil { latestBrowse = nil } }
+    }
+    private var latestBrowse: UUID?
     @Published var editorOffer: String?
     @Published var changingSession = false
     @Published var endpoint = ""
@@ -87,17 +93,56 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     var demo = false
     var busy: Bool { snapshot?.busy ?? false }
     var canSend: Bool {
-        connected && browsing == nil && snapshot?.error == nil && (!demo || !busy) && !changingSession && (!busy || attachments.isEmpty)
+        canSendPointGuardChat && connected && browsing == nil && snapshot?.error == nil && (!demo || !busy) && !changingSession && (!busy || attachments.isEmpty)
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
     /// A play sends its own text, so it needs an idle live session but not a draft. A message still on its way
     /// counts as busy, since `busy` only turns true once the bridge's next snapshot arrives.
     var canSendPlay: Bool {
-        connected && snapshot != nil && browsing == nil && snapshot?.error == nil && !changingSession && !busy
+        canSendPointGuardChat && connected && snapshot != nil && browsing == nil && snapshot?.error == nil && !changingSession && !busy
             && !submissions.contains { $0.status == "Sending" }
     }
-    var draftKey: String { endpoint + ":" + (snapshot?.sessionId ?? "local") }
-    var recoverable: [PiSubmission] { submissions.filter { $0.recoverable } }
+    private var lockedDraftSessionId: String?
+    var draftKey: String { endpoint + ":" + (snapshot?.sessionId ?? lockedDraftSessionId ?? "local") }
+
+    struct WriteScope: Equatable {
+        let connection: Int
+        let revision: Int
+    }
+
+    private var writeRevision = 0
+    var writeScope: WriteScope? {
+        guard canSendPointGuardChat else { return nil }
+        return WriteScope(connection: generation, revision: writeRevision)
+    }
+    private var recoveryHost: String {
+        #if os(iOS)
+        return pairedMacs.selected?.id ?? endpoint
+        #else
+        // The local bridge may listen on a different port after it restarts.
+        return URL(string: endpoint)?.host ?? endpoint
+        #endif
+    }
+
+    var recoverable: [PiSubmission] { submissions.filter(canRestore) }
+
+    var dismissOnlyRecoveries: [PiSubmission] {
+        guard canSendPointGuardChat, browsing == nil else { return [] }
+        return submissions.filter { $0.recoverable && $0.status != "Sending" && !canRestore($0) }
+    }
+
+    func recoveryPreview(_ submission: PiSubmission) -> String? {
+        guard canSendPointGuardChat, submission.originHost == recoveryHost else { return nil }
+        return submission.text
+    }
+
+    private func canRestore(_ submission: PiSubmission) -> Bool {
+        let session = snapshot?.sessionId
+        // Older records only have their native session UUID.
+        return canSendPointGuardChat && browsing == nil && session == submission.sessionId
+            && submission.recoverable && submission.status != "Sending"
+            && (submission.originHost == nil || submission.originHost == recoveryHost)
+    }
 
     private(set) var clientId: String
 
@@ -108,8 +153,17 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     #endif
 
     private let defaults: PiRecoveryPreferences
+    private let recoveryDirectory: URL?
+    private let confirmSubmissionSave: @Sendable ([PiSubmission]) throws -> Void
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard, recoveryDirectory: URL? = nil,
+        confirmSubmissionSave: (@Sendable ([PiSubmission]) throws -> Void)? = nil
+    ) {
+        self.recoveryDirectory = recoveryDirectory
+        self.confirmSubmissionSave = confirmSubmissionSave ?? { receipts in
+            try PiLocalRecoveryStore.save(receipts, name: "submissions", directory: recoveryDirectory)
+        }
         let defaults = PiRecoveryPreferences(value: defaults)
         self.defaults = defaults
         clientId = defaults.value.string(forKey: "pointguard.clientId") ?? UUID().uuidString
@@ -129,8 +183,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         recoveryTask = Task { [weak self] in
             let saved = await Task.detached(priority: .utility) {
                 return (
-                    PiLocalRecoveryStore.load("attachment-drafts", as: [String: [PiComposerAttachment]].self) ?? [:],
-                    PiLocalRecoveryStore.load("submissions", as: [PiSubmission].self) ?? []
+                    PiLocalRecoveryStore.load("attachment-drafts", as: [String: [PiComposerAttachment]].self,
+                                              directory: recoveryDirectory) ?? [:],
+                    PiLocalRecoveryStore.load("submissions", as: [PiSubmission].self, directory: recoveryDirectory) ?? []
                 )
             }.value
             guard let self else { return }
@@ -189,9 +244,10 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
     private func saveSubmissions() {
         guard recoveryLoaded else { return }
         let value = submissions
+        let directory = recoveryDirectory
         writer.schedule(key: "submissions") { [weak self] in
             do {
-                try PiLocalRecoveryStore.save(value, name: "submissions");
+                try PiLocalRecoveryStore.save(value, name: "submissions", directory: directory);
             } catch {
                 Task { @MainActor [weak self] in
                     if self?.error?.hasPrefix("Message not sent:") != true {
@@ -208,8 +264,9 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         guard recoveryLoaded else { return }
         let value = attachmentDrafts
+        let directory = recoveryDirectory
         writer.schedule(key: "attachments") { [weak self] in
-            do { try PiLocalRecoveryStore.save(value, name: "attachment-drafts") } catch {
+            do { try PiLocalRecoveryStore.save(value, name: "attachment-drafts", directory: directory) } catch {
                 Task { @MainActor [weak self] in
                     self?.error =
                         "Could not save attachments on this \(Self.localDevice). Keep the app open until sending."
@@ -223,6 +280,13 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         attachments.append(file)
     }
+    @discardableResult
+    func completeAttachmentImport(_ file: PiComposerAttachment, within scope: WriteScope) -> Bool {
+        guard writeScope == scope else { return false }
+        addAttachment(file)
+        return true
+    }
+
     // The Mac's local bridge pairs by shared secret; the iPad only pairs by QR enrollment (IPAD-011).
     #if os(macOS)
     func bindManagedConnection(endpoint: String, secret: String, clientId: String) {
@@ -243,7 +307,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             self.error = error.localizedDescription; return
         }
         saveDraft(); saveAttachmentDraft(); disconnect(); self.endpoint = url.absoluteString;
-        defaults.value.set(self.endpoint, forKey: "pointguard.endpoint"); snapshot = nil;
+        defaults.value.set(self.endpoint, forKey: "pointguard.endpoint"); lockedDraftSessionId = nil; snapshot = nil;
         draft = drafts[draftKey] ?? ""; attachments = attachmentDrafts[draftKey] ?? []; demo = false;
         wantsConnection = true; connect()
     }
@@ -317,7 +381,18 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         Task { [weak self] in
             guard let self else { return }
             do {
+                #if os(iOS)
+                // The first permissions broadcast precedes the receipt on the same socket.
+                _ = try await self.call("permissions")
+                guard current == self.generation else { return }
+                if self.canReadPointGuardChat {
+                    do { try await self.syncState() } catch where !self.canReadPointGuardChat {
+                        // A downgrade can revoke the initial read while leaving the connection open.
+                    }
+                }
+                #else
                 try await self.syncState()
+                #endif
                 guard current == self.generation else { return }
                 self.connected = true; self.connectionStatus = "Connected to Point Guard"; self.retryDelay = 2
             } catch { if current == self.generation { self.connectionLost(error.localizedDescription) } }
@@ -376,7 +451,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         // through the bridge, so terminal records are not requested and are ignored.
         if record.type == "permissions" {
             terminalsGrant = record.terminals
-            pointGuardChatGrant = record.chat
+            updatePointGuardChatGrant(record.chat)
             return
         }
         if record.type.hasPrefix("terminal.") { return }
@@ -391,22 +466,25 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 continuation.resume(throwing: PiChatError(record.error ?? "The Mac rejected this action."))
             }
         case "editor":
+            guard canSendPointGuardChat else { return }
             if let id = record.id, !seenEditorIds.contains(id) { seenEditorIds.insert(id); editorOffer = record.text }
         default: throw PiChatError("Unsupported bridge response. Update the app and bridge together.")
         }
     }
-    private func apply(_ state: PiSnapshot, rows: [PiTranscriptRow]? = nil) throws {
+    func apply(_ state: PiSnapshot, rows: [PiTranscriptRow]? = nil) throws {
+        guard canReadPointGuardChat else { return }
         guard state.version == 1 else {
             throw PiChatError("Unsupported bridge version. Update the app and bridge together.")
         }
         guard cursor.accept(epoch: state.epoch, revision: state.revision) else { return }
-        let previous = snapshot?.sessionId
+        let previous = snapshot?.sessionId ?? lockedDraftSessionId
         let localDraft = draft
         let localAttachments = attachments
         let oldKey = draftKey
-        if previous != state.sessionId { saveDraft() }
+        if previous != state.sessionId { saveDraft(); saveAttachmentDraft() }
         if let rows { projectingSnapshot = true; transcriptRows = rows }
         snapshot = state
+        lockedDraftSessionId = nil
         projectingSnapshot = false
         let previousCanceled = canceledIdHistory
         for canceled in state.canceled ?? []
@@ -414,7 +492,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             submissions.append(
                 PiSubmission(
                     id: canceled.id, text: canceled.text, sessionId: canceled.sessionId, status: "Canceled by Stop",
-                    recoverable: true))
+                    recoverable: true, originHost: recoveryHost))
             seenCanceledIds.insert(canceled.id)
         }
         // Refresh the current snapshot's IDs in wire order so older history
@@ -423,7 +501,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             canceledIdHistory + (state.canceled ?? []).filter { $0.clientId == clientId }.map(\.id))
         seenCanceledIds = Set(canceledIdHistory)
         if previousCanceled != canceledIdHistory { saveCanceledIds() }
-        if let offered = state.editor, !seenEditorIds.contains(offered.id) {
+        if canSendPointGuardChat, let offered = state.editor, !seenEditorIds.contains(offered.id) {
             seenEditorIds.insert(offered.id); editorOffer = offered.text
         }
         if previous != state.sessionId {
@@ -455,21 +533,48 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         }
         try apply(state, rows: rows)
     }
-    var canReadPointGuardAcp: Bool {
+    var canReadPointGuardChat: Bool {
         #if os(iOS)
-        return pointGuardChatGrant == "read" || pointGuardChatGrant == "send"
+        return demo || pointGuardChatGrant == "read" || pointGuardChatGrant == "send"
         #else
         return true
         #endif
     }
 
-    var canActOnPointGuardAcp: Bool {
+    var canSendPointGuardChat: Bool {
         #if os(iOS)
-        return pointGuardChatGrant == "send"
+        return demo || pointGuardChatGrant == "send"
         #else
         return true
         #endif
     }
+
+    #if os(iOS)
+    func updatePointGuardChatGrant(_ grant: String?) {
+        let couldRead = canReadPointGuardChat
+        let couldSend = canSendPointGuardChat
+        pointGuardChatGrant = grant == "read" || grant == "send" ? grant : "off"
+        if !canSendPointGuardChat {
+            if couldSend { writeRevision &+= 1 }
+            editorOffer = nil
+        }
+        if !canReadPointGuardChat {
+            if let current = snapshot?.sessionId {
+                lockedDraftSessionId = current
+                saveDraft(); saveAttachmentDraft()
+            }
+            snapshot = nil; browsing = nil; conversations = []; cursor.reset()
+        } else if connected && (!couldRead || (!couldSend && canSendPointGuardChat)) {
+            let current = generation
+            Task { [weak self] in
+                guard let self, current == self.generation, self.canReadPointGuardChat else { return }
+                do { try await self.syncState() } catch {
+                    if current == self.generation && self.canReadPointGuardChat { self.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+    #endif
 
     func pointGuardRequest(_ op: String, fields: [String: Any] = [:]) async throws -> PiJSONValue {
         let current = generation
@@ -478,9 +583,16 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         return value
     }
 
-    private func call(_ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString) async throws
-        -> PiJSONValue
-    {
+    private func checkWriteScope(_ scope: WriteScope) throws {
+        guard writeScope == scope else {
+            throw PiChatError("Point Guard access or conversation changed before sending. Restore the message to try again.")
+        }
+    }
+
+    private func call(
+        _ op: String, fields: [String: Any] = [:], id: String = UUID().uuidString,
+        expectedWriteScope: WriteScope? = nil
+    ) async throws -> PiJSONValue {
         guard let socket else { throw PiChatError("Connect to Point Guard before sending.") }
         guard pending.count < 16 else {
             throw PiChatError("Too many actions in flight. Wait for Point Guard before trying again.")
@@ -503,8 +615,12 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                     ))
             }
             Task { [weak self] in
-                do { try await socket.send(.string(text)) } catch {
-                    guard let self, let continuation = self.pending.removeValue(forKey: id) else { return };
+                guard let self, self.pending[id] != nil else { return }
+                do {
+                    if let expectedWriteScope { try self.checkWriteScope(expectedWriteScope) }
+                    try await socket.send(.string(text))
+                } catch {
+                    guard let continuation = self.pending.removeValue(forKey: id) else { return };
                     self.timeouts.removeValue(forKey: id)?.cancel(); continuation.resume(throwing: error)
                 }
             }
@@ -515,12 +631,20 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         send(text: draft, files: attachments, mode: mode, fromDraft: true)
     }
     /// Sends a Point Guard play's prompt, leaving any half-typed draft in place.
-    func submit(play text: String) {
-        guard canSendPlay, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    func submit(play text: String, within scope: WriteScope? = nil) {
+        if let scope, writeScope != scope {
+            error = "Point Guard access or conversation changed before this play was sent. Run the play again."
+            return
+        }
+        guard canSendPlay else {
+            if scope != nil { error = "Point Guard got busy. Run the play again once it's free." }
+            return
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         send(text: text, files: [], mode: "send", fromDraft: false)
     }
     private func send(text: String, files: [PiComposerAttachment], mode: String, fromDraft: Bool) {
-        guard let state = snapshot else { return }
+        guard let state = snapshot, let scope = writeScope else { return }
         guard submissions.filter({ $0.recoverable || $0.status == "Sending" }).count < 50 else {
             error = "Message recovery is full. Restore or dismiss a saved recovery before sending another message."
             return
@@ -536,15 +660,16 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         submissions.append(
             PiSubmission(
                 id: id, text: text, sessionId: state.sessionId, status: "Sending", recoverable: false,
-                attachments: files));
+                attachments: files, originHost: recoveryHost));
         if fromDraft { draft = ""; attachments = [] }
         Task {
             // Hydration and confirmed persistence precede any transmission, while
             // the composer remains editable. Sending receipts cannot be dismissed.
             await recoveryTask?.value
             let receipts = submissions
+            let save = confirmSubmissionSave
             do {
-                try await writer.writeAndConfirm { try PiLocalRecoveryStore.save(receipts, name: "submissions") }
+                try await writer.writeAndConfirm { try save(receipts) }
             } catch {
                 let guidance =
                     "Message not sent: could not save recovery on this \(Self.localDevice). Free storage, then restore the saved message and try again. Keep the app open to retain its text and files."
@@ -552,6 +677,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 return
             }
             do {
+                try checkWriteScope(scope)
                 if demo {
                     await demoReply(content.message); updateSubmission(id, status: "Accepted", recoverable: false);
                     return
@@ -559,7 +685,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
                 let data = try await call(
                     "send",
                     fields: ["epoch": state.epoch, "text": content.message, "mode": mode, "images": content.images],
-                    id: id)
+                    id: id, expectedWriteScope: scope)
                 let disposition = data["disposition"].text ?? "accepted"
                 updateSubmission(
                     id,
@@ -577,18 +703,21 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
             submissions[i] = item
         }
     }
-    func restore(_ submission: PiSubmission) {
-        guard submissions.first(where: { $0.id == submission.id })?.status != "Sending" else {
-            error = "Wait for this message's delivery result before restoring it."; return
-        }
-        let files = (submission.attachments ?? []).filter { file in !attachments.contains(where: { $0.id == file.id }) }
+    func restore(_ submission: PiSubmission, within scope: WriteScope) {
+        // Apply and consume together on the main actor, using the current saved receipt.
+        guard writeScope == scope,
+              let saved = submissions.first(where: { $0.id == submission.id }),
+              canRestore(saved)
+        else { return }
+        let files = (saved.attachments ?? []).filter { file in !attachments.contains(where: { $0.id == file.id }) }
         guard attachments.count + files.count <= 4,
             (attachments + files).reduce(0, { $0 + $1.data.count }) <= 512 * 1024
         else { error = "Remove a draft attachment before restoring these files."; return }
-        var state = PiDraftState(text: draft); state.restore(submission.text); draft = state.text; attachments += files;
-        submissions.removeAll { $0.id == submission.id }
+        var state = PiDraftState(text: draft); state.restore(saved.text); draft = state.text; attachments += files
+        submissions.removeAll { $0.id == saved.id }
     }
     func dismissSubmission(_ id: String) {
+        guard canSendPointGuardChat else { return }
         guard submissions.first(where: { $0.id == id })?.status != "Sending" else {
             error = "Wait for this message's delivery result before dismissing it."; return
         }
@@ -599,6 +728,7 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         draft = state.text; editorOffer = nil
     }
     func stop() async -> Bool {
+        guard canSendPointGuardChat else { return false }
         guard let state = snapshot, let run = state.runId else { return !busy }
         do {
             _ = try await call("stop", fields: ["epoch": state.epoch, "runId": run])
@@ -606,30 +736,49 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         } catch { self.error = error.localizedDescription; return false }
     }
     func loadConversations() async {
+        guard canReadPointGuardChat else { return }
+        let current = generation
         if demo { conversations = [PiConversation(id: "previous", title: "A previous thought", date: nil)]; return }
         do {
             let value = try await call("sessions")["sessions"];
-            conversations = try await Task.detached(priority: .userInitiated) {
+            let items = try await Task.detached(priority: .userInitiated) {
                 try value.decode([PiConversation].self)
             }.value
+            if current == generation, canReadPointGuardChat { conversations = items }
         } catch { self.error = error.localizedDescription }
     }
     func browse(_ conversation: PiConversation) async {
+        await browse(conversation) { sessionId in
+            let value = try await call("history", fields: ["sessionId": sessionId])
+            return try await Task.detached(priority: .userInitiated) { try value.decode(PiHistory.self) }.value
+        }
+    }
+
+    func browse(_ conversation: PiConversation, loadHistory: (String) async throws -> PiHistory) async {
+        guard canReadPointGuardChat else { return }
+        let current = generation
+        let request = UUID()
+        latestBrowse = request
         if demo {
             browsing = PiHistory(
                 sessionId: conversation.id, title: conversation.title,
-                messages: [PiChatMessage(id: "old", role: "assistant", text: "There is room here for a fresh idea.")]);
+                messages: [PiChatMessage(id: "old", role: "assistant", text: "There is room here for a fresh idea.")])
             return
         }
         do {
-            let value = try await call("history", fields: ["sessionId": conversation.id]);
-            browsing = try await Task.detached(priority: .userInitiated) { try value.decode(PiHistory.self) }.value
-        } catch { self.error = error.localizedDescription }
+            let history = try await loadHistory(conversation.id)
+            guard latestBrowse == request, current == generation, canReadPointGuardChat else { return }
+            browsing = history
+        } catch {
+            guard latestBrowse == request, current == generation, canReadPointGuardChat else { return }
+            self.error = error.localizedDescription
+        }
     }
     func changeSession(to id: String? = nil, stopFirst: Bool = false) async {
-        guard !changingSession, let state = snapshot else { return }; changingSession = true;
+        guard canSendPointGuardChat, !changingSession, let state = snapshot else { return }; changingSession = true;
         defer { changingSession = false }
         if busy { guard stopFirst, await stop() else { return } }
+        guard canSendPointGuardChat else { return }
         do {
             var fields: [String: Any] = ["epoch": state.epoch]; if let id { fields["sessionId"] = id }
             _ = try await call(id == nil ? "new" : "resume", fields: fields)
@@ -640,7 +789,8 @@ private struct PiRecoveryPreferences: @unchecked Sendable { let value: UserDefau
         _ dialog: PiExtensionDialog, value: String? = nil, optionId: String? = nil, confirmed: Bool? = nil,
         cancelled: Bool = false
     ) async {
-        guard let state = snapshot else { return }
+        guard canSendPointGuardChat, let state = snapshot,
+              state.dialogs.contains(where: { $0.id == dialog.id }) else { return }
         var fields: [String: Any] = ["epoch": state.epoch, "dialogId": dialog.id, "cancelled": cancelled];
         if let optionId { fields["optionId"] = optionId }; if let value { fields["value"] = value };
         if let confirmed { fields["confirmed"] = confirmed }
@@ -753,7 +903,9 @@ extension PiChatModel {
     private func activate(_ machine: PiPairedMac?) {
         saveDraft(); saveAttachmentDraft(); disconnect()
         endpoint = machine?.endpoint ?? ""; pairedMacs.save(defaults.value)
+        lockedDraftSessionId = nil
         snapshot = nil; conversations = []; browsing = nil; editorOffer = nil; terminalsGrant = nil
+        pointGuardChatGrant = nil
         repairRequired = false; error = nil
         draft = drafts[draftKey] ?? ""; attachments = attachmentDrafts[draftKey] ?? []; demo = false
         guard machine != nil else { return }
@@ -829,6 +981,7 @@ extension PiChatModel {
     fileprivate func requirePairing(_ reason: String) {
         wantsConnection = false; retryTask?.cancel(); detach()
         repairRequired = true; terminalsGrant = nil
+        updatePointGuardChatGrant(nil)
         connectionStatus = "Re-pair with your Mac"; error = reason
     }
 

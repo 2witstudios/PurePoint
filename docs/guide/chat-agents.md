@@ -8,7 +8,7 @@ The agent stays signed in the way you signed it in, so a chat uses the plan you 
 
 The CLI, apps, swarms, schedules, and point guard tools open new agents as chats when their installed programs support chat. Automatic selection opens other agents and command spawns in a terminal. On macOS, iPad, and Windows, turn off **Open new agents as chats** in Settings › Agents to use terminals for app spawns.
 
-With a project workspace selected, **New Agent** opens a tab in its focused pane. Use **New Tab** in any pane to open a chat there, or **Split Right** or **Split Below** to open it in a new pane. The same controls stay available after the chat opens.
+**New Agent** and the project or worktree’s **+** open a separate workspace. Use the pane’s **New Tab** or the new-tab shortcut to open another chat in that pane. **Split Right** or **Split Below** opens a new pane. The pane controls stay available after the chat opens.
 
 Settings › Agents also lists each agent with what PurePoint found: whether it is installed, its version, whether it is signed in, and whether it opens as a chat. `pu doctor` prints the same list:
 
@@ -111,6 +111,23 @@ agents:
 ```
 
 Agents added this way have not been tested by PurePoint. Check the agent's own documentation for the command that starts its ACP server.
+
+### Start on a model
+
+Set `model` on an agent to open its new chats on a model you choose, using the
+name the agent itself accepts (the chat's model picker lists them):
+
+```yaml
+agents:
+  opencode:
+    name: opencode
+    model: zai-coding-plan/glm-5.4
+```
+
+Each agent keeps its own default, so changing one does not change the others.
+A model set in the agent's `command` or `launchArgs` wins over `model` (launch
+args win over the command), and a conversation you already have keeps the model
+you picked in it; the setting starts new conversations.
 
 What a chat can do depends on the agent, and PurePoint shows only what the agent itself supports. Available models, modes and image upload appear as soon as the agent reports them. The model picker says **Model** until a current model is available.
 

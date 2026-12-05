@@ -1,5 +1,7 @@
 import XCTest
 import Security
+import SwiftUI
+import UIKit
 @testable import PurePoint
 final class ChatDomainTests: XCTestCase {
     func testGivenSavedTrustShouldSurviveKeychainReadAndAtomicCredentialUpdate() throws {
@@ -290,4 +292,231 @@ final class ChatDomainTests: XCTestCase {
         XCTAssertEqual(model.error, "No saved device trust. Run `pu phone pair` on build-box, then scan or paste the new code.")
         model.disconnect()
     }
+}
+
+extension ChatDomainTests {
+    #if DEBUG
+    @MainActor func testGivenBundledPiHistoryShouldCaptureOrdinaryChatBesidePointGuard() async throws {
+        let suite = "point-guard-presentation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil }, recoveryDirectory: directory)
+        model.connected = true
+        let prompt = "Read the fixture"
+        let reply = "The **fixture** is ready.\n\n```swift\nlet ready = true\n```"
+        model.snapshot = Snapshot(
+            version: 1, epoch: "fixture", revision: 1, busy: false, sessionId: "pi-fixture",
+            title: "Fixture", messages: [
+                ChatMessage(id: "user", role: "user", text: prompt),
+                ChatMessage(id: "tool", role: "toolResult", text: "Fixture notes", activity: "read"),
+                ChatMessage(id: "assistant", role: "assistant", text: reply),
+            ], tools: [], queue: [], dialogs: [], notices: [])
+        let reference: [ConversationItem] = [
+            ConversationItem(id: "user", turnId: "one", status: .completed, body: .userMessage(text: prompt)),
+            ConversationItem(id: "tool", turnId: "one", status: .completed,
+                             body: .tool(name: "read", category: "read", title: "read", input: "", output: "Fixture notes")),
+            ConversationItem(id: "assistant", turnId: "one", status: .completed, body: .assistantMessage(text: reply)),
+        ]
+        var referenceSnapshot = try JSONDecoder().decode(ConversationSnapshot.self, from: Data("""
+            {"agent_id":"fixture-agent","revision":1,"thread":{"driver":"fixture"},
+             "capabilities":{"interrupt":true,"attachments":true},"items":[],"requests":[],
+             "session":{"title":"Fixture"}}
+            """.utf8))
+        referenceSnapshot.items = reference
+        let comparison = HStack(spacing: 1) {
+            pointGuard(model).frame(width: 390)
+            AgentChatScreenContent(
+                snapshot: referenceSnapshot, draft: .constant(""),
+                actions: AgentChatActions(send: { _, _, _ in false }, interrupt: {}, respond: { _, _ in }),
+                agentName: "Agent", codeHighlighter: .treeSitter, phoneLayout: true) {
+                    AgentChatTranscript(followKey: 0) {
+                        AgentChatTranscriptItems(
+                            items: reference, context: AgentChatTranscriptContext(agentName: "Agent"))
+                    }
+                }
+                .frame(width: 390)
+        }
+        try await capturePointGuard(comparison, width: 781, name: "Bundled Pi Point Guard (left) and ordinary chat (right)",
+                                    expectedMarkdownDocuments: 2)
+
+        model.snapshot = Snapshot(
+            version: 1, epoch: "fixture", revision: 2, busy: true, runId: "run", sessionId: "pi-fixture",
+            title: "Fixture", messages: [ChatMessage(id: "user", role: "user", text: prompt)],
+            tools: [ToolActivity(id: "read", name: "read", state: "running", text: "Opening file")],
+            queue: [QueuedText(id: "next", clientId: nil, mode: "after", text: "Read the second fixture")],
+            dialogs: [], notices: [])
+        model.applyChatGrant(.read, resync: false)
+        XCTAssertEqual(model.snapshot?.queue.first?.id, "next")
+        XCTAssertFalse(model.chatGrant.canSend)
+        try await capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard with View grant and queued message")
+
+        model.applyChatGrant(.off, resync: false)
+        XCTAssertTrue(model.connected)
+        XCTAssertNil(model.snapshot)
+        XCTAssertTrue(model.transcriptRows.isEmpty)
+        try await capturePointGuard(pointGuard(model), width: 390, name: "iPhone Point Guard after downgrade to Off")
+    }
+    #endif
+
+    @MainActor func testGivenOffAndASessionSwitchShouldKeepDraftsAndLateImportsScoped() throws {
+        let suite = "point-guard-scoped-draft-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil }, recoveryDirectory: directory)
+        func snapshot(_ session: String, _ revision: Int) -> Snapshot {
+            Snapshot(version: 1, epoch: "fixture", revision: revision, busy: false, sessionId: session,
+                     title: session, messages: [], tools: [], queue: [], dialogs: [], notices: [])
+        }
+        func file(_ id: String) -> ComposerAttachment {
+            ComposerAttachment(id: id, name: id + ".txt", mimeType: "text/plain", data: Data(id.utf8))
+        }
+        try model.apply(snapshot("B", 1))
+        model.draft = "Draft B"
+        model.addAttachment(file("B"))
+        try model.apply(snapshot("A", 2))
+        model.draft = "Draft A"
+        model.addAttachment(file("A"))
+        let scope = try XCTUnwrap(model.writeScope)
+
+        model.applyChatGrant(.read, resync: false)
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scope))
+        model.applyChatGrant(.send, resync: false)
+        XCTAssertFalse(model.completeAttachmentImport(file("late"), within: scope))
+        model.applyChatGrant(.off, resync: false)
+        try model.apply(snapshot("B", 3))
+        XCTAssertNil(model.snapshot)
+        model.applyChatGrant(.send, resync: false)
+        try model.apply(snapshot("B", 3))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        try model.apply(snapshot("A", 4))
+        XCTAssertEqual(model.draft, "Draft A")
+        XCTAssertEqual(model.attachments.map(\.id), ["A"])
+    }
+
+    @MainActor func testGivenReceiptFromAnotherSessionShouldRestoreOnlyOnReturnToItsOrigin() throws {
+        let suite = "point-guard-scoped-restore-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let model = ChatModel(defaults: defaults, trustLoader: { _ in nil }, recoveryDirectory: directory)
+        func snapshot(_ session: String, _ revision: Int) -> Snapshot {
+            Snapshot(version: 1, epoch: "fixture", revision: revision, busy: false, sessionId: session,
+                     title: session, messages: [], tools: [], queue: [], dialogs: [], notices: [])
+        }
+        func file(_ id: String) -> ComposerAttachment {
+            ComposerAttachment(id: id, name: id + ".txt", mimeType: "text/plain", data: Data(id.utf8))
+        }
+        try model.apply(snapshot("A", 1))
+        model.draft = "Draft A"
+        model.addAttachment(file("A"))
+        let receipt = Submission(id: "saved", text: "Recovered A", sessionId: "A", status: "Canceled by Stop",
+                                 recoverable: true, attachments: [file("saved-A")])
+        model.submissions = [receipt]
+        XCTAssertEqual(model.recoverable.map(\.id), ["saved"])
+        let scopeA = try XCTUnwrap(model.writeScope)
+
+        try model.apply(snapshot("B", 2))
+        model.draft = "Draft B"
+        model.addAttachment(file("B"))
+        XCTAssertTrue(model.recoverable.isEmpty)
+        XCTAssertEqual(model.dismissibleRecoveries.map(\.id), ["saved"])
+        model.restore(receipt, within: scopeA)
+        model.restore(receipt, within: try XCTUnwrap(model.writeScope))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        XCTAssertEqual(model.submissions.map(\.id), ["saved"])
+
+        try model.apply(snapshot("A", 3))
+        let priorGrant = try XCTUnwrap(model.writeScope)
+        model.applyChatGrant(.read, resync: false)
+        XCTAssertTrue(model.recoverable.isEmpty)
+        XCTAssertTrue(model.dismissibleRecoveries.isEmpty)
+        model.restore(receipt, within: priorGrant)
+        model.applyChatGrant(.send, resync: false)
+        model.restore(receipt, within: priorGrant)
+        let priorConnection = try XCTUnwrap(model.writeScope)
+        model.disconnect()
+        model.restore(receipt, within: priorConnection)
+        XCTAssertEqual(model.draft, "Draft A")
+        XCTAssertEqual(model.submissions.map(\.id), ["saved"])
+
+        model.restore(receipt, within: try XCTUnwrap(model.writeScope))
+        XCTAssertEqual(model.draft, "Draft A\n\nRecovered A")
+        XCTAssertEqual(model.attachments.map(\.id), ["A", "saved-A"])
+        XCTAssertTrue(model.submissions.isEmpty)
+        try model.apply(snapshot("B", 4))
+        XCTAssertEqual(model.draft, "Draft B")
+        XCTAssertEqual(model.attachments.map(\.id), ["B"])
+        model.submissions = [receipt]
+        XCTAssertEqual(model.dismissibleRecoveries.map(\.id), ["saved"])
+        model.dismissSubmission(receipt.id)
+        XCTAssertTrue(model.submissions.isEmpty)
+    }
+
+    #if DEBUG
+    @MainActor private func pointGuard(_ model: ChatModel) -> some View {
+        NavigationStack {
+            PointGuardScreen(model: model, showPhotos: .constant(false), showFiles: .constant(false),
+                             openHistory: {}, openConnection: {})
+        }
+    }
+
+    @MainActor private func capturePointGuard(
+        _ view: some View, width: CGFloat, name: String, expectedMarkdownDocuments: Int = 0
+    ) async throws {
+        var documents: [ChatMarkdownRenderedDocument] = []
+        let comparison = view
+            .frame(width: width, height: 630)
+            .environment(\.horizontalSizeClass, .compact)
+            .preferredColorScheme(.dark)
+            .onPreferenceChange(ChatMarkdownRenderedDocumentKey.self) { documents = $0 }
+        let host = UIHostingController(rootView: comparison)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 630))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            try await Task.sleep(for: .milliseconds(50))
+            host.view.layoutIfNeeded()
+        } while documents.count < expectedMarkdownDocuments && ContinuousClock.now < deadline
+        XCTAssertGreaterThanOrEqual(documents.count, expectedMarkdownDocuments, "Markdown views must finish rendering")
+        if expectedMarkdownDocuments > 0 {
+            XCTAssertEqual(documents.filter(Self.showsRenderedFixtureMarkdown).count, expectedMarkdownDocuments)
+        }
+
+        // SwiftUI has updated its view tree. UIKit still needs to draw that tree into the snapshot.
+        try await Task.sleep(for: .milliseconds(50))
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(host.view.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private static func showsRenderedFixtureMarkdown(_ document: ChatMarkdownRenderedDocument) -> Bool {
+        guard document.blocks.count == 2,
+              case .paragraph(let source) = document.blocks[0],
+              let prose = document.inlineContent[source],
+              String(prose.characters) == "The fixture is ready.",
+              case .code(language: "swift", text: "let ready = true") = document.blocks[1] else { return false }
+        return prose.runs.contains {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+                && String(prose[$0.range].characters) == "fixture"
+        }
+    }
+    #endif
 }

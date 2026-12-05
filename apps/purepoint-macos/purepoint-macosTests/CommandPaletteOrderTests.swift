@@ -40,6 +40,37 @@ struct CommandPaletteOrderTests {
         #expect(palette.map(\.displayName) == ["OpenCode", "Codex", "Claude", "Terminal", "Files", "Browser"])
     }
 
+    /// The project palette with a worktree selected; without one there is no child to offer.
+    private func projectPalette(childSubtitle: String?) -> [CommandPaletteItem] {
+        CommandPaletteItem.buildItems(
+            builtInVariants: AgentVariant.variantsWithWorktree, agents: [], swarms: [],
+            worktreeSubtitle: "Create in PurePoint", childWorktreeSubtitle: childSubtitle)
+    }
+
+    @Test func givenASelectedWorktreeShouldOfferAChildBesideTheTopLevelWorktree() throws {
+        let palette = projectPalette(childSubtitle: "Create under pu/integration")
+        let worktree = try #require(palette.first { $0.displayName == "Worktree" })
+        let child = try #require(palette.first { $0.displayName == "Child Worktree" })
+
+        // Worktree stays a top-level action wherever the selection is; only Child Worktree nests.
+        #expect(worktree.id == "builtin:claude:worktree")
+        #expect(worktree.subtitle == "Create in PurePoint")
+        #expect(child.id == "builtin:claude:childWorktree")
+        #expect(child.subtitle == "Create under pu/integration")
+        for item in [worktree, child] {
+            #expect([item.showsNameField, item.showsPromptField, item.isIndividualLaunch] == [true, false, false])
+        }
+        #expect(Array(palette.map(\.displayName).suffix(2)) == ["Worktree", "Child Worktree"])
+        #expect(palette.first(where: { $0.displayName == "Terminal" })?.subtitle == "Shell session")
+    }
+
+    @Test func givenNoSelectedWorktreeShouldOfferOnlyTheTopLevelWorktree() {
+        let palette = projectPalette(childSubtitle: nil)
+
+        #expect(!palette.contains { $0.displayName == "Child Worktree" })
+        #expect(Array(palette.map(\.displayName).suffix(2)) == ["Terminal", "Worktree"])
+    }
+
     @Test func movingEntriesPersistsAcrossSettingsInstances() throws {
         let suite = "CommandPaletteOrderTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

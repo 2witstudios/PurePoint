@@ -67,7 +67,12 @@ impl Replay {
     fn absorb(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
-                Effect::Steer { .. } | Effect::NativeInboxAccepted { .. } => {}
+                Effect::Steer { .. }
+                | Effect::NativeInboxAccepted { .. }
+                | Effect::ControlComplete { .. }
+                | Effect::NativeSessions { .. }
+                | Effect::NativeGoalRead { .. }
+                | Effect::NativeHistory { .. } => {}
                 Effect::Write(mut frame) => {
                     // The client's own version changes with every release.
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
@@ -1021,6 +1026,7 @@ fn protocol_17_turn() -> Vec<Event> {
     vec![
         Event::SessionInfo {
             session: Box::new(SessionInfoUpdate {
+                goal: None,
                 title: Some("Parser cleanup".into()),
                 commands: Some(vec![
                     SessionCommand {

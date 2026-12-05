@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{AgentStatus, WorktreeEntry};
 use indexmap::IndexMap;
 
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -103,12 +103,28 @@ pub enum Request {
         project_roots: Vec<String>,
     },
     Health,
+    /// Negotiate the authenticated daemon account's durable Home workspace.
+    OpenMachineHome,
+    /// Spawn request for Home. The inner Spawn must have an empty project scope.
+    SpawnMachineHome {
+        scope: String,
+        request_id: String,
+        launch: Box<Request>,
+    },
+    /// Initialize Git if needed, then explicitly register the selected folder.
+    AddProject {
+        project_root: String,
+        scope: String,
+    },
     Init {
         project_root: String,
     },
+    /// Explicitly add a project, including one that was previously removed.
+    ReopenProject {
+        project_root: String,
+    },
     /// Forget a registered project on this daemon. Its files and `.pu/` are kept
-    /// (suspending agents only updates the manifest), so a later `Init` brings
-    /// the project back as it was.
+    /// so that it can be added again with ReopenProject.
     RemoveProject {
         project_root: String,
         /// Suspend the project's live agents instead of refusing the removal.
@@ -217,6 +233,10 @@ pub enum Request {
     ConversationSend {
         agent_id: String,
         text: String,
+        /// Bind to the displayed native ID. An empty string binds to no native ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// Files uploaded with `attach_file`, sent only to an agent that
         /// reports `attachments`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -232,6 +252,9 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// Prefer non-interrupting delivery to the running turn.
         #[serde(default, skip_serializing_if = "crate::serde_defaults::is_false")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
@@ -258,6 +281,9 @@ pub enum Request {
         agent_id: String,
         request_id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        expected_session_id: Option<String>,
         /// A composer can bind the action to the turn the person saw.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -446,6 +472,13 @@ pub enum Request {
         name: Option<String>,
         #[serde(default)]
         base: Option<String>,
+    },
+    /// Create a checkout under a managed worktree. Older daemons reject the
+    /// operation instead of ignoring a parent field on a top-level request.
+    NestedWorktree {
+        project_root: String,
+        parent_worktree_id: String,
+        request: Box<Request>,
     },
     DeleteWorktree {
         project_root: String,
@@ -801,6 +834,11 @@ pub enum Response {
         projects: Vec<String>,
         agent_count: usize,
     },
+    MachineHome {
+        scope: String,
+        cwd: String,
+        available: bool,
+    },
     InitResult {
         created: bool,
     },
@@ -1091,6 +1129,9 @@ pub enum Response {
         is_dir: bool,
         size: u64,
         modified_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        supports_exclusive_create: Option<bool>,
     },
     FsReadResult {
         path: String,
@@ -1138,7 +1179,9 @@ impl Request {
             | Self::ChannelSend { project_root, .. }
             | Self::ChannelEdit { project_root, .. }
             | Self::ChannelReact { project_root, .. }
+            | Self::AddProject { project_root, .. }
             | Self::Init { project_root, .. }
+            | Self::ReopenProject { project_root, .. }
             | Self::Spawn { project_root, .. }
             | Self::Status { project_root, .. }
             | Self::Kill { project_root, .. }
@@ -1152,6 +1195,7 @@ impl Request {
             | Self::Rename { project_root, .. }
             | Self::AssignTrigger { project_root, .. }
             | Self::CreateWorktree { project_root, .. }
+            | Self::NestedWorktree { project_root, .. }
             | Self::DeleteWorktree { project_root, .. }
             | Self::DeleteWorktreeLocal { project_root, .. }
             | Self::ListTemplates { project_root, .. }

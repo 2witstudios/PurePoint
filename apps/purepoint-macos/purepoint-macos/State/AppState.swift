@@ -18,6 +18,14 @@ final class AppState {
     var projects: [ProjectState] = []
     /// Machines reachable over SSH, each with the projects its daemon has registered.
     var machines: [MachineState] = []
+    private(set) var localMachineHome: ProjectState?
+    var localMachineName: String {
+        #if os(macOS)
+        Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        #else
+        "This device"
+        #endif
+    }
     /// Folder-backed daemon state for Point Guard, kept out of the project sidebar.
     private var pointGuardProjects: [String: ProjectState] = [:]
     /// Ownership survives project promotion and lazy workspace restoration.
@@ -33,7 +41,7 @@ final class AppState {
 
     /// Every project the app follows: local, Point Guard folders, and each machine's.
     private var managedProjects: [ProjectState] {
-        localManagedProjects + remoteProjects
+        localManagedProjects + remoteProjects + machines.compactMap(\.homeWorkspace) + [localMachineHome].compactMap { $0 }
     }
 
     var remoteProjects: [ProjectState] { machines.flatMap(\.projects) }
@@ -45,7 +53,8 @@ final class AppState {
     /// triggers, agent settings) talk to the local daemon only.
     #if os(macOS)
     var activeLocalProjectRoot: String? {
-        guard let activeProjectRoot, !ProjectKey(id: activeProjectRoot).isRemote else {
+        guard let activeProjectRoot, !ProjectKey(id: activeProjectRoot).isRemote,
+            activeProjectRoot != localMachineHome?.projectId else {
             return projects.first?.projectRoot
         }
         return activeProjectRoot
@@ -79,9 +88,11 @@ final class AppState {
     var showSettings = false
     /// Agent ID a spawn just returned. Resolved to its workspace once the manifest lands.
     var pendingSelectAgentId: String?
-    var pendingSelectWorktreeId: String?
+    var pendingSelectWorktree: SidebarSelection?
     /// Workspace to select once the sidebar has it — used to restore the last session.
     var pendingSelectWorkspaceId: String?
+    private var pendingWorktreeRestore: SidebarSelection?
+    @ObservationIgnored private var didRestoreSidebarSelection = false
     var pendingSignalDestination: AgentSignalDestination?
     var pendingFocusAgentId: String?
 
@@ -135,16 +146,12 @@ final class AppState {
     @ObservationIgnored private var localProjectOrder: [String] = []
     @ObservationIgnored private lazy var localOrderSaver = ProjectOrderSaver(endpoint: .local)
     #endif
-    /// Point Guard folders the user also opened as sidebar projects. Other Point Guard
-    /// folders stay out of the sidebar even though the daemon has them registered.
-    @ObservationIgnored private var shownPointGuardFolders = Set<String>()
     /// Whether the first local project list reopens last session's sidebar, whose agents
     /// this app suspended on quit and resumes. Projects that join later keep theirs paused.
     @ObservationIgnored private var resumesOnFirstLocalList = false
 
     /// The sidebar list from before the daemon owned it; read once, then deleted.
     private static let openProjectsKey = "PurePointOpenProjects"
-    private static let shownPointGuardFoldersKey = "PurePointShownPointGuardFolders"
 
     init(
         service: any WorkspaceService = DaemonWorkspaceService(),
@@ -263,16 +270,22 @@ final class AppState {
 
     /// Open a project on this Mac. iOS has no local machine: every iPad project is
     /// machine-backed and arrives through its `MachineState`, so a local root never opens.
-    func openProject(_ root: String, resumingSuspendedAgents: Bool = true) {
+    func openProject(
+        _ root: String, resumingSuspendedAgents: Bool = true, registration: DaemonRequest? = nil,
+        fromRegistry: Bool = false
+    ) {
         #if os(macOS)
         guard !projects.contains(where: { $0.projectRoot == root }) else { return }
 
         let project = pointGuardProjects.removeValue(forKey: root)
             ?? ProjectState(projectRoot: root, service: service, registry: registry)
         project.appState = self
+        if !fromRegistry {
+            project.registrationRequest = registration ?? .reopenProject(projectRoot: root)
+            project.isRegistering = true
+        }
         if !resumingSuspendedAgents { project.keepsSuspendedAgentsOnNextOpen = true }
         projects.append(project)
-        if pointGuardFolders.contains(root) { shownPointGuardFolders.insert(root) }
         startProject(project)
         initializeActiveProjectIfNeeded(root: root)
 
@@ -297,7 +310,6 @@ final class AppState {
         let project = projects.remove(at: index)
         if isPointGuardFolder(root) {
             pointGuardFolders.insert(root)
-            shownPointGuardFolders.remove(root)
             pointGuardProjects[root] = project
         } else {
             project.stopWatching()
@@ -310,17 +322,13 @@ final class AppState {
         return projectState(forRoot: root) == nil
     }
 
-    /// Whether Point Guard uses this local folder, so it must stay registered and followed
-    /// even when it is not in the sidebar.
+    /// Whether Point Guard uses this local folder independently of the sidebar.
     func isPointGuardFolder(_ root: String) -> Bool {
         root == pointGuardRoot || pointGuardFolders.contains(root)
             || registry?.workspacesByProject[root]?.contains(where: \.isPointGuard) == true
     }
 
-    /// Remove a project for every device that shows it: its machine's daemon forgets it
-    /// (`remove_project`), suspending its running agents and keeping its files, and each
-    /// device's sidebar follows. A local folder Point Guard still uses only leaves this
-    /// Mac's sidebar, since Point Guard needs it registered.
+    /// Remove the project from the owning daemon and close its sidebar entry.
     func removeProject(_ project: ProjectState) async throws {
         if project.isRemote {
             guard let machine = machine(for: project) else { return }
@@ -329,11 +337,8 @@ final class AppState {
             return
         }
         let root = project.projectRoot
-        if !isPointGuardFolder(root) {
-            // The daemon registered the canonical path; a symlinked one may name a deleted folder.
-            try await DaemonEndpoint.local.makeClient().removeProject(
-                root: Self.canonicalPath(root), suspendAgents: true, daemonName: "The daemon")
-        }
+        try await DaemonEndpoint.local.makeClient().removeProject(
+            root: Self.canonicalPath(root), suspendAgents: true, daemonName: "The daemon")
         closeProject(root)
     }
 
@@ -395,8 +400,6 @@ final class AppState {
         // Opening projects persists current state, so snapshot the saved lists first.
         let savedPointGuardFolders = UserDefaults.standard.stringArray(forKey: "PurePointPointGuardFolders") ?? []
         pointGuardFolders.formUnion(savedPointGuardFolders)
-        shownPointGuardFolders.formUnion(
-            UserDefaults.standard.stringArray(forKey: Self.shownPointGuardFoldersKey) ?? [])
         var notImported: [String] = []
         for path in paths {
             guard projectRoot != nil || FileManager.default.fileExists(atPath: path) else {
@@ -405,7 +408,7 @@ final class AppState {
                 continue
             }
             guard !isTooBroadProjectRoot(path) else { continue }
-            openProject(path)
+            openProject(path, registration: projectRoot == nil ? .initProject(projectRoot: path) : nil)
         }
         // The first list reopens last session's sidebar, unless that came from the legacy list.
         resumesOnFirstLocalList = paths.count == notImported.count
@@ -436,41 +439,50 @@ final class AppState {
         Task { [weak self] in
             // The daemon holds the project list, so it runs even before any project opens.
             try? await DaemonLifecycle.ensureDaemon()
+            _ = try? await self?.discoverLocalMachineHome()
             await subscription.start { [weak self] roots in self?.applyLocalProjects(roots) }
         }
     }
     #endif
 
-    /// Match the sidebar to the local daemon's projects. A project that left the list was
-    /// removed (on another device, or with `pu projects remove`) and closes here; one that
-    /// joined opens, unless it is a Point Guard folder the user has not opened.
+    #if os(macOS)
+    func discoverLocalMachineHome() async throws -> ProjectState {
+        let info = try await DaemonEndpoint.local.makeClient().machineHome()
+        if let current = localMachineHome, current.projectRoot == info.scope {
+            current.homeInfo = info
+            return current
+        }
+        if let old = localMachineHome {
+            old.stopWatching()
+            registry?.forgetProject(old.projectId)
+        }
+        let workspace = ProjectState(projectRoot: info.scope, service: service, registry: registry)
+        workspace.homeInfo = info
+        workspace.appState = self
+        localMachineHome = workspace
+        workspace.startWatching()
+        return workspace
+    }
+    #endif
+
+    /// Match the sidebar to the owning daemon's authoritative registry.
     func applyLocalProjects(_ roots: [String]) {
         #if os(macOS)
         let registered = Set(roots)
-        // The daemon reports canonical roots; a project may have been opened by another path.
-        let canonical = Dictionary(
-            projects.map { (canonicalRoot(of: $0.projectRoot), $0.projectRoot) }, uniquingKeysWith: { first, _ in first })
-        let pointGuard = Dictionary(
-            pointGuardProjects.map { (canonicalRoot(of: $0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
-        for root in (lastLocalProjects ?? []).subtracting(registered) {
-            if let owner = canonical[root].flatMap({ projectState(forRoot: $0) }) ?? pointGuard[root],
-                isPointGuardFolder(owner.projectRoot)
-            {
-                // Removed elsewhere, but Point Guard works in this folder: register it again,
-                // leaving the agents the removal suspended paused.
-                owner.keepsSuspendedAgentsOnNextOpen = true
-                startProject(owner)
-            } else if let open = canonical[root] {
-                closeProject(open)
+        for project in projects {
+            if registered.contains(canonicalRoot(of: project.projectRoot)) {
+                project.isRegistering = false
+            } else if !project.isRegistering {
+                closeProject(project.projectRoot)
             }
         }
+        let open = Set(projects.map { canonicalRoot(of: $0.projectRoot) })
         let resuming = resumesOnFirstLocalList
         resumesOnFirstLocalList = false
-        for root in roots where canonical[root] == nil {
-            // A Point Guard folder the user has not opened stays out of the sidebar.
-            if let owner = pointGuard[root], !shownPointGuardFolders.contains(owner.projectRoot) { continue }
+        for root in roots where !open.contains(root) {
             guard FileManager.default.fileExists(atPath: root), !isTooBroadProjectRoot(root) else { continue }
-            openProject(root, resumingSuspendedAgents: resuming)
+            let owner = pointGuardProjects.keys.first { canonicalRoot(of: $0) == root }
+            openProject(owner ?? root, resumingSuspendedAgents: resuming, fromRegistry: true)
         }
         // The daemon's list is in its saved order, which every device shows, unless it may
         // predate a move this Mac is still saving.
@@ -644,6 +656,7 @@ final class AppState {
     /// in the sidebar. Terminal, agent, worktree, and project selections resolve to their owning
     /// project; nav and nil selections preserve the last-known project.
     func updateActiveProject(for selection: SidebarSelection?) {
+        pendingWorktreeRestore = nil
         activeSidebarSelection = selection
 
         switch selection {
@@ -652,12 +665,15 @@ final class AppState {
                 let root = registry?.projectRoot(forWorkspace: id) {
                 activeProjectRoot = root
             }
-        case .worktree(let id):
-            if let root = projectState(forWorktreeId: id)?.projectId {
+        case .worktree(let id, let projectId):
+            if let root = projectId ?? projectState(forWorktreeId: id)?.projectId {
                 activeProjectRoot = root
             }
         case .project(let root), .channel(let root):
             activeProjectRoot = root
+        case .environment(let machineId):
+            activeProjectRoot = machineId.flatMap { id in machines.first { $0.id == id }?.homeWorkspace?.projectId }
+                ?? (machineId == nil ? localMachineHome?.projectId : nil)
         case nil, .nav:
             break  // keep last known project
         }
@@ -678,15 +694,14 @@ final class AppState {
 
     private func ensurePointGuardProject(root: String) {
         pointGuardFolders.insert(root)
-        if projects.contains(where: { $0.projectRoot == root }) { shownPointGuardFolders.insert(root) }
         persistOpenProjects()
         #if os(macOS)
         guard projectState(forRoot: root) == nil else { return }
         let project = ProjectState(projectRoot: root, service: service, registry: registry)
         project.appState = self
         pointGuardProjects[root] = project
-        // Broad roots have no ProjectState owner for routing; skip daemon registration.
         guard !isTooBroadProjectRoot(root) else { return }
+        project.keepsSuspendedAgentsOnNextOpen = true
         startProject(project)
         startBinaryWatcherIfNeeded()
         #endif
@@ -744,8 +759,9 @@ final class AppState {
         managedProjects.first { $0.agent(byId: agentId) != nil }
     }
 
-    func projectState(forWorktreeId worktreeId: String) -> ProjectState? {
-        managedProjects.first { $0.worktrees.contains { $0.id == worktreeId } }
+    func projectState(forWorktreeId worktreeId: String, inProject projectId: String? = nil) -> ProjectState? {
+        if let projectId { return projectState(forId: projectId) }
+        return managedProjects.first { $0.worktrees.contains { $0.id == worktreeId } }
     }
 
     /// The project with this key (`ProjectKey.id`; a local project's id is its root).
@@ -787,7 +803,7 @@ final class AppState {
     /// Must complete before the process exits — uses DispatchSemaphore to block.
     func shutdownWithSuspend() {
         pointGuardService.stopForTermination()
-        persistSelectedAgent()
+        persistSidebarSelection()
         registry?.saveAll()
 
         for project in managedProjects {
@@ -849,7 +865,7 @@ final class AppState {
     func scenePhaseChanged(_ phase: ScenePhase) {
         let returned = AppActivity.shared.apply(phase)
         if phase == .background {
-            persistSelectedAgent()
+            persistSidebarSelection()
             registry?.saveAll()
         } else if returned {
             refreshAfterBackground()
@@ -874,18 +890,42 @@ final class AppState {
     // MARK: - Selection Persistence
 
     private static let activeWorkspaceKey = "PurePointActiveWorkspaceId"
+    private static let activeWorktreeKey = "PurePointActiveWorktree"
 
-    private func persistSelectedAgent() {
-        UserDefaults.standard.set(registry?.activeWorkspaceId, forKey: Self.activeWorkspaceKey)
+    func persistSidebarSelection(defaults: UserDefaults = .standard) {
+        // A remote host might still be connecting when the app backgrounds or quits.
+        let worktreeSelection = pendingWorktreeRestore ?? activeSidebarSelection
+        if case .worktree(let id, let projectId?) = worktreeSelection {
+            defaults.set(["id": id, "projectId": projectId], forKey: Self.activeWorktreeKey)
+            defaults.removeObject(forKey: Self.activeWorkspaceKey)
+        } else {
+            defaults.removeObject(forKey: Self.activeWorktreeKey)
+            defaults.set(registry?.activeWorkspaceId, forKey: Self.activeWorkspaceKey)
+        }
     }
 
-    /// Remember the workspace that was on screen so the UI can select it once it exists.
-    /// Reconcile may not have run for every project yet, so existence is not checked here.
-    @discardableResult
-    func restoreActiveWorkspace() -> String? {
-        guard let savedId = UserDefaults.standard.string(forKey: Self.activeWorkspaceKey) else { return nil }
-        pendingSelectWorkspaceId = savedId
-        return savedId
+    /// Queue the last selection once. The initial project and machine snapshots may still be loading.
+    func restoreSidebarSelection(defaults: UserDefaults = .standard) {
+        guard !didRestoreSidebarSelection else { return }
+        didRestoreSidebarSelection = true
+        guard activeSidebarSelection == .nav(.dashboard) else { return }
+        if let saved = defaults.dictionary(forKey: Self.activeWorktreeKey),
+            let id = saved["id"] as? String, let projectId = saved["projectId"] as? String,
+            !id.isEmpty, !projectId.isEmpty
+        {
+            pendingWorktreeRestore = .worktree(id, projectId: projectId)
+        } else {
+            pendingSelectWorkspaceId = defaults.string(forKey: Self.activeWorkspaceKey)
+        }
+    }
+
+    /// Restore only against the exact visible project, including its owning machine.
+    var worktreeSelectionToRestore: SidebarSelection? {
+        guard case .worktree(let id, let projectId?) = pendingWorktreeRestore,
+            let project = (projects + remoteProjects).first(where: { $0.projectId == projectId }),
+            !project.isUnavailable, project.worktrees.contains(where: { $0.id == id })
+        else { return nil }
+        return pendingWorktreeRestore
     }
 
     /// The pending workspace to select, once the registry has it. The pending ID is cleared
@@ -911,10 +951,8 @@ final class AppState {
 
     // MARK: - Private
 
-    /// The daemon keeps which projects exist; this Mac only keeps which Point Guard folders
-    /// it shows.
+    /// Keep Point Guard folders independently of the daemon's project registry.
     private func persistOpenProjects() {
-        UserDefaults.standard.set(Array(shownPointGuardFolders), forKey: Self.shownPointGuardFoldersKey)
         UserDefaults.standard.set(Array(pointGuardFolders), forKey: "PurePointPointGuardFolders")
     }
 
@@ -930,9 +968,13 @@ final class AppState {
         Task {
             do {
                 guard try await DaemonLifecycle.replaceDaemon(ifNotRunning: enginePath) else { return }
-                // Re-run the full open sequence, not just a refresh: init marks the
-                // agents the old daemon stopped as suspended, and they get resumed.
+                let home = try? await discoverLocalMachineHome()
+                home?.startWatching()
+                // Resume watching with the new daemon without registering any folders.
                 for project in localManagedProjects {
+                    if !projects.contains(where: { $0 === project }) {
+                        project.keepsSuspendedAgentsOnNextOpen = true
+                    }
                     startProject(project)
                 }
             } catch {
@@ -1013,6 +1055,7 @@ extension AppState {
     func fileRoot(forWorkspace workspaceId: String, registry: WorkspaceRegistry) -> String? {
         guard let projectId = registry.projectRoot(forWorkspace: workspaceId) else { return nil }
         let project = projectState(forId: projectId)
+        guard project?.isMachineHome != true else { return nil }
         if let worktreeId = registry.workspace(id: workspaceId)?.container.worktreeId,
             let path = project?.worktrees.first(where: { $0.id == worktreeId })?.path
         {

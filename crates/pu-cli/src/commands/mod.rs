@@ -29,6 +29,7 @@ pub mod status;
 pub mod swarm;
 pub mod trigger;
 pub mod watch;
+pub mod worktrees;
 
 use std::collections::HashMap;
 
@@ -50,6 +51,20 @@ pub fn agent_project_root() -> String {
 
 pub fn cwd_string() -> Result<String, CliError> {
     Ok(std::env::current_dir()?.to_string_lossy().to_string())
+}
+
+pub(super) fn project_command(program: &str, directory: &std::path::Path) -> std::process::Command {
+    let mut command = pu_core::process::command(program);
+    command
+        .current_dir(directory)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_NAMESPACE")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_PARAMETERS");
+    command
 }
 
 /// Resolve the project root directory.

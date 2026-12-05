@@ -37,7 +37,7 @@ async function fill(label: string, value: string): Promise<void> {
 /** The trigger the manifest records for an agent, wherever the agent sits in it. */
 function manifestTrigger(agentId: string): string | null {
   const manifest = JSON.parse(
-    readFileSync(join(fixture.projectRoot, '.pu', 'manifest.json'), 'utf8'),
+    readFileSync(join(fixture.projectRoot, '.pu', 'manifest-v2.json'), 'utf8'),
   ) as unknown;
   let found: string | null = null;
   const visit = (value: unknown): void => {

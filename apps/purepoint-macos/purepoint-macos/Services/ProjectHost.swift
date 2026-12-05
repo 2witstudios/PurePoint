@@ -20,6 +20,7 @@ nonisolated struct HostFileStat: Sendable, Equatable {
     let isDirectory: Bool
     let size: UInt64
     let modifiedMs: Int64
+    var supportsExclusiveCreate = false
 
     static let missing = HostFileStat(exists: false, isDirectory: false, size: 0, modifiedMs: 0)
 
@@ -402,7 +403,9 @@ nonisolated struct DaemonProjectHost: ProjectHost {
     func stat(path: String) throws -> HostFileStat {
         switch try send(.fsStat(path: path)) {
         case .fsStatResult(let stat):
-            return HostFileStat(exists: stat.exists, isDirectory: stat.isDir, size: stat.size, modifiedMs: stat.modifiedMs)
+            return HostFileStat(
+                exists: stat.exists, isDirectory: stat.isDir, size: stat.size, modifiedMs: stat.modifiedMs,
+                supportsExclusiveCreate: stat.supportsExclusiveCreate ?? false)
         case .error(let code, _) where code == "not_found":
             return .missing
         case let other:
@@ -421,6 +424,13 @@ nonisolated struct DaemonProjectHost: ProjectHost {
 
     func write(path: String, data: Data, expectedModifiedMs: Int64?, createDirectories: Bool) throws -> HostFileStat {
         guard data.count <= HostError.maxRemoteSaveBytes else { throw HostError.tooLargeToSave }
+        if expectedModifiedMs == -1 {
+            let destination = try stat(path: path)
+            if destination.exists { throw HostError.conflict(path) }
+            guard destination.supportsExclusiveCreate else {
+                throw HostError.daemon(code: "unsupported", message: "Update the remote daemon to create a saved workspace layout.")
+            }
+        }
         let request = Self.writeRequest(
             path: path, data: data, expectedModifiedMs: expectedModifiedMs, createDirectories: createDirectories)
         switch try send(request) {

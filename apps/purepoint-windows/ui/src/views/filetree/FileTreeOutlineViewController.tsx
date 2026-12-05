@@ -16,6 +16,7 @@ import { detectEditorLanguage } from '../../model/editorLanguage';
 import { editorLanguageIcon } from '../../model/editorTab';
 import type { FileNode } from '../../model/fileNode';
 import { Icon } from '../../theme/Icon';
+import { filePathDrag } from '../../services/filePathDrag';
 import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { FILE_TREE_INDENT, FILE_TREE_ROW_HEIGHT, type FileTreeRow } from './fileTreeRows';
 
@@ -205,6 +206,7 @@ export interface FileTreeOutlineViewControllerProps {
   rows: readonly FileTreeRow[];
   selectedPath: string | null;
   isLocal: boolean;
+  hostIdentity: string;
   canRename: boolean;
   actions: FileTreeActions;
   onSelect: (path: string | null) => void;
@@ -214,6 +216,7 @@ export function FileTreeOutlineViewController({
   rows,
   selectedPath,
   isLocal,
+  hostIdentity,
   canRename,
   actions,
   onSelect,
@@ -318,6 +321,7 @@ export function FileTreeOutlineViewController({
               data-path={node.absolutePath}
               data-relative-path={node.relativePath}
               data-directory={node.isDirectory}
+              {...(!node.isDirectory && filePathDrag(node.absolutePath, hostIdentity))}
               data-selected={selected}
               style={{
                 transform: `translateY(${String(item.start)}px)`,

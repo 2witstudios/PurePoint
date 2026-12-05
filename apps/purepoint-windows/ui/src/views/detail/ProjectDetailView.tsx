@@ -167,6 +167,7 @@ export function ProjectDetailView({
 }: ProjectDetailViewProps) {
   const worktrees = useStore(project.store, (state) => state.worktrees);
   const rootAgents = useStore(project.store, (state) => state.rootAgents);
+  const migrationRequired = useStore(project.store, (state) => state.worktreeMigrationRequired);
   const [selectedTab, setSelectedTab] = useState<ProjectTab>('overview');
   const [showRootFiles, setShowRootFiles] = useState(false);
   const [tabProject, setTabProject] = useState(project.projectId);
@@ -205,6 +206,37 @@ export function ProjectDetailView({
           ))}
         </div>
       </div>
+      {migrationRequired && (
+        <section className="project-migration" aria-label="Worktree migration required">
+          <strong>Worktree migration required</strong>
+          <p>
+            On the project host, use PurePoint v0.14 or newer and the current CLI. Open a terminal
+            in the primary project checkout.
+          </p>
+          <ol>
+            <li>
+              Preview with <code>pu migrate-worktrees</code>.
+            </li>
+            <li>
+              Review the preview, then run <code>pu migrate-worktrees --apply</code>.
+            </li>
+          </ol>
+          <p>
+            With the current CLI, add <code>--all</code> to both commands to migrate every
+            registered project on this host. If saved agent recovery requires a relaunch, do it once
+            after finishing all affected projects.
+          </p>
+          <button
+            type="button"
+            className="detail-button detail-bordered-button"
+            onClick={() => {
+              project.refresh();
+            }}
+          >
+            Check Again
+          </button>
+        </section>
+      )}
       {selectedTab === 'channel' ? (
         <ProjectChannelView key={project.projectId} project={project} />
       ) : showRootFiles ? (

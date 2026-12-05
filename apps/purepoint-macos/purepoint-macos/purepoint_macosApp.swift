@@ -11,7 +11,11 @@ struct purepoint_macosApp: App {
     @State private var registry = WorkspaceRegistry()
     @State private var keyBindingState = KeyBindingState()
     @State private var hotkeyMonitor = HotkeyMonitor()
+    #if DEBUG
+    @StateObject private var updaterViewModel = CheckForUpdatesViewModel(startingUpdater: ChatChromeFixture.current == nil)
+    #else
     @StateObject private var updaterViewModel = CheckForUpdatesViewModel()
+    #endif
 
     var body: some Scene {
         WindowGroup {
@@ -22,6 +26,9 @@ struct purepoint_macosApp: App {
                 .environment(registry)
                 .environment(keyBindingState)
                 .environmentObject(updaterViewModel)
+                #if DEBUG
+                .defaultAppStorage(ChatChromeFixture.current?.defaults ?? .standard)
+                #endif
                 .preferredColorScheme(settingsState.appearance.colorScheme)
                 .frame(
                     minWidth: PurePointTheme.windowMinWidth,
@@ -32,6 +39,12 @@ struct purepoint_macosApp: App {
                     // unrelated tab bar and View-menu items, and compete for ⌘T.
                     NSWindow.allowsAutomaticWindowTabbing = false
                     appState.registry = registry
+                    #if DEBUG
+                    if let fixture = ChatChromeFixture.current {
+                        fixture.install(appState: appState, registry: registry)
+                        return
+                    }
+                    #endif
                     viewCache.agentStatus = { [weak appState] agentId in
                         appState?.agent(byId: agentId)?.status
                     }
@@ -62,6 +75,12 @@ struct purepoint_macosApp: App {
                     applicationDelegate.pointGuardService = appState.pointGuardService
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    #if DEBUG
+                    if ChatChromeFixture.current != nil {
+                        registry.saveAll()
+                        return
+                    }
+                    #endif
                     appState.shutdownWithSuspend()
                 }
         }
@@ -96,11 +115,84 @@ struct purepoint_macosApp: App {
         // Restore saved projects from UserDefaults
         appState.restoreProjects()
 
-        // Restore the workspace that was on screen, once reconcile has run for each project.
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            appState.restoreActiveWorkspace()
-        }
+        appState.restoreSidebarSelection()
     }
 }
+
+#if DEBUG
+/// Supplies two Codex states to the real window without launching any daemon or provider.
+@MainActor
+struct ChatChromeFixture {
+    let root: URL
+    let active: Bool
+    var defaults: UserDefaults { UserDefaults(suiteName: root.lastPathComponent) ?? .standard }
+
+    static var current: Self? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["PP_CHAT_CHROME_FIXTURE"], let id = UUID(uuidString: value) else { return nil }
+        // XCTest's sandbox has a different temporary directory. Pass only a fixture ID so
+        // the app always creates and reopens the layout inside its own disposable directory.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pp-chat-chrome-\(id)")
+        return Self(root: root, active: environment["PP_CHAT_CHROME_ACTIVE"] == "1")
+    }
+
+    func install(appState: AppState, registry: WorkspaceRegistry) {
+        let project = DaemonEndpoint.$transportOverride.withValue({ _ in OfflineFixtureTransport() }) {
+            ProjectState(projectRoot: root.path, service: DaemonWorkspaceService(), registry: registry)
+        }
+        let agentId = active ? "ag-ui-active" : "ag-ui-fresh"
+        var agent = AgentModel(
+            id: agentId, name: active ? "Existing Codex" : "Fresh Codex",
+            agentType: "codex", status: .running, prompt: "", startedAt: ""
+        )
+        agent.isChat = true
+        if active {
+            let data = Data("""
+                {"agent_id":"ag-ui-active","revision":1,"thread":{"driver":"codex"},
+                 "capabilities":{},"requests":[],
+                 "items":[{"id":"message-1","turn_id":"turn-1","status":"completed","type":"user_message",
+                           "text":"Check restored workspace tabs"}]}
+                """.utf8)
+            if let snapshot = try? JSONDecoder().decode(ConversationSnapshot.self, from: data) {
+                AgentConversationStore.shared.conversation(for: agentId).installFixtureSnapshot(snapshot)
+            }
+        }
+        let worktreeID = "wt-fixture"
+        let worktreePath = root.appendingPathComponent(".pu/worktrees/wt-fixture")
+        try? FileManager.default.createDirectory(at: worktreePath, withIntermediateDirectories: true)
+        var companion = AgentModel(
+            id: "ag-ui-companion", name: "Companion Codex", agentType: "codex",
+            status: .running, prompt: "", startedAt: "")
+        companion.isChat = true
+        var separate = AgentModel(
+            id: "ag-ui-separate", name: "Separate Codex", agentType: "codex",
+            status: .running, prompt: "", startedAt: "")
+        separate.isChat = true
+        let worktree = WorktreeModel(
+            id: worktreeID, name: "Fixture worktree", path: worktreePath.path, branch: "fixture",
+            status: "active", agents: [agent, companion, separate])
+        if !FileManager.default.fileExists(atPath: WorkspacePersistence.filePath(projectRoot: root.path)) {
+            var workspace = Workspace.adopting(agentId: agentId, container: .worktree(worktreeID))
+            _ = workspace.newTab(leafId: 0, content: .agent(companion.id))
+            workspace.selectTab(0)
+            WorkspacePersistence.save([workspace, Workspace.adopting(
+                agentId: separate.id, container: .worktree(worktreeID))], projectRoot: root.path)
+        }
+        project.appState = appState
+        project.worktrees = [worktree]
+        project.markWorktreesLoadedForTesting()
+        appState.projects = [project]
+        appState.activeProjectRoot = root.path
+        registry.reconcile(projectRoot: root.path, rootAgents: [], worktrees: [worktree])
+        let workspaceId = registry.workspaceId(forAgent: agentId)
+        DispatchQueue.main.async { appState.pendingSelectWorkspaceId = workspaceId }
+    }
+}
+
+private nonisolated struct OfflineFixtureTransport: DaemonTransport {
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        throw DaemonClientError.notRunning
+    }
+}
+#endif
 #endif

@@ -363,6 +363,18 @@ private final class PointGuardHTTPDelegate: NSObject, URLSessionTaskDelegate, @u
         await refresh()
     }
 
+    func setHomeAccess(_ id: String, machineId: String, enabled: Bool) async {
+        guard !deviceUpdates.contains(id) else { return }
+        deviceUpdates.insert(id)
+        defer { deviceUpdates.remove(id) }
+        do {
+            _ = try await request("devices.machineHome", fields: [
+                "deviceId": .string(id), "machineId": .string(machineId), "enabled": .bool(enabled)
+            ])
+        } catch { self.error = error.localizedDescription }
+        await refresh()
+    }
+
     func revokeDevice(_ id: String) async {
         guard !deviceUpdates.contains(id) else { return }
         deviceUpdates.insert(id)

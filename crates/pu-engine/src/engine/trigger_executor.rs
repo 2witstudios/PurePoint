@@ -306,6 +306,9 @@ impl Engine {
                 let Some(idle_turn) = signal.completed_turn.as_deref() else {
                     return;
                 };
+                let Ok(_activity) = self.lock_chat(chat).await else {
+                    return;
+                };
                 let request_id = format!("trigger:{}", pu_core::id::session_id());
                 let pending = TriggerCheckpoint::Injection {
                     request_id: request_id.clone(),

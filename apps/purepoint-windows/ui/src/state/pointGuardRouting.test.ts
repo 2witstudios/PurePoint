@@ -26,7 +26,6 @@ type Registry = import('./workspaceRegistry').WorkspaceRegistry;
 
 const POINT_GUARD_FOLDERS = 'PurePointPointGuardFolders';
 const OPEN_PROJECTS = 'PurePointOpenProjects';
-const SHOWN_POINT_GUARD_FOLDERS = 'PurePointShownPointGuardFolders';
 
 const root = 'C:\\pg';
 const project = root + '-project';
@@ -316,13 +315,12 @@ describe("Point Guard routing: the local daemon's projects decide the sidebar", 
     existing.add(root);
     storage.removeItem(OPEN_PROJECTS);
     setList(POINT_GUARD_FOLDERS, [root]);
-    storage.removeItem(SHOWN_POINT_GUARD_FOLDERS);
     state.restoreProjects();
-    state.applyLocalProjects([root]);
+    state.applyLocalProjects([]);
     expect(state.projects).toEqual([]);
     expect(state.projectState(root)).not.toBeNull();
-    state.openProject(root);
-    expect(getList(SHOWN_POINT_GUARD_FOLDERS)).toEqual([root]);
+    state.applyLocalProjects([root]);
+    expect(roots(state)).toEqual([root]);
   });
 
   it('imports the legacy sidebar list once, then deletes it', () => {
@@ -357,7 +355,7 @@ describe("Point Guard routing: the local daemon's projects decide the sidebar", 
     expect(state.projectState(project)?.keepsSuspendedAgentsOnNextOpen).toBe(false);
   });
 
-  it('registers a Point Guard folder removed elsewhere again', () => {
+  it('keeps Point Guard but does not register its removed folder again', () => {
     const started: string[] = [];
     existing.add(root);
     const { state } = makeState({ registry: null, started });
@@ -366,9 +364,12 @@ describe("Point Guard routing: the local daemon's projects decide the sidebar", 
     state.applyLocalProjects([root]);
     started.length = 0;
     state.applyLocalProjects([]);
-    expect(started).toEqual([root]);
+    expect(started).toEqual([]);
+    expect(roots(state)).toEqual([]);
+    expect(state.pointGuardRoot).toBe(root);
+    expect(state.projectState(root)).not.toBeNull();
+    state.applyLocalProjects([root]);
     expect(roots(state)).toEqual([root]);
-    // The agents the removal suspended stay paused.
     expect(state.projectState(root)?.keepsSuspendedAgentsOnNextOpen).toBe(true);
   });
 });

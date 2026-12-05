@@ -4,7 +4,16 @@
 // `CommandPalettePreferences` over an in-memory storage standing in for a UserDefaults suite.
 import { describe, expect, it } from 'vitest';
 import { allVariants, variantsWithWorktree } from './agentVariant';
-import { type CommandPaletteItem, buildItems, displayName } from './commandPalette';
+import {
+  type CommandPaletteItem,
+  buildItems,
+  displayName,
+  isIndividualLaunch,
+  itemId,
+  showsNameField,
+  showsPromptField,
+  subtitle,
+} from './commandPalette';
 import { agentDef } from './commandPaletteFixtures';
 import {
   CommandPalettePreferences,
@@ -86,6 +95,53 @@ describe('CommandPaletteOrderTests', () => {
       preferredOrder: ['builtin:claude:worktree', 'builtin:opencode:agent', 'builtin:codex:agent'],
     });
     expect(names(palette)).toEqual(['OpenCode', 'Codex', 'Claude', 'Terminal', 'Files', 'Browser']);
+  });
+
+  /** The project palette with a worktree selected; without one there is no child to offer. */
+  function projectPalette(childWorktreeSubtitle: string | null): CommandPaletteItem[] {
+    return buildItems({
+      builtInVariants: variantsWithWorktree(),
+      agents: [],
+      swarms: [],
+      worktreeSubtitle: 'Create in PurePoint',
+      childWorktreeSubtitle,
+    });
+  }
+
+  it('givenASelectedWorktreeShouldOfferAChildBesideTheTopLevelWorktree', () => {
+    const palette = projectPalette('Create under pu/integration');
+    const worktree = palette.find((item) => displayName(item) === 'Worktree');
+    const child = palette.find((item) => displayName(item) === 'Child Worktree');
+    if (worktree === undefined || child === undefined)
+      throw new Error('Expected both worktree rows');
+
+    // Worktree stays a top-level action wherever the selection is; only Child Worktree nests.
+    expect([itemId(worktree), subtitle(worktree)]).toEqual([
+      'builtin:claude:worktree',
+      'Create in PurePoint',
+    ]);
+    expect([itemId(child), subtitle(child)]).toEqual([
+      'builtin:claude:childWorktree',
+      'Create under pu/integration',
+    ]);
+    for (const item of [worktree, child]) {
+      expect([showsNameField(item), showsPromptField(item), isIndividualLaunch(item)]).toEqual([
+        true,
+        false,
+        false,
+      ]);
+    }
+    expect(names(palette).slice(-2)).toEqual(['Worktree', 'Child Worktree']);
+    const terminal = palette.find((item) => displayName(item) === 'Terminal');
+    if (terminal === undefined) throw new Error('Expected the Terminal row');
+    expect(subtitle(terminal)).toBe('Shell session');
+  });
+
+  it('givenNoSelectedWorktreeShouldOfferOnlyTheTopLevelWorktree', () => {
+    const palette = projectPalette(null);
+
+    expect(names(palette)).not.toContain('Child Worktree');
+    expect(names(palette).slice(-2)).toEqual(['Terminal', 'Worktree']);
   });
 
   it('movingEntriesPersistsAcrossSettingsInstances', () => {

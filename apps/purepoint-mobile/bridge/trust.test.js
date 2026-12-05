@@ -472,3 +472,23 @@ test("revoked devices are forgotten, including legacy revokedAt entries", async 
       await store.close();
     }
   }));
+
+test("given paired devices, should persist independent Home grants and fence a revocation immediately", async () =>
+  fixture(async (store) => {
+    const enroll = (name) => store.enroll({
+      enrollmentToken: JSON.parse(store.createEnrollment({ endpoint }).payload).enrollmentToken,
+      name,
+    });
+    const phone = await enroll("Phone");
+    const ipad = await enroll("iPad");
+    assert.equal(store.authorize(phone.credential).machineHomes, undefined);
+    await store.setMachineHome(phone.deviceId, "local", "/home-state/first");
+    await store.setMachineHome(phone.deviceId, "build-box", "/home-state/second");
+    assert.equal(store.authorize(ipad.credential).machineHomes, undefined);
+    const revoke = store.setMachineHome(phone.deviceId, "local", null);
+    assert.deepEqual(store.authorize(phone.credential).machineHomes, { "build-box": "/home-state/second" });
+    await revoke;
+    assert.deepEqual(store.listDevices().find((device) => device.deviceId === phone.deviceId).machineHomes, {
+      "build-box": "/home-state/second",
+    });
+  }));

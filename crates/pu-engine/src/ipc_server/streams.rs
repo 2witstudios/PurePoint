@@ -334,12 +334,12 @@ pub(super) async fn handle_conversation_stream(
         tokio::select! {
             update = rx.recv() => {
                 let response = match update {
-                    Ok(update) => Response::ConversationUpdate {
+                    Ok(update) if !matches!(update.event, pu_core::conversation::Event::SnapshotChanged) => Response::ConversationUpdate {
                         agent_id: agent_id.to_owned(),
                         revision: update.revision,
                         event: Box::new(update.event),
                     },
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         match engine.subscribe_conversation(agent_id).await {
                             Ok((snapshot, fresh)) => {
                                 rx = fresh;
@@ -395,7 +395,7 @@ pub(super) async fn handle_projects_stream(
 ) -> bool {
     // Subscribe before the first send so no change between them is missed.
     let mut rx = engine.subscribe_projects();
-    engine.registry_ready().await;
+    engine.wait_for_registry_scan().await;
     if !send_projects(writer, engine).await {
         return true;
     }

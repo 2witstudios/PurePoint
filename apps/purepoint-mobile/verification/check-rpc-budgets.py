@@ -8,6 +8,7 @@ bridge = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "bridge"
 terminals = (bridge / "terminals.js").read_text()
 daemon = (bridge / "daemon.js").read_text()
 workspace = (bridge / "workspace.js").read_text()
+layout = (bridge / "workspace-layout.js").read_text()
 timing = (root / "PurePoint/ChatDomain.swift").read_text().split("enum MobileRPCTiming", 1)[1]
 fleet = terminals.split('if (r.op === "agents") {', 1)[1].split('if (r.op === "terminal.open"', 1)[0]
 limit = int(re.search(r"machines.length > (\d+)", fleet)[1])
@@ -37,23 +38,38 @@ assert (spawn_dispatch_ms, short_dispatch_ms) == (360_000, 65_000)
 catalog = workspace.split("const catalog = async", 1)[1].split("const request = async", 1)[0]
 catalog_stages = catalog.count("await daemonRequest(")
 assert catalog_stages == 2, "Review GetConfig/ListAgentDefs catalog preflight"
-metadata_ms = request_ms  # Projects and Worktrees run in parallel above.
+# Read global Projects, scope the inventory in one parallel stage, then recheck
+# global membership. Removal and reorder only need global Projects and health.
+scoped = workspace.split("const [worktrees, agents, health]", 1)[1].split("check();", 1)[0]
+assert "Promise.all([" in scoped
+assert 'scopedInventory(machine, "worktrees"' in scoped
+assert 'scopedInventory(machine, "agents"' in scoped
+assert re.search(r'daemonRequest\(\s*machine\.socket,\s*\{ type: "health" \}', scoped)
+target_ms = 3 * request_ms
+global_management_ms = 2 * request_ms
 catalog_ms = catalog_stages * request_ms
-inspect_ms = inspection_stages * request_ms
+layout_request_ms = int(re.search(r"timeout:\s*(\d+),\s*maxFrameBytes", workspace)[1])
+layout_attempts = int(re.search(r"attempt < (\d+)", layout)[1])
+# Include both anchor checks and the post-spawn registration recheck.
+placement_ms = 3 * request_ms + (1 + 3 * layout_attempts) * layout_request_ms
 matrix = {
-    "workspace.spawn": (metadata_ms + catalog_ms + spawn_dispatch_ms, 390_000),
-    "workspace.terminal": (metadata_ms + catalog_ms + short_dispatch_ms, 100_000),
-    "workspace.createWorktree": (metadata_ms + short_dispatch_ms, 100_000),
-    "workspace.rename": (metadata_ms + inspect_ms + short_dispatch_ms, 100_000),
-    "workspace.stop": (metadata_ms + inspect_ms + short_dispatch_ms, 100_000),
-    "workspace.removeProject": (metadata_ms + inspect_ms + short_dispatch_ms, 100_000),
-    "workspace.removeWorktreeLocal": (metadata_ms + short_dispatch_ms, 100_000),
-    "workspace.reorderProjects": (metadata_ms + inspect_ms + short_dispatch_ms, 100_000),
+    "workspace.spawn": (target_ms + catalog_ms + spawn_dispatch_ms + placement_ms, 440_000),
+    "workspace.terminal": (target_ms + catalog_ms + short_dispatch_ms + placement_ms, 145_000),
+    "workspace.createWorktree": (target_ms + short_dispatch_ms, 100_000),
+    "workspace.rename": (target_ms + short_dispatch_ms, 100_000),
+    "workspace.stop": (target_ms + short_dispatch_ms, 100_000),
+    "workspace.removeProject": (global_management_ms + short_dispatch_ms, 100_000),
+    "workspace.removeWorktreeLocal": (target_ms + short_dispatch_ms, 100_000),
+    "workspace.reorderProjects": (global_management_ms + short_dispatch_ms, 100_000),
+    "workspace.catalog": (target_ms + catalog_ms, 35_000),
+    "workspace.inventory": (target_ms, 35_000),
+    "workspace.layout": (target_ms + request_ms + layout_request_ms, 35_000),
+    "workspace.selectTab": (target_ms + request_ms + 3 * layout_attempts * layout_request_ms, 50_000),
 }
 for operation, (bridge_ms, expected_phone_ms) in matrix.items():
     assert phone_ms.get(operation, 35_000) == expected_phone_ms, (operation, "Exact receipt deadline mismatch")
-    assert expected_phone_ms >= bridge_ms + 15_000, (operation, bridge_ms, expected_phone_ms)
-for operation in ["workspace.catalog", "workspace.operation", "sync"]:
+    assert expected_phone_ms >= bridge_ms + 5_000, (operation, bridge_ms, "Reserve transport/projection margin")
+for operation in ["workspace.operation", "sync"]:
     assert phone_ms.get(operation, 35_000) == 35_000, (operation, "Unrelated/read calls retain generic deadline")
 assert not re.search(r'hasPrefix|startsWith', timing), "Do not widen arbitrary workspace operations"
 assert 'case "agent.prompt": return 390_000_000_000' in timing

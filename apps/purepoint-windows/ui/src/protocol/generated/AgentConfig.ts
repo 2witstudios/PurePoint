@@ -27,4 +27,11 @@ export type AgentConfig = {
    * command that starts the agent's ACP server.
    */
   driver?: DriverKind;
+  /**
+   * The model a chat agent starts on, as the agent itself names it (OpenCode
+   * uses `provider/model`, Claude `opus`). A model named in the agent's
+   * command or launch args wins (launch args over the command). Unset, the
+   * agent's own default applies; a terminal agent gets no flag for it.
+   */
+  model?: string;
 };

@@ -13,7 +13,7 @@ Research and the comparison with T3 Code: `docs/research/unified-conversation-ad
 ```
 agent's own program (claude, codex, opencode, …), signed in as usual
    ↕  newline-delimited JSON over stdin/stdout
-driver  (pure state machine, pu-core/src/conversation/{claude,codex,acp}.rs)
+driver  (pure state machine from BYO Agent Kit, selected by pu-core)
    →  Event  →  Conversation reducer  →  Snapshot
 chat host  (pu-engine/src/chat.rs): process, pipes, persistence
    →  conversation_get / conversation_subscribe / conversation_poll  →  CLI and apps
@@ -108,7 +108,7 @@ agents:
     permission: ask        # ask | accept_edits | auto; chat agents start in this mode
 ```
 
-`model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy`, and the independently configured `sandbox` on `thread/start` or `thread/resume`. Codex chat keeps the configured sandbox on each turn and narrows it to read-only in Plan mode. ACP gets `session/set_config_option` for the model and mode after `session/new`. Unset, the agent's own default applies.
+`model` and `permission` are read by the chat launch (CHAT-2.5): Claude gets `--model` and `--permission-mode` (unless its launch args already set them), Codex gets `model`, `approvalPolicy`, and the independently configured `sandbox` on `thread/start` or `thread/resume`. Codex chat keeps the configured sandbox on each turn and narrows it to read-only in Plan mode. ACP gets `session/set_config_option` for the model and mode after `session/new`. A model named in the agent's `command` or launch args wins over `model`; launch args win over the command; a blank value is unset; a terminal agent gets no flag for it. Unset, the agent's own default applies. `model` starts new conversations: an existing one keeps the model its person chose.
 
 A spawn that names no mode uses the agent’s configured mode, then defaults to chat when `AgentHealth.chat` is `supported`. Automatic selection uses a terminal when chat support is unconfirmed. Explicit chat requests are refused if chat is unavailable. For a supported agent, `--terminal` and `--chat` override its configured mode. `--plan` selects native planning mode for a chat driver and retains the terminal agent’s plan launch behavior.
 
@@ -140,6 +140,8 @@ Built-in agents: `claude` → claude driver; `codex` → codex driver (`codex ap
 | `agent_health {project_root}` | `agent_health_report {agents}`: per configured agent, `installed`, `version`, `signed_in` (absent when the agent has no quick way to tell), `chat` (`supported`, `unsupported`, `unknown`, `none`) and `tested_version` when the installed program is older than the one chats were tested with. |
 
 Phone queue projection uses `queue_preview: true` on `conversation_get` and `conversation_poll`. It returns the oldest 64 rows at most, with no more than 512 UTF-8 text bytes per row before the truncation ellipsis and a 256 KiB serialized queue array budget. The snapshot's additive `queued_total` reports the full count, including rows outside the preview. Rows retain their daemon IDs and state. A projected poll that crosses a queue mutation returns a fresh projected snapshot, including newly exposed rows. Other polls can continue to return incremental changes. Previewing leaves the submitted payload and its durable receipt in the daemon.
+
+The queue projection is authoritative for queue rows and actions. A tracked input can have a `queued` delivery receipt while the daemon saves it before dispatch, even when it can begin the next turn immediately. Its receipt advances to `starting` at the dispatch boundary. The first input can wait for the adapter handshake without appearing in the queue projection.
 
 Conversation revisions are ordered integers within JavaScript's exact range. The daemon reserves a new range before startup, so polling a revision from an earlier daemon returns a full snapshot.
 
@@ -234,6 +236,8 @@ PurePoint supplies the note through the adapter's instruction channel when avail
 - ACP approvals use the current session and process's exact request and option IDs. Session-scoped ACP forms can ask text, choice or boolean questions through the shared renderer. URL forms and fields outside the supported form subset are rejected. Model, mode, compaction and attachment controls reflect the adapter's reported capabilities.
 - The existing phone grant rules in CONV-033 and REQ-CONV-042 apply to ordinary chat agents. Point Guard uses the stricter PGSET rules, including for approvals, questions, attachments, interrupt and history selection. Read access includes browsing older conversations in the host's selected backend and folder without changing the host selection.
 
+[The ACP upgrade check](../../scripts/check-point-guard-acp-upgrade.py) creates a disposable Point Guard conversation with a baseline daemon and resumes it with a candidate daemon. It checks the conversation and native session IDs, transcript, authorization, approval options, native mode, and persisted paths.
+
 ## Requirements
 
 - REQ-CONV-001: Given a chat agent and a message, should start the agent's own program in its structured mode, with the agent's own login, and run the message as one turn.
@@ -267,11 +271,11 @@ Chat redesign (protocol 17):
 - REQ-CONV-026: Given a model or mode the agent did not list, should refuse it with `INVALID_STATE`.
 - REQ-CONV-027: Given a message with attachments, should pass each to the agent in its protocol's form (Claude image block, Codex `localImage`, ACP image part) and keep them on the user message item.
 - REQ-CONV-028: Given a message with file mentions, should pass each to the agent in its protocol's form (Claude `@path` text, Codex `mention` item, ACP `resource_link`).
-- REQ-CONV-029: Given a message sent while a turn runs, should add it to `queued` and send it when the turn ends, in order.
+- REQ-CONV-029: Given a message waiting behind earlier work, should add it to `queued` and send it in order. Given a message that can begin the next turn immediately, should start dispatch without adding it to `queued`, including while the adapter handshake is pending.
 - REQ-CONV-030: Given an unqueue for a queued message, should remove it and never send it; given one for a message that already started, should refuse it with `NOT_FOUND`.
 - REQ-CONV-031: Given an eligible Codex follow-up or an explicit Codex steer, should send `turn/steer` for the expected native turn. When Codex acknowledges that ID, show the user item in the receiving turn and retain the reserved ID in its delivery receipt.
 - REQ-CONV-032: Given explicit steering on a negotiated Claude conversation, should send the text with `priority: "now"` and confirm the fresh turn with the matching command lifecycle. Report an interruption when the previous turn ends interrupted.
-- REQ-CONV-033: Given a follow-up or steer without an eligible running turn, or a definite native refusal, should keep the message in FIFO and report **Queued for next turn**. Given a native dispatch without a known outcome, should keep an uncertain receipt and never replay that submission. Given held input after a restart, should retain its IDs and deliver it on a new turn in FIFO order.
+- REQ-CONV-033: Given a follow-up or steer without an eligible running turn, or a definite native refusal, should use FIFO and report **Queued for next turn** when the message must wait behind earlier work. Given a native dispatch without a known outcome, should keep an uncertain receipt and never replay that submission. Given held input after a restart, should retain its IDs and deliver it on a new turn in FIFO order.
 - REQ-CONV-034: Given an item, should stamp `started_at_ms` when the daemon first sees it and `ended_at_ms` when it reaches a final status, using the agent's own times when it sends them.
 - REQ-CONV-035: Given frames from a subagent, should show a `subagent` item for it and give every item it produces that item's ID as `parent_item_id`.
 - REQ-CONV-036: Given the agent's compaction boundary, or a `conversation_compact`, should add a `compaction` item with the token counts the agent reports.
@@ -300,6 +304,7 @@ Chat redesign (protocol 17):
 |---|---|
 | A model or mode change while a turn runs | Claude and ACP apply it to the next model call as the agent decides; Codex holds it for the next `turn/start`. The chip shows the confirmed value for Claude and ACP and the staged selection for Codex. |
 | The agent refuses a model change, or the model's provider is not signed in | The change is reported as an error notice and the confirmed model is shown. A model that is listed but not signed in (OpenCode) fails the next turn as `auth`. |
+| The configured `model` is not one the agent offers | ACP: the agent refuses the change, the conversation shows a warning notice, and the agent keeps its own model. Codex: the thread fails to open and the conversation reports the error without retrying. Claude: the agent's own program rejects the model and reports it. Changing `model` affects new conversations only. |
 | An agent advertises images but the chosen model cannot read them (OpenCode) | The image is sent; the agent's own reply says so. The attachment control follows the driver capability, and Codex hides it for a model whose `inputModalities` has no `image`. |
 | An attachment upload is not finished when Send is pressed | The client sends only after `attach_file` returns the path; a missing path is refused by the daemon (`INVALID_STATE`). |
 | A mention names a file outside the agent's working directory | Sent as given; the agent decides whether to read it. |
