@@ -344,6 +344,12 @@
   color: var(--secondary-text);
 }
 
+/* The wrapper QuietScroll draws its capsule in (WIN-8.16). */
+.schedule-month-grid-host {
+  flex: 1;
+  min-height: 0;
+}
+
 .schedule-month-grid {
   flex: 1;
   min-height: 0;

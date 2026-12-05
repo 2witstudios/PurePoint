@@ -549,6 +549,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* Above the transcript's scrollbar capsule layer (WIN-8.16): the jump control stays clickable. */
+  z-index: 5;
 }
 
 .pg-show-earlier {

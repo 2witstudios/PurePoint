@@ -55,6 +55,7 @@ import { AgentChatTranscript, type TranscriptContext } from './AgentChatTranscri
 import { useNow } from './agentChatParts.tsx';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './agentChat.css';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** What the app around the pane provides: where the agent works and what the pane can open. */
 export interface AgentChatHost {
@@ -558,6 +559,7 @@ export function AgentChatView({
               if (event.deltaY < 0) loadAtTop(event.currentTarget);
             }}
           >
+            <QuietScrollLayer axis="y" />
             <div className="agent-chat-columns">
               <main className="agent-chat-column">
                 <AgentChatTranscript sections={sections} context={context} />

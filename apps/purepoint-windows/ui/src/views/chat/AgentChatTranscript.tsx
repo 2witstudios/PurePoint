@@ -29,6 +29,7 @@ import { AgentChatCodeBlock, DiffTool } from './AgentChatCards.tsx';
 import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
 import { CopyButton } from './agentChatParts.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 const renderCode = (language: string, code: string) => (
   <AgentChatCodeBlock language={language} code={code} />
@@ -65,10 +66,16 @@ function ToolDetail({ item, fullOutput }: { item: Item; fullOutput: boolean }) {
   return (
     <>
       {item.type === 'command' && item.command.includes('\n') && (
-        <pre className="agent-chat-activity-output">{item.command}</pre>
+        <pre className="agent-chat-activity-output">
+          <QuietScrollLayer axis="both" />
+          {item.command}
+        </pre>
       )}
       {text.trim() !== '' && (
-        <pre className="agent-chat-activity-output">{fullOutput ? text : text.slice(0, 8000)}</pre>
+        <pre className="agent-chat-activity-output">
+          <QuietScrollLayer axis="both" />
+          {fullOutput ? text : text.slice(0, 8000)}
+        </pre>
       )}
       {item.type === 'command' && item.exit_code !== undefined && (
         <div

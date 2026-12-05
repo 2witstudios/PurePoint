@@ -27,6 +27,7 @@ import {
 import { Icon } from '../../theme/Icon.tsx';
 import { InlineCodeView } from '../diff/InlineCodeView.tsx';
 import { CompactPointGuardChat } from '../chat/PiPointGuardChatView.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import './detail.css';
 
 function lastPathComponent(path: string): string {
@@ -283,6 +284,7 @@ export function WorkspaceFilesSidebar({ state }: { state: WorkspaceFilesState })
         <CompactPointGuardChat />
       ) : (
         <div className="workspace-files-scroll">
+          <QuietScrollLayer axis="y" />
           {mode === 'files' ? <Files state={state} /> : <Changes state={state} />}
         </div>
       )}

@@ -69,6 +69,8 @@ import { ChatSheet, ConfirmDialog, MenuButton, TypingIndicatorBubble } from './p
 import { onToggleChatSidebar } from './chatSidebarEvents.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './pointGuard.css';
+import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** The model's setters, called outside render (React treats props as immutable there). */
 function setChatError(chat: PiChatModel, message: string | null): void {
@@ -467,6 +469,7 @@ function ConversationList({
         }}
       />
       <ul className="pg-conversation-list" role="list">
+        <QuietScrollLayer axis="both" as="li" />
         {shown.map((conversation) => (
           <li key={conversation.id}>
             <button
@@ -536,6 +539,14 @@ function Transcript({
   const revision = useStore(chat.store, (s) => s.snapshot?.revision ?? null);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  /** The transcript host: the overlay capsule attaches over the scroller there (WIN-8.16). */
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = scroller.current;
+    const overlayHost = host.current;
+    if (!element || !overlayHost) return undefined;
+    return attachQuietScroll(element, { axis: 'y', host: overlayHost });
+  }, []);
   const coordinator = useMemo(() => new PiTranscriptScrollCoordinator(), []);
   const transcriptWindow = useMemo(() => new PiTranscriptWindow(), []);
   const [, setWindowRevision] = useState(0);
@@ -630,7 +641,7 @@ function Transcript({
   );
 
   return (
-    <div className="pg-transcript-host">
+    <div className="pg-transcript-host" ref={host}>
       <div
         ref={scroller}
         className="agent-chat-scroll"

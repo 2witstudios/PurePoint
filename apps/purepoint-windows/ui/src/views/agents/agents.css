@@ -166,6 +166,13 @@
   font-weight: 600;
 }
 
+/* The wrapper QuietScroll draws its capsule in (WIN-8.16). */
+.hub-list-items-host,
+.hub-detail-scroll-host {
+  flex: 1;
+  min-height: 0;
+}
+
 .hub-list-items {
   flex: 1;
   margin: 0;
@@ -590,6 +597,11 @@
   font-size: 14px;
   font-weight: 600;
   border-bottom: 1px solid var(--column-divider);
+}
+
+.hub-sheet-form-host {
+  flex: 1;
+  min-height: 0;
 }
 
 .hub-sheet-form {

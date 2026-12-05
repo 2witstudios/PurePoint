@@ -288,6 +288,34 @@
   /* window body: the flush sidebar column color */
   --pp-app-background: var(--pp-sidebar-background);
   --pp-app-text: var(--pp-primary-text);
+
+  /* Quiet scrollbars (design: docs/design/mockups/quiet-scrollbars, WIN-8.16). The overlay capsule
+     on every scroller: nothing at rest, a 6 px capsule while scrolling, an 11 px thumb while the
+     pointer is in the trailing strip or drags it. The -on-dark tones serve the always-dark
+     terminal, in both appearances. */
+  --pp-scrollbar-strip: 16px; /* the pointer's reach at the trailing edge */
+  --pp-scrollbar-strip-x: 10px; /* horizontal reach: keeps the last line selectable */
+  --pp-scrollbar-thumb-width: 6px; /* at rest */
+  --pp-scrollbar-thumb-reach: 11px; /* hovered or dragged */
+  --pp-scrollbar-inset: 3px;
+  --pp-scrollbar-thumb-min: 32px;
+  --pp-scrollbar-thumb: rgba(0, 0, 0, 0.28);
+  --pp-scrollbar-thumb-hover: rgba(0, 0, 0, 0.44);
+  --pp-scrollbar-thumb-active: rgba(0, 0, 0, 0.56);
+  --pp-scrollbar-thumb-persistent: rgba(
+    0,
+    0,
+    0,
+    0.5
+  ); /* keyboard focus; forced colors stay visible */
+  --pp-scrollbar-thumb-on-dark: rgba(255, 255, 255, 0.3);
+  --pp-scrollbar-thumb-hover-on-dark: rgba(255, 255, 255, 0.46);
+  --pp-scrollbar-thumb-active-on-dark: rgba(255, 255, 255, 0.6);
+  --pp-scrollbar-thumb-persistent-on-dark: rgba(255, 255, 255, 0.5);
+  --pp-scrollbar-delay: 900ms; /* the capsule fades this long after the last scroll input */
+  --pp-scrollbar-fade-in: 80ms;
+  --pp-scrollbar-fade-out: 350ms;
+  --pp-scrollbar-reach: 120ms; /* 160 ms back */
 }
 
 :root[data-theme='dark'] {
@@ -393,6 +421,12 @@
   --pp-agent-chat-remove-line-text: #e4c6c3;
   --pp-agent-chat-warning-text: #f4d9a6;
   --pp-agent-chat-error-text: #f5c4bf;
+
+  /* Quiet scrollbars: the thumb lightens for the dark chrome. */
+  --pp-scrollbar-thumb: rgba(255, 255, 255, 0.3);
+  --pp-scrollbar-thumb-hover: rgba(255, 255, 255, 0.46);
+  --pp-scrollbar-thumb-active: rgba(255, 255, 255, 0.6);
+  --pp-scrollbar-thumb-persistent: rgba(255, 255, 255, 0.5);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -499,5 +533,11 @@
     --pp-agent-chat-remove-line-text: #e4c6c3;
     --pp-agent-chat-warning-text: #f4d9a6;
     --pp-agent-chat-error-text: #f5c4bf;
+
+    /* Quiet scrollbars: the thumb lightens for the dark chrome. */
+    --pp-scrollbar-thumb: rgba(255, 255, 255, 0.3);
+    --pp-scrollbar-thumb-hover: rgba(255, 255, 255, 0.46);
+    --pp-scrollbar-thumb-active: rgba(255, 255, 255, 0.6);
+    --pp-scrollbar-thumb-persistent: rgba(255, 255, 255, 0.5);
   }
 }

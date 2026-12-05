@@ -40,6 +40,7 @@ import {
 import type { ScheduleTriggerPayload } from '../../protocol';
 import type { ScheduleState } from '../../state/scheduleState.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import './ScheduleEventSheet.css';
 
@@ -279,198 +280,204 @@ export function ScheduleEventSheet({ state, editingEvent, prefillDate }: Schedul
         }}
       >
         <div className="schedule-sheet-header">{title}</div>
-        <div className="schedule-sheet-form">
-          <label className="schedule-field">
-            <span>Name</span>
-            <input
-              name="name"
-              type="text"
-              placeholder="Name"
-              value={fields.name}
-              onChange={(e) => {
-                set('name', e.target.value);
-              }}
-            />
-          </label>
-
-          <div className="schedule-field">
-            <span>Trigger</span>
-            <div className="segmented schedule-trigger-picker" role="tablist" aria-label="Trigger">
-              {SCHEDULE_TYPES.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  role="tab"
-                  aria-selected={fields.type === type}
-                  onClick={() => {
-                    set('type', type);
-                  }}
-                >
-                  <Icon name={SCHEDULE_TYPE_ICON[type]} size={11} />
-                  <span>{SCHEDULE_TYPE_LABEL[type]}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {fields.type === 'inlinePrompt' ? (
-            <>
-              <label className="schedule-field">
-                <span>Prompt</span>
-                <input
-                  name="prompt"
-                  type="text"
-                  placeholder="Prompt"
-                  value={fields.triggerPrompt}
-                  onChange={(e) => {
-                    set('triggerPrompt', e.target.value);
-                  }}
-                />
-              </label>
-              <label className="schedule-field">
-                <span>Agent Type</span>
-                <input
-                  name="agent"
-                  type="text"
-                  placeholder="Agent Type"
-                  value={fields.triggerAgent}
-                  onChange={(e) => {
-                    set('triggerAgent', e.target.value);
-                  }}
-                />
-              </label>
-            </>
-          ) : (
+        <QuietScroll className="schedule-sheet-form-host" axis="y">
+          <div className="schedule-sheet-form">
             <label className="schedule-field">
-              <span>
-                {fields.type === 'agent' ? 'Agent Definition Name' : 'Swarm Definition Name'}
-              </span>
+              <span>Name</span>
               <input
-                name="definition"
+                name="name"
                 type="text"
-                placeholder={
-                  fields.type === 'agent' ? 'Agent Definition Name' : 'Swarm Definition Name'
-                }
-                value={fields.triggerName}
+                placeholder="Name"
+                value={fields.name}
                 onChange={(e) => {
-                  set('triggerName', e.target.value);
+                  set('name', e.target.value);
                 }}
               />
             </label>
-          )}
 
-          <label className="schedule-field">
-            <span>Time</span>
-            <input
-              name="time"
-              type="datetime-local"
-              value={toDateTimeLocalValue(fields.date)}
-              onChange={(e) => {
-                const date = fromDateTimeLocalValue(e.target.value);
-                if (date !== null) set('date', date);
-              }}
-            />
-          </label>
+            <div className="schedule-field">
+              <span>Trigger</span>
+              <div
+                className="segmented schedule-trigger-picker"
+                role="tablist"
+                aria-label="Trigger"
+              >
+                {SCHEDULE_TYPES.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    role="tab"
+                    aria-selected={fields.type === type}
+                    onClick={() => {
+                      set('type', type);
+                    }}
+                  >
+                    <Icon name={SCHEDULE_TYPE_ICON[type]} size={11} />
+                    <span>{SCHEDULE_TYPE_LABEL[type]}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
 
-          <label className="schedule-field">
-            <span>Repeats</span>
-            <select
-              name="repeats"
-              value={fields.recurrence}
-              onChange={(e) => {
-                set('recurrence', e.target.value as RecurrenceRule);
-              }}
-            >
-              {RECURRENCE_RULES.map((rule) => (
-                <option key={rule} value={rule}>
-                  {RECURRENCE_LABEL[rule]}
-                </option>
-              ))}
-            </select>
-          </label>
+            {fields.type === 'inlinePrompt' ? (
+              <>
+                <label className="schedule-field">
+                  <span>Prompt</span>
+                  <input
+                    name="prompt"
+                    type="text"
+                    placeholder="Prompt"
+                    value={fields.triggerPrompt}
+                    onChange={(e) => {
+                      set('triggerPrompt', e.target.value);
+                    }}
+                  />
+                </label>
+                <label className="schedule-field">
+                  <span>Agent Type</span>
+                  <input
+                    name="agent"
+                    type="text"
+                    placeholder="Agent Type"
+                    value={fields.triggerAgent}
+                    onChange={(e) => {
+                      set('triggerAgent', e.target.value);
+                    }}
+                  />
+                </label>
+              </>
+            ) : (
+              <label className="schedule-field">
+                <span>
+                  {fields.type === 'agent' ? 'Agent Definition Name' : 'Swarm Definition Name'}
+                </span>
+                <input
+                  name="definition"
+                  type="text"
+                  placeholder={
+                    fields.type === 'agent' ? 'Agent Definition Name' : 'Swarm Definition Name'
+                  }
+                  value={fields.triggerName}
+                  onChange={(e) => {
+                    set('triggerName', e.target.value);
+                  }}
+                />
+              </label>
+            )}
 
-          <label className="schedule-field">
-            <span>Target</span>
-            <input
-              name="target"
-              type="text"
-              placeholder="Target (path or scope)"
-              value={fields.target}
-              onChange={(e) => {
-                set('target', e.target.value);
-              }}
-            />
-          </label>
-
-          <label className="schedule-field">
-            <span>Scope</span>
-            <select
-              name="scope"
-              value={fields.scope}
-              onChange={(e) => {
-                set('scope', e.target.value);
-              }}
-            >
-              <option value="global">Global</option>
-              <option value="local">Local</option>
-            </select>
-          </label>
-
-          {fields.scope === 'local' && (
             <label className="schedule-field">
-              <span>Project</span>
-              <select
-                name="project"
-                value={fields.projectRoot}
+              <span>Time</span>
+              <input
+                name="time"
+                type="datetime-local"
+                value={toDateTimeLocalValue(fields.date)}
                 onChange={(e) => {
-                  set('projectRoot', e.target.value);
+                  const date = fromDateTimeLocalValue(e.target.value);
+                  if (date !== null) set('date', date);
+                }}
+              />
+            </label>
+
+            <label className="schedule-field">
+              <span>Repeats</span>
+              <select
+                name="repeats"
+                value={fields.recurrence}
+                onChange={(e) => {
+                  set('recurrence', e.target.value as RecurrenceRule);
                 }}
               >
-                {projects.map((project) => (
-                  <option key={project.projectRoot} value={project.projectRoot}>
-                    {project.projectName}
+                {RECURRENCE_RULES.map((rule) => (
+                  <option key={rule} value={rule}>
+                    {RECURRENCE_LABEL[rule]}
                   </option>
                 ))}
               </select>
             </label>
-          )}
 
-          {isEditing && (
-            <label className="schedule-field schedule-enabled-field">
-              <span>Enabled</span>
+            <label className="schedule-field">
+              <span>Target</span>
               <input
-                name="enabled"
-                type="checkbox"
-                role="switch"
-                checked={fields.enabled}
-                disabled={busy}
-                onChange={() => {
-                  void toggleEnabled();
+                name="target"
+                type="text"
+                placeholder="Target (path or scope)"
+                value={fields.target}
+                onChange={(e) => {
+                  set('target', e.target.value);
                 }}
               />
             </label>
-          )}
 
-          <div className="schedule-field">
-            <span>Color</span>
-            <div className="schedule-color-picker" role="radiogroup" aria-label="Color">
-              {EVENT_COLOR_NAMES.map((name, index) => (
-                <button
-                  key={name}
-                  type="button"
-                  role="radio"
-                  aria-label={name}
-                  aria-checked={fields.colorIndex === index}
-                  className="schedule-color-swatch"
-                  style={{ '--event-color': eventColorCss(index) } as CSSProperties}
-                  onClick={() => {
-                    set('colorIndex', fields.colorIndex === index ? null : index);
+            <label className="schedule-field">
+              <span>Scope</span>
+              <select
+                name="scope"
+                value={fields.scope}
+                onChange={(e) => {
+                  set('scope', e.target.value);
+                }}
+              >
+                <option value="global">Global</option>
+                <option value="local">Local</option>
+              </select>
+            </label>
+
+            {fields.scope === 'local' && (
+              <label className="schedule-field">
+                <span>Project</span>
+                <select
+                  name="project"
+                  value={fields.projectRoot}
+                  onChange={(e) => {
+                    set('projectRoot', e.target.value);
+                  }}
+                >
+                  {projects.map((project) => (
+                    <option key={project.projectRoot} value={project.projectRoot}>
+                      {project.projectName}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {isEditing && (
+              <label className="schedule-field schedule-enabled-field">
+                <span>Enabled</span>
+                <input
+                  name="enabled"
+                  type="checkbox"
+                  role="switch"
+                  checked={fields.enabled}
+                  disabled={busy}
+                  onChange={() => {
+                    void toggleEnabled();
                   }}
                 />
-              ))}
+              </label>
+            )}
+
+            <div className="schedule-field">
+              <span>Color</span>
+              <div className="schedule-color-picker" role="radiogroup" aria-label="Color">
+                {EVENT_COLOR_NAMES.map((name, index) => (
+                  <button
+                    key={name}
+                    type="button"
+                    role="radio"
+                    aria-label={name}
+                    aria-checked={fields.colorIndex === index}
+                    className="schedule-color-swatch"
+                    style={{ '--event-color': eventColorCss(index) } as CSSProperties}
+                    onClick={() => {
+                      set('colorIndex', fields.colorIndex === index ? null : index);
+                    }}
+                  />
+                ))}
+              </div>
             </div>
           </div>
-        </div>
+        </QuietScroll>
 
         <div className="schedule-sheet-preview">
           <Icon name="clock" size={11} />

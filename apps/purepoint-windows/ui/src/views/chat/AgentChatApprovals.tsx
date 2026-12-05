@@ -15,6 +15,7 @@ import type { Decision, Item, RuntimeRequest } from '../../protocol';
 import { PurePointLogo } from '../../theme/PurePointLogo.tsx';
 import { DiffCounts, DiffLines } from './AgentChatCards.tsx';
 import { ChatMarkdown } from './ChatMarkdown.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 function Buttons({
   buttons,
@@ -191,10 +192,16 @@ export function AgentChatRequestCard({
         </div>
         {change !== null && rows.length > 0 ? (
           <div className="agent-chat-approval-diff">
+            <QuietScrollLayer axis="y" />
             <DiffLines rows={rows.slice(0, 400)} path={change.path} />
           </div>
         ) : (
-          detail !== '' && <pre className="agent-chat-approval-command">{detail}</pre>
+          detail !== '' && (
+            <pre className="agent-chat-approval-command">
+              <QuietScrollLayer axis="x" />
+              {detail}
+            </pre>
+          )
         )}
         <Buttons buttons={card.buttons} disabled={isAnswering} onDecide={onDecide} />
       </div>
@@ -235,7 +242,10 @@ export function AgentChatRequestCard({
       </div>
       {detail !== '' &&
         (card.kind === 'command' ? (
-          <pre className="agent-chat-approval-command">{detail}</pre>
+          <pre className="agent-chat-approval-command">
+            <QuietScrollLayer axis="x" />
+            {detail}
+          </pre>
         ) : (
           <div className="agent-chat-approval-detail">{detail}</div>
         ))}

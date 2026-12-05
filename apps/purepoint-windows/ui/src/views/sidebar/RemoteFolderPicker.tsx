@@ -13,6 +13,7 @@ import { useStore } from 'zustand';
 import { RemoteFolderBrowser } from '../../state/remoteFolderBrowser.ts';
 import type { MachineState } from '../../state/appState.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -117,6 +118,7 @@ export function RemoteFolderPicker({
           </span>
         </div>
         <div className="remote-folder-list" role="listbox" aria-label="Folders" tabIndex={0}>
+          <QuietScrollLayer axis="both" />
           {state.folders.map((folder) => (
             <div
               key={folder.path}

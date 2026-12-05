@@ -21,6 +21,7 @@ import {
 import { reviewFileEntryId, type DiffFileGroup, type ReviewFileEntry } from '../../model/diff.ts';
 import type { DiffData, FileDiff } from '../../services/git.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import {
   type CardRow,
   DiffCardController,
@@ -313,6 +314,7 @@ export function DiffListView({
   } else {
     middle = (
       <div className="diff-list-scroll" ref={scrollRef} data-testid="diff-list-scroll">
+        <QuietScrollLayer axis="y" />
         <div className="diff-list-inner" style={{ height: virtualizer.getTotalSize() }}>
           {items.map((item) => {
             const row = rows[item.index];
@@ -398,6 +400,7 @@ export function DiffListView({
               }}
             />
             <div className="diff-navigator-list">
+              <QuietScrollLayer axis="y" />
               {filtered.map((entry) => {
                 const id = reviewFileEntryId(entry);
                 const folder = parentPath(entry.file.filename);

@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'r
 import { atTime, dayKey, hourLabel, isSameDay } from '../../model/scheduleCalendar.ts';
 import { occurrencesOnDay, type ScheduleState } from '../../state/scheduleState.ts';
 import { EventBlockView } from './EventBlockView.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { useScheduleFields } from './useScheduleState.ts';
 
 /** PurePointTheme.calendarHourHeight and calendarTimeGutterWidth (tokens.css). */
@@ -63,6 +64,7 @@ export function TimeGridView({ state, dates }: TimeGridViewProps) {
 
   return (
     <div className="schedule-time-grid" ref={scroller}>
+      <QuietScrollLayer axis="both" />
       <div
         className="schedule-time-grid-content"
         style={{

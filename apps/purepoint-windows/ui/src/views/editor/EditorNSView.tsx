@@ -12,6 +12,7 @@ import { useEffect, useRef } from 'react';
 import type { EditorLanguage } from '../../model/editorLanguage';
 import { editorHighlighting, editorLanguageExtension } from '../../services/syntaxHighlight';
 import { EXTERNAL_CONTENT, editorTextViewExtensions } from './EditorTextView';
+import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
 import { lineNumberRuler } from './LineNumberRulerView';
 import '../diff/highlight.css';
 import './editor.css';
@@ -47,6 +48,7 @@ export function EditorNSView({
 }: EditorContentProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const detachQuietScroll = useRef<() => void>(() => {});
   const compartments = useRef({ language: new Compartment(), editable: new Compartment() });
   const callbacks = useRef({ onContentChanged, onSave });
   useEffect(() => {
@@ -76,8 +78,15 @@ export function EditorNSView({
       }),
     });
     view.current = created;
+    // The editor's scroller is CodeMirror's own; the quiet capsule overlays it inside the
+    // `.cm-editor` root (the scroller must not gain children) (WIN-8.16).
+    const scroller = created.dom.querySelector<HTMLElement>('.cm-scroller');
+    if (scroller) {
+      detachQuietScroll.current = attachQuietScroll(scroller, { axis: 'both', host: created.dom });
+    }
     if (autoFocus) created.focus();
     return () => {
+      detachQuietScroll.current();
       created.destroy();
       view.current = null;
     };

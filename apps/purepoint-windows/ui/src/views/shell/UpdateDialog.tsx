@@ -18,6 +18,7 @@ import {
   type UpdaterStore,
   useUpdaterStore,
 } from '../../state/updaterStore.ts';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 interface UpdaterViewProps {
   store?: UpdaterStore;
@@ -134,6 +135,7 @@ export function UpdateDialog({ store = useUpdaterStore, commands }: UpdaterViewP
         )}
         {status.state === 'available' && status.notes !== null && (
           <section className="update-dialog-notes" aria-label="Release Notes">
+            <QuietScrollLayer axis="both" />
             <h3>Release Notes:</h3>
             <pre>{status.notes}</pre>
           </section>

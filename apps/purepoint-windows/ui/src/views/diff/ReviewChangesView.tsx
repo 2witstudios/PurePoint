@@ -23,6 +23,7 @@ import {
 } from '../../state/diffState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { GHUnavailableView } from '../shell/DaemonErrorBanner.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { DiffListView } from './DiffListView.tsx';
 import { PRRowView } from './PRRowView.tsx';
 import './diff.css';
@@ -193,6 +194,7 @@ function CommitsTab({ state }: { state: DiffState }) {
   }
   return (
     <div className="review-list">
+      <QuietScrollLayer axis="y" />
       {commits.map((commit: GitCommitInfo) => (
         <button
           key={commit.sha}
@@ -292,6 +294,7 @@ function PRTab({ state }: { state: DiffState }) {
   } else {
     body = (
       <div className="review-list">
+        <QuietScrollLayer axis="y" />
         {pullRequests.map((pr: PullRequestInfo) => (
           <button
             key={pr.number}

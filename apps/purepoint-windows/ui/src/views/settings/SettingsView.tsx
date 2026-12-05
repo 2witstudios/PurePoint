@@ -18,6 +18,7 @@ import { SettingsGeneralView } from './SettingsGeneralView.tsx';
 import { SettingsHotkeysView } from './SettingsHotkeysView.tsx';
 import { SettingsPointGuardView } from './SettingsPointGuardView.tsx';
 import { pointGuardSessionFor } from '../../state/pointGuardSession.ts';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import './settings.css';
 
 export function SettingsView({
@@ -56,6 +57,7 @@ export function SettingsView({
         <div className="settings-sidebar-version">{`v${version}`}</div>
       </nav>
       <div className="settings-content">
+        <QuietScrollLayer axis="y" />
         {section === 'general' && <SettingsGeneralView app={app} />}
         {section === 'pointGuard' && (
           <SettingsPointGuardView

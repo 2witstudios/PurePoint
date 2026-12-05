@@ -11,6 +11,7 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** Three dots rising in turn; static under reduced motion (CSS). */
 export function TypingDots({ diameter = 7, spacing = 5 }: { diameter?: number; spacing?: number }) {
@@ -214,7 +215,10 @@ export function ChatSheet({
             Done
           </button>
         </div>
-        <div className="pg-sheet-body">{children}</div>
+        <div className="pg-sheet-body">
+          <QuietScrollLayer axis="both" />
+          {children}
+        </div>
       </div>
     </div>
   );

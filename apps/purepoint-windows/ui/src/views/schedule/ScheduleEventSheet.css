@@ -43,6 +43,12 @@
   border-bottom: 1px solid var(--schedule-divider);
 }
 
+/* The wrapper QuietScroll draws its capsule in (WIN-8.16). */
+.schedule-sheet-form-host {
+  flex: 1;
+  min-height: 0;
+}
+
 .schedule-sheet-form {
   flex: 1;
   min-height: 0;

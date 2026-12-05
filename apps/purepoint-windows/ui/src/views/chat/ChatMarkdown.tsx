@@ -19,6 +19,7 @@ import {
 } from '../../model/chatMarkdown.ts';
 import { openExternal } from '../../services/opener.ts';
 import './ChatMarkdown.css';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** Draws a fenced code block in place of the default panel (the agent chat's highlighted card). */
 export type ChatMarkdownCodeRenderer = (language: string, code: string) => ReactNode;
@@ -154,6 +155,7 @@ function Block({
     case 'table':
       return (
         <div className="chat-markdown-table-scroll">
+          <QuietScrollLayer axis="x" as="div" />
           <table className="chat-markdown-table">
             <thead>
               <TableRow
@@ -341,6 +343,7 @@ export function ChatMarkdownCode({ language, code }: { language: string; code: s
         </button>
       </div>
       <pre className="chat-markdown-code-body">
+        <QuietScrollLayer axis="x" />
         <code>{code}</code>
       </pre>
     </div>
