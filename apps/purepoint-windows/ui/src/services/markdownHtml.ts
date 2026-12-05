@@ -263,6 +263,13 @@ export function markdownPage(body: string, colorScheme: 'light' | 'dark' = 'ligh
 :root { color-scheme: ${colorScheme}; }
 body { font: 14px/1.6 "Segoe UI Variable Text", "Segoe UI", sans-serif; margin: 0; padding: 16px 20px;
        color: CanvasText; background: Canvas; overflow-wrap: anywhere; }
+/* The preview frame runs no scripts, so the app's overlay capsule cannot: the scrollbars are
+   slimmed to the same 6 px capsule over the surface instead (WIN-8.16). */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-thumb { background: rgba(128,128,128,.4); border: 3px solid transparent;
+       border-radius: 8px; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(128,128,128,.6); background-clip: content-box; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 h1,h2,h3,h4,h5,h6 { line-height: 1.25; margin: 1.2em 0 .5em; }
 h1 { font-size: 1.7em; border-bottom: 1px solid rgba(128,128,128,.3); padding-bottom: .3em; }
 h2 { font-size: 1.4em; border-bottom: 1px solid rgba(128,128,128,.2); padding-bottom: .2em; }

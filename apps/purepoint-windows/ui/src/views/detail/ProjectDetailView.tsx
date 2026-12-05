@@ -19,6 +19,7 @@ import {
 import type { ProjectState } from '../../state/projectState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { ProjectChannelView } from '../channel/ProjectChannelView.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { RootCheckoutDetailView } from './RootCheckoutDetailView.tsx';
 import './detail.css';
 
@@ -225,6 +226,7 @@ export function ProjectDetailView({
         <div className="project-overview">
           <span className="section-label">WORKTREES</span>
           <div className="project-rows">
+            <QuietScrollLayer axis="y" />
             <ProjectRow
               name="Root checkout"
               branch={project.projectName}

@@ -184,9 +184,26 @@ exports[`in UTC > ProjectChannelView > renders channel-history.json like the Mac
     </button>
   </div>
   <div
-    class="channel-timeline"
+    class="channel-timeline pp-qs-scroller"
     tabindex="-1"
   >
+    <span
+      aria-hidden="true"
+      class="pp-qs-sticky"
+    >
+      <div
+        class="pp-qs-layer"
+        data-scrollable="false"
+      >
+        <div
+          class="pp-qs-zone pp-qs-zone-y"
+        >
+          <i
+            class="pp-qs-thumb"
+          />
+        </div>
+      </div>
+    </span>
     <div
       class="channel-timeline-content"
       data-testid="channel-timeline"
@@ -461,14 +478,30 @@ exports[`in UTC > ProjectChannelView > renders channel-history.json like the Mac
     <div
       class="channel-composer-editor"
     >
-      <textarea
-        aria-autocomplete="list"
-        aria-expanded="false"
-        aria-label="Message channel"
-        class="channel-composer-text"
-        placeholder="Message #demo"
-        style="height: 60px;"
-      />
+      <div
+        class="pp-qs"
+      >
+        <textarea
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-label="Message channel"
+          class="channel-composer-text pp-qs-scroller"
+          placeholder="Message #demo"
+          style="height: 60px;"
+        />
+        <div
+          class="pp-qs-layer"
+          data-scrollable="false"
+        >
+          <div
+            class="pp-qs-zone pp-qs-zone-y"
+          >
+            <i
+              class="pp-qs-thumb"
+            />
+          </div>
+        </div>
+      </div>
     </div>
     <div
       class="channel-composer-bar"

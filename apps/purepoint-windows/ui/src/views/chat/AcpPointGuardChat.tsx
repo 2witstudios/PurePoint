@@ -5,6 +5,7 @@ import type { PiChatModel } from '../../state/piChat.ts';
 import type { JsonValue } from '../../model/piChatDomain.ts';
 import { AgentChatView } from './AgentChatView.tsx';
 import { PointGuardConversationLayout } from './PointGuardConversationLayout.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 interface PointGuardSelection {
   readonly session: string;
@@ -144,6 +145,7 @@ export function AcpPointGuardChat({
         }
         sidebar={
           <div className="pg-conversation-list">
+            <QuietScrollLayer axis="both" />
             {selected.sessions.map((id, index) => (
               <button
                 key={id}

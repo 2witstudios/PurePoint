@@ -14,6 +14,7 @@ import {
   mentionCompletions,
   mentionRange,
 } from '../../model/channelComposer.ts';
+import { QuietScroll, QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 export interface ChannelComposerProps {
   text: string;
@@ -119,29 +120,32 @@ export function ChannelComposer({
 
   return (
     <div className="channel-composer-editor">
-      <textarea
-        ref={editor}
-        className="channel-composer-text"
-        aria-label={placeholder}
-        placeholder={prompt}
-        aria-autocomplete="list"
-        aria-expanded={completion !== null}
-        value={text}
-        style={{ height }}
-        onChange={(event) => {
-          const value = event.target.value;
-          onTextChange(value);
-          const native = event.nativeEvent as InputEvent;
-          if (native.isComposing) return;
-          complete(value, event.target.selectionStart);
-        }}
-        onKeyDown={onKeyDown}
-        onBlur={() => {
-          setCompletion(null);
-        }}
-      />
+      <QuietScroll axis="y">
+        <textarea
+          ref={editor}
+          className="channel-composer-text"
+          aria-label={placeholder}
+          placeholder={prompt}
+          aria-autocomplete="list"
+          aria-expanded={completion !== null}
+          value={text}
+          style={{ height }}
+          onChange={(event) => {
+            const value = event.target.value;
+            onTextChange(value);
+            const native = event.nativeEvent as InputEvent;
+            if (native.isComposing) return;
+            complete(value, event.target.selectionStart);
+          }}
+          onKeyDown={onKeyDown}
+          onBlur={() => {
+            setCompletion(null);
+          }}
+        />
+      </QuietScroll>
       {completion !== null && (
         <ul className="channel-completions" role="listbox" aria-label="Mentions">
+          <QuietScrollLayer axis="y" as="li" />
           {completion.words.map((word, index) => (
             <li
               key={word}

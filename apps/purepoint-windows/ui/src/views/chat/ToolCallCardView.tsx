@@ -4,6 +4,7 @@
 // row, from PiPointGuardChatView.swift) is the same card over a bridge tool activity.
 import { useState } from 'react';
 import type { ToolUseStatus } from '../../model/content.ts';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 export interface ToolCallCardProps {
   name: string | null;
@@ -32,6 +33,7 @@ function Detail({ label, text, error }: { label: string; text: string; error: bo
     <div className="pg-tool-detail">
       <div className="pg-tool-detail-label">{label}</div>
       <pre className="pg-tool-output" data-error={error}>
+        <QuietScrollLayer axis="x" />
         {text}
       </pre>
     </div>

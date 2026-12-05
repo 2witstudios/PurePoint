@@ -4,6 +4,7 @@
 // sheet, segmented picker and stepper controls they use.
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { Icon } from '../../theme/Icon.tsx';
+import { QuietScroll, QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { SF_SYMBOLS, type SfSymbolName } from '../../theme/icons.ts';
 
 export type BadgeTint = 'blue' | 'green' | 'orange' | 'purple' | 'gray';
@@ -131,6 +132,7 @@ export function MasterDetail<Item extends { id: string }>({
           </div>
         ) : (
           <ul className="hub-list-items" role="listbox" aria-label={title}>
+            <QuietScrollLayer axis="y" as="li" />
             {items.map((item) => {
               const selected = item.id === selectedId;
               return (
@@ -399,7 +401,9 @@ export function Sheet({
         <h2 className="hub-sheet-title" id={titleId}>
           {title}
         </h2>
-        <div className="hub-sheet-form">{children}</div>
+        <QuietScroll className="hub-sheet-form-host" axis="y">
+          <div className="hub-sheet-form">{children}</div>
+        </QuietScroll>
         {footerNote}
         <div className="hub-sheet-footer">
           <button type="button" className="hub-button" onClick={onCancel}>

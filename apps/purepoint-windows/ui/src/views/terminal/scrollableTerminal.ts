@@ -25,6 +25,7 @@ import { Terminal } from '@xterm/xterm';
 import type { KeyChordEvent } from '../../model/keyBinding.ts';
 import { openExternal } from '../../services/opener.ts';
 import { useKeyBindingStore } from '../../state/keyBindingStore.ts';
+import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
 import { terminalFontFamily, terminalTheme } from './terminalTheme.ts';
 
 export interface GridSize {
@@ -155,6 +156,7 @@ export class ScrollableTerminal {
   private webgl: WebglAddon | null = null;
   private opened = false;
   private disposed = false;
+  private detachQuietScroll: () => void = () => {};
   private readonly options: ScrollableTerminalOptions;
   private readonly openLink: (url: string) => void;
   private readonly onTextareaFocus: () => void;
@@ -217,6 +219,16 @@ export class ScrollableTerminal {
     if (this.opened || this.disposed) return;
     this.opened = true;
     this.term.open(this.element);
+    // The terminal's viewport is a plain scroller; the quiet capsule overlays it inside the
+    // `.xterm` root (the viewport itself must not gain children), with the light tone (WIN-8.16).
+    const viewport = this.element.querySelector<HTMLElement>('.xterm-viewport');
+    if (viewport) {
+      this.detachQuietScroll = attachQuietScroll(viewport, {
+        axis: 'y',
+        host: this.element,
+        tone: 'invert',
+      });
+    }
     const textarea = this.term.textarea;
     textarea?.addEventListener('focus', this.onTextareaFocus);
     textarea?.addEventListener('blur', this.onTextareaBlur);
@@ -443,6 +455,7 @@ export class ScrollableTerminal {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.detachQuietScroll();
     const textarea = this.term.textarea;
     textarea?.removeEventListener('focus', this.onTextareaFocus);
     textarea?.removeEventListener('blur', this.onTextareaBlur);

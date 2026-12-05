@@ -26,6 +26,7 @@ import {
 import { Icon } from '../../theme/Icon.tsx';
 import logoLight from '../../theme/assets/PurePointLogo.png';
 import logoDark from '../../theme/assets/PurePointLogo-Dark.png';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import {
   type MenuEntry,
   useContextMenu,
@@ -461,6 +462,7 @@ function StackedCourt({
   const reducedMotion = useReducedMotion();
   return (
     <div className="pg-court-stacked">
+      <QuietScrollLayer axis="y" />
       <div className="pg-court-stacked-column">
         <LogoMark diameter={88} tilt={0} facesLeft={false} reducedMotion={reducedMotion} />
         <div style={{ paddingTop: 24, paddingInline: 16 }}>

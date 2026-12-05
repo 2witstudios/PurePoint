@@ -12,6 +12,7 @@ import {
 } from '../../model/machineConnectionPolicy.ts';
 import type { MachineState } from '../../state/appState.ts';
 import { useAppState } from '../shell/appContext.ts';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** Entries newest first. */
 export function newestFirst(log: readonly ConnectionLogEntry[]): ConnectionLogEntry[] {
@@ -74,6 +75,7 @@ export function ConnectionLogDialog({
           </p>
         ) : (
           <ol className="connection-log-list" aria-label="Drops, newest first">
+            <QuietScrollLayer axis="both" as="li" />
             {entries.map((entry, index) => (
               <li key={`${String(entry.at)}-${String(index)}`} className="connection-log-entry">
                 <div className="connection-log-heading">

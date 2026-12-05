@@ -1,6 +1,6 @@
 # Quiet scrollbars (Windows)
 
-Source snapshot of the design canvas for PurePoint for Windows' scrollbars, branch `pu/windows-scroll`, 2026-12-04. Status: proposal for review — nothing in `apps/purepoint-windows` has changed yet.
+Source snapshot of the design canvas for PurePoint for Windows' scrollbars, branch `pu/windows-scroll`, 2026-12-04. Status: **implemented** — the canvas's "Proposed · When scrolling" is the Windows app's behaviour (Path B, the controller the prototype drew); see `REQ-WINAPP-087` in `docs/product/windows-app.md`. Deviations from the canvas: no "Always show scrollbars" setting (the default is transient, as chosen); the Markdown preview's sandboxed iframe runs no scripts, so its scrollbars are slimmed with CSS only.
 
 - [Canvas](https://pagespace.ai/dashboard/nmyzsuuo4kc1u4y2e9vsndft/se1nv7km546nsrpnphjeyrz8) — page `se1nv7km546nsrpnphjeyrz8`, under Design. SHA-256 of the body `cf31e1f897187208f3d10557ecbc0a539bf8186519dda5ea04837210f76fcc9f`. `quiet-scrollbars.html` in this folder is that page's content, byte for byte (verified by readback on 2026-12-04).
 
@@ -12,9 +12,11 @@ PurePoint for Windows draws WebView2's default bar beside every scrollable regio
 
 ## How it ships
 
-1. **Path A (recommended first step)** — one builder call, read from Tauri 2.11.6's source (`WebviewWindowBuilder::scroll_bar_style(ScrollBarStyle::FluentOverlay)` → WebView2's `COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY`, runtime 125.0.2535.41+), then the layout clearances. The canvas lists the nine checks to run on a Windows 11 device, in both states of Settings › Accessibility › Visual effects › Always show scrollbars.
-2. **Path B** — if the native bar misses a rule, hide it and draw the capsule with the canvas's controller (input listeners instead of scroll events, so streaming output never reveals the thumb).
-3. **Path C** — re-tinting the classic bar: rejected. The gutter, arrows and permanence are the problem.
+1. **Path B — the controller (shipped)**: hide the native bar and draw the capsule the canvas runs, for every scroller in the app including xterm.js and CodeMirror. Every rule is guaranteed; tests cover the controller, and CI's e2e runs the app on real WebView2. The canvas's "Proposed · When scrolling" is the app's default.
+2. **Path A — native Fluent overlay (deferred)**: one builder call, read from Tauri 2.11.6's source (`WebviewWindowBuilder::scroll_bar_style(ScrollBarStyle::FluentOverlay)` → WebView2's `COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY`, runtime 125.0.2535.41+). Deferred: the native bar's look and persistence are Windows's own and unverified on a device, while the transient behaviour was the ask. The device checks below stay useful for judging it.
+3. **Path C — re-tint the classic bar (rejected)**: `scrollbar-color` with `scrollbar-width: thin` changes the shade of grey. The gutter, the arrows and the permanence stay, and those are the problem.
+
+## Device acceptance (kept for the record)
 
 ## Verified here / not verified
 

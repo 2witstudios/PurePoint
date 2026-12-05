@@ -16,6 +16,7 @@ import { detectEditorLanguage } from '../../model/editorLanguage';
 import { editorLanguageIcon } from '../../model/editorTab';
 import type { FileNode } from '../../model/fileNode';
 import { Icon } from '../../theme/Icon';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { FILE_TREE_INDENT, FILE_TREE_ROW_HEIGHT, type FileTreeRow } from './fileTreeRows';
 
 export interface FileTreeActions {
@@ -293,6 +294,7 @@ export function FileTreeOutlineViewController({
       data-testid="file-tree-outline"
       onKeyDown={onKeyDown}
     >
+      <QuietScrollLayer axis="both" />
       <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
         {virtualizer.getVirtualItems().map((item) => {
           const row = rows[item.index];

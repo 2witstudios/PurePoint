@@ -9,6 +9,7 @@ import { Badge, MasterDetail } from '../agents/hubComponents.tsx';
 import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
 import { TriggerCreationSheet } from './TriggerCreationSheet.tsx';
 import { TriggerDetailView } from './TriggerDetailView.tsx';
+import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
 import './triggers.css';
 
 export function TriggersTab({
@@ -49,7 +50,9 @@ export function TriggersTab({
         row={(trigger) => <TriggerListRow trigger={trigger} />}
         detail={
           selected === null ? null : (
-            <TriggerDetailView trigger={selected} state={state} projectRoots={projectRoots} />
+            <QuietScroll className="hub-detail-scroll-host" axis="y">
+              <TriggerDetailView trigger={selected} state={state} projectRoots={projectRoots} />
+            </QuietScroll>
           )
         }
       />

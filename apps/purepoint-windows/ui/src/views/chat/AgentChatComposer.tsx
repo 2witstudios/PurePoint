@@ -44,6 +44,7 @@ import type { AgentConversation } from '../../state/agentConversation.ts';
 import { PlanChip } from './AgentChatPlan.tsx';
 import { type ChatMenuItem, ChatIcon, ChatMenuButton } from './agentChatParts.tsx';
 import { AttachmentChip } from './PiPointGuardChatView.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 export interface ComposerChip {
   readonly label: string;
@@ -189,6 +190,7 @@ function QueueDisclosure({
               aria-label="Queued messages"
               style={{ maxHeight: queueMaxHeight }}
             >
+              <QuietScrollLayer axis="y" as="li" />
               {queued.map((message) => (
                 <QueueRow
                   key={message.id}
@@ -468,6 +470,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
           role="listbox"
           aria-label={menu.kind === 'slash' ? 'Commands' : 'Files'}
         >
+          <QuietScrollLayer axis="y" />
           {menu.kind === 'slash'
             ? menu.groups.map((group, groupIndex) => {
                 const offset = groupOffsets[groupIndex] ?? 0;

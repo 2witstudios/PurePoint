@@ -17,6 +17,7 @@ import {
   loadedLanguage,
   loadLanguage,
 } from '../../services/codeHighlight.ts';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 // MARK: - Icons
 
 type IconName =
@@ -381,6 +382,7 @@ export function ChatMenuButton({
           aria-activedescendant={`${id}-${String(active)}`}
           onKeyDown={onKeyDown}
         >
+          <QuietScrollLayer axis="y" />
           {items.map((item, index) => (
             <div
               key={item.id}

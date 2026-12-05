@@ -67,6 +67,8 @@ import { toolStatusLabel } from './ToolCallCardView.tsx';
 import { onToggleChatSidebar } from './chatSidebarEvents.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './pointGuard.css';
+import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
+import { QuietScroll, QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** The model's setters, called outside render (React treats props as immutable there). */
 function setChatError(chat: PiChatModel, message: string | null): void {
@@ -464,6 +466,7 @@ function ConversationList({
         }}
       />
       <ul className="pg-conversation-list" role="list">
+        <QuietScrollLayer axis="both" as="li" />
         {shown.map((conversation) => (
           <li key={conversation.id}>
             <button
@@ -576,7 +579,10 @@ function PiToolDetail({
         <span className="pg-tool-name">{tool.name}</span>
         <span className="pg-tool-status">{label}</span>
       </summary>
-      <pre className="pg-tool-output">{tool.text === '' ? 'No output' : tool.text}</pre>
+      <pre className="pg-tool-output">
+        <QuietScrollLayer axis="x" />
+        {tool.text === '' ? 'No output' : tool.text}
+      </pre>
     </details>
   );
 }
@@ -654,6 +660,14 @@ function Transcript({
   const revision = useStore(chat.store, (s) => s.snapshot?.revision ?? null);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  /** The transcript host: the overlay capsule attaches over the scroller there (WIN-8.16). */
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = scroller.current;
+    const overlayHost = host.current;
+    if (!element || !overlayHost) return undefined;
+    return attachQuietScroll(element, { axis: 'y', host: overlayHost });
+  }, []);
   const coordinator = useMemo(() => new PiTranscriptScrollCoordinator(), []);
   const transcriptWindow = useMemo(() => new PiTranscriptWindow(), []);
   const [, setWindowRevision] = useState(0);
@@ -755,7 +769,7 @@ function Transcript({
   };
 
   return (
-    <div className="pg-transcript-host">
+    <div className="pg-transcript-host" ref={host}>
       <div
         ref={scroller}
         className="pg-transcript"
@@ -1034,17 +1048,19 @@ function Composer({
         }}
       >
         {state.attachments.length > 0 && (
-          <div className="pg-attachments">
-            {state.attachments.map((file) => (
-              <AttachmentChip
-                key={file.id}
-                file={file}
-                onRemove={() => {
-                  chat.removeAttachment(file.id);
-                }}
-              />
-            ))}
-          </div>
+          <QuietScroll axis="x">
+            <div className="pg-attachments">
+              {state.attachments.map((file) => (
+                <AttachmentChip
+                  key={file.id}
+                  file={file}
+                  onRemove={() => {
+                    chat.removeAttachment(file.id);
+                  }}
+                />
+              ))}
+            </div>
+          </QuietScroll>
         )}
         <textarea
           ref={field}

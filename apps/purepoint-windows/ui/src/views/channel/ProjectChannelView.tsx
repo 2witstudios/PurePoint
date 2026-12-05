@@ -26,6 +26,7 @@ import { agentDisplayName } from '../../model/workspaceModel.ts';
 import type { ProjectState } from '../../state/projectState.ts';
 import { Icon } from '../../theme/Icon.tsx';
 import { ChatInlineMarkdown } from '../chat/ChatMarkdown.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { ChannelComposer } from './ChannelComposer.tsx';
 import { ChannelHoverRow } from './ChannelHoverRow.tsx';
 import { ChannelReferenceView, type ChannelReferenceSelection } from './ChannelReferenceView.tsx';
@@ -728,6 +729,7 @@ export function ProjectChannelView({
           }
         }}
       >
+        <QuietScrollLayer axis="y" />
         {state.isLoading && state.messages.length === 0 ? (
           <div className="channel-loading">
             <span className="channel-spinner" aria-label="Loading" />
