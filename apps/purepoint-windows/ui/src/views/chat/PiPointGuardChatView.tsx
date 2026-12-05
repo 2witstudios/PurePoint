@@ -70,7 +70,7 @@ import { onToggleChatSidebar } from './chatSidebarEvents.ts';
 import { useProjectAgentNames } from './useProjectAgentNames.ts';
 import './pointGuard.css';
 import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
-import { QuietScroll, QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 /** The model's setters, called outside render (React treats props as immutable there). */
 function setChatError(chat: PiChatModel, message: string | null): void {
@@ -924,19 +924,17 @@ function Composer({
         }}
       >
         {state.attachments.length > 0 && (
-          <QuietScroll axis="x">
-            <div className="agent-chat-attachments">
-              {state.attachments.map((file) => (
-                <AttachmentChip
-                  key={file.id}
-                  file={file}
-                  onRemove={() => {
-                    chat.removeAttachment(file.id);
-                  }}
-                />
-              ))}
-            </div>
-          </QuietScroll>
+          <div className="agent-chat-attachments">
+            {state.attachments.map((file) => (
+              <AttachmentChip
+                key={file.id}
+                file={file}
+                onRemove={() => {
+                  chat.removeAttachment(file.id);
+                }}
+              />
+            ))}
+          </div>
         )}
         <div className="agent-chat-field">
           <textarea
