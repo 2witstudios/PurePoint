@@ -90,7 +90,7 @@ interface Mount {
   frame: number;
   observer: ResizeObserver | null;
   mutations: MutationObserver;
-  observed: Element | null;
+  observed: readonly Element[];
   detached: boolean;
 }
 
@@ -126,9 +126,13 @@ function measure(mount: Mount): void {
     if (mount.axis !== 'both' && mount.axis !== side) continue;
     const zone = mount.zones[side];
     const thumb = mount.thumbs[side];
+    if (zone === undefined || thumb === undefined) continue;
     const { client, content, pos } = geometry(mount.scroller, side);
     const max = content - client;
-    if (zone === undefined || thumb === undefined || max <= 0) {
+    if (max <= 0) {
+      // The axis stopped overflowing: hide its zone, or a live layer keeps eating clicks in a
+      // strip nothing scrolls in.
+      zone.style.display = 'none';
       mount.state[side] = {
         on: false,
         length: 0,
@@ -140,16 +144,23 @@ function measure(mount: Mount): void {
       continue;
     }
     any = true;
+    zone.style.display = '';
     const track = client - INSET_PX * 2;
     const length = Math.max(MIN_THUMB_PX, (track * client) / content);
     const at = INSET_PX + (track - length) * (pos / max);
+    const prev = mount.state[side];
+    // The scroll history below is onScroll's bookkeeping: rewriting it on every measure would
+    // reclassify a pending bottom-follow scroll as fresh input and reveal the capsule with no
+    // input. Seed it only when the axis turns on.
+    const history =
+      prev !== undefined && prev.on
+        ? { prevPos: prev.prevPos, prevContent: prev.prevContent, prevPinned: prev.prevPinned }
+        : { prevPos: pos, prevContent: content, prevPinned: pos >= max - 1 };
     mount.state[side] = {
       on: true,
       length,
       at,
-      prevPos: pos,
-      prevContent: content,
-      prevPinned: pos >= max - 1,
+      ...history,
     };
     zone.style[side === 'y' ? 'height' : 'width'] = `${String(client)}px`;
     if (side === 'x') {
@@ -165,7 +176,18 @@ function measure(mount: Mount): void {
       mount.live = false;
       mount.hover = null;
       mount.layer.classList.remove('is-live', 'is-hover');
+    } else if (mount.focus) {
+      // R12: a focused scroller that gains overflow shows the capsule at once, not after the next
+      // input.
+      mount.live = true;
+      mount.layer.classList.add('is-live');
     }
+  }
+  // In sticky mode the layer rides the scroller's content, so horizontal scrolling would carry it
+  // (and the viewport-based thumb math with it) out of view; undo the content offset. In overlay
+  // mode the layer sits outside the scroll flow already.
+  if (mount.host === mount.scroller && mount.axis !== 'y') {
+    mount.layer.style.transform = `translateX(${String(mount.scroller.scrollLeft)}px)`;
   }
 }
 
@@ -286,10 +308,10 @@ function mount(
         : new ResizeObserver(() => {
             schedule(state);
           }),
-    mutations: new MutationObserver(() => {
-      onMutate();
+    mutations: new MutationObserver((records) => {
+      onMutate(records);
     }),
-    observed: null,
+    observed: [],
     detached: false,
   };
   if (options.tone === 'invert') layer.classList.add('pp-qs-invert');
@@ -388,7 +410,7 @@ function mount(
     state.layer.classList.remove('is-focus');
     arm(state);
   };
-  let onMutate = () => {
+  let onMutate: (records: MutationRecord[]) => void = () => {
     schedule(state);
   };
   const onScrollEvent = () => {
@@ -406,19 +428,44 @@ function mount(
   scroller.addEventListener('scroll', onScrollEvent, { passive: true });
 
   state.observer?.observe(scroller);
+  // Every element child can carry the scroll height (in sticky mode the first child is the
+  // zero-height carrier, which never resizes with the content), so observe them all and rebind
+  // when the child list changes. Style writes and image loads can also change the scroll range
+  // without a child-list mutation.
   const observeContent = () => {
-    const content = scroller.firstElementChild;
-    if (content === state.observed) return;
-    if (state.observed) state.observer?.unobserve(state.observed);
+    const content: readonly Element[] = Array.from(scroller.children);
+    if (
+      content.length === state.observed.length &&
+      content.every((element, index) => element === state.observed[index])
+    ) {
+      return;
+    }
+    for (const element of state.observed) state.observer?.unobserve(element);
     state.observed = content;
-    if (content) state.observer?.observe(content);
+    for (const element of content) state.observer?.observe(element);
   };
   observeContent();
-  state.mutations.observe(scroller, { childList: true, subtree: true, characterData: true });
-  onMutate = () => {
+  // Style writes made by this controller (the layer's own geometry) must not measure themselves.
+  const ownWrite = (target: Node) =>
+    target instanceof Element && (target === state.layer || state.layer.contains(target));
+  onMutate = (records) => {
+    if (records.every((record) => ownWrite(record.target))) return;
     observeContent();
     schedule(state);
   };
+  state.mutations.observe(scroller, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ['style'],
+  });
+  const onContentLoad = () => {
+    schedule(state);
+  };
+  // A load does not bubble, but capture still reaches it: an image whose size was not declared
+  // changes the layout when it loads, with no DOM mutation at all.
+  scroller.addEventListener('load', onContentLoad, true);
   schedule(state);
 
   return () => {
@@ -427,6 +474,7 @@ function mount(
     if (state.frame) cancelAnimationFrame(state.frame);
     state.observer?.disconnect();
     state.mutations.disconnect();
+    scroller.removeEventListener('load', onContentLoad, true);
     host.removeEventListener('wheel', onWheel, { capture: true });
     host.removeEventListener('keydown', onKeyDown, true);
     host.removeEventListener('pointermove', onPointerMove);

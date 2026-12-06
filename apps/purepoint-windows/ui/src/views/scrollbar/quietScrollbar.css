@@ -14,7 +14,9 @@
   display: none;
 }
 
-/* The sticky carrier: zero-height, so it neither shifts content nor scrolls away. In wrapper mode
+/* The sticky carrier: zero-height, so it neither shifts content nor scrolls away. Vertical
+   `top` keeps it in the scrollport; horizontal scrolling is undone by the controller (a sticky
+   carrier cannot pin left with its containing block at the content origin). In wrapper mode
    (QuietScroll) the layer is a plain absolute overlay instead; `.pp-qs-layer` covers both. */
 .pp-qs-sticky {
   display: block;
@@ -126,8 +128,9 @@
   height: var(--pp-scrollbar-thumb-reach);
 }
 
-/* R5: the always-dark surfaces keep the light capsule in the light theme. */
-.pp-qs-invert {
+/* R5: the always-dark surfaces keep the light capsule in the light theme. The higher specificity
+   keeps these on-dark tokens against the equal-specificity defaults below. */
+.pp-qs-layer.pp-qs-invert {
   --pp-qs-thumb: var(--pp-scrollbar-thumb-on-dark);
   --pp-qs-thumb-active: var(--pp-scrollbar-thumb-active-on-dark);
   --pp-qs-thumb-hover: var(--pp-scrollbar-thumb-hover-on-dark);

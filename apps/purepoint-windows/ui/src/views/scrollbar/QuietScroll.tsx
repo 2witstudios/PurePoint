@@ -84,9 +84,28 @@ export function QuietScroll({ axis = 'y', invert = false, className, children }:
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const host = ref.current;
-    const scroller = host?.firstElementChild;
-    if (!host || !(scroller instanceof HTMLElement)) return undefined;
-    return attachQuietScroll(scroller, { axis, tone: invert ? 'invert' : 'auto', host });
+    if (!host) return undefined;
+    let detach: (() => void) | null = null;
+    let scroller: Element | null = null;
+    const attach = () => {
+      const next = host.firstElementChild;
+      if (next === scroller) return;
+      detach?.();
+      detach = null;
+      scroller = next;
+      if (scroller instanceof HTMLElement) {
+        detach = attachQuietScroll(scroller, { axis, tone: invert ? 'invert' : 'auto', host });
+      }
+    };
+    attach();
+    // Views keep this wrapper mounted while swapping the scroller inside it (a keyed detail pane,
+    // a re-created grid); follow the scroller node so the replacement gets its class and listener.
+    const observer = new MutationObserver(attach);
+    observer.observe(host, { childList: true });
+    return () => {
+      observer.disconnect();
+      detach?.();
+    };
   }, [axis, invert]);
   return (
     <div ref={ref} className={className ? `pp-qs ${className}` : 'pp-qs'}>

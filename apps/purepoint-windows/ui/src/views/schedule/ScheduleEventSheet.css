@@ -43,8 +43,11 @@
   border-bottom: 1px solid var(--schedule-divider);
 }
 
-/* The wrapper QuietScroll draws its capsule in (WIN-8.16). */
+/* The wrapper QuietScroll draws its capsule in (WIN-8.16). A column, so the form's `flex: 1`
+   bounds its height against the space the header leaves. */
 .schedule-sheet-form-host {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
 }

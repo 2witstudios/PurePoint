@@ -197,6 +197,7 @@ exports[`in UTC > ProjectChannelView > renders channel-history.json like the Mac
       >
         <div
           class="pp-qs-zone pp-qs-zone-y"
+          style="display: none;"
         >
           <i
             class="pp-qs-thumb"
@@ -495,6 +496,7 @@ exports[`in UTC > ProjectChannelView > renders channel-history.json like the Mac
         >
           <div
             class="pp-qs-zone pp-qs-zone-y"
+            style="display: none;"
           >
             <i
               class="pp-qs-thumb"
