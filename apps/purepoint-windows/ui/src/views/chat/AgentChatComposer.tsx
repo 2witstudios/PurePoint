@@ -47,6 +47,8 @@ import type { AgentConversation } from '../../state/agentConversation.ts';
 import { PlanChip } from './AgentChatPlan.tsx';
 import { type ChatMenuItem, ChatIcon, ChatMenuButton } from './agentChatParts.tsx';
 import { AttachmentChip } from './PiPointGuardChatView.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
+import { attachQuietScroll } from '../scrollbar/quietScrollbar.ts';
 
 export interface ComposerChip {
   readonly label: string;
@@ -196,6 +198,7 @@ export function AgentChatQueue({
               aria-label="Queued messages"
               style={{ maxHeight: queueMaxHeight }}
             >
+              <QuietScrollLayer axis="y" as="li" />
               {queued.map((message) => (
                 <QueueRow
                   key={message.id}
@@ -235,6 +238,14 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  /** The grid stack the textarea sits in: the overlay capsule's host when the draft scrolls. */
+  const fieldHost = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const textarea = field.current;
+    const host = fieldHost.current;
+    if (!textarea || !host) return undefined;
+    return attachQuietScroll(textarea, { axis: 'y', host });
+  }, []);
   const backdrop = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const nextCaret = useRef<number | null>(null);
@@ -574,6 +585,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
             menu.kind === 'files' ? 'Files' : trigger?.kind === 'skill' ? 'Skills' : 'Commands'
           }
         >
+          <QuietScrollLayer axis="y" />
           {menu.kind === 'slash'
             ? menu.groups.map((group, groupIndex) => {
                 const offset = groupOffsets[groupIndex] ?? 0;
@@ -676,7 +688,7 @@ export function AgentChatComposer(props: AgentChatComposerProps) {
             ))}
           </div>
         )}
-        <div className="agent-chat-field">
+        <div className="agent-chat-field" ref={fieldHost}>
           <div className="agent-chat-field-backdrop" ref={backdrop} aria-hidden="true">
             {runs.map((run, index) =>
               run.mention ? (

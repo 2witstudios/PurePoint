@@ -1,0 +1,189 @@
+/*
+ * Quiet scrollbars (WIN-8.16): the overlay capsule the controller draws. The numbered comments are
+ * the design canvas's twelve rules (docs/design/mockups/quiet-scrollbars). The native bar is
+ * hidden — the capsule replaces it — and `isolation` keeps the layer's z-index inside its own
+ * scroller. Tokens come from theme/tokens.css.
+ */
+.pp-qs-scroller {
+  -ms-overflow-style: none;
+  isolation: isolate;
+  scrollbar-width: none;
+}
+
+.pp-qs-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+/* The sticky carrier: zero-height, so it neither shifts content nor scrolls away. Vertical
+   `top` keeps it in the scrollport; horizontal scrolling is undone by the controller (a sticky
+   carrier cannot pin left with its containing block at the content origin). In wrapper mode
+   (QuietScroll) the layer is a plain absolute overlay instead; `.pp-qs-layer` covers both. */
+.pp-qs-sticky {
+  display: block;
+  flex: none;
+  height: 0;
+  pointer-events: none;
+  position: sticky;
+  top: 0;
+  width: 100%;
+  z-index: 4;
+}
+
+.pp-qs {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+
+/* The scroller inside keeps its own class and CSS; it only has to be able to fill and shrink. */
+.pp-qs > * {
+  min-height: 0;
+  min-width: 0;
+}
+
+/* The layer: invisible at rest (R1), zones take no pointer events until it is live. */
+.pp-qs-layer {
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  position: absolute;
+  transition: opacity var(--pp-scrollbar-fade-out) ease-in;
+  z-index: 4;
+}
+
+.pp-qs-layer.is-live {
+  opacity: 1;
+  transition-duration: var(--pp-scrollbar-fade-in);
+  transition-timing-function: ease-out;
+}
+
+.pp-qs-layer[data-scrollable='false'] {
+  display: none;
+}
+
+.pp-qs-zone {
+  pointer-events: none;
+  position: absolute;
+}
+
+.pp-qs-zone-y {
+  right: 0;
+  top: 0;
+  width: var(--pp-scrollbar-strip);
+}
+
+.pp-qs-zone-x {
+  /* The rest reach (10 px) plus the room the thumb needs while it has grown to 11 px. */
+  bottom: auto;
+  height: calc(var(--pp-scrollbar-strip-x) + 5px);
+  left: 0;
+  top: 0;
+}
+
+.pp-qs-layer.is-live .pp-qs-zone {
+  pointer-events: auto;
+}
+
+/* The thumb: a capsule, 6 px at rest (R1), 11 px under the pointer (states), no track (R9). */
+.pp-qs-thumb {
+  border-radius: 999px;
+  position: absolute;
+  transition:
+    width var(--pp-scrollbar-reach) cubic-bezier(0.2, 0.8, 0.2, 1),
+    height var(--pp-scrollbar-reach) cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color var(--pp-scrollbar-reach) ease-out;
+  will-change: transform;
+}
+
+.pp-qs-zone-y .pp-qs-thumb {
+  right: var(--pp-scrollbar-inset);
+  top: 0;
+  width: var(--pp-scrollbar-thumb-width);
+}
+
+.pp-qs-zone-x .pp-qs-thumb {
+  bottom: var(--pp-scrollbar-inset);
+  left: 0;
+  height: var(--pp-scrollbar-thumb-width);
+}
+
+.pp-qs-layer.is-focus .pp-qs-thumb {
+  background: var(--pp-scrollbar-thumb-persistent);
+}
+
+.pp-qs-layer.is-hover .pp-qs-thumb {
+  background: var(--pp-scrollbar-thumb-hover);
+}
+
+.pp-qs-layer.is-drag .pp-qs-thumb {
+  background: var(--pp-scrollbar-thumb-active);
+}
+
+.pp-qs-layer.is-hover .pp-qs-zone-y .pp-qs-thumb {
+  width: var(--pp-scrollbar-thumb-reach);
+}
+
+.pp-qs-layer.is-hover .pp-qs-zone-x .pp-qs-thumb {
+  height: var(--pp-scrollbar-thumb-reach);
+}
+
+/* R5: the always-dark surfaces keep the light capsule in the light theme. The higher specificity
+   keeps these on-dark tokens against the equal-specificity defaults below. */
+.pp-qs-layer.pp-qs-invert {
+  --pp-qs-thumb: var(--pp-scrollbar-thumb-on-dark);
+  --pp-qs-thumb-active: var(--pp-scrollbar-thumb-active-on-dark);
+  --pp-qs-thumb-hover: var(--pp-scrollbar-thumb-hover-on-dark);
+  --pp-qs-thumb-persistent: var(--pp-scrollbar-thumb-persistent-on-dark);
+}
+
+.pp-qs-layer {
+  --pp-qs-thumb: var(--pp-scrollbar-thumb);
+  --pp-qs-thumb-active: var(--pp-scrollbar-thumb-active);
+  --pp-qs-thumb-hover: var(--pp-scrollbar-thumb-hover);
+  --pp-qs-thumb-persistent: var(--pp-scrollbar-thumb-persistent);
+}
+
+.pp-qs-layer.is-focus .pp-qs-thumb {
+  background: var(--pp-qs-thumb-persistent);
+}
+
+.pp-qs-layer.is-hover .pp-qs-thumb {
+  background: var(--pp-qs-thumb-hover);
+}
+
+.pp-qs-layer.is-drag .pp-qs-thumb {
+  background: var(--pp-qs-thumb-active);
+}
+
+.pp-qs-thumb {
+  background: var(--pp-qs-thumb);
+}
+
+/* R10/R11: forced colors keep the capsule on, in the system text colour. */
+@media (forced-colors: active) {
+  .pp-qs-layer {
+    opacity: 1;
+  }
+
+  .pp-qs-thumb {
+    background: CanvasText;
+  }
+}
+
+/* R11: reduced motion shows and hides without transition. */
+@media (prefers-reduced-motion: reduce) {
+  .pp-qs-layer,
+  .pp-qs-thumb {
+    transition: none !important;
+  }
+}
+
+body.pp-qs-dragging {
+  cursor: default;
+  user-select: none !important;
+}
+
+body.pp-qs-dragging * {
+  cursor: inherit !important;
+}

@@ -15,6 +15,7 @@ import {
 import { Icon } from '../../theme/Icon.tsx';
 import type { Occurrence, ScheduleState } from '../../state/scheduleState.ts';
 import { eventSubtitle } from './EventBlockView.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { useScheduleFields } from './useScheduleState.ts';
 
 interface DayGroup {
@@ -87,6 +88,7 @@ export function ScheduleListView({ state }: { state: ScheduleState }) {
   const disabled = events.filter((event) => !event.enabled);
   return (
     <div className="schedule-list" data-view="ScheduleListView">
+      <QuietScrollLayer axis="y" />
       {groups.map((group) => (
         <section key={group.key} className="schedule-list-section">
           <div className="schedule-list-header">{group.label}</div>

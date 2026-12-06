@@ -528,6 +528,8 @@
   top: 0;
   flex: 0 0 250px;
   align-self: flex-start;
+  /* R6 (WIN-8.16): the sticky panel keeps the trailing scrollbar strip clear. */
+  margin-inline-end: 16px;
 }
 
 .agent-chat-user-row {

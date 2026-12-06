@@ -352,12 +352,20 @@
   background: var(--detail-divider);
   cursor: col-resize;
   position: relative;
+  /* Above the sidebar's own stacking layers (the files scroller is one since it gained the quiet
+     scrollbar's `isolation`, WIN-8.16), as the nav sidebar's resizer is. */
+  z-index: 2;
+  touch-action: none;
 }
 
+/* A grab area wider than the 1px divider it draws, as the nav sidebar's resizer has: dragging by
+   a hair off the hairline still grabs the divider (and keeps it out of pixel-boundary ties with
+   the sidebar's own overlay layers, WIN-8.16). The content side stays 3px, so the outer edge of
+   the chat scrollbar's capsule thumb (inset 3px from this divider) stays a scrollbar. */
 .workspace-files-resizer::after {
   content: '';
   position: absolute;
-  inset: 0 -3px;
+  inset: 0 -5px 0 -3px;
 }
 
 .workspace-files-sidebar {
@@ -434,7 +442,8 @@
   gap: 7px;
   width: 100%;
   height: 30px;
-  padding: 0 10px;
+  /* R6 (WIN-8.16): the counts stay clear of the trailing scrollbar strip. */
+  padding: 0 16px 0 10px;
   border: none;
   background: var(--pp-card-background);
   color: inherit;

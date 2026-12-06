@@ -73,6 +73,7 @@ import {
   useSidebarExpansionStore,
 } from '../../state/sidebarExpansionStore.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 import { type SidebarMenuPosition, SidebarContextMenu } from './SidebarContextMenu.tsx';
 import {
   type SidebarActionContext,
@@ -1072,6 +1073,7 @@ export function SidebarOutlineViewController({
           }
         }}
       >
+        <QuietScrollLayer axis="y" />
         <div
           className="sidebar-outline-canvas"
           style={{ height: rows.length * SIDEBAR_ROW_HEIGHT }}

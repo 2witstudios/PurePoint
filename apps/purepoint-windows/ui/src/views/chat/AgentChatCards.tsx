@@ -14,6 +14,7 @@ import type { FileChange } from '../../protocol';
 import { AgentChatInlineTool, type InlineToolDisclosures } from './AgentChatInlineTool.tsx';
 import { CopyButton, HighlightedText, useHighlightedLines } from './agentChatParts.tsx';
 import '../diff/highlight.css';
+import { QuietScrollLayer } from '../scrollbar/QuietScroll.tsx';
 
 // MARK: - Code
 
@@ -28,6 +29,7 @@ export function AgentChatCodeBlock({ language, code }: { language: string; code:
         <CopyButton text={code} showLabel className="agent-chat-code-copy" />
       </div>
       <pre className="agent-chat-code-body">
+        <QuietScrollLayer axis="x" />
         <code>
           {lines.map((line, index) => (
             <span key={index} className="agent-chat-code-line">

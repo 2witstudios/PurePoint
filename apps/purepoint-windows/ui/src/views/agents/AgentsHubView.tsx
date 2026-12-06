@@ -29,6 +29,7 @@ import {
 } from '../../state/agentsHubState.ts';
 import { triggersStateFor } from '../../state/triggersState.ts';
 import { Icon } from '../../theme/Icon.tsx';
+import { QuietScroll } from '../scrollbar/QuietScroll.tsx';
 import { useAppState } from '../shell/appContext.ts';
 import { InlineErrorBanner } from '../shell/DaemonErrorBanner.tsx';
 import { AgentCreationSheet } from './AgentCreationSheet.tsx';
@@ -242,7 +243,9 @@ function PromptsContent({ context }: { context: HubContext }) {
       row={(prompt) => <PromptListRow prompt={prompt} />}
       detail={
         selected === null ? null : (
-          <PromptDetail key={selected.id} prompt={selected} context={context} />
+          <QuietScroll className="hub-detail-scroll-host" axis="y">
+            <PromptDetail key={selected.id} prompt={selected} context={context} />
+          </QuietScroll>
         )
       }
     />
@@ -427,7 +430,13 @@ function AgentsContent({ context }: { context: HubContext }) {
       emptyListMessage="No agents yet"
       emptyDetailMessage="Select an agent or create one to get started."
       row={(agent) => <AgentListRow agent={agent} />}
-      detail={selected === null ? null : <AgentDetail agent={selected} context={context} />}
+      detail={
+        selected === null ? null : (
+          <QuietScroll className="hub-detail-scroll-host" axis="y">
+            <AgentDetail agent={selected} context={context} />
+          </QuietScroll>
+        )
+      }
     />
   );
 }
@@ -522,7 +531,13 @@ function SwarmsContent({ context }: { context: HubContext }) {
       emptyListMessage="No swarms yet"
       emptyDetailMessage="Select a swarm or create one to get started."
       row={(swarm) => <SwarmListRow swarm={swarm} />}
-      detail={selected === null ? null : <SwarmDetail swarm={selected} context={context} />}
+      detail={
+        selected === null ? null : (
+          <QuietScroll className="hub-detail-scroll-host" axis="y">
+            <SwarmDetail swarm={selected} context={context} />
+          </QuietScroll>
+        )
+      }
     />
   );
 }
