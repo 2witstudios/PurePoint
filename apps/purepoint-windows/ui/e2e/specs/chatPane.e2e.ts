@@ -68,37 +68,9 @@ async function checkSidebarWidths(state: 'fresh' | 'active' | 'reopened'): Promi
   const showSidebar = $('button[aria-label="Show Workspace Sidebar"]');
   if (await showSidebar.isExisting()) await showSidebar.click();
   const resizer = $('[aria-label="Resize workspace sidebar"]');
-  // TEMPORARY diagnostics for the drag landing point (quiet-scrollbars PR).
-  const probe = await browser.execute(() => {
-    const resizer = document.querySelector('[aria-label="Resize workspace sidebar"]');
-    if (!resizer) return 'no resizer';
-    const rect = resizer.getBoundingClientRect();
-    const center = {
-      x: Math.round(rect.x + rect.width / 2),
-      y: Math.round(rect.y + rect.height / 2),
-    };
-    const hit = document.elementFromPoint(center.x, center.y);
-    return JSON.stringify({
-      rect: { x: rect.x, w: rect.width },
-      center,
-      hit:
-        hit === null
-          ? null
-          : `${hit.tagName}.${[...hit.classList].join('.')}[aria-label=${hit.getAttribute('aria-label') ?? ''}]`,
-      hitIsResizer: hit === resizer || (hit !== null && resizer.contains(hit)),
-    });
-  });
-  console.log(`QS-PROBE ${state}: ${probe}`);
   await drag(await resizer, 240, 0);
   const strip = $(originalPane);
   const originalWidth = (await strip.getSize()).width;
-  const probe2 = await browser.execute(() => {
-    const resizer = document.querySelector('[aria-label="Resize workspace sidebar"]');
-    if (!resizer) return 'no resizer';
-    const rect = resizer.getBoundingClientRect();
-    return JSON.stringify({ rect: { x: rect.x, w: rect.width } });
-  });
-  console.log(`QS-PROBE ${state} after first drag: ${probe2}`);
   await drag(await resizer, -240, 0);
   expect((await strip.getSize()).width).toBeLessThan(originalWidth);
   await expectPaneAction('Split Below');
