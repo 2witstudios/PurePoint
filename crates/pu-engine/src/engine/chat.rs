@@ -358,6 +358,12 @@ impl Engine {
             permission: if entry.plan_mode { PermissionMode::Plan } else { session.permission },
             codex_sandbox: session.sandbox,
             model: session.model,
+            // Claude Code 2.1.337 ignores its own waiver
+            // (`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`) in `-p`
+            // mode, so a bypass chat would stop on its safety checks.
+            allow_safety_checks: kind == DriverKind::Claude
+                && !entry.plan_mode
+                && session.permission == PermissionMode::Auto,
             remote_control: session.remote_control,
             launch_notes: session.notes,
             session_id: entry.session_id.clone(),
@@ -1445,8 +1451,8 @@ fn configured_session(kind: DriverKind, args: Vec<String>) -> ConfiguredSession 
 /// themselves, `0` included, is left as it is.
 ///
 /// `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is not set: Claude Code
-/// 2.1.337 ignores it in `-p` mode (checked live), so a bypass chat would still
-/// stop on Claude's removal checks.
+/// 2.1.337 ignores it in `-p` mode (checked live). A bypass chat gets the kit's
+/// `allow_safety_checks` instead (`Launch::allow_safety_checks`).
 fn driver_env(kind: DriverKind, env: &mut Vec<(String, String)>) {
     const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
     if kind == DriverKind::Claude && !env.iter().any(|(key, _)| key == ARTIFACT) {
@@ -2012,6 +2018,70 @@ mod tests {
         );
         std::fs::write(root.join(".pu/config.yaml"), config).unwrap();
         (engine, pr, tmp)
+    }
+
+    /// A Claude chat launched with bypass permissions has the kit allow
+    /// Claude's safety-check asks (while Claude's current mode is bypass);
+    /// Claude Code 2.1.337 ignores its own waiver in `-p` mode. No other
+    /// mode and no other agent.
+    #[tokio::test]
+    async fn given_a_claude_chat_launched_in_bypass_should_allow_claudes_safety_checks() {
+        async fn allows(agent_type: &str, args: &[&str]) -> bool {
+            let tmp = TempDir::new().unwrap();
+            let pr = tmp.path().to_string_lossy().into_owned();
+            let engine = Engine::with_project_registry(tmp.path().join("projects.json")).unwrap();
+            engine
+                .login_env
+                .set(vec![("PATH".into(), "/usr/bin:/bin".into())])
+                .unwrap();
+            engine
+                .handle_request(Request::Init {
+                    project_root: pr.clone(),
+                })
+                .await;
+            let cfg = pu_core::types::default_agents()
+                .shift_remove(agent_type)
+                .unwrap();
+            let entry: pu_core::types::AgentEntry = serde_json::from_value(serde_json::json!({
+                "id": "ag-allow", "name": "allow", "agentType": agent_type, "status": "running",
+                "startedAt": "2026-01-01T00:00:00Z", "suspended": false,
+            }))
+            .unwrap();
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let launch = engine
+                .chat_launch(&pr, &cfg, &entry, &pr, None, &args)
+                .await
+                .unwrap_or_else(|_| panic!("{agent_type} launches"));
+            assert!(
+                !launch
+                    .env
+                    .iter()
+                    .any(|(key, _)| key == "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"),
+                "the waiver Claude ignores in -p mode is not set"
+            );
+            launch.allow_safety_checks
+        }
+
+        // given a Claude chat launched with bypass permissions, either spelling
+        for bypass in [
+            &["--dangerously-skip-permissions"][..],
+            &["--permission-mode", "bypassPermissions"],
+        ] {
+            assert!(allows("claude", bypass).await, "{bypass:?}");
+        }
+
+        // other modes and other agents
+        for (agent_type, args) in [
+            ("claude", &[][..]),
+            ("claude", &["--permission-mode", "default"]),
+            ("claude", &["--permission-mode", "acceptEdits"]),
+            ("claude", &["--permission-mode", "plan"]),
+            ("claude", &["--permission-mode", "auto"]),
+            ("codex", &["--dangerously-bypass-approvals-and-sandbox"]),
+            ("opencode", &[]),
+        ] {
+            assert!(!allows(agent_type, args).await, "{agent_type} {args:?}");
+        }
     }
 
     /// Claude Code's artifact gate is off in `-p` stream-json mode unless

@@ -83,6 +83,9 @@ pub struct Launch {
     pub model: Option<String>,
     /// Remote Control asked for in the launch flags (Claude).
     pub remote_control: Option<pu_core::conversation::RemoteControl>,
+    /// Allow Claude's safety-check asks while its current mode is bypass
+    /// permissions (a Claude chat launched with bypass permissions).
+    pub allow_safety_checks: bool,
     /// Shown once in the conversation: launch flags chat mode cannot
     /// honour, and why.
     pub launch_notes: Vec<String>,
@@ -3296,6 +3299,7 @@ impl ChatSession {
                 persist_fresh: start == Start::Switch && !resuming,
                 fork,
                 remote_control: self.launch.remote_control.clone(),
+                allow_safety_checks: self.launch.allow_safety_checks,
             },
         );
         let mut args = self.launch.args.clone();
@@ -5155,6 +5159,7 @@ done
             version: Default::default(),
             version_note: Default::default(),
             remote_control: None,
+            allow_safety_checks: false,
             launch_notes: Vec::new(),
             kind: DriverKind::Acp,
             command: "sh".into(),
@@ -8760,6 +8765,7 @@ rl.on('line', (line) => {
             version: None,
             version_note: None,
             remote_control: None,
+            allow_safety_checks: false,
             launch_notes: Vec::new(),
             workspace_context: None,
         };

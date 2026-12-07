@@ -182,6 +182,7 @@ impl Engine {
             version: None,
             version_note: None,
             remote_control: None,
+            allow_safety_checks: false,
             launch_notes: Vec::new(),
             workspace_context: None,
         };

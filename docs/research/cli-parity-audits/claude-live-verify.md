@@ -189,3 +189,12 @@ What the binary shows:
 
 So in chat (`-p` stream-json) mode, 2.1.337 ignores the waiver, and a bypass-launched chat still stops on these safety checks. The chat shows each one with its reason.
 
+## Safety checks allowed in a bypass chat (2026-12-07, Claude Code 2.1.337)
+
+Since Claude ignores its waiver in `-p` mode (above), the daemon opens a Claude chat launched in bypass permissions with the kit's `OpenOptions::allow_safety_checks` (kit `fix/cr4-claude`). `live_safety_allow.py` spawns one through the daemon with a temp HOME and `launchArgs.claude: --dangerously-skip-permissions`, and runs Haiku. It passed 2 of 2 (`live-safety-allow-evidence.ndjson`).
+
+| Step | Result | What happened |
+|---|---|---|
+| bypass: `rm -rf "$(dirname <tmp>/victim/x)"` | PASS | No card, and the folder was removed. The chat shows the warning "Allowed in Bypass Permissions: Dangerous rm operation on statically-unresolvable target: command substitution output", then the command. `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` was not in Claude's environment |
+| Plan, then the same kind of command | PASS | Plan mode did not run it: Claude presented a plan, which was denied. Nothing was allowed, and the folder was kept |
+
