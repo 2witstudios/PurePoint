@@ -58,7 +58,7 @@ import type { PiComposerAttachment } from '../../model/piChatDomain.ts';
 import { fileContent } from '../../model/workspace.ts';
 import { CODEX_AFTER_TURN } from '../../model/agentChatComposer.ts';
 import { plural } from '../../model/agentChatFormat.ts';
-import { answeredLine, planCardState } from '../../model/agentChatItems.ts';
+import { planCardState, questionLine } from '../../model/agentChatItems.ts';
 import {
   COMMIT_FORMAT,
   parseBranches,
@@ -476,22 +476,21 @@ export function AgentChatView({
       : undefined;
   const { runAction } = conversation;
   const openUrl = host.openUrl ?? openExternal;
-  // Answered questions fold into a quiet line after the item that was newest then (decision 11).
-  const [answered, setAnswered] = useState<readonly { anchor: string; text: string }[]>([]);
+  // A question that stops pending leaves a `question` item, whose quiet line is in the
+  // transcript (decision 11); announce the ones that arrive while the chat is open.
   const answer = async (request: RuntimeRequest, decision: Decision) => {
-    const anchor = items.findLast((item) => item.parent_item_id === undefined)?.id;
-    const sent = await conversation.respond(request.id, decision);
-    const line = answeredLine(request, decision);
-    if (!sent || line === null || anchor === undefined) return;
-    setAnswered((previous) => [...previous, { anchor, text: line }]);
-    announce(line);
+    await conversation.respond(request.id, decision);
   };
-  const notesAfter = useMemo(() => {
-    const notes = new Map<string, string[]>();
-    for (const note of answered)
-      notes.set(note.anchor, [...(notes.get(note.anchor) ?? []), note.text]);
-    return notes;
-  }, [answered]);
+  const seenQuestions = useRef<ReadonlySet<string> | null>(null);
+  const loaded = snapshot !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const questions = items.filter((item) => item.type === 'question');
+    const seen = seenQuestions.current;
+    seenQuestions.current = new Set(questions.map((item) => item.id));
+    if (seen === null) return;
+    for (const item of questions) if (!seen.has(item.id)) announce(questionLine(item));
+  }, [items, loaded, announce]);
   const limits = limitRows(session?.rate_limits ?? [], now);
   const limit = limitChip(session);
   const mcpActions = capabilities?.mcp_actions === true;
@@ -768,7 +767,6 @@ export function AgentChatView({
     openFile: host.openFile,
     loadImage,
     userActions,
-    notesAfter,
     plan: planActions,
     reviews: snapshot?.thread.driver === 'codex',
     retry: host.allowRetry === false ? undefined : retry,

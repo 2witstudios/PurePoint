@@ -5,6 +5,7 @@
 import { Fragment, type ReactNode, memo, useRef, useState } from 'react';
 import { truncateMiddle } from '../../model/agentChatFormat.ts';
 import {
+  questionLine,
   subagentAccessibleLabel,
   subagentProgressLine,
   webResultDomain,
@@ -78,23 +79,16 @@ export interface TranscriptContext {
   readonly retry?: (() => void) | undefined;
   /** Show Codex review results as findings (CX-D). */
   readonly reviews?: boolean | undefined;
-  /** Quiet lines shown after an item, such as an answered question ("Sent to linear · …"). */
-  readonly notesAfter?: ReadonlyMap<string, readonly string[]> | undefined;
 }
 
-/** "✓ Declined linear’s request": what an answered question leaves in the transcript. */
-function Notes({ itemIds, context }: { itemIds: readonly string[]; context: TranscriptContext }) {
-  const notes = itemIds.flatMap((id) => context.notesAfter?.get(id) ?? []);
-  return notes.map((note, index) => (
-    <div key={index} className="agent-chat-answered" data-testid="agent-chat-answered">
+/** "✓ Declined linear’s request": what a question leaves in the transcript (decision 11). */
+function QuestionLine({ item }: { item: Extract<Item, { type: 'question' }> }) {
+  return (
+    <div className="agent-chat-answered" data-testid="agent-chat-answered">
       <ChatIcon name="check" size={13} />
-      <span>{note}</span>
+      <span>{questionLine(item)}</span>
     </div>
-  ));
-}
-
-function blockItemIds(block: TranscriptBlock): string[] {
-  return block.kind === 'activity' ? block.items.map((item) => item.id) : [block.item.id];
+  );
 }
 
 // MARK: - Rows
@@ -425,6 +419,8 @@ function Block({
       return (
         <PlanProposalCard item={block.item} actions={context.plan} disclosures={disclosures} />
       );
+    case 'question':
+      return <QuestionLine item={block.item} />;
   }
 }
 
@@ -577,7 +573,6 @@ function AgentSection({
       {blocks.map((block) => (
         <Fragment key={block.kind === 'activity' ? `activity:${block.id}` : block.item.id}>
           <Block block={block} context={context} disclosures={disclosures} />
-          <Notes itemIds={blockItemIds(block)} context={context} />
         </Fragment>
       ))}
       {text.trim() !== '' && (
@@ -602,7 +597,6 @@ export function AgentChatTranscript({
       {sections.map((section) => (
         <Fragment key={section.kind === 'agent' ? `agent:${section.id}` : section.item.id}>
           <Section section={section} context={context} />
-          {section.kind !== 'agent' && <Notes itemIds={[section.item.id]} context={context} />}
         </Fragment>
       ))}
     </>
