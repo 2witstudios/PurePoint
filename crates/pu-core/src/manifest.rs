@@ -4,6 +4,7 @@ use crate::error::PuError;
 use crate::paths;
 use crate::types::{AgentEntry, Manifest, TriggerCheckpoint, TriggerState};
 
+mod snapshot;
 mod worktree_migration;
 pub use worktree_migration::{WorktreeMigrationReport, migrate_worktrees};
 
@@ -28,6 +29,13 @@ pub fn initialize_manifest(project_root: &Path, initial: &Manifest) -> Result<bo
 
 pub fn read_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     let started = std::time::Instant::now();
+    let path = paths::manifest_path(project_root);
+    if !paths::legacy_manifest_path(project_root).try_exists()?
+        && let Some(manifest) = snapshot::lookup(&path)
+    {
+        perf_event("manifest_snapshot_hit", started);
+        return Ok(manifest);
+    }
     let manifest = parse_manifest(project_root);
     perf_event("manifest_read", started);
     manifest
@@ -47,8 +55,20 @@ fn perf_event(op: &'static str, started: std::time::Instant) {
 }
 
 fn parse_manifest(project_root: &Path) -> Result<Manifest, PuError> {
-    let content = read_manifest_text(project_root)?;
-    let mut manifest: Manifest = serde_json::from_str(&content)?;
+    let path = paths::manifest_path(project_root);
+    let (content, stamp) = read_manifest_text(project_root)?;
+    let manifest = decode_manifest(&content)?;
+    match stamp {
+        Some(stamp) => snapshot::remember_read(&path, stamp, &manifest),
+        None => snapshot::forget(&path),
+    }
+    Ok(manifest)
+}
+
+/// The manifest as every reader sees it: live-only state cleared, pending
+/// trigger work restored to the vocabulary this binary uses.
+fn decode_manifest(content: &str) -> Result<Manifest, PuError> {
+    let mut manifest: Manifest = serde_json::from_str(content)?;
     manifest.validate_worktrees()?;
     for agent in agents_mut(&mut manifest) {
         agent.signal = None;
@@ -65,11 +85,12 @@ fn parse_manifest(project_root: &Path) -> Result<Manifest, PuError> {
     Ok(manifest)
 }
 
-fn read_manifest_text(project_root: &Path) -> Result<String, PuError> {
+/// The manifest's text and the file version it came from.
+fn read_manifest_text(project_root: &Path) -> Result<(String, Option<snapshot::Stamp>), PuError> {
     let legacy_exists = paths::legacy_manifest_path(project_root).try_exists()?;
-    match std::fs::read_to_string(paths::manifest_path(project_root)) {
+    match read_with_stamp(&paths::manifest_path(project_root)) {
         Ok(_) if legacy_exists => Err(PuError::ManifestLegacyConflict),
-        Ok(content) => Ok(content),
+        Ok(read) => Ok(read),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if legacy_exists || paths::manifest_backup_path(project_root).try_exists()? {
                 Err(PuError::ManifestMigrationRequired)
@@ -79,6 +100,17 @@ fn read_manifest_text(project_root: &Path) -> Result<String, PuError> {
         }
         Err(error) => Err(error.into()),
     }
+}
+
+/// Stamped from the open file, so a replacement landing mid-read cannot be
+/// mistaken for the version that was read.
+fn read_with_stamp(path: &Path) -> std::io::Result<(String, Option<snapshot::Stamp>)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let stamp = snapshot::Stamp::of(&file.metadata()?);
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    Ok((content, stamp))
 }
 
 pub fn write_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuError> {
@@ -109,11 +141,22 @@ fn persist_manifest(project_root: &Path, manifest: &Manifest) -> Result<(), PuEr
         }
     }
     let content = serde_json::to_string_pretty(&persisted)? + "\n";
-    write_atomic(&paths::manifest_path(project_root), content.as_bytes())?;
+    let path = paths::manifest_path(project_root);
+    // Forgotten first: should the write fail after the rename, the file is
+    // read again rather than trusted.
+    snapshot::forget(&path);
+    let stamp = write_atomic(&path, content.as_bytes())?;
+    // Decoding the text just written yields exactly what reading the file
+    // would, with no I/O.
+    if let (Some(stamp), Ok(written)) = (stamp, decode_manifest(&content)) {
+        snapshot::remember(&path, stamp, written);
+    }
     Ok(())
 }
 
-fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+/// Returns the stamp of the file renamed into place, taken before the rename
+/// so no later writer's file can be mistaken for it.
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<Option<snapshot::Stamp>> {
     use std::io::Write;
 
     // Atomic write: write to a temp file unique to this writer, fsync, then
@@ -121,7 +164,7 @@ fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_path = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
-    let write = || -> std::io::Result<()> {
+    let write = || -> std::io::Result<Option<snapshot::Stamp>> {
         let file = std::fs::File::create(&tmp_path)?;
         let mut writer = std::io::BufWriter::new(file);
         writer.write_all(content)?;
@@ -129,7 +172,10 @@ fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
             .into_inner()
             .map_err(std::io::IntoInnerError::into_error)?;
         file.sync_all()?;
-        crate::fs_retry::rename(&tmp_path, path)
+        let stamp = snapshot::Stamp::of(&file.metadata()?);
+        drop(file);
+        crate::fs_retry::rename(&tmp_path, path)?;
+        Ok(stamp)
     };
     // The temp name is unique per write, so a failed write must clean up after
     // itself or every failure leaves another file in .pu/.
