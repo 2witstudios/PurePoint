@@ -1592,11 +1592,10 @@ impl ChatSession {
         );
     }
 
-    /// Events the host learned outside the driver (such as the OpenCode
-    /// server connection's session info), applied as if the driver had sent
-    /// them.
-    /// The agent's own ID for a transcript item (an OpenCode message ID),
-    /// when the running driver knows it.
+    /// The agent's own ID anchoring a transcript item ([`Driver::native_id`]),
+    /// for an action route that acts through the agent's own API. Its meaning
+    /// is per agent (OpenCode: an assistant message ID). `None` when no
+    /// process runs or the driver keeps no link.
     pub async fn native_item_id(&self, item_id: &str) -> Option<String> {
         let inner = self.inner.lock().await;
         inner.process.as_ref()?.driver.native_id(item_id)
@@ -1607,6 +1606,9 @@ impl ChatSession {
         &self.launch
     }
 
+    /// Events the host learned outside the driver (such as the OpenCode
+    /// server connection's session info), applied as if the driver had sent
+    /// them.
     pub async fn apply_host_events(&self, events: Vec<Event>) {
         if events.is_empty() {
             return;
@@ -2275,6 +2277,33 @@ impl ChatSession {
             .collect()
     }
 
+    /// Keep each image the agent sent inline (`data_base64`) as a private
+    /// copy and take the base64 out, so no snapshot, event or saved
+    /// conversation carries it. One that cannot be kept is shown without
+    /// its image.
+    fn keep_inline_images(&self, effects: &mut [Effect]) {
+        let mut keep = |item: &mut pu_core::conversation::Item| {
+            if let ItemBody::GeneratedImage { data_base64, .. } = &mut item.body
+                && let Some(data) = data_base64.take()
+                && let Err(error) =
+                    crate::chat_attachments::keep_inline_generated(&self.agent_id, &item.id, &data)
+            {
+                tracing::warn!(agent = %self.agent_id, item = %item.id, %error, "could not keep a generated image");
+            }
+        };
+        for effect in effects {
+            match effect {
+                Effect::Event(event) => {
+                    if let Event::Item { item } = event.as_mut() {
+                        keep(item);
+                    }
+                }
+                Effect::NativeHistory { items, .. } => items.iter_mut().for_each(&mut keep),
+                _ => {}
+            }
+        }
+    }
+
     pub async fn read_attachment(
         &self,
         item_id: &str,
@@ -2290,13 +2319,21 @@ impl ChatSession {
                 .iter()
                 .find(|item| item.id == item_id)
                 .and_then(|item| match &item.body {
-                    ItemBody::GeneratedImage {
-                        path: Some(path), ..
-                    } if index == 0 => Some(path.clone()),
+                    ItemBody::GeneratedImage { path, .. } if index == 0 => Some(path.clone()),
                     _ => None,
                 })
         };
-        if let Some(path) = generated {
+        if let Some(None) = generated {
+            // Sent inline: the private copy kept when it arrived.
+            let agent_id = self.agent_id.clone();
+            let item_id = item_id.to_owned();
+            return tokio::task::spawn_blocking(move || {
+                crate::chat_attachments::read_inline_generated(&agent_id, &item_id, offset)
+            })
+            .await
+            .map_err(|error| ChatError::InvalidState(error.to_string()))?;
+        }
+        if let Some(Some(path)) = generated {
             let agent_id = self.agent_id.clone();
             let item_id = item_id.to_owned();
             let roots = self.generated_image_roots();
@@ -3724,6 +3761,7 @@ impl ChatSession {
             return false;
         };
         let mut effects = process.driver.handle(&frame);
+        self.keep_inline_images(&mut effects);
         if process.start == Start::List {
             let ready = !process.driver.starting();
             let broken = process.driver.broken();
@@ -4837,7 +4875,7 @@ mod tests {
         assert!(claude.generated_image_roots().is_empty());
     }
 
-    fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
+    pub(super) fn session(dir: &Path, script: &str) -> Arc<ChatSession> {
         ChatSession::new(
             "ag-test",
             "/project",
@@ -8345,6 +8383,12 @@ rl.on('line', (line) => {
             started.iter().map(|p| p.pid).collect::<Vec<_>>()
         );
     }
+}
+
+#[cfg(all(test, unix))]
+mod action_tests {
+    use super::tests::session;
+    use super::*;
 
     /// A driver standing in for an agent: answers `list_sessions` at once,
     /// `stats` only when the test says the agent replied, and nothing else.
@@ -8356,6 +8400,9 @@ rl.on('line', (line) => {
     impl Driver for ActionDriver {
         fn kind(&self) -> DriverKind {
             DriverKind::Acp
+        }
+        fn native_id(&self, item_id: &str) -> Option<String> {
+            (item_id == "user-1").then(|| "msg_native".to_owned())
         }
         fn capabilities(&self) -> Capabilities {
             Capabilities::default()
@@ -8459,6 +8506,24 @@ rl.on('line', (line) => {
             })
         );
         chat.stop().await;
+    }
+
+    #[tokio::test]
+    async fn given_a_running_driver_should_report_its_native_id_for_an_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chat, _, _) = action_session(dir.path()).await;
+
+        assert_eq!(
+            chat.native_item_id("user-1").await.as_deref(),
+            Some("msg_native")
+        );
+        assert_eq!(chat.native_item_id("other").await, None);
+        chat.stop().await;
+        assert_eq!(
+            chat.native_item_id("user-1").await,
+            None,
+            "no process, no link"
+        );
     }
 
     #[tokio::test]

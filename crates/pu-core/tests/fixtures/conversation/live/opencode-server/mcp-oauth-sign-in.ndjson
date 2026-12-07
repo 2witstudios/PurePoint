@@ -1,0 +1,22 @@
+{"note": {"setup": "OpenCode 2.1.3 under a private PurePoint daemon with isolated XDG config/data/state; the project's opencode.json declares a remote MCP server `oauthdemo` at http://127.0.0.1:18765/mcp, served by mcp-oauth-server.py (auto-approving OAuth: RFC 9728 + 8414 discovery, RFC 7591 registration, PKCE S256)"}}
+{"call": {"step": "init and spawn an OpenCode chat (no prompt)"}}
+{"dir": "out", "ipc": {"type": "init", "project_root": "/work"}}
+{"dir": "in", "ipc": {"type": "init_result", "created": true}}
+{"dir": "out", "ipc": {"type": "spawn", "project_root": "/work", "prompt": "", "agent": "opencode", "root": true}}
+{"dir": "in", "ipc": {"type": "spawn_result", "worktree_id": null, "agent_id": "ag-y3ctlaei", "status": "running"}}
+{"call": {"step": "the re-read shows the server needing sign-in"}}
+{"note": {"mcp_servers": [{"name": "oauthdemo", "status": "needs_auth"}]}}
+{"call": {"step": "mcp_authenticate"}}
+{"dir": "out", "ipc": {"type": "conversation_action", "agent_id": "ag-y3ctlaei", "action": {"type": "mcp_authenticate", "server": "oauthdemo"}}}
+{"dir": "in", "ipc": {"type": "conversation_action_result", "agent_id": "ag-y3ctlaei", "result": {"type": "auth_url", "url": "http://127.0.0.1:18765/authorize?response_type=code&client_id=client-79405f20&code_challenge=nhjygzx_uRFuBi46sYdRDSbmqof7bM53qOWkqOHXdIY&code_challenge_method=S256&redirect_uri=http%3A%2F%2F127.0.0.1%3A59371%2Fcallback&state=Xmik5eGcZRSqS97kE56sIwkqjCTLbBzJah5Xeee-Ctc&resource=http%3A%2F%2F127.0.0.1%3A18765%2Fmcp"}}}
+{"call": {"step": "the person's browser: open the auth URL, follow the redirect to the callback"}}
+{"note": {"authorize_redirects_to_loopback_callback": "http://127.0.0.1:59371/callback", "callback_status": "200"}}
+{"call": {"step": "the route follows the attempt, reconnects, and re-reads"}}
+{"note": {"mcp_servers": [{"name": "oauthdemo", "status": "connected"}]}}
+{"note": {"notices": ["Signing in to oauthdemo: Authorize oauthdemo in your browser. This window will close automatically. The sign-in finishes on this computer's browser.", "Signed in to oauthdemo."]}}
+{"dir": "out", "ipc": {"type": "agent_health", "project_root": "/work"}}
+{"dir": "in", "ipc": {"type": "agent_health_report", "agents": [], "companions": [{"agent_id": "ag-y3ctlaei", "agent": "opencode", "kind": "opencode serve", "directory": "/work", "running": true, "pid": 11037, "port": 59356, "loopback": true, "last_refresh_ms": 1796623188507}]}}
+{"call": {"step": "kill"}}
+{"dir": "out", "ipc": {"type": "kill", "project_root": "/work", "target": {"agent": "ag-y3ctlaei"}}}
+{"dir": "in", "ipc": {"type": "kill_result", "killed": ["ag-y3ctlaei"], "exit_codes": {}}}
+{"note": {"oauth_server_saw": ["POST /mcp 401", "GET /.well-known/oauth-protected-resource 200", "GET /.well-known/oauth-authorization-server 200", "POST /mcp 401", "GET /.well-known/oauth-protected-resource 200", "GET /.well-known/oauth-authorization-server 200", "POST /mcp 401", "GET /.well-known/oauth-protected-resource 200", "GET /.well-known/oauth-authorization-server 200", "POST /register 201", "GET /authorize 302", "POST /token 200", "POST /mcp 200", "POST /mcp 202", "GET /mcp 405", "POST /mcp 200", "DELETE /mcp 200", "POST /mcp 200", "POST /mcp 202", "POST /mcp 200", "GET /mcp 405", "DELETE /mcp 200"]}}

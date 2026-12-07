@@ -40,4 +40,5 @@ export type Event =
   | { type: 'queued'; message: QueuedMessage }
   | { type: 'unqueued'; id: string }
   | { type: 'delivery'; delivery: Delivery }
+  | { type: 'items_removed'; item_ids: Array<string> }
   | { type: 'activity'; activity?: Activity };

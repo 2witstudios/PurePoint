@@ -56,6 +56,14 @@ pub trait ActionRoute: Send + Sync {
     /// Called once when a chat of this agent type opens (spawned or
     /// restored), for a route that follows the session itself.
     fn attach(&self, _context: ActionContext) {}
+    /// What the route runs beside the chats of `project_root`, for
+    /// `agent_health`.
+    fn health<'a>(
+        &'a self,
+        _project_root: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Vec<pu_core::protocol::CompanionHealth>> + Send + 'a>> {
+        Box::pin(async { Vec::new() })
+    }
     /// Stop whatever the route runs (daemon shutdown).
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
@@ -105,6 +113,26 @@ impl Engine {
         for route in routes {
             route.attach(context.clone());
         }
+    }
+
+    /// What every registered route runs beside the project's chats.
+    pub(super) async fn route_health(
+        &self,
+        project_root: &str,
+    ) -> Vec<pu_core::protocol::CompanionHealth> {
+        let routes: Vec<Arc<dyn ActionRoute>> = self
+            .action_routes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        let mut all = Vec::new();
+        for route in routes {
+            all.extend(route.health(project_root).await);
+        }
+        all
     }
 
     /// Stop what every registered route runs.
@@ -173,7 +201,9 @@ impl Engine {
             return Self::agent_not_found(agent_id);
         };
         let capabilities = session.snapshot().await.capabilities;
-        if !capabilities.allows(&action) {
+        // Whether an agent lists sessions is known only once it has started;
+        // the listing itself starts it and refuses if it cannot.
+        if !capabilities.allows(&action) && action != ConversationAction::ListSessions {
             return chat_error(ChatError::Unsupported(action.name()));
         }
         let reply = match &action {
