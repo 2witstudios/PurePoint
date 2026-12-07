@@ -766,6 +766,15 @@ enum AgentChatCommands {
         return await perform(.review(target)) != nil
     }
 
+    /// A mode change from the chip or Shift+Tab, always sent: "Mode: Plan" when the agent took
+    /// it, nil when it refused (its reason is the chat's error).
+    static func changeMode(
+        _ mode: String, session: ConversationSessionInfo, setMode: (String) async -> Bool
+    ) async -> String? {
+        guard await setMode(mode) else { return nil }
+        return AgentChatModeCycle.announcement(AgentChatComposerGating.label(current: mode, options: session.modes) ?? mode)
+    }
+
     /// Implement plan on the plan card.
     static func implementPlan(itemId: String, perform: Perform) async -> Bool {
         await perform(.implementPlan(itemId: itemId)) != nil

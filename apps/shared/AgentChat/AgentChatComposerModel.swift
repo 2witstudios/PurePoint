@@ -233,12 +233,6 @@ nonisolated enum AgentChatModeCycle {
         return next == current ? nil : next
     }
 
-    /// Why the mode cannot change now: Codex refuses a mode change while its turn runs.
-    static func refusal(snapshot: ConversationSnapshot?, agentName: String) -> String? {
-        guard let snapshot, snapshot.thread.driver == "codex", snapshot.isRunning else { return nil }
-        return "Mode can’t change while \(agentName) is working"
-    }
-
     /// What the chip's change announces: "Mode: Plan".
     static func announcement(_ label: String) -> String { "Mode: \(label)" }
 }

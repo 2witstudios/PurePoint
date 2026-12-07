@@ -15,7 +15,8 @@ struct AgentChatActions {
     var interrupt: () -> Void
     var respond: (ConversationRequest, ConversationDecision) -> Void
     var setModel: ((String) -> Void)?
-    var setMode: ((String) -> Void)?
+    /// True when the agent took the mode.
+    var setMode: ((String) async -> Bool)?
     var sendNow: ((String) -> Void)?
     var unqueue: ((String) -> Void)?
     var compact: (() -> Void)?
@@ -39,7 +40,7 @@ struct AgentChatActions {
         steer: ((String, [ConversationAttachment], [ConversationMention], String) async -> Bool)? = nil,
         interrupt: @escaping () -> Void,
         respond: @escaping (ConversationRequest, ConversationDecision) -> Void,
-        setModel: ((String) -> Void)? = nil, setMode: ((String) -> Void)? = nil, sendNow: ((String) -> Void)? = nil,
+        setModel: ((String) -> Void)? = nil, setMode: ((String) async -> Bool)? = nil, sendNow: ((String) -> Void)? = nil,
         unqueue: ((String) -> Void)? = nil, compact: (() -> Void)? = nil, retry: (() -> Void)? = nil,
         upload: ((String, String, Data) async throws -> ConversationAttachment)? = nil,
         listFiles: (() async -> [ConversationFileEntry])? = nil,
@@ -85,7 +86,7 @@ struct AgentChatActions {
             interrupt: { [weak controls] in controls?.interrupt() },
             respond: { [weak controls] in controls?.respond(to: $0, decision: $1) },
             setModel: { [weak controls] in controls?.setModel($0) },
-            setMode: { [weak controls] in controls?.setMode($0) },
+            setMode: { [weak controls] in await controls?.setMode($0) ?? false },
             sendNow: { [weak controls] in controls?.sendNow(queuedId: $0) },
             unqueue: { [weak controls] in controls?.unqueue(queuedId: $0) },
             compact: { [weak controls] in controls?.compact() },

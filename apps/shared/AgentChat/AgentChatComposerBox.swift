@@ -220,7 +220,7 @@ struct AgentChatComposerBox: View {
             optionMenu(
                 options: session.modes, current: session.currentMode, label: label,
                 systemImage: session.currentMode == "plan" ? "list.bullet.clipboard" : "shield", filled: true,
-                accessibilityLabel: "Mode: \(label)", dimmed: modeRefusal != nil, flash: modeFlash,
+                accessibilityLabel: "Mode: \(label)", flash: modeFlash,
                 choose: chooseMode)
             .modifier(AgentChatShake(shakes: modeShake))
         }
@@ -298,7 +298,7 @@ struct AgentChatComposerBox: View {
 
     private func optionMenu(
         options: [ConversationOption], current: String?, label: String, systemImage: String?, filled: Bool,
-        accessibilityLabel: String, section: String? = nil, dimmed: Bool = false, flash: Bool = false,
+        accessibilityLabel: String, section: String? = nil, flash: Bool = false,
         choose: @escaping (String) -> Void
     ) -> some View {
         Menu {
@@ -324,7 +324,6 @@ struct AgentChatComposerBox: View {
             .overlay {
                 if flash { RoundedRectangle(cornerRadius: AgentChatTheme.radius10).strokeBorder(AgentChatTheme.accent) }
             }
-            .opacity(dimmed ? 0.5 : 1)
             .contentShape(RoundedRectangle(cornerRadius: AgentChatTheme.radius10))
         }
         .menuIndicator(.hidden)
@@ -356,42 +355,35 @@ struct AgentChatComposerBox: View {
             ?? session.modes.first?.label ?? ""
     }
 
-    /// Codex holds its mode while a turn runs.
-    private var modeRefusal: String? { AgentChatModeCycle.refusal(snapshot: snapshot, agentName: agentName) }
-
     private var canCycleMode: Bool {
         gating.modeChip && actions.setMode != nil && !(snapshot?.session.modeCycle.isEmpty ?? true)
     }
 
     private func cycleMode() {
         guard let session = snapshot?.session else { return }
-        if refuseModeChange() { return }
         guard let next = AgentChatModeCycle.next(current: session.currentMode, cycle: session.modeCycle) else { return }
         changeMode(to: next, session: session)
     }
 
     private func chooseMode(_ mode: String) {
-        guard let session = snapshot?.session, !refuseModeChange() else { return }
+        guard let session = snapshot?.session else { return }
         changeMode(to: mode, session: session)
     }
 
+    /// Every change is sent. An accepted one flashes the chip and is announced; a refusal
+    /// (Codex during its turn) shakes it, and the agent's reason shows as the chat's error.
     private func changeMode(to mode: String, session: ConversationSessionInfo) {
-        actions.setMode?(mode)
-        let label = AgentChatComposerGating.label(current: mode, options: session.modes) ?? mode
-        AgentChatAnnouncer.post(AgentChatModeCycle.announcement(label))
-        withAnimation(.easeOut(duration: 0.15)) { modeFlash = true }
+        guard let setMode = actions.setMode else { return }
         Task {
+            guard let announcement = await AgentChatCommands.changeMode(mode, session: session, setMode: setMode) else {
+                withAnimation(.linear(duration: 0.3)) { modeShake += 1 }
+                return
+            }
+            AgentChatAnnouncer.post(announcement)
+            withAnimation(.easeOut(duration: 0.15)) { modeFlash = true }
             try? await Task.sleep(for: .milliseconds(700))
             withAnimation(.easeIn(duration: 0.2)) { modeFlash = false }
         }
-    }
-
-    /// True, with a shake and the reason announced, when the agent cannot change mode now.
-    private func refuseModeChange() -> Bool {
-        guard let refusal = modeRefusal else { return false }
-        withAnimation(.linear(duration: 0.3)) { modeShake += 1 }
-        AgentChatAnnouncer.post(refusal)
-        return true
     }
 
     // MARK: - Menus

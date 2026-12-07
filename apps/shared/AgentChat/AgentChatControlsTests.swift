@@ -719,19 +719,20 @@ final class AgentChatComposerParityTests: XCTestCase {
         XCTAssertEqual(AgentChatModeCycle.announcement("Plan"), "Mode: Plan")
     }
 
-    func testCodexRefusesAModeChangeWhileItsTurnRuns() {
-        func s(_ driver: String, running: Bool) -> ConversationSnapshot {
-            decode(ConversationSnapshot.self, """
-                {"agent_id":"a1","revision":1,"thread":{"driver":"\(driver)"},"capabilities":{},
-                 "turn":\(running ? #"{"id":"t","status":"running"}"# : "null"),"items":[],"requests":[],"session":{}}
-                """)
-        }
-        XCTAssertEqual(
-            AgentChatModeCycle.refusal(snapshot: s("codex", running: true), agentName: "Codex"),
-            "Mode can’t change while Codex is working")
-        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: s("codex", running: false), agentName: "Codex"))
-        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: s("claude", running: true), agentName: "Claude"))
-        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: nil, agentName: "Codex"))
+    /// Decision 3 (as Windows): no client-side refusal. Every change is sent; only one the agent
+    /// took is announced, and Codex's refusal during its turn is the chat's error.
+    func testEveryModeChangeIsSentAndOnlyAnAcceptedOneIsAnnounced() async {
+        let session = decode(ConversationSessionInfo.self, """
+            {"current_mode":"default","modes":[{"id":"default","label":"Default"},{"id":"plan","label":"Plan"}],
+             "mode_cycle":["default","plan"]}
+            """)
+        var sent: [String] = []
+        let accepted = await AgentChatCommands.changeMode("plan", session: session) { sent.append($0); return true }
+        XCTAssertEqual(accepted, "Mode: Plan")
+        let refused = await AgentChatCommands.changeMode("default", session: session) { sent.append($0); return false }
+        XCTAssertNil(refused, "a refusal is not announced; the chip shakes and the error says why")
+        XCTAssertEqual(sent, ["plan", "default"], "sent even while Codex's turn runs")
+        XCTAssertEqual(session.modes.map(\.label), ["Default", "Plan"], "the picker offers Plan at any time")
     }
 
     func testOptionsRowsFollowTheSettingKinds() {

@@ -146,7 +146,10 @@ private final class AcpPointGuardConversation {
             interrupt: { [weak self] in self?.perform("interrupt") },
             respond: { [weak self] in self?.respond($0, $1) },
             setModel: { [weak self] in self?.perform("set_model", ["model": $0]) },
-            setMode: { [weak self] in self?.perform("set_mode", ["mode": $0]) },
+            setMode: { [weak self] in
+                self?.perform("set_mode", ["mode": $0])
+                return self != nil
+            },
             compact: { [weak self] in self?.perform("compact") },
             upload: { [weak self] in
                 guard let self else { throw CancellationError() }

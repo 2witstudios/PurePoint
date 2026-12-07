@@ -460,7 +460,19 @@ final class PhoneConversation: AgentConversationControls {
     }
 
     func setModel(_ model: String) { perform("conversation_set_model", ["model": model]) }
-    func setMode(_ mode: String) { perform("conversation_set_mode", ["mode": mode]) }
+    func setMode(_ mode: String) async -> Bool {
+        guard canAct else { return false }
+        defer { refresh() }
+        do {
+            _ = try await request(
+                "conversation_set_mode", ["machine": scope.machine, "agent_id": scope.agent, "mode": mode])
+            actionFailure = nil
+            return true
+        } catch {
+            actionFailure = error.localizedDescription
+            return false
+        }
+    }
     func setEffort(_ effort: String) { perform("conversation_set_effort", ["effort": effort]) }
     func setSetting(_ settingId: String, value: String) {
         perform("conversation_set_setting", ["setting_id": settingId, "value": value])
