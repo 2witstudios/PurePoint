@@ -493,6 +493,7 @@ impl ChatSession {
             kind: RequestKind::Question,
             title: "Resume a session".into(),
             detail: String::new(),
+            reason: None,
             options: Vec::new(),
             questions: vec![Question {
                 id: "session".into(),

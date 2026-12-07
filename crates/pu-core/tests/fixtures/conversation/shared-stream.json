@@ -228,7 +228,7 @@
       }
     ],
     "requests": [],
-    "revision": 58,
+    "revision": 60,
     "schema_version": 1,
     "session": {
       "account": {
@@ -1482,6 +1482,36 @@
     },
     {
       "event": {
+        "request": {
+          "detail": "rm -rf $(cat stale.txt)",
+          "id": "req-why",
+          "kind": "command",
+          "reason": "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation on statically-unresolvable target: command substitution output",
+          "status": "pending",
+          "title": "Run a command"
+        },
+        "type": "request"
+      },
+      "now_ms": 1620,
+      "revision": 58
+    },
+    {
+      "event": {
+        "request": {
+          "detail": "rm -rf $(cat stale.txt)",
+          "id": "req-why",
+          "kind": "command",
+          "reason": "Claude's safety check asks even in Bypass Permissions: Dangerous rm operation on statically-unresolvable target: command substitution output",
+          "status": "resolved",
+          "title": "Run a command"
+        },
+        "type": "request"
+      },
+      "now_ms": 1630,
+      "revision": 59
+    },
+    {
+      "event": {
         "capabilities": {
           "approvals": true,
           "attachments": true,
@@ -1504,8 +1534,8 @@
         },
         "type": "capabilities"
       },
-      "now_ms": 1620,
-      "revision": 58
+      "now_ms": 1640,
+      "revision": 60
     }
   ]
 }
