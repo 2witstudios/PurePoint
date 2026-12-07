@@ -59,7 +59,7 @@ temp paths replaced by `$TMP` and `$CODEX_HOME`. A full run takes about a minute
 
 ## Results (2026-12-07)
 
-Build: `pu/cli-codex` 15612786 (no daemon or CLI code changed after it), pinned to kit `cli-parity` 7ff31c2. 17/17 pass.
+Build: `pu/cli-codex` e22ead95, pinned to kit `cli-parity` 4a0d945 (it holds the kit's Codex gap tests, 887fad4). 17/17 pass.
 Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 
 | Step | Rows | Result | What was observed |
