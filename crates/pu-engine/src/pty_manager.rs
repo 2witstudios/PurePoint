@@ -204,6 +204,11 @@ const CLAUDE_INTERRUPT_GAP: Duration = Duration::from_millis(300);
 #[cfg(windows)]
 const STOP_EXIT_REPORT_WAIT: Duration = Duration::from_millis(500);
 
+/// A running agent to stop: its process group and the descendants that
+/// escaped it.
+#[cfg(unix)]
+type KillTarget = (Pid, Vec<i32>);
+
 /// Unix stop sequence: after SIGKILL, how long to wait for the exit report.
 #[cfg(unix)]
 const KILL_REPORT_WAIT: Duration = Duration::from_millis(100);
@@ -710,20 +715,25 @@ impl NativePtyHost {
         // different PGID and would escape killpg — those are killed by PID.
         let tree = snapshot_process_tree().await;
         let deadline = tokio::time::Instant::now() + grace_period;
-        let targets: Vec<Result<(Pid, Vec<i32>), std::io::Error>> = handles
+        // An agent whose exit is already reported is left alone: its pid may
+        // be reused by now, and must never lead to another process tree.
+        let targets: Vec<std::io::Result<Option<KillTarget>>> = handles
             .iter()
             .map(|handle| {
+                if handle.exit_rx.borrow().is_some() {
+                    return Ok(None);
+                }
                 let raw_pid: i32 = handle.pid.try_into().map_err(|_| {
                     std::io::Error::new(std::io::ErrorKind::InvalidInput, "PID out of i32 range")
                 })?;
-                Ok((
+                Ok(Some((
                     Pid::from_raw(raw_pid),
                     descendants_from_tree(&tree, raw_pid),
-                ))
+                )))
             })
             .collect();
 
-        for (pid, descendants) in targets.iter().flatten() {
+        for (pid, descendants) in targets.iter().flatten().flatten() {
             // SIGTERM the whole process group (graceful shutdown). The child
             // setsid()'d at spawn, so its PID is also its PGID. Targeting the
             // group reaps grandchildren (e.g. vitest worker forks under a user
@@ -742,7 +752,7 @@ impl NativePtyHost {
 
         let mut forced = false;
         for (handle, target) in handles.iter().zip(&targets) {
-            let Ok((pid, descendants)) = target else {
+            let Ok(Some((pid, descendants))) = target else {
                 continue;
             };
             if handle.exit_rx.borrow().is_some() {
@@ -1138,6 +1148,33 @@ mod tests {
             assert!(state.unwrap().exit_code.is_some());
         }
         assert!(elapsed < Duration::from_millis(500), "{elapsed:?}");
+    }
+
+    /// An agent whose exit was already reported is not signalled again (its
+    /// pid may belong to another process by now); it reports its own exit.
+    #[tokio::test(flavor = "current_thread")]
+    async fn given_an_agent_that_already_exited_should_report_its_exit_without_signalling() {
+        let host = NativePtyHost::new();
+        let exited = host.spawn(shell("exit 7")).await.unwrap();
+        assert!(
+            wait_for_exit(
+                &exited,
+                tokio::time::Instant::now() + Duration::from_secs(10)
+            )
+            .await
+        );
+        let running = host
+            .spawn(shell("echo ready; exec /bin/sleep 60"))
+            .await
+            .unwrap();
+        wait_for_output(&running, "ready").await;
+
+        let states = host
+            .kill_many(&[&exited, &running], Duration::from_secs(5))
+            .await;
+
+        assert_eq!(states[0].as_ref().unwrap().exit_code, Some(7));
+        assert!(states[1].as_ref().unwrap().exit_code.is_some());
     }
 
     /// Agents that ignore SIGTERM share one grace period, then get SIGKILL.

@@ -194,18 +194,27 @@ pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
 #[cfg(target_os = "macos")]
 pub fn proc_process_tree() -> Option<HashMap<i32, Vec<i32>>> {
     use std::mem::size_of;
-    // A NULL buffer asks for the current count; leave room for new processes.
+    // A NULL buffer asks for the current count. Leave room for processes
+    // started since, and grow until the list fits: a full buffer may have
+    // been cut short, which would hide descendants.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count <= 0 {
         return None;
     }
-    let mut pids: Vec<libc::pid_t> = vec![0; count as usize + 64];
-    let bytes = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).ok()?;
-    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    if listed <= 0 {
-        return None;
-    }
-    pids.truncate(listed as usize);
+    let mut capacity = count as usize + 64;
+    let pids = loop {
+        let mut pids: Vec<libc::pid_t> = vec![0; capacity];
+        let bytes = libc::c_int::try_from(pids.len() * size_of::<libc::pid_t>()).ok()?;
+        let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if listed <= 0 {
+            return None;
+        }
+        if (listed as usize) < capacity {
+            pids.truncate(listed as usize);
+            break pids;
+        }
+        capacity *= 2;
+    };
     let info_size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
     for pid in pids.into_iter().filter(|&pid| pid > 0) {
