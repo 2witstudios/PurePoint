@@ -172,6 +172,24 @@ nonisolated enum AgentChatFormat {
         return "Resets \(reset.formatted(day.month(.abbreviated).day())), \(time)"
     }
 
+    /// A session's age: "now", "40 min ago", "2 h ago", "Yesterday", "3 days ago", "Dec 4".
+    static func age(ms: Int64?, nowMs: Int64, locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard let ms else { return nil }
+        let seconds = max(0, (nowMs - ms) / 1000)
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(seconds / 60) min ago" }
+        let calendar = Self.calendar(locale: locale, timeZone: timeZone)
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+        let now = Date(timeIntervalSince1970: Double(nowMs) / 1000)
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if days == 0 { return "\(seconds / 3600) h ago" }
+        if days == 1 { return "Yesterday" }
+        if days < 7 { return "\(days) days ago" }
+        return date.formatted(
+            Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day())
+    }
+
     /// How long ago, coarsely: "12 min", "2 h", "3 days"; "now" under a minute.
     static func duration(sinceMs: Int64?, nowMs: Int64) -> String? {
         guard let sinceMs else { return nil }
@@ -584,20 +602,38 @@ nonisolated enum AgentChatMoreItem: String, Equatable, Sendable, CaseIterable, I
     var startsGroup: Bool { self == .review || self == .stats }
 }
 
-/// One row of Sessions…: in the agent's order (it reports no times), this chat tagged Current
-/// with no Open.
+/// One row of Sessions…: newest first by when it last changed (or started), sessions without a
+/// time after them in the agent's order; this chat tagged Current with no Open.
 nonisolated struct AgentChatSessionRow: Equatable, Sendable, Identifiable {
     let id: String
     /// The session's label (its title, or its first message), first line only; "Untitled" when blank.
     let title: String
     let isCurrent: Bool
+    /// "40 min ago", when the agent reports a time.
+    var age: String? = nil
 
-    static func rows(_ sessions: [ConversationNativeSession], currentId: String?) -> [AgentChatSessionRow] {
-        sessions.map { session in
+    /// "Open Fix stale daemon, 40 min ago".
+    var openLabel: String { "Open " + ([title, age].compactMap { $0 }.joined(separator: ", ")) }
+
+    static func rows(
+        _ sessions: [ConversationNativeSession], currentId: String?, nowMs: Int64 = ConversationSnapshot.nowMs(),
+        locale: Locale = .current, timeZone: TimeZone = .current
+    ) -> [AgentChatSessionRow] {
+        let ordered = sessions.enumerated().sorted { a, b in
+            switch (a.element.updatedAtMs ?? a.element.createdAtMs, b.element.updatedAtMs ?? b.element.createdAtMs) {
+            case let (x?, y?) where x != y: return x > y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.offset < b.offset
+            }
+        }
+        return ordered.map { _, session in
             let line = session.label.split(whereSeparator: \.isNewline).first
                 .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             return AgentChatSessionRow(
-                id: session.id, title: line.isEmpty ? "Untitled" : line, isCurrent: session.id == currentId)
+                id: session.id, title: line.isEmpty ? "Untitled" : line, isCurrent: session.id == currentId,
+                age: AgentChatFormat.age(
+                    ms: session.updatedAtMs ?? session.createdAtMs, nowMs: nowMs, locale: locale, timeZone: timeZone))
         }
     }
 }
