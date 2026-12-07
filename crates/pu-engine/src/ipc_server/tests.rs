@@ -1239,11 +1239,11 @@ async fn given_oversized_frame_should_reject_and_close_without_running_the_rest(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_oversized_frame_in_grid_stream_should_reject_and_close() {
+async fn given_oversized_frame_in_workspace_stream_should_reject_and_close() {
     let tmp = TempDir::new().unwrap();
     let (sock_path, project_root, handle) = initialized_server(&tmp).await;
-    let subscribe = Request::SubscribeGrid { project_root };
-    let subscribed: fn(&Response) -> bool = |r| matches!(r, Response::GridSubscribed);
+    let subscribe = Request::SubscribeWorkspace { project_root };
+    let subscribed: fn(&Response) -> bool = |r| matches!(r, Response::WorkspaceSubscribed);
     assert_oversized_frame_closes(&sock_path, Some((subscribe, subscribed))).await;
     handle.abort();
 }
@@ -1562,11 +1562,11 @@ async fn assert_invalid_bytes_close_stream(sock_path: &std::path::Path, subscrib
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn given_invalid_utf8_in_grid_stream_should_close_the_connection() {
+async fn given_invalid_utf8_in_workspace_stream_should_close_the_connection() {
     let tmp = TempDir::new().unwrap();
     let (sock_path, project_root, handle) = initialized_server(&tmp).await;
-    let subscribed: fn(&Response) -> bool = |r| matches!(r, Response::GridSubscribed);
-    let subscribe = (Request::SubscribeGrid { project_root }, subscribed);
+    let subscribed: fn(&Response) -> bool = |r| matches!(r, Response::WorkspaceSubscribed);
+    let subscribe = (Request::SubscribeWorkspace { project_root }, subscribed);
     assert_invalid_bytes_close_stream(&sock_path, subscribe).await;
     handle.abort();
 }
@@ -1578,5 +1578,166 @@ async fn given_invalid_utf8_in_status_stream_should_close_the_connection() {
     let subscribed: fn(&Response) -> bool = |r| matches!(r, Response::StatusSubscribed);
     let subscribe = (Request::SubscribeStatus { project_root }, subscribed);
     assert_invalid_bytes_close_stream(&sock_path, subscribe).await;
+    handle.abort();
+}
+
+// --- Workspace requests ---
+
+fn answer(
+    outcome: pu_core::protocol::WorkspaceOutcome,
+    message: &str,
+) -> pu_core::protocol::WorkspaceAnswer {
+    pu_core::protocol::WorkspaceAnswer {
+        outcome,
+        message: message.into(),
+        snapshot: None,
+        others: vec![],
+    }
+}
+
+/// Subscribes an app to `project_root`'s workspace stream.
+async fn workspace_app(sock_path: &std::path::Path, project_root: &str) -> (IpcReader, IpcWriter) {
+    let (reader, mut writer) = dial(sock_path).await.unwrap().into_split();
+    let mut reader = BufReader::new(reader);
+    write_line(
+        &mut writer,
+        &Request::SubscribeWorkspace {
+            project_root: project_root.into(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        read_response(&mut reader).await,
+        Response::WorkspaceSubscribed
+    ));
+    (reader, writer)
+}
+
+/// Sends one request on its own connection and reads the reply.
+async fn one_shot(sock_path: &std::path::Path, request: Request) -> Response {
+    let (reader, mut writer) = dial(sock_path).await.unwrap().into_split();
+    let mut reader = BufReader::new(reader);
+    write_line(&mut writer, &request).await;
+    read_response(&mut reader).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_a_workspace_command_should_return_the_apps_answer() {
+    use pu_core::protocol::{WorkspaceCommand, WorkspaceOutcome};
+    let tmp = TempDir::new().unwrap();
+    let (sock_path, project_root, handle) = initialized_server(&tmp).await;
+    let (mut app_reader, mut app_writer) = workspace_app(&sock_path, &project_root).await;
+
+    let request = Request::Workspace {
+        project_root: project_root.clone(),
+        caller: Some("ag-a".into()),
+        workspace: None,
+        command: WorkspaceCommand::ClosePane { pane: 2 },
+    };
+    let path = sock_path.clone();
+    let agent = tokio::spawn(async move { one_shot(&path, request).await });
+
+    let Response::WorkspaceEvent {
+        request_id,
+        caller,
+        command,
+        ..
+    } = read_response(&mut app_reader).await
+    else {
+        panic!("expected a workspace event");
+    };
+    assert_eq!(caller.as_deref(), Some("ag-a"));
+    assert_eq!(command, WorkspaceCommand::ClosePane { pane: 2 });
+    let sent = answer(WorkspaceOutcome::Applied, "Closed p2.");
+    write_line(
+        &mut app_writer,
+        &Request::AnswerWorkspace {
+            project_root: project_root.clone(),
+            request_id,
+            answer: sent.clone(),
+        },
+    )
+    .await;
+
+    match agent.await.unwrap() {
+        Response::WorkspaceResult { answer } => assert_eq!(answer, sent),
+        other => panic!("expected the app's answer, got {other:?}"),
+    }
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_no_app_showing_the_project_should_say_so() {
+    let tmp = TempDir::new().unwrap();
+    let (sock_path, project_root, handle) = initialized_server(&tmp).await;
+    let resp = one_shot(
+        &sock_path,
+        Request::Workspace {
+            project_root,
+            caller: None,
+            workspace: None,
+            command: pu_core::protocol::WorkspaceCommand::Snapshot { all: false },
+        },
+    )
+    .await;
+    assert!(
+        matches!(resp, Response::Error { ref code, .. } if code == "NO_APP"),
+        "{resp:?}"
+    );
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn given_two_apps_answering_should_return_the_first_answer() {
+    use pu_core::protocol::{WorkspaceCommand, WorkspaceOutcome};
+    let tmp = TempDir::new().unwrap();
+    let (sock_path, project_root, handle) = initialized_server(&tmp).await;
+    let mut apps = vec![
+        workspace_app(&sock_path, &project_root).await,
+        workspace_app(&sock_path, &project_root).await,
+    ];
+    let request = Request::Workspace {
+        project_root: project_root.clone(),
+        caller: None,
+        workspace: None,
+        command: WorkspaceCommand::Snapshot { all: false },
+    };
+    let path = sock_path.clone();
+    let agent = tokio::spawn(async move { one_shot(&path, request).await });
+    let mut ids = Vec::new();
+    for (reader, _) in apps.iter_mut() {
+        let Response::WorkspaceEvent { request_id, .. } = read_response(reader).await else {
+            panic!("expected a workspace event");
+        };
+        ids.push(request_id);
+    }
+    assert_eq!(ids[0], ids[1], "every app sees the same request");
+    let answer_from = |i: usize| Request::AnswerWorkspace {
+        project_root: project_root.clone(),
+        request_id: ids[i].clone(),
+        answer: answer(WorkspaceOutcome::Unchanged, &format!("app {i}")),
+    };
+    write_line(&mut apps[1].1, &answer_from(1)).await;
+    match agent.await.unwrap() {
+        Response::WorkspaceResult { answer } => assert_eq!(answer.message, "app 1"),
+        other => panic!("expected an answer, got {other:?}"),
+    }
+    // The late answer is dropped, and that app keeps receiving commands.
+    write_line(&mut apps[0].1, &answer_from(0)).await;
+    let next = Request::Workspace {
+        project_root: project_root.clone(),
+        caller: None,
+        workspace: None,
+        command: WorkspaceCommand::Snapshot { all: true },
+    };
+    let path = sock_path.clone();
+    let _agent = tokio::spawn(async move { one_shot(&path, next).await });
+    assert!(matches!(
+        read_response(&mut apps[0].0).await,
+        Response::WorkspaceEvent {
+            command: WorkspaceCommand::Snapshot { all: true },
+            ..
+        }
+    ));
     handle.abort();
 }

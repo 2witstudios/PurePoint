@@ -11,7 +11,6 @@ import type { ChannelMessage } from './ChannelMessage';
 import type { Delivery } from './Delivery';
 import type { Event } from './Event';
 import type { FsEntry } from './FsEntry';
-import type { GridCommand } from './GridCommand';
 import type { InventoryReport } from './InventoryReport';
 import type { ReadReport } from './ReadReport';
 import type { RuntimeRequest } from './RuntimeRequest';
@@ -22,6 +21,8 @@ import type { SwarmDefInfo } from './SwarmDefInfo';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TemplateInfo } from './TemplateInfo';
 import type { TriggerInfo } from './TriggerInfo';
+import type { WorkspaceAnswer } from './WorkspaceAnswer';
+import type { WorkspaceCommand } from './WorkspaceCommand';
 import type { WorktreeDiffEntry } from './WorktreeDiffEntry';
 import type { WorktreeEntry } from './WorktreeEntry';
 import type { WorktreePulseEntry } from './WorktreePulseEntry';
@@ -93,7 +94,14 @@ export type Response =
   | { type: 'resync' }
   | { type: 'pty_size'; cols: number; rows: number; owner_client_id: string | null }
   | { type: 'output'; agent_id: string; data: string }
-  | { type: 'browser_tab'; tab: BrowserTabInfo }
+  | {
+      type: 'browser_tab';
+      tab: BrowserTabInfo;
+      /**
+       * `Open` answered an existing tab of the same opener on the same address.
+       */
+      reused?: boolean;
+    }
   | { type: 'browser_tabs'; tabs: Array<BrowserTabInfo> }
   | {
       type: 'browser_snapshot';
@@ -130,9 +138,16 @@ export type Response =
     }
   | { type: 'browser_tab_state'; tab: BrowserTabInfo }
   | { type: 'browser_tab_closed'; tab_id: string }
-  | { type: 'grid_subscribed' }
-  | { type: 'grid_layout'; layout: JsonValue }
-  | { type: 'grid_event'; project_root: string; command: GridCommand }
+  | { type: 'workspace_subscribed' }
+  | {
+      type: 'workspace_event';
+      project_root: string;
+      request_id: string;
+      caller?: string | null;
+      workspace?: string | null;
+      command: WorkspaceCommand;
+    }
+  | { type: 'workspace_result'; answer: WorkspaceAnswer }
   | { type: 'conversation'; snapshot: Snapshot }
   | { type: 'conversation_subscribed'; snapshot: Snapshot }
   | {

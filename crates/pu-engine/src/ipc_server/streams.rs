@@ -180,35 +180,38 @@ async fn write_size(
     .await
 }
 
-/// Streaming grid subscription: forwards GridEvent broadcasts to subscriber,
-/// accepts incoming GridCommand requests from the subscriber connection.
-pub(super) async fn handle_grid_stream(
+/// Streaming workspace subscription: forwards workspace commands to the app and reads its
+/// `AnswerWorkspace` frames back (answers get no reply on the stream).
+pub(super) async fn handle_workspace_stream(
     reader: &mut IpcReader,
     partial: &mut Vec<u8>,
     writer: &mut IpcWriter,
     engine: &Engine,
     project_root: &str,
+    mut rx: tokio::sync::broadcast::Receiver<crate::engine::WorkspaceRequest>,
 ) -> bool {
-    let mut rx = engine.subscribe_grid(project_root).await;
     let pr = project_root.to_string();
 
-    tracing::debug!(project_root, "grid stream started");
+    tracing::debug!(project_root, "workspace stream started");
 
     loop {
         tokio::select! {
             result = rx.recv() => {
                 match result {
-                    Ok(command) => {
-                        let resp = Response::GridEvent {
+                    Ok(request) => {
+                        let resp = Response::WorkspaceEvent {
                             project_root: pr.clone(),
-                            command,
+                            request_id: request.request_id,
+                            caller: request.caller,
+                            workspace: request.workspace,
+                            command: request.command,
                         };
                         if write_response(writer, &resp).await.is_err() {
                             break;
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!(project_root, "grid subscriber lagged {n} messages");
+                        tracing::warn!(project_root, "workspace subscriber lagged {n} messages");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -225,18 +228,15 @@ pub(super) async fn handle_grid_stream(
                     Err(_) => return false,
                 };
                 match parse_stream_request(&line) {
-                    Some(Request::GridCommand { command, .. }) => {
-                        let resp = engine.handle_grid_command(&pr, command).await;
-                        if write_response(writer, &resp).await.is_err() {
-                            break;
-                        }
+                    Some(Request::AnswerWorkspace { request_id, answer, .. }) => {
+                        engine.answer_workspace(&request_id, answer);
                     }
                     _ => break,
                 }
             }
         }
     }
-    tracing::debug!(project_root, "grid stream ended");
+    tracing::debug!(project_root, "workspace stream ended");
     true
 }
 

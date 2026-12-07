@@ -91,6 +91,7 @@ impl Tab {
             can_go_forward: false,
             width: viewport.width,
             height: viewport.height,
+            opener: None,
         };
         Self {
             target_id,
@@ -139,6 +140,20 @@ impl Tab {
 
     pub fn driver(&self) -> BrowserDriver {
         self.info.borrow().driver
+    }
+
+    /// Record the agent that opened this tab (`None`: the person).
+    pub fn set_opener(&self, opener: Option<String>) {
+        self.info.send_if_modified(|info| {
+            let changed = info.opener != opener;
+            info.opener = opener;
+            changed
+        });
+    }
+
+    /// The tab shows `url` (a normalized address), ignoring a trailing slash.
+    pub fn shows(&self, url: &str) -> bool {
+        self.info.borrow().url.trim_end_matches('/') == url.trim_end_matches('/')
     }
 
     pub fn set_driver(&self, driver: BrowserDriver) {

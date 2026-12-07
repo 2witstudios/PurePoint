@@ -1584,7 +1584,7 @@ nonisolated struct DynamicCodingKey: CodingKey {
 
 nonisolated enum DaemonProtocol {
     /// The protocol this app speaks. A daemon reporting another version is incompatible.
-    static let version = 19
+    static let version = 20
 
     // v18 only adds explicit reopen. Remote v17 daemons can still open
     // projects via Init and serve the rest of the desktop protocol.

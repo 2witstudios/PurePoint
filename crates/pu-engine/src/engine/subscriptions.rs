@@ -1,70 +1,102 @@
 use pu_core::error::PuError;
 use pu_core::manifest;
-use pu_core::protocol::{AgentStatusReport, GridCommand, Response};
+use pu_core::protocol::{AgentStatusReport, Response, WorkspaceAnswer, WorkspaceCommand};
 use pu_core::types::{AgentEntry, AgentLocation, AgentStatus, WorktreeEntry};
 use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use super::Engine;
 
+/// How long a workspace command waits for an app's answer.
+const WORKSPACE_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A workspace command on its way to the apps.
+#[derive(Debug, Clone)]
+pub struct WorkspaceRequest {
+    pub request_id: String,
+    pub caller: Option<String>,
+    pub workspace: Option<String>,
+    pub command: WorkspaceCommand,
+}
+
 impl Engine {
-    // --- Grid ---
+    // --- Workspace ---
 
-    pub(super) async fn handle_subscribe_grid(&self, project_root: &str) -> Response {
-        self.ensure_grid_channel(project_root).await;
-        Response::GridSubscribed
+    pub(super) async fn handle_subscribe_workspace(&self, project_root: &str) -> Response {
+        self.workspace_channel(project_root).await;
+        Response::WorkspaceSubscribed
     }
 
-    pub async fn handle_grid_command(&self, project_root: &str, command: GridCommand) -> Response {
-        // For GetLayout, read the workspace layout file directly. `grid-layout.json` is
-        // the pre-workspace format; the macOS app migrates it away on first load, so it is
-        // only still here for a project that app has not opened since the change.
-        if matches!(command, GridCommand::GetLayout) {
-            let root = project_root.to_string();
-            return match tokio::task::spawn_blocking(move || {
-                let pu_dir = pu_core::paths::pu_dir(std::path::Path::new(&root));
-                std::fs::read_to_string(pu_dir.join("workspaces.json"))
-                    .or_else(|_| std::fs::read_to_string(pu_dir.join("grid-layout.json")))
-            })
-            .await
-            {
-                Ok(Ok(contents)) => match serde_json::from_str(&contents) {
-                    Ok(layout) => Response::GridLayout { layout },
-                    Err(e) => Response::Error {
-                        code: "PARSE_ERROR".into(),
-                        message: format!("invalid grid layout JSON: {e}"),
-                    },
-                },
-                _ => Response::GridLayout {
-                    layout: serde_json::Value::Null,
-                },
-            };
-        }
-
-        // Broadcast mutation commands to subscribers
-        let channels = self.grid_channels.lock().await;
-        if let Some(tx) = channels.get(project_root) {
-            let _ = tx.send(command.clone());
-        }
-        Response::Ok
-    }
-
-    async fn ensure_grid_channel(&self, project_root: &str) {
-        let mut channels = self.grid_channels.lock().await;
-        channels
-            .entry(project_root.to_string())
-            .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
-    }
-
-    /// Get a grid broadcast receiver for a project (used by IPC server for streaming).
-    pub async fn subscribe_grid(
+    /// Hand `command` to the apps showing `project_root` and wait for the first answer.
+    pub(super) async fn handle_workspace(
         &self,
         project_root: &str,
-    ) -> tokio::sync::broadcast::Receiver<GridCommand> {
-        let mut channels = self.grid_channels.lock().await;
-        let tx = channels
+        caller: Option<String>,
+        workspace: Option<String>,
+        command: WorkspaceCommand,
+    ) -> Response {
+        let tx = self.workspace_channel(project_root).await;
+        if tx.receiver_count() == 0 {
+            return Response::Error {
+                code: "NO_APP".into(),
+                message: "No PurePoint app has this project open, so there is no workspace to \
+                          change. Ask the person to open the project in PurePoint."
+                    .into(),
+            };
+        }
+        let seq = self.workspace_seq.fetch_add(1, Ordering::Relaxed);
+        let request_id = format!("w{seq}");
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
+        self.workspace_waiters
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), answer_tx);
+        let _ = tx.send(WorkspaceRequest {
+            request_id: request_id.clone(),
+            caller,
+            workspace,
+            command,
+        });
+        let answer = tokio::time::timeout(WORKSPACE_ANSWER_TIMEOUT, answer_rx).await;
+        self.workspace_waiters.lock().unwrap().remove(&request_id);
+        match answer {
+            Ok(Ok(answer)) => Response::WorkspaceResult { answer },
+            _ => Response::Error {
+                code: "NO_ANSWER".into(),
+                message: format!(
+                    "The PurePoint app did not answer within {}s; the workspace may or may not \
+                     have changed. Run `pu workspace` to see it.",
+                    WORKSPACE_ANSWER_TIMEOUT.as_secs()
+                ),
+            },
+        }
+    }
+
+    /// An app's answer to request `request_id`; the first answer wins, later ones are dropped.
+    pub(crate) fn answer_workspace(&self, request_id: &str, answer: WorkspaceAnswer) {
+        if let Some(tx) = self.workspace_waiters.lock().unwrap().remove(request_id) {
+            let _ = tx.send(answer);
+        }
+    }
+
+    async fn workspace_channel(
+        &self,
+        project_root: &str,
+    ) -> tokio::sync::broadcast::Sender<WorkspaceRequest> {
+        let mut channels = self.workspace_channels.lock().await;
+        channels
             .entry(project_root.to_string())
-            .or_insert_with(|| tokio::sync::broadcast::channel(64).0);
-        tx.subscribe()
+            .or_insert_with(|| tokio::sync::broadcast::channel(64).0)
+            .clone()
+    }
+
+    /// Workspace requests for a project (used by the IPC server for streaming).
+    pub async fn subscribe_workspace(
+        &self,
+        project_root: &str,
+    ) -> tokio::sync::broadcast::Receiver<WorkspaceRequest> {
+        self.workspace_channel(project_root).await.subscribe()
     }
 
     // --- Project Registry Push ---

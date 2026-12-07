@@ -6,7 +6,6 @@ import type { BrowserOp } from './BrowserOp';
 import type { ChannelReference } from './ChannelReference';
 import type { Decision } from './Decision';
 import type { GitHookInput } from './GitHookInput';
-import type { GridCommand } from './GridCommand';
 import type { InventoryKind } from './InventoryKind';
 import type { KillTarget } from './KillTarget';
 import type { Mention } from './Mention';
@@ -16,6 +15,8 @@ import type { SpawnPlacement } from './SpawnPlacement';
 import type { SuspendTarget } from './SuspendTarget';
 import type { SwarmRosterEntryPayload } from './SwarmRosterEntryPayload';
 import type { TriggerActionPayload } from './TriggerActionPayload';
+import type { WorkspaceAnswer } from './WorkspaceAnswer';
+import type { WorkspaceCommand } from './WorkspaceCommand';
 
 export type Request =
   | {
@@ -258,9 +259,24 @@ export type Request =
       cancel_on_disconnect?: boolean;
     }
   | { type: 'resize'; agent_id: string; cols: number; rows: number }
-  | { type: 'subscribe_grid'; project_root: string }
+  | { type: 'subscribe_workspace'; project_root: string }
   | { type: 'subscribe_status'; project_root: string }
-  | { type: 'grid_command'; project_root: string; command: GridCommand }
+  | {
+      type: 'workspace';
+      project_root: string;
+      /**
+       * The agent asking (`PU_AGENT_ID`): commands act on its workspace and record it as the
+       * opener of what they create. `None` for the person.
+       */
+      caller?: string | null;
+      /**
+       * A workspace named explicitly (id or sidebar name); `None` means the caller's, or the
+       * one on screen when there is no caller.
+       */
+      workspace?: string | null;
+      command: WorkspaceCommand;
+    }
+  | { type: 'answer_workspace'; project_root: string; request_id: string; answer: WorkspaceAnswer }
   | { type: 'browser'; project_root: string; op: BrowserOp }
   | { type: 'browser_attach'; project_root: string; tab_id?: string | null }
   | { type: 'rename'; project_root: string; agent_id: string; name: string }

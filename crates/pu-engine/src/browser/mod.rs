@@ -883,10 +883,35 @@ impl BrowserManager {
                 };
                 return Ok(Response::BrowserTabs { tabs });
             }
-            BrowserOp::Open { url } => {
+            BrowserOp::Open { url, opener } => {
+                let url = url.filter(|u| !u.trim().is_empty());
                 // Counted as a pending open from inside `get_or_launch`.
                 let instance = self.get_or_launch(root).await?;
                 instance.touch();
+                // An agent opening a page it already has open gets that page back, reloaded.
+                let reusable = match (&opener, &url) {
+                    (Some(agent), Some(url)) => {
+                        let url = normalize_url(url);
+                        instance.tab_list().into_iter().find(|tab| {
+                            tab.info().opener.as_deref() == Some(agent.as_str()) && tab.shows(&url)
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(tab) = reusable {
+                    instance
+                        .pending_opens
+                        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    if tab.driver() != BrowserDriver::Human
+                        && let Some(url) = &url
+                    {
+                        navigate(&instance.cdp, &tab, url).await?;
+                    }
+                    return Ok(Response::BrowserTab {
+                        tab: tab.info(),
+                        reused: true,
+                    });
+                }
                 let tab = match instance.create_tab().await {
                     Ok(tab) => tab,
                     Err(error) => {
@@ -897,7 +922,8 @@ impl BrowserManager {
                         return Err(error);
                     }
                 };
-                if let Some(url) = url.filter(|u| !u.trim().is_empty())
+                tab.set_opener(opener);
+                if let Some(url) = url
                     && let Err(error) = navigate(&instance.cdp, &tab, &url).await
                 {
                     // The caller never learns this tab's id, so it must not linger:
@@ -917,7 +943,10 @@ impl BrowserManager {
                 instance
                     .pending_opens
                     .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                return Ok(Response::BrowserTab { tab: tab.info() });
+                return Ok(Response::BrowserTab {
+                    tab: tab.info(),
+                    reused: false,
+                });
             }
             BrowserOp::Close { tab_id } => {
                 let instance = self.running(root).await?;
@@ -947,11 +976,17 @@ impl BrowserManager {
             BrowserOp::Open { .. } | BrowserOp::List | BrowserOp::Close { .. } => unreachable!(),
             BrowserOp::Navigate { url, .. } => {
                 navigate(cdp, &tab, &url).await?;
-                Ok(Response::BrowserTab { tab: tab.info() })
+                Ok(Response::BrowserTab {
+                    tab: tab.info(),
+                    reused: false,
+                })
             }
             BrowserOp::History { direction, .. } => {
                 history(cdp, &tab, direction).await?;
-                Ok(Response::BrowserTab { tab: tab.info() })
+                Ok(Response::BrowserTab {
+                    tab: tab.info(),
+                    reused: false,
+                })
             }
             BrowserOp::Snapshot { .. } => {
                 // Refs continue one sequence per tab (e3 never comes back), so an agent's
@@ -1057,7 +1092,10 @@ impl BrowserManager {
                     .unwrap_or(DEFAULT_WAIT)
                     .min(MAX_WAIT);
                 wait(cdp, &tab, text.as_deref(), timeout).await?;
-                Ok(Response::BrowserTab { tab: tab.info() })
+                Ok(Response::BrowserTab {
+                    tab: tab.info(),
+                    reused: false,
+                })
             }
             BrowserOp::Control { driver, .. } => {
                 // Control belongs to a person at a pane: with no pane watching the tab,
@@ -1075,7 +1113,10 @@ impl BrowserManager {
                 } else {
                     tab.set_driver(driver);
                 }
-                Ok(Response::BrowserTab { tab: tab.info() })
+                Ok(Response::BrowserTab {
+                    tab: tab.info(),
+                    reused: false,
+                })
             }
             BrowserOp::Input { event, .. } => {
                 dispatch_input(cdp, &tab, event);

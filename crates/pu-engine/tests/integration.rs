@@ -2,7 +2,9 @@
 // Windows the named pipe derived from the same socket path.
 
 use pu_core::canon::CanonicalPath;
-use pu_core::protocol::{GridCommand, PROTOCOL_VERSION, Request, Response};
+use pu_core::protocol::{
+    PROTOCOL_VERSION, Request, Response, WorkspaceAnswer, WorkspaceCommand, WorkspaceOutcome,
+};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -339,53 +341,13 @@ async fn given_kill_nonexistent_agent_should_return_kill_result() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn given_grid_get_layout_should_return_layout() {
-    let h = TestHarness::new().await;
-
-    let resp = h
-        .send(&Request::GridCommand {
-            project_root: h.project_root(),
-            command: pu_core::protocol::GridCommand::GetLayout,
-        })
-        .await;
-    assert!(
-        matches!(resp, Response::GridLayout { .. }),
-        "expected GridLayout, got {resp:?}"
-    );
-
-    h.shutdown().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn given_grid_split_should_succeed() {
-    let h = TestHarness::new().await;
-
-    let resp = h
-        .send(&Request::GridCommand {
-            project_root: h.project_root(),
-            command: pu_core::protocol::GridCommand::Split {
-                workspace_id: None,
-                leaf_id: None,
-                axis: "v".into(),
-            },
-        })
-        .await;
-    assert!(
-        !matches!(resp, Response::Error { .. }),
-        "expected success for grid split, got {resp:?}"
-    );
-
-    h.shutdown().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn given_tab_command_should_be_accepted_and_broadcast_to_grid_subscribers() {
-    // given — a subscriber streaming grid events for the project
+async fn given_workspace_command_should_reach_the_app_and_return_its_answer() {
+    // given — an app streaming workspace commands for the project
     let h = TestHarness::new().await;
     let stream = connect(&h.sock).await.unwrap();
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
-    let subscribe = serde_json::to_string(&Request::SubscribeGrid {
+    let subscribe = serde_json::to_string(&Request::SubscribeWorkspace {
         project_root: h.project_root(),
     })
     .unwrap();
@@ -396,54 +358,72 @@ async fn given_tab_command_should_be_accepted_and_broadcast_to_grid_subscribers(
     let mut line = String::new();
     reader.read_line(&mut line).await.unwrap();
     let subscribed: Response = serde_json::from_str(line.trim()).unwrap();
-    assert!(matches!(subscribed, Response::GridSubscribed));
-    // The stream registers its receiver after acknowledging the subscription.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(matches!(subscribed, Response::WorkspaceSubscribed));
 
-    // when — another client sends a tab command
-    let resp = h
-        .send(&Request::GridCommand {
-            project_root: h.project_root(),
-            command: GridCommand::NewTab {
-                workspace_id: Some("ws-ag-a".into()),
-                leaf_id: Some(1),
-                agent_id: Some("ag-a".into()),
+    // when — an agent opens a tab, and the app answers
+    let command = WorkspaceCommand::OpenTab {
+        pane: Some(1),
+        new_pane: None,
+        agent_id: Some("ag-b".into()),
+    };
+    let request = Request::Workspace {
+        project_root: h.project_root(),
+        caller: Some("ag-a".into()),
+        workspace: None,
+        command: command.clone(),
+    };
+    let agent = h.send(&request);
+    let app = async {
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let Response::WorkspaceEvent {
+            project_root,
+            request_id,
+            caller,
+            workspace,
+            command: received,
+        } = serde_json::from_str(line.trim()).unwrap()
+        else {
+            panic!("expected a workspace event, got {line}");
+        };
+        assert_eq!(
+            project_root,
+            pu_core::canon::canonicalize(h.project_root())
+                .unwrap()
+                .to_string_lossy()
+        );
+        assert_eq!(caller.as_deref(), Some("ag-a"));
+        assert_eq!(workspace, None);
+        assert_eq!(received, command);
+        let answer = serde_json::to_string(&Request::AnswerWorkspace {
+            project_root,
+            request_id,
+            answer: WorkspaceAnswer {
+                outcome: WorkspaceOutcome::Applied,
+                message: "Opened ag-b in p1 (t4).".into(),
+                snapshot: None,
+                others: vec![],
             },
         })
-        .await;
-
-    // then — it is accepted and rebroadcast unchanged
-    assert!(matches!(resp, Response::Ok), "expected Ok, got {resp:?}");
-    line.clear();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        reader.read_line(&mut line),
-    )
+        .unwrap();
+        writer
+            .write_all(format!("{answer}\n").as_bytes())
+            .await
+            .unwrap();
+    };
+    let (resp, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(agent, app)
+    })
     .await
-    .expect("timed out waiting for GridEvent")
-    .unwrap();
-    let event: Response = serde_json::from_str(line.trim()).unwrap();
-    match event {
-        Response::GridEvent {
-            project_root,
-            command:
-                GridCommand::NewTab {
-                    workspace_id,
-                    leaf_id,
-                    agent_id,
-                },
-        } => {
-            assert_eq!(
-                project_root,
-                pu_core::canon::canonicalize(h.project_root())
-                    .unwrap()
-                    .to_string_lossy()
-            );
-            assert_eq!(workspace_id.as_deref(), Some("ws-ag-a"));
-            assert_eq!(leaf_id, Some(1));
-            assert_eq!(agent_id.as_deref(), Some("ag-a"));
+    .expect("timed out waiting for the workspace answer");
+
+    // then — the agent gets the app's answer
+    match resp {
+        Response::WorkspaceResult { answer } => {
+            assert_eq!(answer.outcome, WorkspaceOutcome::Applied);
+            assert_eq!(answer.message, "Opened ag-b in p1 (t4).");
         }
-        other => panic!("expected NewTab GridEvent, got {other:?}"),
+        other => panic!("expected WorkspaceResult, got {other:?}"),
     }
 
     drop(writer);
