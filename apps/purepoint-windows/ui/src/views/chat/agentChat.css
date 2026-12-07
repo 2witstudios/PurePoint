@@ -1001,6 +1001,20 @@ button.agent-chat-tool-line:focus-visible {
   font-weight: 600;
 }
 
+.agent-chat-approval-reason {
+  margin: 0;
+  color: var(--ac-warning-text);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
+}
+
+.agent-chat-approval-edit > .agent-chat-approval-reason {
+  padding: 0 16px 12px;
+}
+
 .agent-chat-approval-title .agent-chat-mono {
   flex: 1 1 auto;
   font-size: 13px;

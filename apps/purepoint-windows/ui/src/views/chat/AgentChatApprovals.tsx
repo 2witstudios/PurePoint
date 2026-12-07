@@ -317,6 +317,11 @@ function SignInCard({
 }
 
 /** An approval, question or plan the agent is waiting on, answered with its own options. */
+
+/** The safety check's reason under the heading: warning colour, wrapped, selectable. */
+function ReasonLine({ reason }: { reason: string | null }) {
+  return reason === null ? null : <p className="agent-chat-approval-reason">{reason}</p>;
+}
 export function AgentChatRequestCard({
   request,
   items,
@@ -379,6 +384,7 @@ export function AgentChatRequestCard({
             </>
           )}
         </div>
+        <ReasonLine reason={card.reason} />
         {change !== null && rows.length > 0 ? (
           <div className="agent-chat-approval-diff">
             <QuietScrollLayer axis="y" />
@@ -404,6 +410,7 @@ export function AgentChatRequestCard({
           <PurePointLogo size={22} />
           <span>{card.title}</span>
         </div>
+        <ReasonLine reason={card.reason} />
         {steps === null ? (
           detail !== '' && (
             <div className="agent-chat-approval-plan">
@@ -429,6 +436,7 @@ export function AgentChatRequestCard({
         <PurePointLogo size={22} />
         <span>{card.title}</span>
       </div>
+      <ReasonLine reason={card.reason} />
       {detail !== '' &&
         (card.kind === 'command' ? (
           <pre className="agent-chat-approval-command">
