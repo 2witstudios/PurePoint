@@ -1,14 +1,22 @@
 // CLI parity gap-closing round (docs/research/cli-parity-audits/gaps.md, surface W): the claims
 // the audit found untested or tested too weakly in the Windows chat.
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { Snapshot } from '../../protocol';
 import { announced, chat, daemon, renderChat, result } from './agentChatTestHarness.tsx';
+import { AgentChatView } from './AgentChatView.tsx';
 
 describe('SES-B: fork from a message', () => {
-  const forking = (driver: Snapshot['thread']['driver'], fork = true) =>
+  /** Two exchanges: Fork from here shows on the second message only (decision: never the first). */
+  const twoTurns: Snapshot['items'] = [
+    { id: 'u1', turn_id: 't1', status: 'completed', type: 'user_message', text: 'fix the test' },
+    { id: 'a1', turn_id: 't1', status: 'completed', type: 'assistant_message', text: 'Done.' },
+    { id: 'u2', turn_id: 't2', status: 'completed', type: 'user_message', text: 'now the docs' },
+    { id: 'a2', turn_id: 't2', status: 'completed', type: 'assistant_message', text: 'Updated.' },
+  ];
+  const forking = (driver: Snapshot['thread']['driver'], fork = true, items = twoTurns) =>
     daemon(
-      () => chat({ driver, capabilities: { fork } }),
+      () => chat({ driver, capabilities: { fork }, items }),
       (request) =>
         request.type === 'conversation_action' && request.action.type === 'fork'
           ? result({ type: 'spawned', agent_id: 'ag-7' })
@@ -18,60 +26,89 @@ describe('SES-B: fork from a message', () => {
   it.each([
     ['claude', 'claude'],
     ['codex', 'codex'],
-  ] as const)('given %s should fork from the message into a new tab', async (driver, agentType) => {
-    const fake = forking(driver);
-    const openAgent = vi.fn();
-    renderChat(fake.client, { openAgent }, agentType);
-    fireEvent.click(await screen.findByRole('button', { name: 'Fork from here' }));
-    await waitFor(() => {
-      expect(openAgent).toHaveBeenCalledWith('ag-7');
-    });
-    expect(fake.actions()).toContainEqual({
-      type: 'conversation_action',
-      agent_id: 'ag-1',
-      action: { type: 'fork', at_item_id: 'u1' },
-    });
-    expect(announced()).toBe('Forked from this message into a new tab');
+  ] as const)(
+    'given %s should fork before the message into a new tab holding it as a draft',
+    async (driver, agentType) => {
+      const fake = forking(driver);
+      const openAgent = vi.fn();
+      const view = renderChat(fake.client, { openAgent }, agentType);
+      const buttons = await screen.findAllByRole('button', { name: 'Fork from here' });
+      expect(buttons).toHaveLength(1);
+      fireEvent.click(buttons[0] ?? document.body);
+      await waitFor(() => {
+        expect(openAgent).toHaveBeenCalledWith('ag-7');
+      });
+      expect(fake.actions()).toContainEqual({
+        type: 'conversation_action',
+        agent_id: 'ag-1',
+        action: { type: 'fork', at_item_id: 'u2' },
+      });
+      expect(announced()).toBe('Forked into a new tab. The message is in its message box');
+      view.unmount();
+      // The new tab opens with the message waiting in its composer.
+      const forked = daemon(() => ({
+        ...chat({ driver, items: twoTurns.slice(0, 2) }),
+        agent_id: 'ag-7',
+      }));
+      render(
+        <AgentChatView agentId="ag-7" agentName="" agentType={agentType} client={forked.client} />,
+      );
+      expect(
+        await screen.findByRole('combobox', {
+          name: driver === 'codex' ? 'Message Codex' : 'Message Claude',
+        }),
+      ).toHaveValue('now the docs');
+    },
+  );
+
+  it('given only the first message, or earlier history omitted, should offer it only after the first', async () => {
+    const first = forking('claude', true, twoTurns.slice(0, 2));
+    const view = renderChat(first.client, { openAgent: vi.fn() });
+    await screen.findByText('fix the test');
+    expect(screen.queryByRole('button', { name: 'Fork from here' })).not.toBeInTheDocument();
+    view.unmount();
+
+    // With history omitted, the first message shown is not the conversation's first.
+    const omitted = daemon(() => ({
+      ...chat({ capabilities: { fork: true }, items: twoTurns.slice(0, 2) }),
+      omitted_items: 4,
+    }));
+    renderChat(omitted.client, { openAgent: vi.fn() });
+    expect(await screen.findByRole('button', { name: 'Fork from here' })).toBeInTheDocument();
   });
 
   it('given OpenCode (ACP), no fork capability or a host that cannot open chats should not offer it', async () => {
     const acp = forking('acp');
     const view = renderChat(acp.client, { openAgent: vi.fn() }, 'opencode');
-    await screen.findByText('fix the test');
+    await screen.findByText('now the docs');
     expect(screen.queryByRole('button', { name: 'Fork from here' })).not.toBeInTheDocument();
     view.unmount();
 
     const without = forking('claude', false);
     const second = renderChat(without.client, { openAgent: vi.fn() });
-    await screen.findByText('fix the test');
+    await screen.findByText('now the docs');
     expect(screen.queryByRole('button', { name: 'Fork from here' })).not.toBeInTheDocument();
     second.unmount();
 
     renderChat(forking('claude').client);
-    await screen.findByText('fix the test');
+    await screen.findByText('now the docs');
     expect(screen.queryByRole('button', { name: 'Fork from here' })).not.toBeInTheDocument();
   });
 
   it('given a refused fork should leave the chat as it was and open nothing', async () => {
     const fake = daemon(
-      () => chat({ capabilities: { fork: true } }),
+      () => chat({ capabilities: { fork: true }, items: twoTurns }),
       (request) =>
         request.type === 'conversation_action'
-          ? {
-              type: 'error',
-              code: 'unsupported',
-              message: 'Nothing comes before the first message to fork from.',
-            }
+          ? { type: 'error', code: 'unsupported', message: 'Claude cannot fork here.' }
           : undefined,
     );
     const openAgent = vi.fn();
     renderChat(fake.client, { openAgent });
     fireEvent.click(await screen.findByRole('button', { name: 'Fork from here' }));
-    expect(
-      await screen.findByText(/Nothing comes before the first message to fork from/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Claude cannot fork here/)).toBeInTheDocument();
     expect(openAgent).not.toHaveBeenCalled();
-    expect(within(document.body).queryByText('Forked from this message into a new tab')).toBeNull();
+    expect(screen.getByRole('combobox', { name: 'Message Claude' })).toHaveValue('');
   });
 });
 
@@ -301,6 +338,7 @@ describe('CX-C: Plan at any time', () => {
     );
     renderChat(fake.client, undefined, 'codex');
     const box = await screen.findByRole('combobox', { name: 'Message Codex' });
+    await screen.findByRole('button', { name: /^Mode: / }); // Mode chip loaded: the cycle is known.
     fireEvent.keyDown(box, { key: 'Tab', shiftKey: true });
     fireEvent.click(screen.getByRole('button', { name: /^Mode: Ask/ }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: /Plan/ }));
@@ -310,7 +348,7 @@ describe('CX-C: Plan at any time', () => {
     });
   });
 
-  it('given a running Codex turn should refuse the switch, say why and send nothing', async () => {
+  it('given a running Codex turn should leave the decision to Codex: a non-Plan switch goes through', async () => {
     const fake = daemon(() =>
       chat({
         driver: 'codex',
@@ -320,11 +358,17 @@ describe('CX-C: Plan at any time', () => {
       }),
     );
     renderChat(fake.client, undefined, 'codex');
-    const box = await screen.findByRole('combobox', { name: 'Message Codex' });
-    fireEvent.keyDown(box, { key: 'Tab', shiftKey: true });
-    expect(announced()).toBe('Mode can’t change while Codex is working');
-    expect(screen.getByRole('button', { name: /^Mode: Ask/ })).toBeInTheDocument();
-    expect(fake.actions()).toEqual([]);
+    fireEvent.click(await screen.findByRole('button', { name: /^Mode: Ask/ }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /Auto/ }));
+    await waitFor(() => {
+      expect(fake.actions()).toEqual([
+        { type: 'conversation_set_mode', agent_id: 'ag-1', mode: 'auto' },
+      ]);
+    });
+    await waitFor(() => {
+      expect(announced()).toBe('Mode: Auto');
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 
