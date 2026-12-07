@@ -162,6 +162,7 @@ pub fn to_read_records(snapshot: &Snapshot) -> Vec<crate::read::ReadRecord> {
                 path,
                 prompt,
                 revised_prompt,
+                ..
             } => out.push(rec(
                 &item.id,
                 RecordKind::Notice,
@@ -289,6 +290,7 @@ mod tests {
                     path: Some("/tmp/a.png".into()),
                     prompt: Some("a cat".into()),
                     revised_prompt: None,
+                    data_base64: None,
                 },
             ),
             (
