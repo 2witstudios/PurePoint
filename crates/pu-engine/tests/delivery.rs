@@ -401,6 +401,7 @@ async fn given_box_emptied_with_no_other_input_should_stay_unconfirmed() {
 }
 
 /// ASCII words of exactly `len` bytes ending in a marker, like a long brief.
+#[cfg(unix)]
 fn long_prompt(len: usize) -> String {
     let mut text = String::new();
     let mut word = 0;
@@ -415,6 +416,7 @@ fn long_prompt(len: usize) -> String {
 
 /// Waits until the fake has drawn its box and gone quiet, so a timed
 /// delivery starts from a ready input box.
+#[cfg(unix)]
 async fn ready(f: &Fake) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !f.handle.output_buffer.input_phase().eq("input_ready") {
