@@ -631,3 +631,305 @@ final class AgentChatFileDropTests: XCTestCase {
             " '/work/a b.txt' '/work/don'\\''t.txt' ")
     }
 }
+
+// MARK: - CLI parity, round 1: composer (CP01)
+
+final class AgentChatComposerParityTests: XCTestCase {
+    private let efforts = #"[{"id":"low","label":"Low"},{"id":"high","label":"High"},{"id":"xhigh","label":"Extra high"}]"#
+
+    func testGivenSetEffortAndLevelsShouldShowTheEffortChip() {
+        let session = #"{"efforts":\#(efforts),"current_effort":"xhigh"}"#
+        XCTAssertTrue(AgentChatComposerGating(snapshot: snapshot(capabilities: #"{"set_effort":true}"#, session: session)).effortChip)
+        XCTAssertFalse(AgentChatComposerGating(snapshot: snapshot(session: session)).effortChip, "no capability")
+        XCTAssertFalse(
+            AgentChatComposerGating(snapshot: snapshot(capabilities: #"{"set_effort":true}"#, session: #"{"efforts":[]}"#)).effortChip,
+            "a model without effort levels hides the chip")
+        let s = snapshot(session: session)
+        XCTAssertEqual(AgentChatComposerGating.effortLabel(current: s.session.currentEffort, options: s.session.efforts), "Extra high")
+        XCTAssertEqual(AgentChatComposerGating.effortLabel(current: nil, options: s.session.efforts), "Effort")
+    }
+
+    func testGivenAModelChangeShouldAnnounceWhatHappenedToTheEffort() {
+        let models = #"[{"id":"opus55","label":"Opus 5.5"},{"id":"opus46","label":"Opus 4.6"},{"id":"haiku45","label":"Haiku 4.5"}]"#
+        func session(_ model: String, _ efforts: String, _ current: String?) -> ConversationSessionInfo {
+            snapshot(session: """
+                {"models":\(models),"current_model":"\(model)","efforts":\(efforts),
+                 "current_effort":\(current.map { "\"\($0)\"" } ?? "null")}
+                """).session
+        }
+        let before = session("opus55", efforts, "xhigh")
+        XCTAssertEqual(
+            AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: session("opus46", efforts, "high"), canSetEffort: true),
+            "Model: Opus 4.6. Effort: High")
+        XCTAssertEqual(
+            AgentChatEffortAnnouncement.afterModelChange(from: before, to: session("haiku45", "[]", nil), canSetEffort: true),
+            "Model: Haiku 4.5. Effort unavailable")
+        XCTAssertNil(
+            AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: session("opus46", efforts, "xhigh"), canSetEffort: true),
+            "the effort did not move")
+        XCTAssertNil(
+            AgentChatEffortAnnouncement.afterModelChange(from: before, to: before, canSetEffort: true), "no model change")
+        XCTAssertNil(
+            AgentChatEffortAnnouncement.afterModelChange(
+                from: before, to: session("haiku45", "[]", nil), canSetEffort: false),
+            "no effort chip to talk about")
+    }
+
+    func testShiftTabStepsThroughTheAgentsOrderAndWraps() {
+        let cycle = ["default", "acceptEdits", "plan"]
+        XCTAssertEqual(AgentChatModeCycle.next(current: "default", cycle: cycle), "acceptEdits")
+        XCTAssertEqual(AgentChatModeCycle.next(current: "plan", cycle: cycle), "default")
+        XCTAssertEqual(AgentChatModeCycle.next(current: "bypassPermissions", cycle: cycle), "default", "outside the order")
+        XCTAssertEqual(AgentChatModeCycle.next(current: nil, cycle: cycle), "default")
+        XCTAssertNil(AgentChatModeCycle.next(current: "default", cycle: []), "no order: nothing special")
+        XCTAssertNil(AgentChatModeCycle.next(current: "plan", cycle: ["plan"]), "nowhere else to go")
+        XCTAssertEqual(AgentChatModeCycle.announcement("Plan"), "Mode: Plan")
+    }
+
+    func testCodexRefusesAModeChangeWhileItsTurnRuns() {
+        func s(_ driver: String, running: Bool) -> ConversationSnapshot {
+            decode(ConversationSnapshot.self, """
+                {"agent_id":"a1","revision":1,"thread":{"driver":"\(driver)"},"capabilities":{},
+                 "turn":\(running ? #"{"id":"t","status":"running"}"# : "null"),"items":[],"requests":[],"session":{}}
+                """)
+        }
+        XCTAssertEqual(
+            AgentChatModeCycle.refusal(snapshot: s("codex", running: true), agentName: "Codex"),
+            "Mode can’t change while Codex is working")
+        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: s("codex", running: false), agentName: "Codex"))
+        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: s("claude", running: true), agentName: "Claude"))
+        XCTAssertNil(AgentChatModeCycle.refusal(snapshot: nil, agentName: "Codex"))
+    }
+
+    func testOptionsRowsFollowTheSettingKinds() {
+        let s = snapshot(session: """
+            {"settings":[
+              {"id":"output_style","label":"Output style","kind":"choice","current":"concise","choices":[
+                {"id":"default","label":"Default"},{"id":"proactive","label":"Proactive"},{"id":"concise","label":"Concise"},
+                {"id":"explanatory","label":"Explanatory"},{"id":"learning","label":"Learning"}]},
+              {"id":"fast_mode","label":"Fast mode","kind":"toggle","current":"true","description":"Unavailable on this plan"},
+              {"id":"sandbox","label":"Sandbox","kind":"choice","current":"workspace-write","choices":[
+                {"id":"read-only","label":"Read only"},{"id":"workspace-write","label":"Workspace write"},
+                {"id":"danger-full-access","label":"Full access"}]},
+              {"id":"empty","label":"Empty","kind":"choice","choices":[]},
+              {"id":"future","label":"Future","kind":"slider"}]}
+            """)
+        let rows = AgentChatOptionRow.rows(s.session.settings)
+        XCTAssertEqual(rows.map(\.id), ["output_style", "fast_mode", "sandbox"], "empty choices and unknown kinds are left out")
+        XCTAssertEqual(rows.map(\.control), [.menu, .toggle, .segmented])
+        XCTAssertEqual(rows.map(\.valueLabel), ["Concise", "On", "Workspace write"])
+        XCTAssertEqual(rows[1].description, "Unavailable on this plan")
+        XCTAssertTrue(rows[1].isOn)
+        XCTAssertEqual(AgentChatOptionRow.toggleValue(false), "false")
+        XCTAssertEqual(rows[1].announcement(value: "false"), "Fast mode: Off")
+        XCTAssertEqual(rows[2].announcement(value: "read-only"), "Sandbox: Read only")
+        XCTAssertTrue(AgentChatComposerGating(snapshot: s).optionsChip)
+        XCTAssertFalse(AgentChatComposerGating(snapshot: snapshot()).optionsChip, "no settings: no ⚙ chip")
+    }
+}
+
+// MARK: - CLI parity, round 1: header, status, limits, usage, ⋯ menu (CP02)
+
+final class AgentChatHeaderParityTests: XCTestCase {
+    private let utc = TimeZone(identifier: "UTC")!
+    private let us = Locale(identifier: "en_US")
+    /// Thursday 2026-12-03 12:00:00 UTC.
+    private let noon: Int64 = 1_796_299_200_000
+
+    /// Times use a narrow no-break space before AM/PM.
+    private func clean(_ text: String?) -> String? { text?.replacingOccurrences(of: "\u{202F}", with: " ") }
+
+    private func activity(_ json: String) -> ConversationActivity { decode(ConversationActivity.self, json) }
+    private let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1_000_000)
+
+    func testGivenATransientActivityShouldShowItInThePill() {
+        let now: Int64 = 1_010_000
+        let retrying = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0,
+            activity: activity(#"{"kind":"retrying","message":"","attempt":2,"max_attempts":5,"since_ms":1002000}"#), nowMs: now)
+        XCTAssertEqual(retrying, .retrying(attempt: 2, maxAttempts: 5, seconds: 8))
+        XCTAssertEqual(retrying.label, "Retrying 2/5 · 0:08")
+        XCTAssertEqual(retrying.accessibilityLabel, "Status: Retrying, attempt 2 of 5")
+        XCTAssertEqual(retrying.tone, .amber)
+
+        let overloaded = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0,
+            activity: activity(#"{"kind":"overloaded","message":"","next_retry_at_ms":1017500,"since_ms":1000000}"#), nowMs: now)
+        XCTAssertEqual(overloaded.label, "Overloaded · retry in 8s")
+        XCTAssertEqual(overloaded.accessibilityLabel, "Status: Overloaded, retrying")
+        XCTAssertTrue(overloaded.ticks)
+
+        let compacting = AgentChatStatus.derive(
+            turn: running, pendingRequests: 0,
+            activity: activity(#"{"kind":"compacting","message":"","since_ms":989000}"#), nowMs: now)
+        XCTAssertEqual(compacting.label, "Compacting · 0:21")
+        XCTAssertEqual(compacting.tone, .accent)
+        XCTAssertEqual(compacting.accessibilityLabel, "Status: Compacting")
+
+        XCTAssertEqual(AgentChatStatus.rateLimited(retryIn: nil).label, "Rate limited")
+        XCTAssertEqual(AgentChatStatus.retrying(attempt: nil, maxAttempts: nil, seconds: 3).label, "Retrying · 0:03")
+        XCTAssertEqual(AgentChatStatus.error.tone, .failed)
+        XCTAssertFalse(AgentChatStatus.overloaded(retryIn: nil).ticks)
+    }
+
+    func testAnOpenRequestOrAnUnknownActivityKeepsThePillAsTheTurnSays() {
+        let retry = activity(#"{"kind":"retrying","message":"","since_ms":0}"#)
+        XCTAssertEqual(AgentChatStatus.derive(turn: running, pendingRequests: 1, activity: retry, nowMs: 1_000_000), .waiting)
+        let other = activity(#"{"kind":"other","message":"Thinking hard","since_ms":0}"#)
+        XCTAssertEqual(
+            AgentChatStatus.derive(turn: running, pendingRequests: 0, activity: other, nowMs: 1_048_000), .working(seconds: 48))
+        XCTAssertEqual(AgentChatStatus.ready.accessibilityLabel, "Status: Ready")
+        XCTAssertEqual(AgentChatStatus.working(seconds: 4).accessibilityLabel, "Status: Working")
+        XCTAssertEqual(AgentChatStatus.failed.accessibilityLabel, "Status: Failed")
+    }
+
+    func testLimitChipAppearsOnceAnyWindowWarns() {
+        let windows = decode([ConversationRateLimitWindow].self, """
+            [{"id":"five_hour","label":"5-hour","status":"warning","utilization":0.86,"resets_at_ms":\(noon + 4 * 3_600_000)},
+             {"id":"weekly","label":"Weekly","status":"ok","utilization":0.41,"resets_at_ms":\(noon + 3 * 86_400_000 - 3 * 3_600_000)}]
+            """)
+        let limits = AgentChatLimits(windows: windows, nowMs: noon, locale: us, timeZone: utc)
+        XCTAssertTrue(limits.hasChip)
+        XCTAssertEqual(limits.chipText, "Limit 86%")
+        XCTAssertEqual(limits.chipAccessibilityLabel, "Usage limit 86 percent used. Show limits")
+        XCTAssertEqual(limits.windows.map(\.percent), [86, 41])
+        XCTAssertEqual(limits.windows.map(\.warns), [true, false])
+        XCTAssertEqual(clean(limits.windows[0].resets), "Resets 4:00 PM")
+        XCTAssertEqual(clean(limits.windows[1].resets), "Resets Sun 9:00 AM")
+
+        let derived = decode([ConversationRateLimitWindow].self,
+            #"[{"id":"primary","label":"5-hour","status":"ok","utilization":0.91}]"#)
+        XCTAssertEqual(AgentChatLimits(windows: derived, nowMs: noon).chipText, "Limit 91%", "warning derived from use")
+        let calm = decode([ConversationRateLimitWindow].self, #"[{"id":"weekly","label":"Weekly","status":"ok","utilization":0.2}]"#)
+        XCTAssertFalse(AgentChatLimits(windows: calm, nowMs: noon).hasChip)
+        let limitedNoUse = decode([ConversationRateLimitWindow].self, #"[{"id":"weekly","label":"Weekly","status":"limited"}]"#)
+        XCTAssertEqual(AgentChatLimits(windows: limitedNoUse, nowMs: noon).chipText, "Limit")
+    }
+
+    func testResetAndAgeFormats() {
+        XCTAssertEqual(
+            clean(AgentChatFormat.resets(atMs: noon + 8 * 86_400_000, nowMs: noon, locale: us, timeZone: utc)),
+            "Resets Dec 11, 12:00 PM")
+        XCTAssertNil(AgentChatFormat.resets(atMs: noon - 1, nowMs: noon), "passed")
+        func age(_ ago: Int64) -> String? { AgentChatFormat.age(ms: noon - ago, nowMs: noon, locale: us, timeZone: utc) }
+        XCTAssertEqual(age(20_000), "now")
+        XCTAssertEqual(age(40 * 60_000), "40 min ago")
+        XCTAssertEqual(age(2 * 3_600_000), "2 h ago")
+        XCTAssertEqual(age(24 * 3_600_000), "Yesterday")
+        XCTAssertEqual(age(3 * 86_400_000), "3 days ago")
+        XCTAssertEqual(age(9 * 86_400_000), "Nov 24")
+        XCTAssertNil(AgentChatFormat.age(ms: nil, nowMs: noon))
+        XCTAssertEqual(AgentChatFormat.duration(sinceMs: noon - 12 * 60_000, nowMs: noon), "12 min")
+    }
+
+    func testUsagePopoverAddsReasoningLimitsAndMcpRowsWithActions() {
+        let s = snapshot(
+            capabilities: #"{"mcp_actions":true,"context_breakdown":true}"#,
+            session: """
+                {"usage":{"total":{"input_tokens":91400,"cache_read_tokens":58000,"output_tokens":7900,"reasoning_tokens":4200}},
+                 "rate_limits":[{"id":"primary","label":"5-hour","status":"warning","utilization":0.91}],
+                 "mcp_servers":[{"name":"pagespace","status":"connected"},{"name":"github","status":"needs_auth"},
+                                {"name":"sentry","status":"failed"},{"name":"linear","status":"pending"}]}
+                """)
+        let usage = AgentChatUsageSummary(snapshot: s, nowMs: noon)
+        XCTAssertEqual(usage.tokenRows.map(\.label), ["Input", "Cached", "Output", "Reasoning"])
+        XCTAssertEqual(usage.tokenRows.last?.value, "4.2k")
+        XCTAssertEqual(usage.limits.windows.map(\.label), ["5-hour"])
+        XCTAssertTrue(usage.canBreakDownContext)
+        XCTAssertEqual(usage.mcpServers.map(\.statusText), ["Connected", "Needs sign-in", "Failed", "Connecting…"])
+        XCTAssertEqual(usage.mcpServers.map(\.actionLabel), [nil, "Sign in", "Reconnect", nil])
+        XCTAssertEqual(usage.mcpServers[1].actionAccessibilityLabel, "Sign in to github")
+        XCTAssertEqual(usage.mcpServers[2].actionAccessibilityLabel, "Reconnect sentry")
+        XCTAssertEqual(usage.mcpServers[1].conversationAction, .mcpAuthenticate(server: "github"))
+        XCTAssertEqual(usage.mcpServers[2].conversationAction, .mcpReconnect(server: "sentry"))
+
+        let summaryOnly = AgentChatUsageSummary(snapshot: snapshot(session: #"{"mcp_servers":[{"name":"a","status":"failed"}]}"#))
+        XCTAssertTrue(summaryOnly.mcpServers.isEmpty, "without mcp_actions the summary row stays")
+        XCTAssertFalse(summaryOnly.canBreakDownContext)
+    }
+
+    func testContextBreakdownScalesToTheWindowAndCountsFreeSpace() throws {
+        let result = decode(ConversationActionResult.self, """
+            {"type":"context_breakdown","total":76000,"window":200000,"categories":[
+              {"name":"System prompt","tokens":3100},{"name":"Messages","tokens":72900},{"name":"Empty","tokens":0}]}
+            """)
+        let breakdown = try XCTUnwrap(AgentChatContextBreakdown(result))
+        XCTAssertEqual(breakdown.categories.map(\.name), ["System prompt", "Messages"])
+        XCTAssertEqual(breakdown.categories[1].fraction, 0.3645, accuracy: 0.0001)
+        XCTAssertEqual(breakdown.free, 124_000)
+        XCTAssertEqual(breakdown.accessibilityLabel, "Context: System prompt 3.1k, Messages 72.9k, free 124k")
+        XCTAssertNil(AgentChatContextBreakdown(.ok))
+    }
+
+    func testShellsChipCountsRunningShellsOnly() {
+        let s = snapshot(
+            capabilities: #"{"background_tasks":true}"#,
+            session: """
+                {"background_tasks":[
+                  {"id":"b1","kind":"shell","description":"Watch tests","status":"running","command":"cargo watch","started_at_ms":\(noon - 12 * 60_000)},
+                  {"id":"b2","kind":"shell","description":"Dev server","status":"running"},
+                  {"id":"b3","kind":"shell","description":"Done","status":"completed","command":"ls"},
+                  {"id":"b4","kind":"agent","description":"Explore","status":"running"}]}
+                """)
+        let shells = AgentChatShells(snapshot: s, nowMs: noon)
+        XCTAssertEqual(shells.rows.map(\.title), ["cargo watch", "Dev server"])
+        XCTAssertEqual(shells.rows.map(\.status), ["Running · 12 min", "Running"])
+        XCTAssertEqual(shells.chipText, "2 shells")
+        XCTAssertEqual(shells.chipAccessibilityLabel, "2 background shells running")
+        XCTAssertTrue(shells.canStop)
+        XCTAssertNil(AgentChatShells(snapshot: snapshot(), nowMs: noon).chipText, "hidden at zero")
+    }
+
+    func testMoreMenuItemsFollowCapabilitiesAndAccess() {
+        let all = decode(ConversationCapabilities.self, """
+            {"list_sessions":true,"fork":true,"rename":true,"review_targets":true,"stats":true,"saved_permissions":true}
+            """)
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: all, canAct: true, canOpenAgent: true, canReview: true).map(\.title),
+            ["Sessions…", "Fork this chat", "Rename…", "Review…", "Stats", "Saved permissions"])
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: all, canAct: false, canOpenAgent: true, canReview: true),
+            [.sessions, .stats, .savedPermissions], "View only keeps what reads")
+        XCTAssertEqual(
+            AgentChatMoreItem.items(capabilities: all, canAct: true, canOpenAgent: false, canReview: false),
+            [.sessions, .rename, .stats, .savedPermissions], "Fork needs a host that opens the chat; Review… the picker")
+        XCTAssertTrue(
+            AgentChatMoreItem.items(capabilities: ConversationCapabilities(), canAct: true, canOpenAgent: true, canReview: true)
+                .isEmpty)
+    }
+
+    func testSessionRowsAreNewestFirstWithThisChatCurrent() {
+        let sessions = decode([ConversationNativeSession].self, """
+            [{"id":"old","title":"Windows quiet scrollbars","updated_at_ms":\(noon - 86_400_000)},
+             {"id":"cur","title":"Fix stale daemon","updated_at_ms":\(noon - 10_000)},
+             {"id":"mid","title":"  ","created_at_ms":\(noon - 2 * 3_600_000)}]
+            """)
+        let rows = AgentChatSessionRow.rows(sessions, currentId: "cur", nowMs: noon, locale: us, timeZone: utc)
+        XCTAssertEqual(rows.map(\.id), ["cur", "mid", "old"])
+        XCTAssertEqual(rows.map(\.title), ["Fix stale daemon", "Untitled", "Windows quiet scrollbars"])
+        XCTAssertEqual(rows.map(\.age), ["now", "2 h ago", "Yesterday"])
+        XCTAssertEqual(rows.map(\.isCurrent), [true, false, false])
+    }
+
+    func testStatsSummaryShowsOnlyWhatTheAgentReported() {
+        let stats = decode(ConversationStats.self, """
+            {"period":"last 30 days","sessions":42,"messages":3110,
+             "tokens":{"input_tokens":18400000,"output_tokens":1200000,"reasoning_tokens":402000,
+                       "cache_read_tokens":61000000,"cache_write_tokens":3100000},
+             "cost":{"amount":48.12,"currency":"USD"},
+             "models":[{"model":"claude-sonnet","tokens":{"input_tokens":1000,"output_tokens":500}}],
+             "tools":[{"name":"bash","calls":5812,"failures":96},{"name":"read","calls":3}]}
+            """)
+        let summary = AgentChatStatsSummary(stats, project: "purepoint")
+        XCTAssertEqual(summary.title, "Stats · purepoint · last 30 days")
+        XCTAssertEqual(summary.counts.map(\.label), ["Sessions", "Messages"])
+        XCTAssertEqual(summary.counts.map(\.value), ["42", "3,110"])
+        XCTAssertEqual(summary.tokens.map(\.label), ["Input", "Output", "Reasoning", "Cache read · write", "Cost"])
+        XCTAssertEqual(summary.tokens.map(\.value), ["18.4M", "1.2M", "402k", "61M · 3.1M", "$48.12"])
+        XCTAssertEqual(summary.models.map(\.value), ["1.5k"])
+        XCTAssertEqual(summary.tools.map(\.value), ["5,812 · 96 failed", "3"])
+        XCTAssertEqual(AgentChatStatsSummary(decode(ConversationStats.self, "{}"), project: nil).title, "Stats")
+    }
+}

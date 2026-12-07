@@ -172,17 +172,26 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Where | Text |
 |---|---|
 | Welcome | "What are we working on?" · header "New chat · {Agent}" |
-| Status pill | "Ready" · "Working · 0:48" |
+| Status pill | "Ready" · "Working · 0:48" · "Retrying 2/5 · 0:08" · "Overloaded · retry in 8s" · "Rate limited · retry in 8s" · "Compacting · 0:21" · "Waiting for you" · "Failed" · "Error" · labels "Status: Ready", "Status: Working", "Status: Retrying, attempt 2 of 5", "Status: Overloaded, retrying", "Status: Rate limited", "Status: Compacting", "Status: Waiting for you", "Status: Failed", "Status: Error" |
 | Composer | placeholder "Message {Agent}" · labels "Attach files or images", "Send message", "Stop {Agent}", "Remove {file}" |
-| Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" |
-| Effort chip | the agent's effort labels ("Low", "High", "Max", …) |
+| Mode chip | the agent's mode labels; for Claude and Codex PurePoint's: "Ask first", "Accept edits", "Plan" (Claude), "Auto" · label "Mode: {mode}" · announces "Mode: {mode}" · refusal "Mode can’t change while {Agent} is working" · leaving the composer announces "Left the message box" |
+| Model chip | label "Model: {model}" · announces "Model: {model}. Effort: {level}" / "Model: {model}. Effort unavailable" when a model change moves or hides the effort |
+| Effort chip | the agent's effort labels ("Low", "High", "Max", …), "Effort" with none confirmed · label "Effort: {level}" · menu "Effort · {model}" · announces "Effort: {level}" |
+| Options | label "Options" (icon only) · popover "Options" · the agent's setting labels, choices and descriptions · announces "{setting}: {value}", "On" / "Off" for a switch |
 | Queue | "Queued · N" · sender (including "You" and "Unattributed") · one-line preview · "Queued" / "Awaiting agent" · "Send now" · "Showing M of N" (phone preview) · label "Remove queued message" |
 | `/` menu | "Commands" · "Skills" · "Saved prompts" |
 | Transcript | "Thinking" · "Thought 8s, read 4 files, searched 2" · "Edited agentChat.css +2" · "Edited 3 files +214 −31, ran 2, 1 failed" · "Created", "Deleted" · "Ran npm test" · "Running cargo test 0:14" · "Explore agent, map the browser code, 2m 14s" · "Open" · "N more lines" · "Copy" · "Earlier messages summarized" |
 | Approvals | "Run this command?" · "Allow" · the agent's always-allow label · "Deny" · "Edit" · "Apply" · "Apply all edits this session" · "{Tool}?" · "Something else…" · "Answer" · "Plan" · "Start building" · "Keep planning" |
 | Banners | "Usage limit reached · resets at 4:00 PM" · "Notify me" · "Lost connection to {Agent}" · "Message failed" · "Retry" · "{Agent} isn’t signed in" · "Sign in" |
-| Header | "Context used: 38 percent of 200k tokens" (label) · "Usage" · "$0.42" |
-| Usage popover | "76k of 200k" · "context used" · "Input" · "Cached" · "Output" · "Cost this chat" · "Model" · "MCP" · "3 connected" · "Account" · "Compact now" |
+| Header | "Context used: 38 percent of 200k tokens" (label) · "Usage" · "$0.42" · "Limit 86%" (label "Usage limit 86 percent used. Show limits"; "Limit" / "Usage limit reached. Show limits" without a percentage) · "2 shells" (label "2 background shells running") · label "More options" |
+| Usage popover | "76k of 200k" · "context used" · "Context" (stacked bar labelled "Context: {category} {tokens}, …, free {tokens}"; "Free space") · "Input" · "Cached" · "Output" · "Reasoning" · "Cost this chat" · "Limits" · the window's label ("5-hour", "Weekly") with "{n}%" and "Resets 4:00 PM" / "Resets Thu 9:00 AM" / "Resets Dec 10, 10:46 PM" (meter "{window} limit") · "Model" · "MCP" · "3 connected" · per server "Connected", "Needs sign-in", "Failed", "Connecting…", "Disabled", "Sign in" (label "Sign in to {server}"), "Reconnect" (label "Reconnect {server}"), announcing "Opening sign-in for {server} in your browser" / "Reconnecting {server}" · "Account" · "Compact now" |
+| Background shells | "Background shells" · the command · "Running · 12 min" · "Stop" (label "Stop {command}") · announces "Stopped {command}" |
+| ⋯ menu | "Sessions…" · "Fork this chat" · "Rename…" · "Review…" · "Stats" · "Saved permissions" · announces "Forked “{title}” into a new tab" |
+| Sessions | "Sessions" · the session's title or "Untitled" · "Current" · age "now", "40 min ago", "2 h ago", "Yesterday", "3 days ago", "Dec 4" · "Open" (label "Open {title}") · "Fork" (label "Fork {title}") · announces "Opened “{title}” in a new tab" |
+| Rename | "Rename" · field "Chat name" · "Cancel" · "Rename" · announces "Renamed to “{name}”" |
+| Stats | "Stats · {project} · {period}" · "Sessions" · "Messages" · "Days" · "Tokens" · "Input" · "Output" · "Reasoning" · "Cache read · write" · "Cost" · "Models" · "Tools" · "{n} failed" |
+| Saved permissions | "Saved permissions · {project}" · the rule's permission and pattern · "Revoke" (label "Revoke {permission} {pattern}") · "None saved." · announces "Revoked {permission} {pattern}. {Agent} will ask again" |
+| Rewind | ↺ label "Rewind options for this message" · menu "Rewind to before this message" · the agent's option labels and descriptions ("Restore files", "Rewind conversation", "Rewind chat", "Undo to here") · "Available when {Agent} finishes the turn." (an undo while a turn runs) · "Undid N messages" · "Redo" · announces "Restored files to before this message", "Conversation rewound. Message is back in the composer", "Undid N messages", "Redone. Messages and file changes restored" |
 | Plan panel | "Plan" · "3 of 5" · chip "Plan · 3 of 5" |
 
 ### Capability gating
@@ -193,6 +202,16 @@ Every visible string in the chat. `{Agent}` is the agent's display name (Claude,
 | Mode chip | `capabilities.set_mode` and `session_info.modes` |
 | Model chip | `capabilities.set_model` and `session_info.models` |
 | Effort chip | `capabilities.set_effort` and a non-empty `session_info.efforts` |
+| ⚙ Options chip | `session_info.settings` with at least one toggle or choice with choices |
+| Shift+Tab mode step | Mode chip and a non-empty `session_info.mode_cycle`; refused (dimmed chip, shake, announcement) while a Codex turn runs |
+| Status pill activity | `session_info.activity` (kind other than `other`) |
+| Limit chip and Limits section | a `session_info.rate_limits` window at warning or limited (chip); any window (section) |
+| Context breakdown | `capabilities.context_breakdown`, fetched when Usage opens |
+| MCP rows with Reconnect / Sign in | `capabilities.mcp_actions` and `session_info.mcp_servers`; buttons need the device to act |
+| Shells chip | a running `session_info.background_tasks` entry of kind `shell`; Stop needs `capabilities.background_tasks` |
+| ⋯ menu | at least one item: Sessions… (`list_sessions`), Fork this chat (`fork`, and the host can open the new chat), Rename… (`rename`), Review… (`review_targets`, with the review picker), Stats (`stats`), Saved permissions (`saved_permissions`). View only keeps Sessions…, Stats and Saved permissions, without Open, Fork or Revoke |
+| Rewind ↺ | `capabilities.rewind` and the message's `rewind` IDs listed in `session_info.rewind_options` |
+| "Undid N messages · Redo" | `capabilities.redo`, after an undo, until the next turn starts |
 | `/` menu groups | Commands / Skills: `session_info.commands` of that kind; Saved prompts: templates exist |
 | `@` menu | always (mentions are text for any agent; drivers pass them in their own form) |
 | Send now | `capabilities.steer` |
