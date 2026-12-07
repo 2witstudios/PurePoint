@@ -78,6 +78,12 @@ impl Replay {
                 | Effect::NativeGoalRead { .. }
                 | Effect::NativeHistory { .. } => {}
                 Effect::ActionResult { token, result } => self.actions.push((token, result)),
+                // OpenCode title lookups have their own ids and are
+                // answered apart; the recorded client made none.
+                Effect::Write(frame)
+                    if frame["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("title-")) => {}
                 Effect::Write(mut frame) => {
                     // The client's own version changes with every release.
                     if let Some(version) = frame.pointer_mut("/params/clientInfo/version") {
@@ -179,8 +185,11 @@ impl Replay {
                 && capabilities.get("terminal").is_some()
             {
                 // ACP client capabilities declared since these captures: form
-                // questions (OpenCode asks none without it).
+                // questions (OpenCode asks none without it), OpenCode's
+                // child-session updates and compaction progress.
                 capabilities["elicitation"] = serde_json::json!({"form": {}});
+                capabilities["_meta"] = serde_json::json!({"opencode/child-session-updates": true});
+                capabilities["session"] = serde_json::json!({"compaction": {}});
             }
             assert_eq!(
                 written, expected,
@@ -1368,8 +1377,8 @@ const LIVE: [(&str, DriverKind, &str); 28] = [
 
 /// OpenCode 2.1.3 captures for the CLI-parity work
 /// (`docs/research/cli-parity-audits/opencode-acp-captures.md`). Most open
-/// with the cold-service `session/new` failure that the driver does not retry
-/// yet, so they are checked for shape and scrubbing only until it does.
+/// with the cold-service `session/new` failure, which the driver retries.
+/// Checked for shape and scrubbing and folded like [`LIVE`].
 const LIVE_PARITY: [(&str, DriverKind, &str); 14] = [
     (
         "opencode-question",
@@ -1474,7 +1483,7 @@ fn given_the_live_captures_should_hold_only_recorded_lines_with_no_machine_or_ac
 
 #[test]
 fn given_the_live_captures_should_fold_through_todays_drivers_to_a_reply() {
-    for (name, kind, text) in LIVE {
+    for (name, kind, text) in LIVE.into_iter().chain(LIVE_PARITY) {
         // given
         let mut driver = open(kind, options());
         let thread = super::Thread {
