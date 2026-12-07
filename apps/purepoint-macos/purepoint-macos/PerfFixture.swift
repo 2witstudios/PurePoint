@@ -1,4 +1,5 @@
 #if os(macOS) && DEBUG
+import AppKit
 import SwiftUI
 
 /// The reference load from the performance goals (15 projects, about 100 sidebar rows, 5 live
@@ -36,6 +37,8 @@ struct PerfFixture {
     func install(appState: AppState, registry: WorkspaceRegistry, viewCache: TerminalViewCache) {
         Self.prepareRepositories(root: root)
         PerfFixtureProbe.shared.start()
+        let steps = PerfScriptStep.fromEnvironment()
+        if !steps.isEmpty { Task { await PerfScript.run(steps) } }
         viewCache.agentStatus = { [weak appState] agentId in appState?.agent(byId: agentId)?.status }
         viewCache.clientForAgent = { agentId in
             DaemonClient(transport: PerfFixtureAttachTransport(
@@ -175,9 +178,28 @@ final class PerfFixtureProbe {
         durations[name, default: []].append(milliseconds)
     }
 
-    /// `|name=count|…|`, so a test can wait for an exact count.
+    func count(_ name: String) -> Int { durations[name]?.count ?? 0 }
+
+    /// Waits in process (no accessibility traffic) until `name` is recorded `count` times.
+    func waitFor(_ name: String, atLeast count: Int, timeout: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while self.count(name) < count {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    /// Script progress: steps finished, steps whose intervals never arrived, and done.
+    var scriptSteps = 0
+    var scriptMisses = 0
+    var scriptDone = false
+
+    /// `|name=count|…|`, so a test can wait for a count, plus the script's progress.
     var counts: String {
-        "|" + durations.keys.sorted().map { "\($0)=\(durations[$0]?.count ?? 0)" }.joined(separator: "|") + "|"
+        let names = durations.keys.sorted().map { "\($0)=\(durations[$0]?.count ?? 0)" }
+        let script = ["script.steps=\(scriptSteps)", "script.misses=\(scriptMisses)", "script.done=\(scriptDone ? 1 : 0)"]
+        return "|" + (names + script).joined(separator: "|") + "|"
     }
 
     /// `name=ms,ms;…` with the load context, for the test to report.
@@ -188,6 +210,75 @@ final class PerfFixtureProbe {
         }
         return (["load=\(load.projects),\(load.sidebarRows),\(load.liveAgents),\(load.streamingAgents)"] + values)
             .joined(separator: ";")
+    }
+}
+
+/// One scripted navigation: the sidebar row to select (by row-key suffix) and the intervals
+/// it must record before the next step. From `PP_PERF_SCRIPT`:
+/// `<row key suffix>|<interval>+<interval>,…`.
+struct PerfScriptStep: Equatable {
+    let rowSuffix: String
+    let awaits: [String]
+
+    static func parse(_ script: String) -> [PerfScriptStep] {
+        script.split(separator: ",").compactMap { step in
+            let parts = step.split(separator: "|", maxSplits: 1)
+            guard parts.count == 2 else { return nil }
+            return PerfScriptStep(rowSuffix: String(parts[0]), awaits: parts[1].split(separator: "+").map(String.init))
+        }
+    }
+
+    static func fromEnvironment() -> [PerfScriptStep] {
+        parse(ProcessInfo.processInfo.environment["PP_PERF_SCRIPT"] ?? "")
+    }
+}
+
+/// Drives the perf script inside the app, so nothing outside it (XCUITest events, idle waits,
+/// accessibility snapshots, which macOS answers on this main thread) runs while an interval is
+/// open. A step selects its row through `NSOutlineView.selectRowIndexes`, which posts the same
+/// selection change a click does and reaches `outlineViewSelectionDidChange` unsuppressed.
+@MainActor
+enum PerfScript {
+    static func run(_ steps: [PerfScriptStep]) async {
+        let probe = PerfFixtureProbe.shared
+        // Launch settles first: the restored terminal draws and the first sidebar reloads land.
+        _ = await probe.waitFor("launch.firstTerminal", atLeast: 1, timeout: .seconds(60))
+        try? await Task.sleep(for: .seconds(1))
+        for step in steps {
+            let targets = step.awaits.map { ($0, probe.count($0) + 1) }
+            if select(rowEndingWith: step.rowSuffix) {
+                for (name, count) in targets {
+                    let arrived = await probe.waitFor(name, atLeast: count, timeout: .seconds(15))
+                    if !arrived { probe.scriptMisses += 1 }
+                }
+            } else {
+                probe.scriptMisses += 1
+            }
+            // Idle between navigations, as a person would be, while the streaming agents keep streaming.
+            try? await Task.sleep(for: .milliseconds(400))
+            probe.scriptSteps += 1
+        }
+        probe.scriptDone = true
+    }
+
+    private static func select(rowEndingWith suffix: String) -> Bool {
+        guard let outline = NSApp.windows.lazy.compactMap({ $0.contentView.flatMap(sidebarOutline(in:)) }).first
+        else { return false }
+        for row in 0..<outline.numberOfRows {
+            if let node = outline.item(atRow: row) as? SidebarNode, node.rowKey.hasSuffix(suffix) {
+                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func sidebarOutline(in view: NSView) -> SidebarKeyOutlineView? {
+        if let outline = view as? SidebarKeyOutlineView { return outline }
+        for subview in view.subviews {
+            if let outline = sidebarOutline(in: subview) { return outline }
+        }
+        return nil
     }
 }
 

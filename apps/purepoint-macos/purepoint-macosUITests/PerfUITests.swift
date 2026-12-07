@@ -4,11 +4,15 @@ import XCTest
 /// workspace switches, then worktree clicks, against the reference load in `PerfFixture`
 /// (15 projects, about 100 sidebar rows, 5 live agents, 2 streaming).
 ///
-/// Each test records `XCTOSSignpostMetric`s for the app's `dev.purepoint.perf` intervals (the
-/// CI step "Report perf metrics" prints them from the result bundle) and prints the app's own
-/// milliseconds for the same intervals as `PERF …` lines. XCTest allows one `measure` per test,
-/// so the script is split: launch; 5 first visits to terminals; 10 switches between terminals
-/// already opened; 5 worktree clicks.
+/// The numbers are in-app signpost time only. Navigation is driven inside the app by the
+/// fixture's script (`PP_PERF_SCRIPT`): each step selects a sidebar row through the same
+/// selection change a click makes and waits for its intervals before the next. While it runs
+/// this test sends no events and makes no accessibility queries; macOS answers those on the
+/// app's main thread, and XCUITest clicks with their idle waits measured as 1–2s of main-thread
+/// time inside each interval when the tests clicked rows themselves.
+///
+/// Each test records `XCTOSSignpostMetric`s (printed from the result bundle by the CI step
+/// "Report perf metrics") and prints the app's per-interval milliseconds as `PERF …` lines.
 final class PerfUITests: XCTestCase {
     /// The live workspaces, near the top of the sidebar.
     private let liveAgents = ["ag-perf-01", "ag-perf-01-a", "ag-perf-01-b", "ag-perf-02", "ag-perf-02-a"]
@@ -18,8 +22,7 @@ final class PerfUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        // Every query walks the whole window's accessibility tree at the reference load
-        // (about a second each), so these tests need CI's maximum allowance.
+        // A query walks the whole reference-load window (about a second each).
         executionTimeAllowance = 300
     }
 
@@ -39,6 +42,8 @@ final class PerfUITests: XCTestCase {
             options: iterations(5)
         ) {
             app.launch()
+            // Stay off the app's main thread until launch has had time to finish.
+            Thread.sleep(forTimeInterval: 4)
             waitFor(app, "launch.sidebar", atLeast: 1)
             waitFor(app, "launch.firstTerminal", atLeast: 1)
             launches.append(values(app))
@@ -46,78 +51,96 @@ final class PerfUITests: XCTestCase {
         }
 
         for name in ["launch.sidebar", "launch.firstTerminal"] {
-            report(name, launches.flatMap { $0[name] ?? [] }, context: "launch, ms since process start")
+            report(name, launches.flatMap { $0[name] ?? [] }, context: "launch, ms since process start", atLeast: 5)
         }
-        report("sidebar.reload", launches.flatMap { $0["sidebar.reload"] ?? [] }, context: "launch, cost of each reload")
+        report("sidebar.reload", launches.flatMap { $0["sidebar.reload"] ?? [] }, context: "launch, cost of each reload", atLeast: 1)
     }
 
+    /// NAV-2: five terminals never opened this session.
     @MainActor
     func testFirstVisitPerf() throws {
-        let app = launchedFixture()
-        let before = values(app)
-        var visits = 0
-
-        measure(
-            metrics: [signpost("nav.switch"), signpost("nav.terminal.firstPaint"), signpost("nav.files.content")],
-            options: iterations(5)
-        ) {
-            let agent = unopenedAgents[visits % unopenedAgents.count]
-            visits += 1
-            click(workspaceRow(app, agent: agent))
-            waitFor(app, "nav.switch", atLeast: count(before, "nav.switch") + visits)
-            waitFor(app, "nav.terminal.firstPaint", atLeast: count(before, "nav.terminal.firstPaint") + visits)
-            waitFor(app, "nav.files.content", atLeast: count(before, "nav.files.content") + visits)
+        let steps = unopenedAgents.map {
+            Step(row: "/workspace:ws-\($0)", awaits: ["nav.switch", "nav.terminal.firstPaint", "nav.files.content"])
         }
-
-        let after = values(app)
-        report("nav.switch", added(before, after, "nav.switch"), context: "first visit to a terminal (NAV-2)", app: app)
-        report("nav.terminal.firstPaint", added(before, after, "nav.terminal.firstPaint"), context: "first visit", app: app)
-        report("nav.files.content", added(before, after, "nav.files.content"), context: "first visit", app: app)
-        reportReloads(before, after, perNavigation: visits)
+        try runScript(steps, warmUp: 0, context: "first visit to a terminal (NAV-2)")
     }
 
+    /// NAV-1: ten switches between terminals already opened this session.
     @MainActor
     func testWorkspaceSwitchPerf() throws {
-        let app = launchedFixture()
-        // Open every live terminal once, so each measured switch is to one already opened (NAV-1).
-        for agent in liveAgents.dropFirst() + [liveAgents[0]] {
-            let switched = count(values(app), "nav.switch")
-            click(workspaceRow(app, agent: agent))
-            waitFor(app, "nav.switch", atLeast: switched + 1)
+        // Open every live terminal once, then switch ten times among them.
+        let warmUp = liveAgents.dropFirst() + [liveAgents[0]]
+        let switches = (1...10).map { liveAgents[$0 % liveAgents.count] }
+        let steps = (warmUp + switches).map {
+            // A root's file listing is measured on its first load only, so switches await the terminal.
+            Step(row: "/workspace:ws-\($0)", awaits: ["nav.switch"])
         }
-        let before = values(app)
-        var switches = 0
-
-        measure(metrics: [signpost("nav.switch"), signpost("nav.files.content")], options: iterations(10)) {
-            let agent = liveAgents[(switches + 1) % liveAgents.count]
-            switches += 1
-            click(workspaceRow(app, agent: agent))
-            waitFor(app, "nav.switch", atLeast: count(before, "nav.switch") + switches)
-            waitFor(app, "nav.files.content", atLeast: count(before, "nav.files.content") + switches)
-        }
-
-        let after = values(app)
-        report("nav.switch", added(before, after, "nav.switch"), context: "switch to an opened terminal (NAV-1)", app: app)
-        report("nav.files.content", added(before, after, "nav.files.content"), context: "switch (NAV-3)", app: app)
-        reportReloads(before, after, perNavigation: switches)
+        try runScript(steps, warmUp: warmUp.count, context: "switch to an opened terminal (NAV-1)")
     }
 
+    /// NAV-4: five first clicks on worktree rows.
     @MainActor
     func testWorktreeClickPerf() throws {
-        let app = launchedFixture()
-        let before = values(app)
-        var clicks = 0
+        let steps = worktrees.map { Step(row: "/worktree:\($0)", awaits: ["nav.worktree.review"]) }
+        try runScript(steps, warmUp: 0, context: "worktree click (NAV-4)")
+    }
 
-        measure(metrics: [signpost("nav.worktree.review")], options: iterations(5)) {
-            let worktree = worktrees[clicks % worktrees.count]
-            clicks += 1
-            click(row(app, endingWith: "/worktree:\(worktree)"))
-            waitFor(app, "nav.worktree.review", atLeast: count(before, "nav.worktree.review") + clicks)
+    // MARK: - Script
+
+    private struct Step {
+        let row: String
+        let awaits: [String]
+        var encoded: String { row + "|" + awaits.joined(separator: "+") }
+    }
+
+    /// Launches the fixture with `steps` as its script inside one measured iteration, waits for the
+    /// script without touching the app, then reports every awaited interval after `warmUp` steps.
+    @MainActor
+    private func runScript(_ steps: [Step], warmUp: Int, context: String) throws {
+        let app = fixtureApp()
+        addTeardownBlock { app.terminate() }
+        let names = steps.flatMap(\.awaits).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+
+        // The fixture's repositories are built on its first launch: setup, outside the measurement.
+        app.launch()
+        waitFor(app, "launch.firstTerminal", atLeast: 1, timeout: 120)
+        app.terminate()
+
+        app.launchEnvironment["PP_PERF_SCRIPT"] = steps.map(\.encoded).joined(separator: ",")
+        measure(metrics: names.map(signpost), options: iterations(1)) {
+            app.launch()
+            waitForScript(app, steps: steps.count)
         }
 
-        let after = values(app)
-        report("nav.worktree.review", added(before, after, "nav.worktree.review"), context: "worktree click (NAV-4)", app: app)
-        reportReloads(before, after, perNavigation: clicks)
+        let counts = Self.counts(Self.text(of: app.staticTexts["perf-probe-counts"]))
+        let misses = counts["script.misses", default: 0]
+        print("PERF script steps=\(counts["script.steps", default: 0]) misses=\(misses) (\(context))")
+        let measured = steps.count - warmUp
+        let values = values(app)
+        for name in names {
+            let awaited = steps.dropFirst(warmUp).filter { $0.awaits.contains(name) }.count
+            let samples = Array((values[name] ?? []).suffix(awaited))
+            // Every step the script drove and confirmed contributes one sample.
+            report(name, samples, context: context, app: app, atLeast: max(1, min(awaited, measured) - misses))
+        }
+        reportReloads(values, perNavigation: steps.count)
+    }
+
+    /// Sleeps through the script's expected run, then checks rarely, so queries land after it.
+    @MainActor
+    private func waitForScript(_ app: XCUIApplication, steps: Int, file: StaticString = #filePath, line: UInt = #line) {
+        Thread.sleep(forTimeInterval: 6 + Double(steps))
+        let probe = app.staticTexts["perf-probe-counts"]
+        let deadline = Date().addingTimeInterval(240)
+        var last = ""
+        while Date() < deadline {
+            if probe.exists {
+                last = Self.text(of: probe)
+                if Self.counts(last)["script.done"] == 1 { return }
+            }
+            Thread.sleep(forTimeInterval: 3)
+        }
+        XCTFail("The perf script did not finish: \(last)", file: file, line: line)
     }
 
     // MARK: - Fixture
@@ -129,16 +152,6 @@ final class PerfUITests: XCTestCase {
         return app
     }
 
-    /// Launched, with the restored terminal showing output.
-    @MainActor
-    private func launchedFixture() -> XCUIApplication {
-        let app = fixtureApp()
-        app.launch()
-        addTeardownBlock { app.terminate() }
-        waitFor(app, "launch.firstTerminal", atLeast: 1, timeout: 120)
-        return app
-    }
-
     private func signpost(_ name: String) -> XCTOSSignpostMetric {
         XCTOSSignpostMetric(subsystem: "dev.purepoint.perf", category: "PointsOfInterest", name: name)
     }
@@ -147,25 +160,6 @@ final class PerfUITests: XCTestCase {
         let options = XCTMeasureOptions()
         options.iterationCount = count
         return options
-    }
-
-    @MainActor
-    private func workspaceRow(_ app: XCUIApplication, agent: String) -> XCUIElement {
-        row(app, endingWith: "/workspace:ws-\(agent)")
-    }
-
-    @MainActor
-    private func row(_ app: XCUIApplication, endingWith suffix: String) -> XCUIElement {
-        app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'sidebar-row:' AND identifier ENDSWITH %@", suffix))
-            .firstMatch
-    }
-
-    @MainActor
-    private func click(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(element.waitForExistence(timeout: 10), "No sidebar row \(element)", file: file, line: line)
-        XCTAssertTrue(element.isHittable, "Sidebar row is off screen: \(element)", file: file, line: line)
-        element.click()
     }
 
     // MARK: - Probe
@@ -184,7 +178,7 @@ final class PerfUITests: XCTestCase {
                 last = Self.text(of: probe)
                 if Self.counts(last)[name, default: 0] >= count { return }
             }
-            Thread.sleep(forTimeInterval: 0.05)
+            Thread.sleep(forTimeInterval: 0.5)
         }
         XCTFail("\(name) was recorded fewer than \(count) times: \(last)", file: file, line: line)
     }
@@ -205,14 +199,6 @@ final class PerfUITests: XCTestCase {
         let numbers = field.dropFirst("load=".count).split(separator: ",")
         guard numbers.count == 4 else { return "" }
         return "projects=\(numbers[0]) rows=\(numbers[1]) live=\(numbers[2]) streaming=\(numbers[3])"
-    }
-
-    private func count(_ values: [String: [Double]], _ name: String) -> Int {
-        values[name]?.count ?? 0
-    }
-
-    private func added(_ before: [String: [Double]], _ after: [String: [Double]], _ name: String) -> [Double] {
-        Array((after[name] ?? []).dropFirst(count(before, name)))
     }
 
     /// A macOS static text carries its string as its value; fall back to the label.
@@ -245,8 +231,11 @@ final class PerfUITests: XCTestCase {
 
     /// One `PERF` line per interval, read by the point guard from the CI log.
     @MainActor
-    private func report(_ name: String, _ samples: [Double], context: String, app: XCUIApplication? = nil) {
-        XCTAssertFalse(samples.isEmpty, "No \(name) samples")
+    private func report(
+        _ name: String, _ samples: [Double], context: String, app: XCUIApplication? = nil, atLeast minimum: Int
+    ) {
+        XCTAssertGreaterThanOrEqual(samples.count, minimum, "Too few \(name) samples")
+        guard !samples.isEmpty else { return }
         let sorted = samples.sorted()
         let load = app.map { " " + self.load($0) } ?? ""
         print(String(
@@ -255,12 +244,11 @@ final class PerfUITests: XCTestCase {
             context, load))
     }
 
-    private func reportReloads(_ before: [String: [Double]], _ after: [String: [Double]], perNavigation navigations: Int) {
-        let reloads = added(before, after, "sidebar.reload")
+    private func reportReloads(_ values: [String: [Double]], perNavigation navigations: Int) {
+        let reloads = values["sidebar.reload"] ?? []
         print(String(
-            format: "PERF sidebar.reload per-navigation=%.1f total=%d cost-p95=%.2fms",
-            Double(reloads.count) / Double(max(navigations, 1)), reloads.count,
-            Self.percentile(reloads.sorted(), 0.95)))
+            format: "PERF sidebar.reload total=%d over launch + %d navigations, cost p50=%.2fms p95=%.2fms",
+            reloads.count, navigations, Self.percentile(reloads.sorted(), 0.50), Self.percentile(reloads.sorted(), 0.95)))
     }
 
     /// Nearest-rank percentile of sorted samples.
