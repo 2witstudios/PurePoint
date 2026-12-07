@@ -65,7 +65,8 @@ struct AgentConversationView: View {
             items: conversation.items,
             context: AgentChatTranscriptContext(
                 agentName: agentLabel, projectRoot: projectRoot, turn: conversation.snapshot?.turn,
-                fetchAttachment: conversation.fetchAttachment, agentNames: agentNames))
+                fetchAttachment: conversation.fetchAttachment, agentNames: agentNames,
+                rewind: conversation.canAct ? AgentChatRewindActions(controls: conversation) : nil))
         AgentChatRequestList(
             snapshot: conversation.snapshot, answering: conversation.answering, canAct: conversation.canAct,
             onDecide: { conversation.respond(to: $0, decision: $1) })
