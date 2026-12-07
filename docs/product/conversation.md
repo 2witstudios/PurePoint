@@ -187,7 +187,7 @@ UserMessage += attachments?, mentions?
 
 ### Model additions (CLI parity)
 
-All of these are additive and optional, and each action family is gated by a capability. There is no protocol bump: an older client decodes them as absent or `unknown`. The Rust source is `crates/pu-core/src/conversation/{mod.rs,action.rs}`.
+All of these are additive and optional, and each action family is gated by a capability. There is no protocol bump: an older client decodes them as absent or `unknown`. The Rust source is byo-agent-kit's `src/conversation/{mod.rs,action.rs}` (the `cli-parity` branch), which pu-core re-exports.
 
 ```text
 SessionInfo += {
@@ -230,7 +230,11 @@ RuntimeRequest += server? (the MCP server asking, for an elicitation), url? (a U
 Usage: total (session) and last (call) already existed; TokenCounts.reasoning_tokens already existed (OC-E).
 ```
 
-A generated image's bytes go through the same private copy and path checks as attachments. The file must sit under the project root, the agent's working directory or the uploads directory.
+A generated image's bytes are read through `conversation_attachment_read` at index 0 and copied privately on first read, so they outlive the agent's file. Only these locations are allowed:
+
+- For Codex, the file must resolve, after links, to a regular `.png` or `.gif` whose bytes match its extension.
+- It must sit under `$CODEX_HOME/generated_images/` (default `~/.codex`, with `CODEX_HOME` read from the agent's environment), or under `<cwd>/generated_images/`, where Codex saves when it has no home.
+- No other agent names a directory, so their images are not read from disk. A driver without a saved path keeps the image inline.
 
 #### Actions
 
@@ -238,7 +242,7 @@ A generated image's bytes go through the same private copy and path checks as at
 
 | Action | Capability | Result |
 |---|---|---|
-| `list_sessions` | `list_sessions` | `sessions {sessions: [NativeSession {id, title?, created_at_ms?, updated_at_ms?, message_count?, current}]}` |
+| `list_sessions` | `list_sessions` | `sessions {sessions: [NativeSession {id, cwd, label}]}`: this worktree's sessions, the same list `/resume` offers |
 | `open_session {session_id}` | `list_sessions` | `spawned {agent_id}`: a new chat agent of the same type, in the same worktree, that resumes that native session |
 | `fork {at_item_id?}` | `fork` | `spawned {agent_id}`: a new chat agent on a copy of this session |
 | `rewind {item_id, option_id}` | `rewind` | `ok` |
@@ -259,7 +263,8 @@ The daemon routes each action in this order:
 
 1. `open_session` is the engine's own job. It needs no driver.
 2. An `ActionRoute` registered for the agent type (`Engine::register_action_route`) serves actions the driver cannot reach, such as the OpenCode server API or Claude's on-disk session list. A route's `capabilities()` are unioned into every chat of that type. `ChatSession::extend_capabilities` adds ones that become known later.
-3. Otherwise the driver gets `Driver::action(token, action)`. It answers with `Effect::ActionResult {token, result}`, either at once or from `handle` when the agent's reply frame arrives.
+3. `list_sessions` with no route uses the `/resume` listing. Claude's sessions are read from disk, and the host reports the capability. The others go through `Driver::list_sessions`, which ACP reports when the agent lists sessions and Codex always reports. A listing-only process is started when none runs.
+4. Otherwise the driver gets `Driver::action(token, action)`. It answers with `Effect::ActionResult {token, result}`, either at once or from `handle` when the agent's reply frame arrives.
 
 Every path is bounded by the 30-second timeout. A result of `ActionReply::Spawn(SessionOrigin)` makes the engine spawn a sibling chat agent, and the reply carries its ID. The origin is `open {session_id}` or `fork {session_id, native_at?}`. It is saved beside the conversation (`<agent>.origin.json`), so a restart reopens the session the same way. A fork's driver receives `OpenOptions.fork` with `resume` set to the source session until the fork has history of its own. An open-session chat always resumes its session.
 
@@ -296,7 +301,8 @@ From the live captures (`docs/research/chat-parity-findings.md`). "—" means th
 | `settings` | pending driver: output style (CL-F), fast mode (CL-G) | pending driver: sandbox (CX-E), service tier (CX-F), reasoning summary (CX-A) | pending driver |
 | `mode_cycle` (KEY-A) | pending driver (verified TUI order) | pending driver | pending driver |
 | `rewind_options`, `rewind`, `redo` | pending driver: `files` (`rewind_files`; the conversation is kept) | pending driver: `conversation` (`thread/rollback`; files unchanged) | pending server route: `undo` (`session.revert`) with `redo` (`unrevert`) |
-| `list_sessions`, `fork` | pending route/driver: on-disk sessions; `--resume --fork-session` | pending driver: `thread/list`, `thread/fork` | pending server route: `session.list`, `session.fork` |
+| `list_sessions` | host: on-disk sessions | `thread/list` | `session/list` when offered |
+| `fork` | pending driver: `--resume --fork-session` | pending driver: `thread/fork` | pending server route: `session.fork` |
 | `background_tasks`, `stop_task` (CL-A) | pending driver | — | — |
 | `context_breakdown` (CL-B) | pending driver: `get_context_usage` | — | — |
 | `subagent.progress` (CL-C, OC-D) | pending driver: `task_progress` | — | pending driver: child-session updates |
