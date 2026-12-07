@@ -66,7 +66,9 @@ impl Engine {
         let killed = agent_ids.clone();
         let pr = project_root.to_string();
         let killed_for_manifest = killed.clone();
-        tokio::task::spawn_blocking(move || {
+        // The processes are already gone, so the kill is still reported as done. A failed
+        // write leaves them listed; clients show them again once their kill deadline passes.
+        let written = tokio::task::spawn_blocking(move || {
             manifest::update_manifest(Path::new(&pr), move |mut m| {
                 for id in &killed_for_manifest {
                     m.agents.shift_remove(id);
@@ -76,10 +78,17 @@ impl Engine {
                 }
                 m
             })
-            .ok();
         })
-        .await
-        .ok();
+        .await;
+        match written {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, project_root, agents = ?agent_ids, "killed agents stay in the manifest: could not write it");
+            }
+            Err(error) => {
+                tracing::warn!(%error, project_root, agents = ?agent_ids, "killed agents stay in the manifest: the write task failed");
+            }
+        }
 
         // After the manifest no longer names them, so a request arriving now
         // cannot rebuild a session for an agent that is being killed.
