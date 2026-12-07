@@ -207,13 +207,32 @@ describe('limits', () => {
       limitChip({
         rate_limits: [
           { id: 'five_hour', label: '5-hour limit', status: 'warning', utilization: 0.86 },
-          { id: 'weekly', label: 'Weekly limit', status: 'ok', utilization: 0.95 },
+          { id: 'weekly', label: 'Weekly limit', status: 'ok', utilization: 0.5 },
         ],
       }),
     ).toEqual({ label: 'Limit 86%', accessibleLabel: 'Usage limit 86 percent used. Show limits' });
     expect(
       limitChip({ rate_limits: [{ id: 'w', label: 'Weekly limit', status: 'limited' }] }),
     ).toEqual({ label: 'Limit', accessibleLabel: 'Usage limit reached. Show limits' });
+  });
+
+  it('given a Codex window at 80% or more should warn though the agent says ok', () => {
+    expect(
+      limitChip({
+        rate_limits: [
+          { id: 'primary', label: '5-hour limit', status: 'ok', utilization: 0.82 },
+          { id: 'secondary', label: 'Weekly limit', status: 'ok', utilization: 0.4 },
+        ],
+      })?.label,
+    ).toBe('Limit 82%');
+    expect(
+      limitChip({
+        rate_limits: [{ id: 'primary', label: '5-hour', status: 'ok', utilization: 0.79 }],
+      }),
+    ).toBeNull();
+    expect(
+      limitRows([{ id: 'p', label: '5-hour', status: 'ok', utilization: 0.8 }], 0)[0]?.warning,
+    ).toBe(true);
   });
 
   it('given every window ok or none should show no chip', () => {
@@ -368,8 +387,30 @@ describe('moreMenu and sessions', () => {
         's1',
       ),
     ).toEqual([
-      { id: 's1', title: 'Fix daemon', current: true },
-      { id: 's2', title: 'Untitled', current: false },
+      { id: 's1', title: 'Fix daemon', current: true, age: null },
+      { id: 's2', title: 'Untitled', current: false, age: null },
+    ]);
+  });
+
+  it('given session times should list the newest first with its age, undated ones after', () => {
+    const now = Date.UTC(2026, 11, 7, 12);
+    const rows = sessionRows(
+      [
+        { id: 'old', cwd: '/w', label: 'Old', updated_at_ms: now - 3 * 86_400_000 },
+        { id: 'none', cwd: '/w', label: 'No time' },
+        { id: 'new', cwd: '/w', label: 'New', updated_at_ms: now - 40 * 60_000 },
+        { id: 'made', cwd: '/w', label: 'Created only', created_at_ms: now - 2 * 3_600_000 },
+        { id: 'none2', cwd: '/w', label: 'No time either' },
+      ],
+      'old',
+      now,
+    );
+    expect(rows.map((row) => [row.id, row.age])).toEqual([
+      ['new', '40 min ago'],
+      ['made', '2 h ago'],
+      ['old', '3 days ago'],
+      ['none', null],
+      ['none2', null],
     ]);
   });
 });
@@ -470,7 +511,7 @@ describe('rewind', () => {
     ).toEqual([]);
   });
 
-  it('given an agent that can redo and a running turn should wait (OpenCode)', () => {
+  it('given a running turn should wait, for an agent that can redo too (OpenCode)', () => {
     const undo = {
       id: 'undo',
       label: 'Undo to here',
@@ -490,12 +531,15 @@ describe('rewind', () => {
       description: 'Available when OpenCode finishes the turn.',
     });
     expect(rewindChoices(idleOpencode, message(['undo']), 'OpenCode')[0]?.disabled).toBe(false);
-    // Claude cannot redo, so its rewinds stay available while it works.
+    // Every harness waits for the turn (decision 9), Claude included.
     expect(
       rewindChoices(running(withRewind), message(['files', 'conversation']), 'Claude').map(
-        (choice) => choice.disabled,
+        (choice) => [choice.disabled, choice.description],
       ),
-    ).toEqual([false, false]);
+    ).toEqual([
+      [true, 'Available when Claude finishes the turn.'],
+      [true, 'Available when Claude finishes the turn.'],
+    ]);
   });
 
   const items: Item[] = [
@@ -542,9 +586,15 @@ describe('rewind', () => {
     );
     expect(rewindRestoresDraft(conversation)).toBe(true);
     expect(rewindAnnouncement(files, null)).toBe('Restored files to before this message');
+    // Claude's "Restore files and conversation" (decision 10): files back, message to the composer.
     const both = { ...files, rewinds_conversation: true };
-    expect(rewindRestoresDraft(both)).toBe(false);
-    expect(rewindAnnouncement(both, null)).toBe('Rewound to before this message');
+    expect(rewindRestoresDraft(both)).toBe(true);
+    expect(rewindAnnouncement(both, null)).toBe(
+      'Restored files and rewound the conversation. Message is back in the composer',
+    );
+    // OpenCode's undo can be redone and stages the prompt itself.
+    expect(rewindRestoresDraft(both, true)).toBe(false);
+    expect(rewindAnnouncement(both, null, true)).toBe('Rewound to before this message');
     expect(rewindAnnouncement(both, { count: 3, turnId: 't' })).toBe('Undid 3 messages');
     expect(undidText(1)).toBe('Undid 1 message');
   });
