@@ -625,3 +625,120 @@ struct ConversationModelTests {
         #expect(whole["limit"] == nil)
     }
 }
+
+// MARK: - The Mac host end to end (CX-D, CX-H)
+
+/// `AgentConversation`'s own glue against a recording daemon: Review… asks the daemon for its
+/// sources and the picker opens on them; a generated image's bytes come back through
+/// `conversation_attachment_read`, chunk by chunk.
+@MainActor
+struct AgentConversationHostTests {
+    @Test func givenADaemonShouldAskItForReviewSourcesAndReadImageBytes() async throws {
+        let daemon = RoutingDaemon(replies: [
+            "conversation_review_sources": [#"""
+                {"type":"conversation_review_sources","agent_id":"ag-1","sources":{"uncommitted":{"files":2,"added":10,"removed":3},
+                 "base_branch":"main","branches":["main","origin/main"],
+                 "commits":[{"sha":"fb71e83d218b0a365c059d9f7c0daa7dba2c685c","title":"Change add","author":"Ada","at_ms":1796615396000}]}}
+                """#],
+            "conversation_attachment_read": [
+                #"{"type":"conversation_attachment_data","data_base64":"AQI=","done":false}"#,
+                #"{"type":"conversation_attachment_data","data_base64":"Aw==","done":true}"#,
+            ],
+        ])
+        let client = DaemonClient(socketPath: "/tmp/pu-host-test.sock", transport: daemon)
+        let conversation = AgentConversation(agentId: "ag-1")
+        // A host git can't reach: the daemon's answer is the only source.
+        conversation.workspace = AgentChatWorkspace(
+            root: "/work/chat", projectRoot: "/work", host: UnavailableProjectHost(), client: client, baseBranch: "main")
+        conversation.start(client: client)
+        defer { conversation.stop() }
+
+        let found = await conversation.reviewSource()
+        let source = try #require(found)
+        #expect(source.recordedBase == "main")
+        #expect(source.branches == ["main", "origin/main"])
+        #expect(source.commits.map(\.shortSha) == ["fb71e83"])
+        #expect(source.uncommitted == .init(files: 2, added: 10, removed: 3))
+        var picker = AgentChatReviewPicker(source: source)
+        #expect(picker.kind == .baseBranch)
+        #expect(picker.target == .baseBranch("main"))
+        picker.kind = .commit
+        #expect(picker.target == .commit(sha: "fb71e83d218b0a365c059d9f7c0daa7dba2c685c", title: "Change add"))
+
+        let bytes = await conversation.fetchAttachment(itemId: "img-1", index: 0)
+        #expect(bytes == Data([1, 2, 3]))
+
+        let sent = daemon.requests.filter { $0["type"] as? String != "conversation_subscribe" }
+        #expect(sent.map { $0["type"] as? String } == [
+            "conversation_review_sources", "conversation_attachment_read", "conversation_attachment_read",
+        ])
+        #expect(sent.allSatisfy { $0["agent_id"] as? String == "ag-1" })
+        #expect(sent.dropFirst().map { $0["item_id"] as? String } == ["img-1", "img-1"])
+        #expect(sent.dropFirst().map { $0["attachment_index"] as? Int } == [0, 0])
+        #expect(sent.dropFirst().map { $0["offset"] as? Int } == [0, 2])
+    }
+}
+
+/// A daemon that answers each request by its type, in order, and records every request. The
+/// conversation's live subscription stream is held open, as the daemon does.
+private final class RoutingDaemon: DaemonTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var replies: [String: [String]]
+    private var recorded: [[String: Any]] = []
+    var requests: [[String: Any]] { lock.withLock { recorded } }
+
+    init(replies: [String: [String]]) { self.replies = replies }
+
+    func openStream(cancellable: Bool) async throws -> any DaemonByteStream {
+        RoutingStream(daemon: self)
+    }
+
+    /// The reply line, or nil to hold the stream open (a subscription).
+    fileprivate func answer(_ request: Data) -> Data? {
+        lock.withLock {
+            let object = (try? JSONSerialization.jsonObject(with: request) as? [String: Any]) ?? [:]
+            recorded.append(object)
+            let type = object["type"] as? String ?? ""
+            if type == "conversation_subscribe" { return nil }
+            guard var queue = replies[type], !queue.isEmpty else {
+                return Data(#"{"type":"error","code":"NOT_FOUND","message":"unscripted"}"#.utf8) + [0x0A]
+            }
+            let line = queue.removeFirst()
+            replies[type] = queue
+            return Data(line.utf8) + [0x0A]
+        }
+    }
+}
+
+private final class RoutingStream: DaemonByteStream, @unchecked Sendable {
+    private let daemon: RoutingDaemon
+    private let lock = NSLock()
+    private var pending: [Data] = []
+    private var buffer = Data()
+    private var closed = false
+
+    init(daemon: RoutingDaemon) { self.daemon = daemon }
+
+    func send(_ data: Data) async throws {
+        lock.withLock {
+            buffer.append(data)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                if let reply = daemon.answer(buffer[..<newline]) { pending.append(reply) }
+                buffer = Data(buffer[buffer.index(after: newline)...])
+            }
+        }
+    }
+
+    func receive() async throws -> Data {
+        while true {
+            let next: Data? = try lock.withLock {
+                if closed { throw DaemonClientError.eof }
+                return pending.isEmpty ? nil : pending.removeFirst()
+            }
+            if let next { return next }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    func close() { lock.withLock { closed = true } }
+}
