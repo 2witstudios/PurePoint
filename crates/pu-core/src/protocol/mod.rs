@@ -350,6 +350,13 @@ pub enum Request {
         agent_id: String,
         action: crate::conversation::ConversationAction,
     },
+    /// What a review of this chat agent's folder can target: the
+    /// uncommitted changes, the recorded base branch, other branches and this
+    /// branch's commits. Answered with `conversation_review_sources`; for
+    /// clients without git (a phone, a remote machine).
+    ConversationReviewSources {
+        agent_id: String,
+    },
     /// Send a queued message now instead of after the running turn. Needs `steer`.
     ConversationSteer {
         agent_id: String,
@@ -1003,6 +1010,10 @@ pub enum Response {
     ConversationActionResult {
         agent_id: String,
         result: crate::conversation::ActionResult,
+    },
+    ConversationReviewSources {
+        agent_id: String,
+        sources: ReviewSources,
     },
     ConversationUpdates {
         agent_id: String,

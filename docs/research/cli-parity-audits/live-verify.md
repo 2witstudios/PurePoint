@@ -53,7 +53,7 @@ temp paths replaced by `$TMP` and `$CODEX_HOME`. A full run takes about 40 s.
 
 ## Results (2026-12-07)
 
-Build: `pu/cli-codex` e024fbe6 (the driver-gaps tip), with kit `cli/codex` 795b207 patched in.
+Build: `pu/cli-codex` 842dd24b, pinned to kit `cli-parity` 7ff31c2 (both driver fixes below). 10/10 pass.
 Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 
 | Step | Rows | Result | What was observed |
@@ -66,7 +66,7 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
 | Review against `main` | CX-D | PASS | Review action → `ok`. The model got Codex's base-branch review prompt (merge base and `git diff`). The chat shows a "Code review started" banner, a "Code review finished" banner and the review as the reply |
 | Compact | VIS-D | PASS | `conversation_compact` → a `compaction` item, and the turn completed |
 | Rewind | SES-D, SES-F | PASS | Rewound to "Implement the plan.": the item was removed and `tests/test_app.py` stayed on disk. The next turn's model input no longer held the rewound turns. The option says files are not restored |
-| Fork | SES-B | **FAIL (host)** | The fork action → `spawned` a new chat on a real Codex fork (its rollout records `forked_from_id`). But the new chat shows no history: `pu chat` reads "No turn has run yet." See finding 3 |
+| Fork | SES-B | PASS | The fork action → `spawned` a new chat on a real Codex fork (its rollout records `forked_from_id`). The new chat shows the source's history up to the rewind: "Say hi", "settings turn", the plan, "after the rewind". It has no daemon-side notes (`/fast`, `/rename`), which Codex does not store. See finding 3 |
 | `pu chat` | – | PASS | The CLI renders the whole conversation, including the plan, the review and the notices |
 
 ## Findings
@@ -83,15 +83,19 @@ Codex: `codex-cli 0.173.0`. Evidence: `live-verify-evidence.ndjson`.
    boundary" (Codex `thread-store/src/local/paginated_fork.rs`, whose own test uses a review turn).
    The review's message now offers no rewind
    (`given_a_review_turn_should_not_offer_a_rewind_codex_cannot_do`).
-3. **Open, host (SES-B): a forked Codex chat starts without its history.** The driver opens the
-   copy (`thread/fork`) and reads its history with `thread/turns/list`; Codex returns it, as checked
-   directly against the same `CODEX_HOME`. The driver then emits `Effect::NativeHistory`. But the
-   daemon applies `NativeHistory` only for a session switch (`chat_sessions.rs` ~846). The run loop
-   drops it (`crates/pu-engine/src/chat.rs:3543`), and a fork opens with
-   `import_history: start == Start::Switch && resuming` (`chat.rs:3257`). The forked Codex chat
-   holds the conversation on Codex's side but shows nothing. Fix in `pu-engine`: apply the history
-   for a chat whose `launch.origin` is `Fork` while its snapshot is still empty. The script's fork
-   step turns PASS once that lands.
+3. **Fixed in PurePoint 392ba3f1 (SES-B): a forked chat started without its history.** The Codex
+   driver opens the copy (`thread/fork`), reads its history with `thread/turns/list` and emits
+   `Effect::NativeHistory`. But the daemon's run loop applied `NativeHistory` only for a session
+   switch and dropped it otherwise, so the fork held the conversation on Codex's side and showed
+   nothing. `run_with` now applies it while a fork's transcript is still empty. That covers every
+   driver that sends history on a fork: Codex and ACP (OpenCode). Claude sends none: it resumes
+   with `--fork-session` and replays nothing over stream-json. So for a Claude fork the daemon
+   reads the source transcript from `CLAUDE_CONFIG_DIR/projects/…/<id>.jsonl` through the fork
+   point (`chat_sessions.rs` `claude_fork_history`) and applies it the same way. Tests:
+   `given_a_fork_should_show_the_copied_history_the_driver_reads` (Codex and ACP),
+   `given_a_claude_fork_should_show_the_source_history_claude_does_not_replay`,
+   `given_a_claude_fork_should_copy_its_source_history_through_the_fork_point`. Only the Codex
+   fork was driven live here; the Claude and OpenCode paths are covered by those tests.
 
 ## Not covered yet
 
