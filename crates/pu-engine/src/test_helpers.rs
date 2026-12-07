@@ -101,3 +101,64 @@ pub(crate) async fn wait_for_echo(engine: &Engine, agent_id: &str, marker: &[u8]
         )
     });
 }
+
+/// A Git project whose `claude` is the fake Claude TUI
+/// (`tests/fixtures/fake_tui.py`), drawing its input box `ready_delay_ms`
+/// after launch. Each agent's submitted prompts are appended, one JSON
+/// string per line, to `<perf dir>/<agent id>.submits`; see [`fake_submits`].
+#[cfg(unix)]
+pub(crate) async fn fake_claude_project(ready_delay_ms: u64) -> (Engine, String, TempDir) {
+    let tmp = TempDir::new().unwrap();
+    let root = pu_core::canon::CanonicalPath::canonical(tmp.path())
+        .unwrap()
+        .join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "start"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let pr = root.to_string_lossy().into_owned();
+    let engine = Engine::new();
+    engine
+        .handle_request(Request::Init {
+            project_root: pr.clone(),
+        })
+        .await;
+    let submits = fake_submits_dir(&pr);
+    std::fs::create_dir_all(&submits).unwrap();
+    let python = which::which("python3").unwrap();
+    std::fs::write(
+        root.join(".pu/config.yaml"),
+        format!(
+            "agents:\n  claude:\n    name: claude\n    command: {} {} --perf-dir {} --ready-delay-ms {ready_delay_ms}\n    mode: terminal\n",
+            python.display(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_tui.py"),
+            submits.display(),
+        ),
+    )
+    .unwrap();
+    (engine, pr, tmp)
+}
+
+#[cfg(unix)]
+fn fake_submits_dir(project_root: &str) -> std::path::PathBuf {
+    std::path::Path::new(project_root).join(".pu/fake-submits")
+}
+
+/// The prompts a [`fake_claude_project`] agent has submitted, in order.
+#[cfg(unix)]
+pub(crate) fn fake_submits(project_root: &str, agent_id: &str) -> Vec<String> {
+    std::fs::read_to_string(fake_submits_dir(project_root).join(format!("{agent_id}.submits")))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}

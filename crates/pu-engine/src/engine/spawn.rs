@@ -1625,54 +1625,12 @@ mod chat_spawn_tests {
 
 #[cfg(all(test, unix))]
 mod project_lock_tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::Duration;
 
     use pu_core::protocol::{Request, Response};
-    use tempfile::TempDir;
 
-    use crate::engine::Engine;
-
-    const FAKE_TUI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake_tui.py");
-
-    fn git(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-
-    /// A Git project whose `claude` is the fake TUI, drawing its input box
-    /// `ready_delay_ms` after launch.
-    async fn project(ready_delay_ms: u64) -> (Engine, String, TempDir) {
-        let tmp = TempDir::new().unwrap();
-        let root: PathBuf = pu_core::canon::CanonicalPath::canonical(tmp.path())
-            .unwrap()
-            .join("project");
-        std::fs::create_dir_all(&root).unwrap();
-        git(&root, &["init", "-q"]);
-        git(&root, &["commit", "-q", "--allow-empty", "-m", "start"]);
-        let pr = root.to_string_lossy().into_owned();
-        let engine = Engine::new();
-        engine
-            .handle_request(Request::Init {
-                project_root: pr.clone(),
-            })
-            .await;
-        let python = which::which("python3").unwrap();
-        std::fs::write(
-            root.join(".pu/config.yaml"),
-            format!(
-                "agents:\n  claude:\n    name: claude\n    command: {} {FAKE_TUI} --ready-delay-ms {ready_delay_ms}\n    mode: terminal\n",
-                python.display()
-            ),
-        )
-        .unwrap();
-        (engine, pr, tmp)
-    }
+    use crate::test_helpers::fake_claude_project as project;
 
     fn spawn(root: &str, name: Option<&str>, prompt: &str) -> Request {
         serde_json::from_value(serde_json::json!({
