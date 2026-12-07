@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 
 // Approval, question and plan cards as pure values (CHAT-3.4): which card a request is, its
 // title, and its buttons labelled from the agent's option kinds.
@@ -311,52 +310,24 @@ nonisolated struct AgentChatMcpQuestion: Equatable, Sendable {
 
 /// The quiet line a question leaves in the transcript once answered (round 2 decision 11);
 /// nil for approvals.
+/// The quiet line a question leaves once it stops pending (the daemon's `question` item): "Sent to
+/// pagespace · Docs", "Answered · Left", "Declined pagespace’s request", "Signed in to docs".
+/// Approvals leave none.
 nonisolated enum AgentChatAnsweredLine {
-    static func text(request: ConversationRequest, decision: ConversationDecision) -> String? {
-        let mcp = AgentChatMcpQuestion(request)
-        guard request.kind == "question" || mcp != nil else { return nil }
-        if let mcp {
-            switch decision.optionId {
-            case AgentChatMcpQuestion.declineOptionId: return "Declined \(mcp.server)’s request"
-            case AgentChatMcpQuestion.cancelOptionId:
-                return mcp.kind == .url ? "Sign-in cancelled · \(mcp.server)" : "Cancelled \(mcp.server)’s request"
-            default:
-                if mcp.kind == .url { return "Signed in to \(mcp.server)" }
-            }
+    static func text(_ item: ConversationItem) -> String? {
+        guard case .question(let title, let reported, let page, let outcome, let answers) = item.body else { return nil }
+        let summary = answers.trimmingCharacters(in: .whitespacesAndNewlines)
+        func with(_ lead: String, _ detail: String) -> String { detail.isEmpty ? lead : "\(lead) · \(detail)" }
+        let server = reported.flatMap { $0.isEmpty ? nil : $0 }
+        switch outcome {
+        case "declined":
+            return server.map { "Declined \($0)’s request" } ?? with("Declined", title)
+        case "cancelled":
+            if page, let server { return "Sign-in cancelled · \(server)" }
+            return server.map { "Cancelled \($0)’s request" } ?? with("Cancelled", title)
+        default:
+            if page, let server { return "Signed in to \(server)" }
+            return with(server.map { "Sent to \($0)" } ?? "Answered", summary)
         }
-        let questionOrder = request.questions.map(\.id)
-        let keys = decision.answers.keys.sorted { a, b in
-            (questionOrder.firstIndex(of: a) ?? .max, a) < (questionOrder.firstIndex(of: b) ?? .max, b)
-        }
-        let answers = keys.flatMap { decision.answers[$0] ?? [] }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            .joined(separator: ", ")
-        let lead = mcp.map { "Sent to \($0.server)" } ?? "Answered"
-        return answers.isEmpty ? lead : "\(lead) · \(answers)"
-    }
-}
-
-/// The quiet lines answered questions leave, each after the transcript entry that was newest when
-/// it was answered. A line shows once its request is no longer pending, so an answer that never
-/// reached the agent leaves none. Kept for the app's lifetime; the daemon keeps no such line.
-@MainActor @Observable
-final class AgentChatAnsweredLines {
-    static let shared = AgentChatAnsweredLines()
-
-    private struct Line {
-        let requestId: String
-        let anchor: String
-        let text: String
-    }
-
-    private var entries: [Line] = []
-
-    func record(requestId: String, anchor: String, text: String) {
-        entries.removeAll { $0.requestId == requestId }
-        entries.append(Line(requestId: requestId, anchor: anchor, text: text))
-    }
-
-    func lines(after anchor: String, pending: Set<String>) -> [String] {
-        entries.filter { $0.anchor == anchor && !pending.contains($0.requestId) }.map(\.text)
     }
 }

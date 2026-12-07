@@ -1235,6 +1235,25 @@ final class AgentChatReviewTests: XCTestCase {
             AgentChatStatus.derive(turn: running, pendingRequests: 1, nowMs: 1_048_000, reviewing: true), .waiting)
     }
 
+    func testTheUserMessagesReviewTargetMarksAReviewTurn() {
+        var request = item("u", .userMessage(text: "Look over my branch please"))
+        request.review = .baseBranch("main")
+        let running = ConversationTurn(id: "t", status: "running", startedAtMs: 1)
+        XCTAssertTrue(AgentChatReviewResult.isReviewing(items: [request], turn: running))
+        let items = [request, item("n1", .notice(level: "info", text: "changes against 'main'"))]
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(items).last,
+              case .reviewStart = blocks.first else { return XCTFail() }
+    }
+
+    func testAQuestionOutcomeStaysInTheTranscriptWhereItHappened() {
+        let outcome = item("question:e1", .question(
+            title: "Pick", server: "pagespace", page: false, outcome: "declined", summary: ""))
+        let items = [item("u", .userMessage(text: "Go")), read("r1"), outcome, text("m", "Done.")]
+        guard case .agent(_, let blocks) = AgentChatTranscriptBuilder.entries(items).last else { return XCTFail() }
+        XCTAssertEqual(blocks.map(\.id), ["group-r1", "question:e1", "m"])
+        guard case .questionOutcome = blocks[1] else { return XCTFail("\(blocks)") }
+    }
+
     func testTheIPhoneBubbleSaysItHasActions() {
         XCTAssertEqual(
             AgentChatMessageActionsCopy.userBubbleLabel("Fix the parser"), "Your message: Fix the parser. Actions available")
