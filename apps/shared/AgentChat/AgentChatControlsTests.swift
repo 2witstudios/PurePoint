@@ -216,6 +216,35 @@ final class AgentChatApprovalTests: XCTestCase {
         XCTAssertEqual(card.buttons.map(\.label), ["Start building", "Keep planning"])
     }
 
+    func testACommandCardShowsTheAgentsReasonUnderItsHeading() {
+        let reason = "Claude's safety check asks even in Bypass permissions: Dangerous rm operation on statically-unresolvable target: command substitution output"
+        let card = AgentChatApproval(
+            request: request(
+                kind: "command", title: "Bash — \(reason)", detail: "rm -rf $(cat dirs)",
+                options: #"[{"id":"y","label":"Allow","kind":"allow_once"},{"id":"n","label":"Deny","kind":"deny"}]"#))
+        XCTAssertEqual(card.title, "Run this command?")
+        XCTAssertEqual(card.reason, reason, "everything after the first ' — ' is the reason, colons and all")
+        XCTAssertEqual(card.body, .command("rm -rf $(cat dirs)"))
+
+        let bare = AgentChatApproval(
+            request: request(kind: "command", title: "Bash — Delete the build", detail: "", options: "[]"))
+        XCTAssertEqual(bare.body, .command("Bash"), "without a command the tool stands in, not its reason")
+
+        let tool = AgentChatApproval(
+            request: request(kind: "tool", title: "WebFetch — Fetch from an unlisted domain", options: "[]"))
+        XCTAssertEqual(tool.title, "WebFetch?")
+        XCTAssertEqual(tool.reason, "Fetch from an unlisted domain")
+    }
+
+    func testACardWithoutAReasonIsUnchanged() {
+        let card = AgentChatApproval(
+            request: request(kind: "command", detail: "cargo test", options: "[]"))
+        XCTAssertEqual(card.title, "Run this command?")
+        XCTAssertNil(card.reason)
+        XCTAssertNil(AgentChatApproval(request: request(kind: "tool", title: "Read-only — ", options: "[]")).reason)
+        XCTAssertEqual(AgentChatApproval.reason(in: "Bash-like").subject, "Bash-like", "a plain hyphen is not the separator")
+    }
+
     func testOtherToolAsksWithAQuestionMarkAndKeepsTheAgentsOptions() {
         let card = AgentChatApproval(
             request: request(
