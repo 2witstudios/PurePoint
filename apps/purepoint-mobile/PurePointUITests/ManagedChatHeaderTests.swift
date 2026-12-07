@@ -12,6 +12,14 @@ final class ManagedChatHeaderTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
+        // Quarantined in CI: these header UI tests fail unrelated PRs at random
+        // (lines 57, 93, 151 and 189 so far), even after #417 and #422. A flaky
+        // header-UI test must not gate the repo. They still run locally. Follow-up:
+        // make them deterministic (wait on app state, not on simulator timing),
+        // then remove this skip. macos.yml sets CI through `TEST_RUNNER_CI`.
+        try XCTSkipIf(
+            ProcessInfo.processInfo.environment["CI"] == "true",
+            "Quarantined in CI until ManagedChatHeaderTests are deterministic.")
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Requires the iPhone managed chat header.")
         continueAfterFailure = false
     }
