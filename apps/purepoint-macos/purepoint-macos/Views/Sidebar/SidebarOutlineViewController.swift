@@ -406,10 +406,10 @@ class SidebarOutlineViewController: NSViewController, NSOutlineViewDataSource, N
         if let node, case .workspace(let workspace) = node.kind, !workspace.agentIds.isEmpty {
             key = node.rowKey
         }
-        guard hoverPrewarm.hover(key), let key else { return }
+        guard let rest = hoverPrewarm.hover(key), let key else { return }
         Task { [weak self] in
             try? await Task.sleep(for: SidebarHoverPrewarm.delay)
-            guard let self, hoverPrewarm.fire(key) else { return }
+            guard let self, hoverPrewarm.fire(rest) else { return }
             let row = outlineView.hoveredRow
             guard row >= 0, let node = outlineView.item(atRow: row) as? SidebarNode, node.rowKey == key,
                 case .workspace(let workspace) = node.kind

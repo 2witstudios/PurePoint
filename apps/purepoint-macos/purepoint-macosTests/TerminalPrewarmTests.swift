@@ -74,50 +74,57 @@ struct TerminalPrewarmTests {
 
 struct SidebarHoverPrewarmTests {
 
-    @Test func givenThePointerRestingOnARowShouldPrewarmItWhenTheTimerFires() {
+    @Test func givenThePointerRestingOnARowShouldPrewarmItWhenTheTimerFires() throws {
         var hover = SidebarHoverPrewarm()
         #expect(SidebarHoverPrewarm.delay == .milliseconds(80))
-        let r1 = hover.hover("row-a")
-        #expect(r1)
-        let r2 = hover.fire("row-a")
-        #expect(r2)
+        let rest = try #require(hover.hover("row-a"))
+        let fired = hover.fire(rest)
+        #expect(fired)
         // Fires once per rest.
-        let r3 = hover.fire("row-a")
-        #expect(!r3)
+        let again = hover.fire(rest)
+        #expect(!again)
     }
 
-    @Test func givenThePointerLeavingBeforeTheTimerShouldCancelThePrewarm() {
+    @Test func givenThePointerLeavingBeforeTheTimerShouldCancelThePrewarm() throws {
         var hover = SidebarHoverPrewarm()
-        let r1 = hover.hover("row-a")
-        #expect(r1)
-        let r2 = hover.hover(nil)
-        #expect(!r2)
-        let r3 = hover.fire("row-a")
-        #expect(!r3)
+        let rest = try #require(hover.hover("row-a"))
+        let left = hover.hover(nil)
+        #expect(left == nil)
+        let fired = hover.fire(rest)
+        #expect(!fired)
     }
 
-    @Test func givenThePointerMovingToAnotherRowShouldRestartTheTimerForThatRow() {
+    @Test func givenThePointerMovingToAnotherRowShouldRestartTheTimerForThatRow() throws {
         var hover = SidebarHoverPrewarm()
-        let r1 = hover.hover("row-a")
-        #expect(r1)
-        let r2 = hover.hover("row-b")
-        #expect(r2)
-        let r3 = hover.fire("row-a")
-        #expect(!r3)
-        let r4 = hover.fire("row-b")
-        #expect(r4)
+        let restA = try #require(hover.hover("row-a"))
+        let restB = try #require(hover.hover("row-b"))
+        let firedA = hover.fire(restA)
+        #expect(!firedA)
+        let firedB = hover.fire(restB)
+        #expect(firedB)
     }
 
-    @Test func givenMovesWithinTheSameRowShouldNotRestartTheTimer() {
+    @Test func givenMovesWithinTheSameRowShouldNotRestartTheTimer() throws {
         var hover = SidebarHoverPrewarm()
-        let r1 = hover.hover("row-a")
-        #expect(r1)
-        let r2 = hover.hover("row-a")
-        #expect(!r2)
-        let r3 = hover.fire("row-a")
-        #expect(r3)
+        let rest = try #require(hover.hover("row-a"))
+        let moved = hover.hover("row-a")
+        #expect(moved == nil)
+        let fired = hover.fire(rest)
+        #expect(fired)
         // After it fired, resting on the same row does not prewarm it again.
-        let r4 = hover.hover("row-a")
-        #expect(!r4)
+        let stillThere = hover.hover("row-a")
+        #expect(stillThere == nil)
+    }
+
+    @Test func givenThePointerLeavingAndReturningShouldNotLetTheFirstTimerFireEarly() throws {
+        // Left and came back within 80ms: the first rest's timer must not prewarm the second.
+        var hover = SidebarHoverPrewarm()
+        let first = try #require(hover.hover("row-a"))
+        _ = hover.hover(nil)
+        let second = try #require(hover.hover("row-a"))
+        let firedFirst = hover.fire(first)
+        #expect(!firedFirst)
+        let firedSecond = hover.fire(second)
+        #expect(firedSecond)
     }
 }

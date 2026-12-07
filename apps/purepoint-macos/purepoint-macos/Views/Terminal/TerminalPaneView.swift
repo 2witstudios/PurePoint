@@ -300,7 +300,11 @@ class TerminalPaneNSView: NSView {
         spinner = nil
     }
 
+    /// Torn down by its cache (evicted, removed); never used again.
+    private(set) var isTornDown = false
+
     func tearDown() {
+        isTornDown = true
         removeSpinner()
         heartbeatTimer?.invalidate()
         heartbeatTimer = nil

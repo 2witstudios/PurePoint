@@ -47,7 +47,16 @@ actor DaemonAttachSession {
     private var lastFeedAt: ContinuousClock.Instant?
     private var lastHiddenNoteAt: ContinuousClock.Instant?
     /// The connection was closed on purpose to get a fresh replay (the buffer overflowed).
+    /// At most one is pending; it clears once the reattach begins.
     private var replayRequested = false
+    /// `start()`'s loop is running. Once it has ended (the agent exited), a replay needs a
+    /// new loop rather than a closed connection.
+    private var isAttaching = false
+    /// Waiting for the feed on the main thread to finish (`drainFeed`).
+    private var drawWaiters: [CheckedContinuation<Void, Never>] = []
+    /// A size the terminal took while hidden, sent when it is shown: an off-screen terminal
+    /// must not resize the agent's PTY under the clients that are showing it.
+    private var resizePending = false
 
     init(
         agentId: String,
@@ -75,7 +84,9 @@ actor DaemonAttachSession {
 
     /// Start streaming output from the daemon to the terminal view.
     func start() async {
-        guard !stopped else { return }
+        guard !stopped, !isAttaching else { return }
+        isAttaching = true
+        defer { isAttaching = false }
 
         var policy = AttachRetryPolicy()
         let machineId = client.machineId
@@ -90,6 +101,7 @@ actor DaemonAttachSession {
                 // The session closed its own connection: dropped bytes are redrawn from the
                 // daemon's replay, so reattach at once whatever the close looked like.
                 replayRequested = false
+                connection = nil
                 continue
             } catch is CancellationError {
                 break
@@ -210,13 +222,17 @@ actor DaemonAttachSession {
     func sendResize(cols: Int, rows: Int) async {
         guard cols > 0, rows > 0 else { return }
         desiredSize = (cols, rows)
+        guard isVisible else {
+            resizePending = true
+            return
+        }
         guard let conn = connection else { return }
         try? await DaemonClient.write(.resize(agentId: agentId, cols: cols, rows: rows), to: conn)
     }
 
     /// Focus is an explicit ownership claim; typing never changes ownership.
     func claimSize() async {
-        guard let size = desiredSize, let conn = connection else { return }
+        guard isVisible, let size = desiredSize, let conn = connection else { return }
         try? await DaemonClient.write(.claimSize(cols: size.0, rows: size.1), to: conn)
     }
 
@@ -239,6 +255,13 @@ actor DaemonAttachSession {
             flushTask = nil
             return
         }
+        if resizePending, let size = desiredSize {
+            resizePending = false
+            if let conn = connection {
+                let agentId = agentId
+                Task { try? await DaemonClient.write(.resize(agentId: agentId, cols: size.0, rows: size.1), to: conn) }
+            }
+        }
         if feed.overflowed {
             requestReplay()
         } else {
@@ -250,16 +273,12 @@ actor DaemonAttachSession {
 
     /// Queues filtered output for the terminal. `live`: new output, not the attach's replay.
     private func enqueue(_ bytes: [UInt8], live: Bool) {
-        feed.append(bytes, live: live)
-        if feed.overflowed {
-            if isVisible { requestReplay() }
-            return
-        }
-        if isVisible {
-            scheduleFlush()
-        } else if live {
-            noteHiddenOutput()
-        }
+        // Hidden output marks the tab even when it overflows: it is still unseen.
+        if !isVisible, live { noteHiddenOutput() }
+        // Only a hidden terminal overflows: one on screen is drained every frame, so it never
+        // drops bytes and never loops replay → overflow → replay on a slow main thread.
+        feed.append(bytes, live: live, capped: !isVisible)
+        if isVisible { scheduleFlush() }
     }
 
     /// Feeds the backlog on the next frame, unless a feed is already due or on the main thread.
@@ -281,8 +300,15 @@ actor DaemonAttachSession {
         isDrawing = true
         lastFeedAt = .now
         await draw(next.bytes, live: next.live)
-        isDrawing = false
+        finishDrawing()
         if isVisible { scheduleFlush() }
+    }
+
+    private func finishDrawing() {
+        isDrawing = false
+        let waiters = drawWaiters
+        drawWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     /// Draws everything queued now, whether or not the terminal is on screen, so an event
@@ -290,14 +316,15 @@ actor DaemonAttachSession {
     private func drainFeed() async {
         flushTask?.cancel()
         flushTask = nil
+        // A feed already on the main thread always finishes; wait for it, then draw the rest.
         while isDrawing {
-            try? await Task.sleep(for: .milliseconds(1))
+            await withCheckedContinuation { drawWaiters.append($0) }
         }
         while let next = feed.take(max: TerminalFeedBuffer.maxBytesPerFeed) {
             isDrawing = true
             lastFeedAt = .now
             await draw(next.bytes, live: next.live)
-            isDrawing = false
+            finishDrawing()
         }
     }
 
@@ -311,13 +338,21 @@ actor DaemonAttachSession {
         Task { @MainActor in onOutput() }
     }
 
-    /// Closes the connection so the stream loop reattaches and the daemon replays its buffer,
-    /// which the reset at the start of every reattach draws over a cleared terminal.
+    /// Gets a fresh replay of the daemon's buffer, which the reset at the start of every
+    /// reattach draws over a cleared terminal. While attached, closing the connection makes the
+    /// loop reattach. Once the loop has ended (the agent exited), a new one is started: the
+    /// daemon still replays an exited agent's buffer, which holds its final output.
     private func requestReplay() {
         feed.reset()
-        guard !stopped, connection != nil else { return }
-        replayRequested = true
-        connection?.close()
+        guard !stopped, !isAgentGone, !replayRequested else { return }
+        if isAttaching {
+            guard let connection else { return }
+            replayRequested = true
+            connection.close()
+        } else {
+            resetBeforeReplay = true
+            Task { await self.start() }
+        }
     }
 
     private func draw(_ bytes: [UInt8], live: Bool) async {

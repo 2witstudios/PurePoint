@@ -66,16 +66,19 @@ final class TerminalViewCache {
     #if os(macOS)
     /// Creates and attaches the terminals of these agents off screen, so showing them draws a
     /// terminal that already holds its snapshot (PERF-NAV-2). Agents that cannot draw now, or
-    /// already have a terminal, are skipped; the least recently prewarmed terminals beyond the
-    /// cap are torn down.
+    /// already have a terminal, are skipped. At most the cap are built; the least recently
+    /// prewarmed terminals beyond it are torn down.
     func prewarm(agentIds: [String]) {
         let size = prewarmSize
-        for agentId in agentIds {
-            let agent = agentLookup?(agentId)
-            guard let agent,
+        let eligible = agentIds.compactMap { agentId -> AgentModel? in
+            guard let agent = agentLookup?(agentId),
                 TerminalPrewarm.isEligible(
                     agent, hasView: views[agentId] != nil, isUnavailable: agentIsUnreachable?(agentId) ?? true)
-            else { continue }
+            else { return nil }
+            return agent
+        }
+        for agent in eligible.prefix(prewarmed.capacity) {
+            let agentId = agent.id
             makeView(for: agent).prewarm(size: size)
             lastAccess[agentId] = Date()
             for evicted in prewarmed.insert(agentId) where views[evicted]?.window == nil {
@@ -103,6 +106,11 @@ final class TerminalViewCache {
     /// background agent does not invalidate observers on every chunk.
     private func markUnseenOutput(_ agentId: String) {
         if !unseenOutput.contains(agentId) { unseenOutput.insert(agentId) }
+    }
+
+    /// The agent's terminal if one exists, without marking it accessed or shown.
+    func existingView(for agentId: String) -> TerminalPaneNSView? {
+        views[agentId]
     }
 
     /// Check if a terminal exists for an agent.

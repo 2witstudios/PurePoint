@@ -47,21 +47,26 @@ nonisolated struct SidebarHoverPrewarm: Sendable {
     static let delay: Duration = .milliseconds(80)
 
     private var row: String?
-    private var armed = false
+    /// Counts rests, so a timer from an earlier rest on the same row never fires for a later one.
+    private var rest = 0
+    /// The rest whose timer may still prewarm, until it fires or the pointer moves on.
+    private var armed: Int?
 
-    /// The pointer is over `row` (nil: over no row). True when a timer must be started for it.
-    mutating func hover(_ row: String?) -> Bool {
-        guard row != self.row else { return false }
+    /// The pointer is over `row` (nil: over no row). Returns the rest a timer must be started
+    /// for, or nil when none is needed.
+    mutating func hover(_ row: String?) -> Int? {
+        guard row != self.row else { return nil }
         self.row = row
-        armed = row != nil
+        rest += 1
+        armed = row == nil ? nil : rest
         return armed
     }
 
-    /// A timer started for `row` fired. True when the pointer is still resting there and the
-    /// row has not been prewarmed during this rest.
-    mutating func fire(_ row: String) -> Bool {
-        guard armed, row == self.row else { return false }
-        armed = false
+    /// The timer started for `rest` fired. True when the pointer is still in that same rest
+    /// and it has not prewarmed yet.
+    mutating func fire(_ rest: Int) -> Bool {
+        guard let armed, armed == rest else { return false }
+        self.armed = nil
         return true
     }
 }

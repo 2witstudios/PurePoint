@@ -810,7 +810,178 @@ struct DaemonAttachFeedTests {
         #expect(firstRow(terminal) == "replay")
         #expect(await session.didStreamEnd)
     }
+
+    @MainActor @Test func givenAFullReplayThenLiveOutputWhileHiddenShouldKeepItAllAndMarkTheTab() async throws {
+        // A prewarm or background tab of a long-running agent: the daemon replays its whole
+        // buffer, then live output follows. None of it may overflow into a second replay.
+        let cap = TerminalFeedBuffer.daemonReplayCap
+        let chunk = String(repeating: "a", count: cap / 4)
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [#"{"type":"attach_ready","buffered_bytes":\#(cap)}"#] + Array(repeating: outputLine(chunk), count: 4)
+                + [outputLine("\u{1b}[2J\u{1b}[Hlive")], holdOpen: true)
+        ], opens: opens))
+        let notes = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { notes.increment() }, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        await waitUntil { notes.value > 0 }
+        #expect(notes.value == 1)
+        #expect(firstRow(terminal).isEmpty)
+
+        await session.setVisible(true)
+        // Drawing 4 MB takes a while in a Debug test host.
+        await waitUntil(timeout: .seconds(60)) { await MainActor.run { firstRow(terminal) } == "live" }
+        #expect(firstRow(terminal) == "live")
+        #expect(opens.value == 1)
+        await session.stop()
+        await attach.value
+    }
+
+    @MainActor @Test func givenHiddenOutputOverflowingAfterTheAgentEndedShouldReattachAndDrawItsFinalOutputWhenShown() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [Self.ready, outputLine("0123456789abc")], holdOpen: false),
+            (lines: [Self.ready, outputLine("final")], holdOpen: false),
+        ], opens: opens))
+        let notes = MainCounter()
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(
+            agentId: "ag-1", terminalView: terminal, onOutput: { notes.increment() }, client: client,
+            visible: false, feedCapacity: 8)
+
+        // The agent ends while its tab is hidden: the attach loop is over.
+        await session.start()
+        #expect(await session.didStreamEnd)
+        // Overflowed output still marks the tab.
+        await waitUntil { notes.value > 0 }
+        #expect(notes.value == 1)
+
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "final" }
+        #expect(firstRow(terminal) == "final")
+        #expect(opens.value == 2)
+    }
+
+    @MainActor @Test func givenAPtySizeShouldDrawTheBytesBeforeItFirstEvenWhenHidden() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [
+                Self.ready, outputLine("before"), #"{"type":"pty_size","cols":80,"rows":10}"#,
+                outputLine("\u{1b}[2J\u{1b}[Hafter"),
+            ], holdOpen: true)
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        // The size applies to what follows it, so what preceded it is drawn under the old size.
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "before" }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(firstRow(terminal) == "before")
+
+        await session.setVisible(true)
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "after" }
+        #expect(firstRow(terminal) == "after")
+        await session.stop()
+        await attach.value
+    }
+
+    @MainActor @Test func givenAResyncShouldResetTheTerminalInOrderWithQueuedBytes() async throws {
+        let opens = OpenCounter()
+        let client = DaemonClient(transport: streamInTurn([
+            (lines: [Self.ready, outputLine("old"), #"{"type":"resync"}"#, outputLine("new")], holdOpen: true)
+        ], opens: opens))
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        try await Task.sleep(for: .milliseconds(200))
+        await session.setVisible(true)
+        // The reset lands between the two: "old" is cleared, not drawn after "new".
+        await waitUntil { await MainActor.run { firstRow(terminal) } == "new" }
+        #expect(firstRow(terminal) == "new")
+        await session.stop()
+        await attach.value
+    }
+
+    @MainActor @Test func givenAHiddenTerminalShouldNotResizeThePtyUntilShown() async throws {
+        let requests = RequestLog()
+        let client = DaemonClient(transport: InMemoryTransport { server in
+            let reader = DaemonLineReader(stream: server)
+            _ = try await reader.readLine()
+            try await server.send(Data(Self.ready.utf8) + [0x0A])
+            while let line = try? await reader.readLine() { requests.append(String(decoding: line, as: UTF8.self)) }
+        })
+        let terminal = PlatformTerminalView(frame: .init(x: 0, y: 0, width: 800, height: 200))
+        let session = DaemonAttachSession(agentId: "ag-1", terminalView: terminal, client: client, visible: false)
+
+        let attach = Task { await session.start() }
+        try await Task.sleep(for: .milliseconds(100))
+        await session.sendResize(cols: 90, rows: 30)
+        await session.claimSize()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(requests.lines.isEmpty)
+
+        await session.setVisible(true)
+        await waitUntil { !requests.lines.isEmpty }
+        #expect(requests.lines.count == 1)
+        #expect(requests.lines.first?.contains(#""cols":90"#) == true)
+        await session.stop()
+        await attach.value
+    }
 }
+
+/// Requests a fake daemon received, asserted after the fact.
+private final class RequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [String] = []
+    func append(_ line: String) { lock.withLock { recorded.append(line) } }
+    var lines: [String] { lock.withLock { recorded } }
+}
+
+#if os(macOS)
+// MARK: - Prewarm cap (PERF-NAV-2)
+
+@MainActor
+struct TerminalViewCachePrewarmTests {
+    private func cache() -> TerminalViewCache {
+        let cache = TerminalViewCache()
+        cache.agentLookup = { id in
+            AgentModel(id: id, name: id, agentType: "claude", status: .running, prompt: "", startedAt: "")
+        }
+        cache.agentIsUnreachable = { _ in false }
+        // A daemon that accepts the attach and never answers.
+        cache.clientForAgent = { _ in
+            DaemonClient(transport: InMemoryTransport { server in _ = try? await server.receive() })
+        }
+        return cache
+    }
+
+    @Test func givenAPrewarmBeyondTheCapShouldTearDownTheLeastRecentlyPrewarmed() throws {
+        let cache = cache()
+        cache.prewarm(agentIds: ["ag-1", "ag-2", "ag-3", "ag-4"])
+        let oldest = try #require(cache.existingView(for: "ag-1"))
+
+        cache.prewarm(agentIds: ["ag-5"])
+
+        #expect(!cache.hasView(for: "ag-1"))
+        #expect(oldest.isTornDown)
+        for id in ["ag-2", "ag-3", "ag-4", "ag-5"] { #expect(cache.hasView(for: id)) }
+    }
+
+    @Test func givenMoreAgentsThanTheCapAtOnceShouldBuildOnlyTheCap() {
+        let cache = cache()
+        cache.prewarm(agentIds: ["ag-1", "ag-2", "ag-3", "ag-4", "ag-5", "ag-6"])
+
+        for id in ["ag-1", "ag-2", "ag-3", "ag-4"] { #expect(cache.hasView(for: id)) }
+        #expect(!cache.hasView(for: "ag-5"))
+        #expect(!cache.hasView(for: "ag-6"))
+    }
+}
+#endif
 
 // MARK: - Attach before the PTY exists
 

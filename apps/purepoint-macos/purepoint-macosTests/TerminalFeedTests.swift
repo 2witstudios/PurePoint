@@ -53,10 +53,27 @@ struct TerminalFeedBufferTests {
         #expect(buffer.take(max: 100)?.bytes == [4])
     }
 
-    @Test func givenTheDefaultsShouldHoldTheDaemonsWholeReplay() {
-        // The daemon keeps 4 MB per agent; a hidden terminal buffers at most that much.
-        #expect(TerminalFeedBuffer.hiddenCapacity == 4 * 1024 * 1024)
+    @Test func givenTheDefaultsShouldHoldTheDaemonsWholeReplayAndRoomForLiveOutput() {
+        // The daemon replays up to 4 MB per agent; a hidden terminal holds that plus as much
+        // live output again, so a full replay never overflows on its first live byte.
+        #expect(TerminalFeedBuffer.daemonReplayCap == 4 * 1024 * 1024)
+        #expect(TerminalFeedBuffer.hiddenCapacity == 2 * TerminalFeedBuffer.daemonReplayCap)
         #expect(TerminalFeedBuffer.maxBytesPerFeed < TerminalFeedBuffer.hiddenCapacity)
+
+        var buffer = TerminalFeedBuffer()
+        buffer.append(Array(repeating: 1, count: TerminalFeedBuffer.daemonReplayCap), live: false)
+        buffer.append([0x1b, 0x63], live: false)
+        buffer.append([2], live: true)
+        #expect(!buffer.overflowed)
+    }
+
+    @Test func givenATerminalOnScreenShouldNeverOverflow() {
+        // Drained every frame, it keeps every byte however slow the main thread is, rather than
+        // dropping them for a replay that would cost more.
+        var buffer = TerminalFeedBuffer(capacity: 8)
+        buffer.append(Array(repeating: 1, count: 20), live: true, capped: false)
+        #expect(!buffer.overflowed)
+        #expect(buffer.count == 20)
     }
 }
 

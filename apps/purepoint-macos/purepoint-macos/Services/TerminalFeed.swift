@@ -6,9 +6,12 @@ import Foundation
 
 /// Output waiting to be drawn by one terminal, oldest first.
 nonisolated struct TerminalFeedBuffer: Sendable {
-    /// The daemon replays at most this much on attach (`output_buffer.rs`), so holding more
-    /// for a hidden terminal would keep bytes a fresh replay could not.
-    static let hiddenCapacity = 4 * 1024 * 1024
+    /// The most the daemon replays on attach (`output_buffer.rs`).
+    static let daemonReplayCap = 4 * 1024 * 1024
+    /// What a hidden terminal holds before it gives up and asks for a fresh replay: a whole
+    /// replay plus as much live output again, so attaching a long-running agent off screen
+    /// (a prewarm, a background tab) never overflows on its replay or its first live bytes.
+    static let hiddenCapacity = 2 * daemonReplayCap
     /// The most one feed hands to the terminal, so a large backlog is drawn over several
     /// frames instead of stalling one.
     static let maxBytesPerFeed = 256 * 1024
@@ -28,11 +31,13 @@ nonisolated struct TerminalFeedBuffer: Sendable {
     var count: Int { bytes.count }
 
     /// `live`: the bytes are new output, not the replay every attach starts with.
-    mutating func append(_ chunk: [UInt8], live: Bool) {
+    /// `capped`: false while the terminal is on screen and drained every frame, where
+    /// dropping bytes would only trade a slow main thread for a replay that is slower still.
+    mutating func append(_ chunk: [UInt8], live: Bool, capped: Bool = true) {
         guard !overflowed, !chunk.isEmpty else { return }
         bytes.append(contentsOf: chunk)
         if live { hasLiveBytes = true }
-        if bytes.count > capacity {
+        if capped, bytes.count > capacity {
             bytes = []
             hasLiveBytes = false
             overflowed = true
