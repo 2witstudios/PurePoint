@@ -1,12 +1,13 @@
 // The chat agent conversation model (crates/pu-core/src/conversation). The wire types are
 // generated; this is the pure logic the views share with the macOS app
-// (Models/Conversation.swift): the event fold, diff counts and the answers a request collects.
+// (Models/Conversation.swift): the event fold, diff counts, and a question card's answers and pages.
 import type {
   AgentHealth,
   Decision,
   Delivery,
   Event,
   Item,
+  Question,
   RateLimit,
   RateLimitStatus,
   RateLimitWindow,
@@ -471,9 +472,23 @@ export function diffCounts(diff: string): { added: number; removed: number } {
 }
 
 /**
- * The answers to send for a question request: per question, the chosen labels in the order the
- * agent listed them, then any typed text. A question with neither is left out.
+ * One question's answer: the chosen labels in the order the agent listed them. Typed text
+ * replaces a single choice and joins multiple ones, and counts only where the agent takes a
+ * custom answer (or offers no options). Empty until the question is answered.
  */
+export function questionAnswer(
+  question: Question,
+  picked: readonly string[],
+  typed: string,
+): string[] {
+  const chosen = new Set(picked);
+  const values = question.options.map((o) => o.label).filter((label) => chosen.has(label));
+  const custom = typed.trim();
+  if (custom === '' || !(question.allow_custom || question.options.length === 0)) return values;
+  return question.multi_select ? [...values, custom] : [custom];
+}
+
+/** The answers to send for a question request; a question without an answer is left out. */
 export function collectAnswers(
   request: RuntimeRequest,
   picked: Readonly<Record<string, readonly string[]>>,
@@ -481,13 +496,53 @@ export function collectAnswers(
 ): NonNullable<Decision['answers']> {
   const answers: Record<string, string[]> = {};
   for (const question of request.questions ?? []) {
-    const chosen = new Set(picked[question.id] ?? []);
-    const values = question.options.map((o) => o.label).filter((label) => chosen.has(label));
-    const custom = (typed[question.id] ?? '').trim();
-    if (custom !== '') values.push(custom);
+    const values = questionAnswer(question, picked[question.id] ?? [], typed[question.id] ?? '');
     if (values.length > 0) answers[question.id] = values;
   }
   return answers;
+}
+
+/** Picking a row: a single-choice row replaces the pick, a multi-select row toggles. */
+export function pickChoice(
+  question: Question,
+  current: readonly string[],
+  label: string,
+): string[] {
+  if (!question.multi_select) return [label];
+  return current.includes(label) ? current.filter((value) => value !== label) : [...current, label];
+}
+
+/** A question card's progress bar per question. */
+export type QuestionStep = 'current' | 'answered' | 'open';
+
+export function questionSteps(
+  questions: readonly Question[],
+  page: number,
+  picked: Readonly<Record<string, readonly string[]>>,
+  typed: Readonly<Record<string, string>>,
+): QuestionStep[] {
+  return questions.map((question, index) => {
+    if (index === page) return 'current';
+    const answer = questionAnswer(question, picked[question.id] ?? [], typed[question.id] ?? '');
+    return answer.length > 0 ? 'answered' : 'open';
+  });
+}
+
+/** "2 of 3" on a card with several questions; a single question shows no counter. */
+export function questionCounter(page: number, count: number): string | null {
+  return count > 1 ? `${String(page + 1)} of ${String(count)}` : null;
+}
+
+/** A single-choice pick moves on to the next page, except on the last page. */
+export function advancesOnPick(question: Question, page: number, count: number): boolean {
+  return !question.multi_select && page < count - 1;
+}
+
+/** The option a number key (1–9) picks, or null for any other key or one past the list. */
+export function questionShortcut(key: string, optionCount: number): number | null {
+  if (!/^[1-9]$/.test(key)) return null;
+  const index = Number(key) - 1;
+  return index < optionCount ? index : null;
 }
 
 /** The agent's product name, for labels. */

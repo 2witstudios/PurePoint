@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { Event, Item, RuntimeRequest, Snapshot } from '../protocol';
+import type { Event, Item, Question, RuntimeRequest, Snapshot } from '../protocol';
 import {
   applyConversationEvent,
   collectAnswers,
   diffCounts,
+  pickChoice,
+  questionAnswer,
+  questionCounter,
+  questionShortcut,
+  questionSteps,
+  advancesOnPick,
   agentHealthSummary,
   isConversationStarting,
   opensAgentsAsChat,
@@ -368,6 +374,103 @@ describe('collectAnswers', () => {
     const answers = collectAnswers(question, { q0: ['B', 'A'] }, { q0: ' other ', q1: '' });
 
     expect(answers).toEqual({ q0: ['A', 'B', 'other'] });
+  });
+
+  it('given typed text on a single-choice question should send the text instead of the pick', () => {
+    const single: RuntimeRequest = {
+      ...question,
+      questions: [
+        {
+          id: 'q0',
+          question: 'Which?',
+          options: [{ label: 'A' }, { label: 'B' }],
+          multi_select: false,
+          allow_custom: true,
+        },
+      ],
+    };
+
+    expect(collectAnswers(single, { q0: ['A'] }, { q0: ' iPhone ' })).toEqual({ q0: ['iPhone'] });
+  });
+});
+
+describe('questionAnswer', () => {
+  const closed: Question = {
+    id: 'q',
+    question: 'Which?',
+    options: [{ label: 'A' }, { label: 'B' }],
+    multi_select: true,
+    allow_custom: false,
+  };
+
+  it('given typed text where the agent takes no custom answer should ignore it', () => {
+    expect(questionAnswer(closed, [], 'C')).toEqual([]);
+  });
+
+  it('given a question without options should take the typed text', () => {
+    expect(questionAnswer({ ...closed, options: [] }, [], ' why ')).toEqual(['why']);
+  });
+});
+
+describe('pickChoice', () => {
+  const radio: Question = {
+    id: 'q',
+    question: '?',
+    options: [{ label: 'A' }, { label: 'B' }],
+    multi_select: false,
+    allow_custom: false,
+  };
+  const check: Question = { ...radio, multi_select: true };
+
+  it('given a single-choice question should replace the pick', () => {
+    expect(pickChoice(radio, ['A'], 'B')).toEqual(['B']);
+    expect(pickChoice(radio, ['A'], 'A')).toEqual(['A']);
+  });
+
+  it('given a multi-select question should toggle the pick', () => {
+    expect(pickChoice(check, ['A'], 'A')).toEqual([]);
+    expect(pickChoice(check, ['A'], 'B')).toEqual(['A', 'B']);
+  });
+});
+
+describe('question pages', () => {
+  const page = (id: string, multi = false): Question => ({
+    id,
+    question: `${id}?`,
+    options: [{ label: 'A' }, { label: 'B' }],
+    multi_select: multi,
+    allow_custom: false,
+  });
+  const first = page('a');
+  const last = page('b');
+  const multi = page('c', true);
+  const questions = [first, last, multi];
+
+  it('given the second page with the first answered should mark answered, current and open steps', () => {
+    expect(questionSteps(questions, 1, { a: ['A'], c: [] }, {})).toEqual([
+      'answered',
+      'current',
+      'open',
+    ]);
+  });
+
+  it('given several questions should count the page, and given one should show no counter', () => {
+    expect(questionCounter(1, 3)).toBe('2 of 3');
+    expect(questionCounter(0, 1)).toBeNull();
+  });
+
+  it('given a single-choice pick before the last page should move on, and otherwise stay', () => {
+    expect(advancesOnPick(first, 0, 3)).toBe(true);
+    expect(advancesOnPick(last, 1, 2)).toBe(false);
+    expect(advancesOnPick(multi, 0, 3)).toBe(false);
+  });
+
+  it('given a number key should pick the matching option, and ignore keys past the list', () => {
+    expect(questionShortcut('1', 2)).toBe(0);
+    expect(questionShortcut('2', 2)).toBe(1);
+    expect(questionShortcut('3', 2)).toBeNull();
+    expect(questionShortcut('0', 9)).toBeNull();
+    expect(questionShortcut('a', 9)).toBeNull();
   });
 });
 

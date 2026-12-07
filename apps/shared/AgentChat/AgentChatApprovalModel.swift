@@ -181,24 +181,57 @@ nonisolated struct AgentChatApproval: Equatable, Sendable {
 
     // MARK: - Questions
 
-    /// The answers to send: chosen labels in the agent's order; typed text replaces a single
-    /// choice and joins multiple ones. Nil until every question has an answer.
+    /// The answers to send, one per question id. Nil until every question has an answer.
     static func answers(
         for questions: [ConversationQuestion], picked: [String: Set<String>], typed: [String: String]
     ) -> [String: [String]]? {
         guard !questions.isEmpty else { return nil }
         var result: [String: [String]] = [:]
         for question in questions {
-            let chosen = picked[question.id, default: []]
-            var values = question.options.map(\.label).filter { chosen.contains($0) }
-            let custom = typed[question.id, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !custom.isEmpty, question.allowCustom || question.options.isEmpty {
-                values = question.multiSelect ? values + [custom] : [custom]
-            }
+            let values = answer(for: question, picked: picked[question.id, default: []], typed: typed[question.id, default: ""])
             guard !values.isEmpty else { return nil }
             result[question.id] = values
         }
         return result
+    }
+
+    /// One question's answer: chosen labels in the agent's order; typed text replaces a single
+    /// choice and joins multiple ones, where the agent takes a custom answer (or offers no
+    /// options). Empty until the question is answered.
+    static func answer(for question: ConversationQuestion, picked: Set<String>, typed: String) -> [String] {
+        let values = question.options.map(\.label).filter { picked.contains($0) }
+        let custom = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !custom.isEmpty, question.allowCustom || question.options.isEmpty else { return values }
+        return question.multiSelect ? values + [custom] : [custom]
+    }
+
+    /// A question card's progress bar per question.
+    nonisolated enum Step: Equatable, Sendable { case current, answered, open }
+
+    static func steps(
+        for questions: [ConversationQuestion], page: Int, picked: [String: Set<String>], typed: [String: String]
+    ) -> [Step] {
+        questions.enumerated().map { index, question in
+            if index == page { return .current }
+            let values = answer(for: question, picked: picked[question.id, default: []], typed: typed[question.id, default: ""])
+            return values.isEmpty ? .open : .answered
+        }
+    }
+
+    /// "2 of 3" on a card with several questions; a single question shows no counter.
+    static func counter(page: Int, count: Int) -> String? {
+        count > 1 ? "\(page + 1) of \(count)" : nil
+    }
+
+    /// A single-choice pick moves on to the next page, except on the last page.
+    static func advancesOnPick(_ question: ConversationQuestion, page: Int, count: Int) -> Bool {
+        !question.multiSelect && page < count - 1
+    }
+
+    /// The option a number key (1–9) picks, or nil for any other key or one past the list.
+    static func shortcut(_ key: Character, optionCount: Int) -> Int? {
+        guard let digit = key.wholeNumberValue, key.isASCII, (1...9).contains(digit), digit <= optionCount else { return nil }
+        return digit - 1
     }
 
     /// Picking a row: radio rows replace the choice, checkbox rows toggle.

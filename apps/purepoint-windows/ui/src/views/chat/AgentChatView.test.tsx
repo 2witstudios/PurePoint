@@ -1245,6 +1245,154 @@ describe('AgentChatView: approvals', () => {
     });
   });
 
+  it('given a single question should show no page counter and keep Answer grey until a pick', async () => {
+    const question: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r2',
+          kind: 'question',
+          title: 'Question',
+          status: 'pending',
+          questions: [
+            {
+              id: 'q0',
+              header: 'Focus',
+              question: 'Where should focus go?',
+              options: [{ label: 'Stay' }, { label: 'Move' }],
+              multi_select: false,
+              allow_custom: false,
+            },
+          ],
+        },
+      ],
+    };
+    const { client } = daemon(() => question);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Focus')).toBeInTheDocument();
+    expect(within(card).queryByText(/of 1/)).not.toBeInTheDocument();
+    expect(within(card).queryByPlaceholderText('Something else…')).not.toBeInTheDocument();
+    expect(
+      within(card)
+        .getAllByRole('button')
+        .map((button) => button.textContent),
+    ).toEqual(['Skip', 'Answer']);
+    expect(within(card).getByRole('button', { name: 'Answer' })).toBeDisabled();
+  });
+
+  it('given several questions should page through them and send every answer', async () => {
+    const questions: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r3',
+          kind: 'question',
+          title: 'Questions',
+          status: 'pending',
+          questions: [
+            {
+              id: 'platform',
+              header: 'Platform',
+              question: 'Which apps first?',
+              options: [{ label: 'macOS', description: 'Shared SwiftUI' }, { label: 'Windows' }],
+              multi_select: false,
+              allow_custom: false,
+            },
+            {
+              id: 'checks',
+              header: 'Checks',
+              question: 'Which checks should I run?',
+              options: [{ label: 'Unit tests' }, { label: 'Clippy' }],
+              multi_select: true,
+              allow_custom: true,
+            },
+          ],
+        },
+      ],
+    };
+    const { client, sent } = daemon(() => questions);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    expect(within(card).getByText('Platform')).toBeInTheDocument();
+    expect(within(card).getByText('1 of 2')).toBeInTheDocument();
+    expect(within(card).queryByText('Which checks should I run?')).not.toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: 'Next' })).toBeDisabled();
+    expect(within(card).queryByRole('button', { name: 'Back' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('radio', { name: /Windows/ }));
+    expect(await within(card).findByText('Which checks should I run?')).toBeInTheDocument();
+    expect(within(card).getByText('2 of 2')).toBeInTheDocument();
+    expect(within(card).getByText('Pick any that apply.')).toBeInTheDocument();
+    const answer = within(card).getByRole('button', { name: 'Answer' });
+    expect(answer).toBeDisabled();
+
+    fireEvent.keyDown(card, { key: '2' });
+    expect(within(card).getByRole('checkbox', { name: /Clippy/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    fireEvent.change(within(card).getByPlaceholderText('Something else…'), {
+      target: { value: 'Lint' },
+    });
+
+    fireEvent.keyDown(card, { key: 'Escape' });
+    expect(within(card).getByRole('radio', { name: /Windows/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    fireEvent.keyDown(card, { key: 'Enter' });
+    fireEvent.click(await within(card).findByRole('button', { name: 'Answer' }));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'r3',
+        decision: { answers: { platform: ['Windows'], checks: ['Clippy', 'Lint'] } },
+      });
+    });
+  });
+
+  it('given a question to skip should send no answers', async () => {
+    const question: Snapshot = {
+      ...snapshot,
+      requests: [
+        {
+          id: 'r4',
+          kind: 'question',
+          title: 'Question',
+          status: 'pending',
+          questions: [
+            {
+              id: 'q0',
+              question: 'Why?',
+              options: [],
+              multi_select: false,
+              allow_custom: false,
+            },
+          ],
+        },
+      ],
+    };
+    const { client, sent } = daemon(() => question);
+    renderChat(client);
+
+    const card = await screen.findByTestId('agent-chat-request');
+    fireEvent.click(within(card).getByRole('button', { name: 'Skip' }));
+
+    await waitFor(() => {
+      expect(sent).toContainEqual({
+        type: 'conversation_respond',
+        agent_id: 'ag-1',
+        request_id: 'r4',
+        decision: {},
+      });
+    });
+  });
+
   it('given a plan to sign off should list its steps with Start building and Keep planning', async () => {
     const { client } = daemon(() => ({
       ...snapshot,

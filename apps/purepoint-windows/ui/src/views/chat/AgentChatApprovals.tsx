@@ -1,9 +1,16 @@
 // Approval, question and plan cards (Approvals.dc.html; CHAT-4.2): "Run this command?" with the
-// command, "Edit" with the diff preview, "{Tool}?", a question with its choices and "Something
-// else…", and a plan with "Start building" / "Keep planning". The buttons are the agent's own
+// command, "Edit" with the diff preview, "{Tool}?", the agent's questions (and an MCP server's
+// form) one per page, and a plan with "Start building" / "Keep planning". The buttons are the agent's own
 // options: exactly one primary, Deny at the right (model/agentChatSession `approvalCard`).
-import { useId, useState } from 'react';
-import { collectAnswers } from '../../model/conversation.ts';
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  advancesOnPick,
+  collectAnswers,
+  pickChoice,
+  questionCounter,
+  questionShortcut,
+  questionSteps,
+} from '../../model/conversation.ts';
 import { type McpQuestion, mcpQuestion, webResultDomain } from '../../model/agentChatItems.ts';
 import {
   type ApprovalButton,
@@ -66,126 +73,248 @@ function McpHeader({ id, mcp }: { id: string; mcp: McpQuestion }) {
   );
 }
 
+/** How long a single-choice pick shows before the next page slides in. */
+const ADVANCE_DELAY_MS = 200;
+
+/**
+ * The agent's questions, one per page (question-card-paginated, direction A): the question's
+ * short header with "n of m" and a bar per question, the question and its options as plain
+ * numbered rows with "Something else…" last, and Skip, Back and Next or Answer. A single-choice
+ * pick moves on by itself; 1–9 picks, Enter goes on and Escape goes back. An MCP server's form
+ * pages through its fields the same way, under the server's header, with Decline / Cancel and Send.
+ * A secret answer (a password or key, Codex's isSecret) is masked.
+ */
 function QuestionCard({
   request,
-  title,
   mcp,
   disabled,
   onDecide,
 }: {
   request: RuntimeRequest;
-  title: string;
-  /** An MCP server's form: its header, and Send / Decline / Cancel. */
+  /** An MCP server's form: its header, and Decline / Cancel / Send. */
   mcp: McpQuestion | null;
   disabled: boolean;
   onDecide: (decision: Decision) => void;
 }) {
   const titleId = useId();
+  const questions = request.questions ?? [];
+  const [page, setPage] = useState(0);
+  const [direction, setDirection] = useState<'forward' | 'back' | null>(null);
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const questions = request.questions ?? [];
+  const card = useRef<HTMLDivElement>(null);
+  const advance = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (advance.current !== null) window.clearTimeout(advance.current);
+    },
+    [],
+  );
+
+  const question = questions[page];
+  const isLast = page >= questions.length - 1;
   const answers = collectAnswers(request, picked, typed);
   const complete = questions.length > 0 && Object.keys(answers).length === questions.length;
+  const pageAnswered = question !== undefined && answers[question.id] !== undefined;
+  const canGoOn = !disabled && (isLast ? complete : pageAnswered);
+  const counter = questionCounter(page, questions.length);
+  const secret = question?.secret === true;
+  // A form field's label, else the agent's question.
+  const label =
+    question === undefined
+      ? ''
+      : mcp !== null && (question.header ?? '') !== ''
+        ? (question.header ?? '')
+        : question.question;
+  // A lone field of a form, or a secret, is labelled by its own question, not "Something else".
+  const ownField =
+    question !== undefined && question.options.length === 0 && (mcp !== null || secret);
 
-  const toggle = (questionId: string, label: string, multi: boolean) => {
-    setPicked((current) => {
-      const chosen = current[questionId] ?? [];
-      const next = chosen.includes(label)
-        ? chosen.filter((value) => value !== label)
-        : multi
-          ? [...chosen, label]
-          : [label];
-      return { ...current, [questionId]: next };
-    });
+  const go = (target: number) => {
+    if (advance.current !== null) window.clearTimeout(advance.current);
+    advance.current = null;
+    if (target < 0 || target >= questions.length || target === page) return;
+    setDirection(target > page ? 'forward' : 'back');
+    setPage(target);
+  };
+  const goOn = () => {
+    if (!canGoOn) return;
+    if (isLast) onDecide({ answers });
+    else go(page + 1);
+  };
+  const pick = (label: string) => {
+    if (question === undefined || disabled) return;
+    setPicked((current) => ({
+      ...current,
+      [question.id]: pickChoice(question, current[question.id] ?? [], label),
+    }));
+    if (!question.multi_select) setTyped((current) => ({ ...current, [question.id]: '' }));
+    card.current?.focus();
+    if (!advancesOnPick(question, page, questions.length)) return;
+    if (advance.current !== null) window.clearTimeout(advance.current);
+    const next = page + 1;
+    advance.current = window.setTimeout(() => {
+      advance.current = null;
+      setDirection('forward');
+      setPage(next);
+    }, ADVANCE_DELAY_MS);
   };
 
   return (
     <div
-      className="agent-chat-approval"
+      ref={card}
+      className="agent-chat-approval agent-chat-question-card"
       data-testid="agent-chat-request"
       role={mcp === null ? undefined : 'group'}
       aria-labelledby={mcp === null ? undefined : titleId}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.target instanceof HTMLInputElement) {
+          if (event.key === 'Enter') goOn();
+          return;
+        }
+        const index =
+          question === undefined ? null : questionShortcut(event.key, question.options.length);
+        if (index !== null && question !== undefined) {
+          const option = question.options[index];
+          if (option !== undefined) pick(option.label);
+        } else if (event.key === 'Enter') {
+          if (event.target !== event.currentTarget) return;
+          event.preventDefault();
+          goOn();
+        } else if (event.key === 'Escape' && page > 0) {
+          event.preventDefault();
+          go(page - 1);
+        }
+      }}
     >
-      {mcp !== null && <McpHeader id={titleId} mcp={mcp} />}
-      {questions.map((question, index) => (
-        <fieldset key={question.id} className="agent-chat-question">
-          <legend className="agent-chat-sr-only">{question.question}</legend>
-          {mcp === null ? (
-            <div className="agent-chat-approval-title" aria-hidden="true">
-              {index === 0 && <PurePointLogo size={22} />}
-              <span>{index === 0 ? title : question.question}</span>
-            </div>
-          ) : (
-            <div className="agent-chat-field-label" aria-hidden="true">
-              {question.header ?? question.question}
-            </div>
+      <div className="agent-chat-question-head">
+        <PurePointLogo size={20} />
+        {mcp !== null ? (
+          <>
+            <span id={titleId} className="agent-chat-question-topic">
+              {mcp.title}
+            </span>
+            <span className="agent-chat-server-chip">{mcp.server}</span>
+          </>
+        ) : (
+          question !== undefined && (
+            <span className="agent-chat-question-topic">
+              {(question.header ?? '') === '' ? 'Question' : question.header}
+            </span>
+          )
+        )}
+        <span className="agent-chat-spacer" />
+        {counter !== null && (
+          <>
+            <span className="agent-chat-question-count">{counter}</span>
+            <span className="agent-chat-question-progress" aria-hidden="true">
+              {questionSteps(questions, page, picked, typed).map((step, index) => (
+                <i key={index} data-step={step} />
+              ))}
+            </span>
+          </>
+        )}
+      </div>
+      {mcp?.message != null && <p className="agent-chat-question-message">{mcp.message}</p>}
+      {question !== undefined && (
+        <div
+          key={page}
+          className="agent-chat-question-page"
+          data-direction={direction ?? undefined}
+        >
+          <p className="agent-chat-question-text">{label}</p>
+          {question.multi_select && (
+            <p className="agent-chat-question-hint">Pick any that apply.</p>
           )}
-          {question.options.map((option) => {
-            const isPicked = (picked[question.id] ?? []).includes(option.label);
-            return (
-              <label key={option.label} className="agent-chat-choice" data-picked={isPicked}>
-                <input
-                  type={question.multi_select ? 'checkbox' : 'radio'}
-                  name={`${request.id}:${question.id}`}
-                  checked={isPicked}
+          <div
+            className="agent-chat-question-options"
+            role={
+              question.options.length === 0
+                ? undefined
+                : question.multi_select
+                  ? 'group'
+                  : 'radiogroup'
+            }
+            aria-label={question.options.length === 0 ? undefined : label}
+          >
+            {question.options.map((option, index) => {
+              const isPicked = (picked[question.id] ?? []).includes(option.label);
+              return (
+                <button
+                  key={option.label}
+                  type="button"
+                  className="agent-chat-choice"
+                  role={question.multi_select ? 'checkbox' : 'radio'}
+                  aria-checked={isPicked}
+                  data-multi={question.multi_select}
                   disabled={disabled}
-                  onChange={() => {
-                    toggle(question.id, option.label, question.multi_select);
+                  onClick={() => {
+                    pick(option.label);
+                  }}
+                >
+                  <span className="agent-chat-choice-key" aria-hidden="true">
+                    {isPicked && question.multi_select ? '✓' : index < 9 ? index + 1 : ''}
+                  </span>
+                  <span className="agent-chat-choice-text">
+                    <span className="agent-chat-choice-label">{option.label}</span>
+                    {(option.description ?? '') !== '' && (
+                      <span className="agent-chat-choice-detail">{option.description}</span>
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+            {(question.allow_custom || question.options.length === 0) && (
+              <label
+                className="agent-chat-something-else"
+                data-filled={(typed[question.id] ?? '').trim() !== ''}
+              >
+                <span className="agent-chat-choice-key" aria-hidden="true">
+                  ✎
+                </span>
+                <input
+                  // A secret answer is masked and never offered to autofill; the transcript
+                  // only records that it was answered.
+                  type={secret ? 'password' : 'text'}
+                  autoComplete={secret ? 'off' : undefined}
+                  spellCheck={secret ? false : undefined}
+                  aria-label={ownField ? label : 'Something else'}
+                  placeholder={ownField ? undefined : 'Something else…'}
+                  value={typed[question.id] ?? ''}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setTyped((current) => ({ ...current, [question.id]: value }));
+                    if (!question.multi_select && value.trim() !== '') {
+                      setPicked((current) => ({ ...current, [question.id]: [] }));
+                    }
                   }}
                 />
-                <span className="agent-chat-choice-text">
-                  <span className="agent-chat-choice-label">{option.label}</span>
-                  {(option.description ?? '') !== '' && (
-                    <span className="agent-chat-choice-detail">{option.description}</span>
-                  )}
-                </span>
               </label>
-            );
-          })}
-          {(question.allow_custom || question.options.length === 0) && (
-            <input
-              className="agent-chat-something-else"
-              // A secret answer (a password or key, Codex's isSecret) is masked and never offered
-              // to autofill; the transcript only records that it was answered.
-              type={question.secret === true ? 'password' : 'text'}
-              autoComplete={question.secret === true ? 'off' : undefined}
-              spellCheck={question.secret === true ? false : undefined}
-              aria-label={
-                (mcp !== null || question.secret === true) && question.options.length === 0
-                  ? (question.header ?? question.question)
-                  : 'Something else'
-              }
-              placeholder={
-                (mcp !== null || question.secret === true) && question.options.length === 0
-                  ? undefined
-                  : 'Something else…'
-              }
-              value={typed[question.id] ?? ''}
-              disabled={disabled}
-              onChange={(event) => {
-                setTyped((current) => ({ ...current, [question.id]: event.target.value }));
-              }}
-            />
-          )}
-        </fieldset>
-      ))}
-      <div className="agent-chat-approval-buttons">
-        <button
-          type="button"
-          className="agent-chat-approval-button"
-          data-role="primary"
-          disabled={disabled || !complete}
-          onClick={() => {
-            onDecide({ answers });
-          }}
-        >
-          {mcp === null ? 'Answer' : 'Send'}
-        </button>
-        {mcp !== null && (
+            )}
+          </div>
+        </div>
+      )}
+      <div className="agent-chat-question-foot">
+        {mcp === null ? (
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            data-role="deny"
+            disabled={disabled}
+            onClick={() => {
+              onDecide({});
+            }}
+          >
+            Skip
+          </button>
+        ) : (
           <>
             <button
               type="button"
               className="agent-chat-approval-button"
+              data-role="deny"
               disabled={disabled}
               onClick={() => {
                 onDecide({ option_id: 'decline' });
@@ -193,11 +322,10 @@ function QuestionCard({
             >
               Decline
             </button>
-            <span className="agent-chat-spacer" />
             <button
               type="button"
               className="agent-chat-approval-button"
-              data-role="quiet"
+              data-role="deny"
               disabled={disabled}
               onClick={() => {
                 onDecide({ option_id: 'cancel' });
@@ -207,6 +335,29 @@ function QuestionCard({
             </button>
           </>
         )}
+        <span className="agent-chat-spacer" />
+        {page > 0 && (
+          <button
+            type="button"
+            className="agent-chat-approval-button"
+            data-role="deny"
+            disabled={disabled}
+            onClick={() => {
+              go(page - 1);
+            }}
+          >
+            Back
+          </button>
+        )}
+        <button
+          type="button"
+          className="agent-chat-approval-button"
+          data-role="primary"
+          disabled={!canGoOn}
+          onClick={goOn}
+        >
+          {isLast ? (mcp === null ? 'Answer' : 'Send') : 'Next'}
+        </button>
       </div>
     </div>
   );
@@ -352,15 +503,7 @@ export function AgentChatRequestCard({
   }
   const card = approvalCard(request);
   if (card.kind === 'question') {
-    return (
-      <QuestionCard
-        request={request}
-        title={card.title}
-        mcp={mcp}
-        disabled={isAnswering}
-        onDecide={onDecide}
-      />
-    );
+    return <QuestionCard request={request} mcp={mcp} disabled={isAnswering} onDecide={onDecide} />;
   }
   const detail = (request.detail ?? '').trim();
   if (card.kind === 'edit') {

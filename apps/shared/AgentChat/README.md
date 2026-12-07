@@ -34,6 +34,9 @@ the builds fails in CI.
   "Allow", "Apply" or "Start building"; `allow_session` on an edit → "Apply all edits this
   session"; `deny`/`cancel` → "Deny" or "Keep planning"); the agent's own label is kept when it
   is specific ("Always allow cargo test"). One accent button per card; Deny is always there.
+  Questions show one per page (`AgentChatQuestionCard`): header, "n of m" and progress bars,
+  numbered option rows, "Something else…" (masked for a secret), and Skip / Back / Next or
+  Answer. An MCP form pages through its fields the same way, with Decline / Cancel and Send.
 - `AgentChatHeaderModel.swift` / `AgentChatHeaderBar.swift` (CHAT-3.5): title and subtitle,
   status pill (Ready, "Working · m:ss" from the daemon's turn start, Waiting for you, Failed),
   context ring and usage popover ("76k of 200k", Input/Cached/Output/Cost, Model, MCP, Account,
