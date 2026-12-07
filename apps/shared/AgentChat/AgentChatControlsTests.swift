@@ -83,13 +83,13 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {
 }
 
 private func snapshot(
-    capabilities: String = "{}", session: String = "{}", turn: String? = nil, items: String = "[]",
-    requests: String = "[]"
+    driver: String = "claude", capabilities: String = "{}", session: String = "{}", turn: String? = nil,
+    items: String = "[]", requests: String = "[]"
 ) -> ConversationSnapshot {
     decode(
         ConversationSnapshot.self,
         """
-        {"agent_id":"a1","revision":1,"thread":{"driver":"claude","model":"claude-opus"},
+        {"agent_id":"a1","revision":1,"thread":{"driver":"\(driver)","model":"claude-opus"},
          "capabilities":\(capabilities),"turn":\(turn ?? "null"),"items":\(items),"requests":\(requests),
          "session":\(session)}
         """)
@@ -806,6 +806,28 @@ final class AgentChatHeaderParityTests: XCTestCase {
         XCTAssertFalse(AgentChatLimits(windows: calm, nowMs: noon).hasChip)
         let limitedNoUse = decode([ConversationRateLimitWindow].self, #"[{"id":"weekly","label":"Weekly","status":"limited"}]"#)
         XCTAssertEqual(AgentChatLimits(windows: limitedNoUse, nowMs: noon).chipText, "Limit")
+    }
+
+    func testCodexWarnsAtEightyPercentOfEitherWindow() {
+        let windows = decode([ConversationRateLimitWindow].self, """
+            [{"id":"primary","label":"5-hour","status":"ok","utilization":0.5},
+             {"id":"secondary","label":"Weekly","status":"ok","utilization":0.8}]
+            """)
+        let limits = AgentChatLimits(windows: windows, nowMs: noon)
+        XCTAssertEqual(limits.chipText, "Limit 80%")
+        XCTAssertEqual(limits.windows.map(\.warns), [false, true])
+        let below = decode([ConversationRateLimitWindow].self,
+            #"[{"id":"primary","label":"5-hour","status":"ok","utilization":0.79}]"#)
+        XCTAssertFalse(AgentChatLimits(windows: below, nowMs: noon).hasChip)
+    }
+
+    func testOpenCodeMcpRowsOfferSignInAndReconnect() {
+        let s = snapshot(
+            driver: "opencode", capabilities: #"{"mcp_actions":true}"#,
+            session: #"{"mcp_servers":[{"name":"docs","status":"needs_auth"},{"name":"jira","status":"failed"}]}"#)
+        let rows = AgentChatUsageSummary(snapshot: s, nowMs: noon).mcpServers
+        XCTAssertEqual(rows.map(\.actionLabel), ["Sign in", "Reconnect"])
+        XCTAssertEqual(rows.map(\.conversationAction), [.mcpAuthenticate(server: "docs"), .mcpReconnect(server: "jira")])
     }
 
     func testResetAndDurationFormats() {

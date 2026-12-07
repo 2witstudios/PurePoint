@@ -879,6 +879,9 @@ nonisolated struct AgentChatRewindMenu: Equatable, Sendable {
         let isDisabled: Bool
         let restoresFiles: Bool
         let rewindsConversation: Bool
+        /// An undo the agent can redo (OpenCode): the "Undid N messages · Redo" row brings the
+        /// messages back, so the text is not put in the composer.
+        var undoes = false
     }
 
     static let title = "Rewind to before this message"
@@ -887,32 +890,38 @@ nonisolated struct AgentChatRewindMenu: Equatable, Sendable {
     let itemId: String
     let options: [Option]
 
-    /// Nil when the agent cannot rewind to this message. An agent that can redo (OpenCode's
-    /// undo) refuses while a turn runs, so its options wait for the turn.
+    /// Nil when the agent cannot rewind to this message. Every option waits while a turn runs.
     init?(item: ConversationItem, snapshot: ConversationSnapshot?, agentName: String) {
         guard let snapshot, snapshot.capabilities.rewind, case .userMessage = item.body, !item.rewind.isEmpty
         else { return nil }
         let offered = Set(item.rewind)
-        let waits = snapshot.capabilities.redo && snapshot.isRunning
+        let waits = snapshot.isRunning
+        let canRedo = snapshot.capabilities.redo
         let options = snapshot.session.rewindOptions.filter { offered.contains($0.id) }.map { option in
             Option(
                 id: option.id, label: option.label,
                 description: waits ? "Available when \(agentName) finishes the turn." : option.description,
                 isDisabled: waits, restoresFiles: option.restoresFiles,
-                rewindsConversation: option.rewindsConversation)
+                rewindsConversation: option.rewindsConversation,
+                undoes: canRedo && option.rewindsConversation)
         }
         guard !options.isEmpty else { return nil }
         itemId = item.id
         self.options = options
     }
 
-    /// A rewind that forgets the message but leaves files puts its text back in the composer.
-    static func restoresDraft(_ option: Option) -> Bool { option.rewindsConversation && !option.restoresFiles }
+    /// A rewind that forgets the message puts its text back in the composer; an undo, which can
+    /// be redone, does not.
+    static func restoresDraft(_ option: Option) -> Bool { option.rewindsConversation && !option.undoes }
 
     /// What a finished rewind announces.
     static func announcement(_ option: Option, undo: AgentChatUndo?) -> String {
         if let undo { return undo.label }
-        if restoresDraft(option) { return "Conversation rewound. Message is back in the composer" }
+        if restoresDraft(option) {
+            return option.restoresFiles
+                ? "Restored files and rewound the conversation. Message is back in the composer"
+                : "Conversation rewound. Message is back in the composer"
+        }
         if option.restoresFiles && !option.rewindsConversation { return "Restored files to before this message" }
         return "Rewound to before this message"
     }
