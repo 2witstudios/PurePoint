@@ -1595,6 +1595,13 @@ impl ChatSession {
     /// Events the host learned outside the driver (such as the OpenCode
     /// server connection's session info), applied as if the driver had sent
     /// them.
+    /// The agent's own ID for a transcript item (an OpenCode message ID),
+    /// when the running driver knows it.
+    pub async fn native_item_id(&self, item_id: &str) -> Option<String> {
+        let inner = self.inner.lock().await;
+        inner.process.as_ref()?.driver.native_id(item_id)
+    }
+
     /// How the agent was launched (a host route starts companions the same way).
     pub fn launch(&self) -> &Launch {
         &self.launch

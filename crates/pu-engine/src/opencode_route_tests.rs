@@ -381,8 +381,8 @@ fn given_two_undos_then_redos_should_restore_one_exchange_at_a_time() {
     ];
 
     // when: undo from p3, then from p2 (the earlier undo's items go after)
-    let later = undo_cut(&items, "p3", &native);
-    let mut stash = undo_cut(&items[..4], "p2", &native);
+    let later = undo_cut(&items, "p3", &native, &HashMap::new());
+    let mut stash = undo_cut(&items[..4], "p2", &native, &HashMap::new());
     stash.extend(later);
 
     // then: each exchange is tagged with its own OpenCode message
@@ -407,7 +407,7 @@ fn given_a_boundary_the_stash_does_not_hold_should_restore_nothing() {
     // given: a stash, and a boundary it never saw (undone before a restart)
     let items = vec![prompt("p1", "one"), reply("r1")];
     let native = vec![("msg_1".to_owned(), "one".to_owned())];
-    let mut stash = undo_cut(&items, "p1", &native);
+    let mut stash = undo_cut(&items, "p1", &native, &HashMap::new());
 
     // when
     let restored = redo_take(&mut stash, &RedoStep::Stage("msg_9".into()));
@@ -415,7 +415,7 @@ fn given_a_boundary_the_stash_does_not_hold_should_restore_nothing() {
     // then
     assert!(restored.is_empty());
     assert_eq!(stash.len(), 2);
-    assert!(undo_cut(&items, "missing", &native).is_empty());
+    assert!(undo_cut(&items, "missing", &native, &HashMap::new()).is_empty());
 }
 
 #[tokio::test]
@@ -563,4 +563,21 @@ async fn given_an_undo_should_still_show_the_undone_transcript_after_a_daemon_re
         notices(&undone),
         "the undo notice is kept"
     );
+}
+
+#[test]
+fn given_a_message_id_from_the_driver_should_tag_by_it_over_prompt_text() {
+    // given: OpenCode's copy of the prompt reads differently, but the driver
+    // knows the message behind it
+    let items = vec![prompt("p1", "fix it"), reply("r1")];
+    let native = vec![("msg_7".to_owned(), "something else".to_owned())];
+    let known = HashMap::from([("p1".to_owned(), "msg_7".to_owned())]);
+
+    // when
+    let stash = undo_cut(&items, "p1", &native, &known);
+
+    // then
+    let tags: Vec<Option<&str>> = stash.iter().map(|(m, _)| m.as_deref()).collect();
+    assert_eq!(tags, [Some("msg_7"), Some("msg_7")]);
+    assert_eq!(undo_cut(&items, "p1", &native, &HashMap::new())[0].0, None);
 }

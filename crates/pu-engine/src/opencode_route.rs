@@ -94,8 +94,14 @@ struct Bound {
 pub(crate) type Stash = Vec<(Option<String>, Item)>;
 
 /// What an undo at `item_id` takes out: that prompt and everything after it,
-/// each tagged with the OpenCode message its exchange belongs to.
-pub(crate) fn undo_cut(items: &[Item], item_id: &str, native: &[(String, String)]) -> Stash {
+/// each tagged with the OpenCode message its exchange belongs to: the one
+/// the driver reported (`known`), else the one matched by prompt text.
+pub(crate) fn undo_cut(
+    items: &[Item],
+    item_id: &str,
+    native: &[(String, String)],
+    known: &HashMap<String, String>,
+) -> Stash {
     let Some(start) = items.iter().position(|i| i.id == item_id) else {
         return Vec::new();
     };
@@ -111,7 +117,10 @@ pub(crate) fn undo_cut(items: &[Item], item_id: &str, native: &[(String, String)
         .iter()
         .map(|item| {
             if matches!(item.body, ItemBody::UserMessage { .. }) {
-                message = api::match_user_message(&prompts, &item.id, native);
+                message = known
+                    .get(&item.id)
+                    .cloned()
+                    .or_else(|| api::match_user_message(&prompts, &item.id, native));
             }
             (message.clone(), item.clone())
         })
@@ -300,14 +309,30 @@ async fn rewind(bound: &Bound, item_id: &str, option_id: &str) -> Result<ActionR
         ));
     }
     let native = user_messages(bound).await?;
-    let message = api::match_user_message(&transcript_prompts(&snapshot), item_id, &native)
+    // Exact where the driver knows the OpenCode message behind a prompt (its
+    // own ID on replay, else the first reply's); prompt text otherwise.
+    let mut known = HashMap::new();
+    if let Some(start) = snapshot.items.iter().position(|i| i.id == item_id) {
+        for item in &snapshot.items[start..] {
+            if matches!(item.body, ItemBody::UserMessage { .. })
+                && let Some(id) = bound.session.native_item_id(&item.id).await
+                && let Some(user) = api::user_message_for(&native, &id)
+            {
+                known.insert(item.id.clone(), user);
+            }
+        }
+    }
+    let message = known
+        .get(item_id)
+        .cloned()
+        .or_else(|| api::match_user_message(&transcript_prompts(&snapshot), item_id, &native))
         .ok_or_else(|| {
             ChatError::InvalidState("OpenCode has no record of that message any more".into())
         })?;
     let revert = stage(bound, &message).await?;
     // Take the undone exchanges out of the transcript, kept for redo. An
     // earlier undo's items come after these.
-    let cut = undo_cut(&snapshot.items, item_id, &native);
+    let cut = undo_cut(&snapshot.items, item_id, &native, &known);
     let item_ids = cut.iter().map(|(_, item)| item.id.clone()).collect();
     {
         let mut undone = bound.undone.lock().unwrap();
