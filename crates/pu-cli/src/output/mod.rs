@@ -96,7 +96,10 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::ConversationSent { agent_id, turn_id } => {
             println!("Sent to {agent_id} (turn {turn_id})");
         }
-        Response::BrowserTab { tab }
+        Response::BrowserTab { tab, reused: true } => {
+            println!("{} (already open; reloaded)", browser_tab_line(tab));
+        }
+        Response::BrowserTab { tab, .. }
         | Response::BrowserAttached { tab }
         | Response::BrowserTabState { tab } => println!("{}", browser_tab_line(tab)),
         Response::BrowserTabs { tabs } => {
@@ -291,17 +294,18 @@ pub fn print_response(response: &Response, json_mode: bool) -> Result<(), CliErr
         Response::AttachReady { buffered_bytes } => {
             println!("Attached ({buffered_bytes} bytes buffered)");
         }
-        Response::GridSubscribed => {
-            println!("Grid subscription active");
+        Response::WorkspaceSubscribed => {
+            println!("Workspace subscription active");
         }
-        Response::GridLayout { layout } => {
-            println!("{}", serde_json::to_string_pretty(layout)?);
-        }
-        Response::GridEvent {
-            project_root,
+        Response::WorkspaceEvent {
+            request_id,
             command,
+            ..
         } => {
-            println!("Grid event for {project_root}: {command:?}");
+            println!("Workspace request {request_id}: {command:?}");
+        }
+        Response::WorkspaceResult { answer } => {
+            crate::commands::workspace::print_answer(answer, false)?;
         }
         Response::StatusSubscribed => {
             println!("Status subscription active");

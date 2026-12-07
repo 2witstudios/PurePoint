@@ -1692,7 +1692,7 @@ async fn given_two_apps_answering_should_return_the_first_answer() {
     use pu_core::protocol::{WorkspaceCommand, WorkspaceOutcome};
     let tmp = TempDir::new().unwrap();
     let (sock_path, project_root, handle) = initialized_server(&tmp).await;
-    let mut apps = vec![
+    let mut apps = [
         workspace_app(&sock_path, &project_root).await,
         workspace_app(&sock_path, &project_root).await,
     ];

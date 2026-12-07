@@ -7,7 +7,7 @@
 .DESCRIPTION
     Creates a throwaway git repository and a throwaway HOME/USERPROFILE, then
     drives every headless row of docs/reference/cli-commands-map.csv (plus the
-    newer commands: bench/play, grid, prompt/agent/swarm/schedule/trigger
+    newer commands: bench/play, workspace/pane/tab, prompt/agent/swarm/schedule/trigger
     definitions, gate, channel, daemon, projects ...) through `pu ... --json`,
     asserting on the parsed JSON at every step. Midway it stops and restarts
     the daemon and checks that benched agents come back suspended and resume.
@@ -594,32 +594,19 @@ function Invoke-Scenario {
         Assert ($wtIds -contains $s.wtId) "worktree $($s.wtId) missing: $($wtIds -join ',')"
     }
 
-    Step 'pu grid show' {
-        $r = Invoke-Pu @('grid', 'show', '--json')
-        Assert ($r.Out -eq 'null') "no layout should print null, got $($r.Out)"
-        # The engine serves the app's saved workspaces file verbatim.
-        $layoutFile = Join-Path $Repo '.pu\workspaces.json'
-        Set-Content -LiteralPath $layoutFile -Value '{"smoke":"grid","workspaces":[]}' -Encoding utf8NoBOM
-        try {
-            $r = Invoke-PuJson @('grid', 'show')
-            Assert ($r.smoke -eq 'grid') 'grid show did not return the saved layout'
-        } finally {
-            Remove-Item -LiteralPath $layoutFile -Force
-        }
-    }
-    # Mutations are broadcast to a subscribed app; headless they must succeed
-    # and confirm (they have no --json).
-    foreach ($g in @(
-            @{ Name = 'pu grid split'; Args = @('grid', 'split', '--axis', 'h'); Says = 'Split' },
-            @{ Name = 'pu grid focus'; Args = @('grid', 'focus', '--direction', 'right'); Says = 'Focus' },
-            @{ Name = 'pu grid assign'; Args = @('grid', 'assign', 'AGENT', '--leaf', '1'); Says = 'assigned' },
-            @{ Name = 'pu grid tab new'; Args = @('grid', 'tab', 'new'); Says = '' },
-            @{ Name = 'pu grid close'; Args = @('grid', 'close', '--leaf', '1'); Says = 'Close' })) {
-        Step $g.Name {
-            $gridArgs = @($g.Args | ForEach-Object { if ($_ -eq 'AGENT') { $s.term } else { $_ } })
-            $r = Invoke-Pu $gridArgs
-            Assert ($r.Out.Length -gt 0) 'no confirmation printed'
-            if ($g.Says) { Assert ($r.Out -match $g.Says) "confirmation was '$($r.Out)'" }
+    # Workspace commands are answered by the app showing the project; headless there is
+    # none, so each must fail promptly and say so (the daemon's NO_APP), changing nothing.
+    foreach ($w in @(
+            @{ Name = 'pu workspace'; Args = @('workspace') },
+            @{ Name = 'pu pane split'; Args = @('pane', 'split', '--below') },
+            @{ Name = 'pu pane focus'; Args = @('pane', 'focus', '--right') },
+            @{ Name = 'pu tab open'; Args = @('tab', 'open', '--agent', 'AGENT') },
+            @{ Name = 'pu tab close'; Args = @('tab', 'close', 't1') })) {
+        Step $w.Name {
+            $workspaceArgs = @($w.Args | ForEach-Object { if ($_ -eq 'AGENT') { $s.term } else { $_ } })
+            $r = Invoke-Pu $workspaceArgs -AllowFail -TimeoutSec 30
+            Assert ($r.Code -ne 0) "succeeded with no app: '$($r.Out)'"
+            Assert ("$($r.Out) $($r.Err)" -match 'No PurePoint app') "error was '$($r.Out) $($r.Err)'"
         }
     }
 

@@ -63,7 +63,7 @@ Every pane holds a stack of tabs for agents, shells, files and browsers. Backgro
 
 Drag a tab to reorder it, or drop it on another pane's strip to move it there. Closing a pane's last tab closes the pane. All shortcuts can be changed in Settings → Hotkeys.
 
-From the CLI, `pu grid show` lists each pane's tabs, `pu grid tab new --agent <id>` opens an agent in a new tab, and `pu grid assign <agent_id>` puts an agent in the focused pane's active tab.
+From the CLI, `pu workspace` lists your workspace's panes and tabs with who opened each, `pu tab open --agent <id>` opens an agent in a new tab, and `pu browser show <url>` puts a page beside your chat. Agents use the same commands; they act on the agent's own workspace and never move your focus. See [workspace, pane, tab](../cli-reference.md#workspace-pane-tab).
 
 ## Point Guard
 

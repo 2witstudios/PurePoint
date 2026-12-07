@@ -629,6 +629,7 @@ impl Engine {
         let prompt = &prompt;
 
         // When a terminal command is set, it becomes the PTY process directly
+        let mut opening_prompt = prompt.clone();
         let (command, mut args, session_id, inject_prompt_via_stdin, prompt_index) = if mode
             .is_chat()
         {
@@ -697,6 +698,9 @@ impl Engine {
                 }
             };
 
+            opening_prompt =
+                super::workspace_context::terminal_prompt(&agent_type, &command, prompt);
+            let prompt = &opening_prompt;
             // Claude prompt via argv can stall first render in some terminals; keep stdin injection
             // for Claude (and terminal agent). Codex/OpenCode accept startup prompts via CLI args.
             let inject_prompt_via_stdin =
@@ -940,9 +944,9 @@ impl Engine {
             self.pending_initial_inputs
                 .lock()
                 .await
-                .insert(agent_id.clone(), prompt.as_bytes().to_vec());
+                .insert(agent_id.clone(), opening_prompt.as_bytes().to_vec());
         } else if inject_prompt_via_stdin {
-            let prompt_bytes = prompt.as_bytes().to_vec();
+            let prompt_bytes = opening_prompt.as_bytes().to_vec();
             let pending = self.pending_initial_inputs.clone();
             pending
                 .lock()
@@ -1123,7 +1127,7 @@ impl Engine {
         // Removal can now see and stop this agent even while prompt delivery waits.
         drop(worktree_guard);
         if confirmed_prompt {
-            let delivered = self.deliver_text(&agent_id, prompt).await;
+            let delivered = self.deliver_text(&agent_id, &opening_prompt).await;
             self.pending_initial_inputs.lock().await.remove(&agent_id);
             match delivered {
                 Ok(true) => tracing::debug!(agent_id = %agent_id, "prompt delivered at spawn time"),

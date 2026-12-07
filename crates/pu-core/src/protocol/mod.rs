@@ -921,6 +921,7 @@ pub enum Response {
         tab: BrowserTabInfo,
         /// `Open` answered an existing tab of the same opener on the same address.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         reused: bool,
     },
     BrowserTabs {

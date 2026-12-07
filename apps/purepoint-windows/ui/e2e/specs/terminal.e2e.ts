@@ -74,18 +74,19 @@ async function locate(agentId: string, needle: string): Promise<{ x: number; y: 
 }
 
 /** Where each further agent's pane splits off: a balanced grid of up to six panes. */
-const SPLITS: readonly (readonly [leaf: number, axis: 'v' | 'h'])[] = [
-  [0, 'v'],
-  [0, 'h'],
-  [1, 'h'],
-  [0, 'v'],
-  [1, 'v'],
+const SPLITS: readonly (readonly [leaf: number, button: 'Split Right' | 'Split Below'])[] = [
+  [0, 'Split Right'],
+  [0, 'Split Below'],
+  [1, 'Split Below'],
+  [0, 'Split Right'],
+  [1, 'Split Right'],
 ];
 
 /**
  * Show agents' terminals in one pane grid (WIN-7.4): select the first agent's workspace row, then
- * split a pane off for each further agent and assign it there with `pu grid` (at most six panes,
- * with the workspace sidebar hidden so each is wide enough for the fixture's banner).
+ * split a pane off for each further agent from the tab strip, as a person does (agents may not
+ * split past three panes), and open the agent there with `pu tab open` (at most six panes, with
+ * the workspace sidebar hidden so each is wide enough for the fixture's banner).
  */
 async function showAgents(fixture: DaemonFixture, agentIds: readonly string[]): Promise<void> {
   const [first, ...rest] = agentIds;
@@ -98,18 +99,35 @@ async function showAgents(fixture: DaemonFixture, agentIds: readonly string[]): 
       ?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
   }, agentRowSelector(first));
   await expect($('[data-testid="pane-grid"]')).toBeDisplayed();
+  const workspaceId =
+    (await $('[data-testid="pane-grid"]').getAttribute('data-workspace-id')) ?? '';
   if (rest.length > 0) {
     const hide = await $('button[aria-label="Hide Workspace Sidebar"]');
     if (await hide.isExisting()) await hide.click();
   }
   for (const [index, id] of rest.entries()) {
-    const [leaf, axis] = SPLITS[index] ?? [0, 'v'];
+    const [leaf, button] = SPLITS[index] ?? [0, 'Split Right'];
     const newLeaf = String(index + 1);
-    await fixture.pu(['grid', 'split', '--axis', axis, '--leaf', String(leaf)]);
+    await $(
+      `[data-testid="pane-tab-bar"][data-leaf-id="${String(leaf)}"] button[aria-label="${button}"]`,
+    ).click();
     await expect($(`[data-testid="pane-cell"][data-leaf-id="${newLeaf}"]`)).toBeExisting({
       wait: 10_000,
     });
-    await fixture.pu(['grid', 'assign', id, '--leaf', newLeaf]);
+    // The split's empty tab opens the command palette; close it as a person would.
+    await expect($('[data-testid="command-palette"]')).toBeDisplayed({ wait: 15_000 });
+    await browser.keys(['Escape']);
+    await expect($('[data-testid="palette-backdrop"]')).not.toBeExisting({ wait: 10_000 });
+    await fixture.pu([
+      'tab',
+      'open',
+      '--in',
+      `p${newLeaf}`,
+      '--agent',
+      id,
+      '--workspace',
+      workspaceId,
+    ]);
   }
   for (const id of agentIds) {
     await expect($(`[data-testid="terminal-pane"][data-agent-id="${id}"] .xterm`)).toBeDisplayed();

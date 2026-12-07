@@ -58,9 +58,18 @@ Open the `pu` skill or `/pu` in your adapter’s skill or slash-command picker w
 - `pu spawn "prompt" --name <name>` — spawn a new agent as a chat when supported (use `--terminal` to opt out)
 - `pu kill --agent <agent_id>` — stop an agent
 - `pu machine list` / `pu --machine <name> <command>` — work with a daemon on another computer over SSH (project commands need `--project <remote root>`; never auto-starts it)
-- `pu browser open <url> [--show]` — open the project's browser (runs on this machine, shared with the person's browser pane; `--show` puts it on their screen)
+- `pu browser open <url>` — open a page in the project's browser for your own checks (runs on this machine, shared with the person's browser panes)
 - `pu browser snapshot` → `pu browser click e3` / `pu browser type e5 "text" [--submit]` — read the page as an outline with `[ref=eN]` handles, then act on them; re-snapshot after the page changes
 - `pu browser wait --text "…"`, `pu browser screenshot`, `pu browser console`, `pu browser eval "<js>"` — check results; `BROWSER_HUMAN_DRIVING` means the person took control: wait and retry, don't fight it
+
+## Showing the person your work
+
+The person works in the PurePoint app. Each sidebar row is a workspace: panes side by side, each a stack of tabs showing a chat, terminal, page or file. Your workspace is the one that holds your chat.
+
+- `pu workspace` shows yours: panes (`p1`), their tabs (`t3`), what each tab shows, who opened it, and whether the person is looking at it. Check it before you add anything.
+- `pu browser show <address or file>` puts a page in front of the person. It brings the page forward if it is already shown. Otherwise it adds a tab to a pane that already shows your pages, opens a new pane to the right of your chat when there is room, or adds a tab beside your chat when there is not. It never moves the person's focus. Use `pu browser open` for pages only you need to see.
+- `pu pane split|close|focus` and `pu tab open|select|move|close` arrange the workspace by those refs. Each command answers with what changed and how the workspace looks afterwards. A split that would leave panes too narrow to read is refused; open a tab instead.
+- Keep the workspace usable. Reuse the pane that already shows pages instead of splitting again. Don't reopen what is already open. Close the tabs you opened once they are no longer needed. Leave the person's focus and other workspaces alone unless they ask.
 
 ## Conversation Monitoring
 

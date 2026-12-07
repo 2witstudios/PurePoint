@@ -364,80 +364,252 @@ struct WorkspaceRegistryTests {
         #expect(registry.workspace(id: "ws-ag-a")?.paneCount == 2)
     }
 
-    // MARK: - Remote commands
+    // MARK: - Workspace commands
 
-    @Test func remoteSplitAndCloseIgnoreUnknownLeaves() {
-        let registry = makeRegistry(root: root, agents: ["ag-a"])
-        registry.activeWorkspaceId = "ws-ag-a"
-        let before = registry.workspace(id: "ws-ag-a")
-
-        registry.handleRemoteCommand(GridCommandPayload(.split(leafId: 99, axis: "v")), from: root)
-        registry.handleRemoteCommand(GridCommandPayload(.close(leafId: 99)), from: root)
-
-        #expect(registry.workspace(id: "ws-ag-a") == before)
+    private func event(
+        _ command: WorkspaceCommand, caller: String? = nil, workspace: String? = nil
+    ) -> WorkspaceEvent {
+        WorkspaceEvent(projectRoot: root, requestId: "w1", caller: caller, workspace: workspace, command: command)
     }
 
-    @Test func remoteSplitWithoutLeafUsesFocusedLeaf() {
-        let registry = makeRegistry(root: root, agents: ["ag-a"])
-        registry.activeWorkspaceId = "ws-ag-a"
-
-        registry.handleRemoteCommand(GridCommandPayload(.split(leafId: nil, axis: "v")), from: root)
-
-        #expect(registry.workspace(id: "ws-ag-a")?.paneCount == 2)
+    private func pageTabIds(_ pane: Pane?) -> [String] {
+        (pane?.tabs ?? []).compactMap { tab -> String? in
+            if case .browser(let tabId?, _) = tab.content { return tabId }
+            return nil
+        }
     }
 
-    @Test func remoteNewTabWithAgentOpensItBesideTheActiveTab() {
+    @Test func givenRoomShowPageShouldSplitRightOfTheCallersChatAndKeepFocus() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.now = { Date(timeIntervalSince1970: 1_000) }
+
+        let answer = registry.answer(event(.showPage(browserTab: "T1"), caller: "ag-a"), projectId: root)
+
+        #expect(answer.outcome == .applied)
+        #expect(answer.message == "Opened the page as t1 in a new pane p1 to the right of your chat.")
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.paneCount == 2)
+        #expect(workspace.focusedLeafId == 0)
+        let page = try #require(workspace.surface(id: 1))
+        #expect(page.content == .browser(tabId: "T1", url: nil))
+        #expect(page.openedBy == "ag-a")
+        #expect(page.openedAtMs == 1_000_000)
+        let snapshot = try #require(answer.snapshot)
+        #expect(snapshot.panes.map(\.id) == [0, 1])
+        #expect(snapshot.panes[1].tabs.first?.content == .page)
+        #expect(snapshot.panes[1].tabs.first?.openedBy == "ag-a")
+    }
+
+    @Test func givenTheSamePageShownThreeTimesShouldKeepOneTab() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        let show = event(.showPage(browserTab: "T1"), caller: "ag-a")
+
+        let answers = (0..<3).map { _ in registry.answer(show, projectId: root) }
+
+        #expect(answers.map(\.outcome) == [.applied, .unchanged, .unchanged])
+        #expect(answers[1].message == "Already open as t1 in p1.")
+        #expect(registry.workspace(id: "ws-ag-a")?.tabCount == 2)
+    }
+
+    @Test func givenFourPagesShouldOpenOnePreviewPaneWithFourTabs() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+
+        let answers = ["T1", "T2", "T3", "T4"].map {
+            registry.answer(event(.showPage(browserTab: $0), caller: "ag-a"), projectId: root)
+        }
+
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.paneCount == 2)
+        #expect(pageTabIds(workspace.panes[1]) == ["T1", "T2", "T3", "T4"])
+        #expect(workspace.panes[1]?.activeTab?.content == .browser(tabId: "T4", url: nil))
+        #expect(workspace.panes[0]?.activeTab?.content == .agent("ag-a"))
+        #expect(workspace.focusedLeafId == 0)
+        #expect(answers[1].message == "Opened the page as t2 in p1, beside your other pages.")
+    }
+
+    @Test func givenThreePanesShowPageShouldAddATabBesideTheChatWithoutSplitting() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)
+        registry.split(workspaceId: "ws-ag-a", leafId: 1, axis: .horizontal)
+
+        let answer = registry.answer(event(.showPage(browserTab: "T1"), caller: "ag-a"), projectId: root)
+
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.paneCount == 3)
+        #expect(pageTabIds(workspace.panes[0]) == ["T1"])
+        // The chat stays visible; the page waits behind it.
+        #expect(workspace.panes[0]?.activeTab?.content == .agent("ag-a"))
+        let tab = try #require(workspace.surfaces.first { $0.surface.content == .browser(tabId: "T1", url: nil) })
+        #expect(
+            answer.message
+                == "Opened the page as t\(tab.surface.id) in p0, beside your chat; there is no room for another pane. "
+                + "Ask the person to look at it, or select it with `pu tab select t\(tab.surface.id)`.")
+
+        let again = registry.answer(event(.showPage(browserTab: "T1"), caller: "ag-a"), projectId: root)
+        #expect(again.message == "Already open as t\(tab.surface.id) in p0; brought it forward.")
+        #expect(registry.workspace(id: "ws-ag-a")?.panes[0]?.activeTabId == tab.surface.id)
+    }
+
+    @Test func givenANarrowWorkspaceShowPageShouldNotSplit() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.setContainerSize(CGSize(width: 800, height: 600), workspaceId: "ws-ag-a")
+
+        _ = registry.answer(event(.showPage(browserTab: "T1"), caller: "ag-a"), projectId: root)
+
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.paneCount == 1)
+        #expect(pageTabIds(workspace.panes[0]) == ["T1"])
+        #expect(workspace.panes[0]?.activeTab?.content == .agent("ag-a"))
+    }
+
+    @Test func givenASplitUnderTheMinimumShouldRefuseAndSuggestATab() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.setContainerSize(CGSize(width: 900, height: 600), workspaceId: "ws-ag-a")
+
+        let answer = registry.answer(event(.splitPane(pane: nil, side: .right), caller: "ag-a"), projectId: root)
+
+        #expect(answer.outcome == .refused)
+        #expect(
+            answer.message
+                == "Splitting p0 would leave panes 450pt wide, under the 480pt minimum; open a tab in p0 instead.")
+        #expect(registry.workspace(id: "ws-ag-a")?.paneCount == 1)
+    }
+
+    @Test func givenThreePanesAnAgentSplitShouldBeRefused() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .horizontal)
+
+        let answer = registry.answer(event(.splitPane(pane: 0, side: .right), caller: "ag-a"), projectId: root)
+
+        #expect(answer.outcome == .refused)
+        #expect(answer.message == "This workspace already has 3 panes; open a tab in one of them instead.")
+    }
+
+    @Test func givenAnAgentSplitShouldKeepThePersonsFocus() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+
+        let answer = registry.answer(event(.splitPane(pane: nil, side: .below), caller: "ag-a"), projectId: root)
+
+        #expect(answer.message == "Split p0; new empty pane p1 is below.")
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.paneCount == 2)
+        #expect(workspace.focusedLeafId == 0)
+    }
+
+    @Test func givenACallerShouldActOnItsOwnWorkspaceNotTheOneOnScreen() throws {
         let registry = makeRegistry(root: root, agents: ["ag-a", "ag-b"])
         registry.activeWorkspaceId = "ws-ag-a"
 
-        registry.handleRemoteCommand(GridCommandPayload(.newTab(leafId: nil, agentId: "ag-b")), from: root)
+        let answer = registry.answer(event(.splitPane(pane: nil, side: .right), caller: "ag-b"), projectId: root)
 
-        let workspace = registry.workspace(id: "ws-ag-a")
-        #expect(workspace?.panes[0]?.tabs.map(\.content) == [.agent("ag-a"), .agent("ag-b")])
-        #expect(workspace?.focusedAgentId == "ag-b")
-        #expect(registry.workspace(id: "ws-ag-b") == nil)
+        #expect(registry.workspace(id: "ws-ag-b")?.paneCount == 2)
+        #expect(registry.workspace(id: "ws-ag-a")?.paneCount == 1)
+        let snapshot = try #require(answer.snapshot)
+        #expect(snapshot.id == "ws-ag-b")
+        #expect(snapshot.onScreen == false)
+        #expect(snapshot.personIn == "ag-a")
+        #expect(registry.activeWorkspaceId == "ws-ag-a")
     }
 
-    @Test func remoteSelectTabUsesOneBasedPositionsAndCycles() {
+    @Test func givenNoCallerShouldActOnTheWorkspaceOnScreen() {
+        let registry = makeRegistry(root: root, agents: ["ag-a", "ag-b"])
+        registry.activeWorkspaceId = "ws-ag-b"
+
+        let answer = registry.answer(event(.snapshot(all: true)), projectId: root)
+
+        #expect(answer.outcome == .unchanged)
+        #expect(answer.snapshot?.id == "ws-ag-b")
+        #expect(answer.snapshot?.onScreen == true)
+        #expect(answer.snapshot?.personIn == nil)
+        #expect(answer.others.map(\.id) == ["ws-ag-a"])
+    }
+
+    @Test func givenAnUnknownWorkspaceOrPaneShouldAnswerNotFound() {
         let registry = makeRegistry(root: root, agents: ["ag-a"])
-        registry.activeWorkspaceId = "ws-ag-a"
-        registry.newTab(workspaceId: "ws-ag-a", leafId: 0)
 
-        registry.handleRemoteCommand(GridCommandPayload(.selectTab(leafId: nil, index: 1, direction: nil)), from: root)
-        #expect(registry.workspace(id: "ws-ag-a")?.focusedAgentId == "ag-a")
+        let workspace = registry.answer(event(.snapshot(all: false), workspace: "ws-nope"), projectId: root)
+        let pane = registry.answer(event(.closePane(pane: 9), caller: "ag-a"), projectId: root)
 
-        registry.handleRemoteCommand(GridCommandPayload(.selectTab(leafId: nil, index: nil, direction: "prev")), from: root)
-        #expect(registry.workspace(id: "ws-ag-a")?.focusedSurface?.content == .empty)
+        #expect(workspace.outcome == .notFound)
+        #expect(workspace.message == "No workspace ws-nope.")
+        #expect(pane.outcome == .notFound)
+        #expect(pane.message == "No pane p9 in ag-a.")
     }
 
-    @Test func remoteSetAgentWithoutLeafTargetsTheFocusedPanesActiveTab() {
-        let registry = makeRegistry(root: root, agents: ["ag-a", "ag-b"])
-        registry.activeWorkspaceId = "ws-ag-a"
-        registry.newTab(workspaceId: "ws-ag-a", leafId: 0)
-
-        registry.handleRemoteCommand(GridCommandPayload(.setAgent(leafId: nil, agentId: "ag-b")), from: root)
-
-        #expect(registry.workspace(id: "ws-ag-a")?.agentIds == ["ag-a", "ag-b"])
-    }
-
-    @Test func remoteCommandNamingAWorkspaceTargetsItNotTheActiveOne() {
-        let registry = makeRegistry(root: root, agents: ["ag-a", "ag-b"])
-        registry.activeWorkspaceId = "ws-ag-a"
+    @Test func givenATabShowingAnAgentCloseShouldRefuseRatherThanStopIt() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
         var killed: [String] = []
         registry.onCloseAgent = { _, agentId in killed.append(agentId) }
 
-        registry.handleRemoteCommand(
-            GridCommandPayload(.closeTab(leafId: nil, tabId: 0), workspaceId: "ws-ag-b"), from: root)
+        let answer = registry.answer(event(.closeTab(tab: 0), caller: "ag-a"), projectId: root)
 
-        #expect(killed == ["ag-b"])
+        #expect(answer.outcome == .refused)
+        #expect(killed.isEmpty)
         #expect(registry.workspace(id: "ws-ag-a") != nil)
     }
 
-    @Test func remoteCommandNamingAWorkspaceOfAnotherProjectIsIgnored() {
+    @Test func givenOpenTabWithAnAgentShouldMoveItBesideTheChatAndKeepFocus() throws {
+        let registry = makeRegistry(root: root, agents: ["ag-a", "ag-b"])
+
+        let answer = registry.answer(
+            event(.openTab(pane: nil, newPane: nil, agentId: "ag-b"), caller: "ag-a"), projectId: root)
+
+        #expect(answer.message == "Opened ag-b as t1 in p0.")
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.panes[0]?.tabs.map(\.content) == [.agent("ag-a"), .agent("ag-b")])
+        #expect(workspace.surface(id: 1)?.openedBy == "ag-a")
+        #expect(registry.workspace(id: "ws-ag-b") == nil)
+    }
+
+    @Test func givenSelectTabShouldShowItWithoutMovingFocus() throws {
         let registry = makeRegistry(root: root, agents: ["ag-a"])
-        registry.handleRemoteCommand(
-            GridCommandPayload(.closeTab(leafId: nil, tabId: 0), workspaceId: "ws-ag-a"), from: root + "-other")
-        #expect(registry.workspace(id: "ws-ag-a") != nil)
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)
+        registry.newTab(workspaceId: "ws-ag-a", leafId: 1)
+        registry.setFocus(workspaceId: "ws-ag-a", leafId: 0)
+
+        let answer = registry.answer(event(.selectTab(tab: 1), caller: "ag-a"), projectId: root)
+
+        #expect(answer.message == "Showing t1 in p1.")
+        let workspace = try #require(registry.workspace(id: "ws-ag-a"))
+        #expect(workspace.panes[1]?.activeTabId == 1)
+        #expect(workspace.focusedLeafId == 0)
+    }
+
+    @Test func givenFocusPaneShouldMoveTheFocus() {
+        let registry = makeRegistry(root: root, agents: ["ag-a"])
+        registry.split(workspaceId: "ws-ag-a", leafId: 0, axis: .vertical)
+
+        let left = registry.answer(event(.focusPane(pane: nil, direction: .left), caller: "ag-a"), projectId: root)
+        let again = registry.answer(event(.focusPane(pane: 0, direction: nil), caller: "ag-a"), projectId: root)
+
+        #expect(left.message == "Focused p0.")
+        #expect(again.outcome == .unchanged)
+        #expect(registry.workspace(id: "ws-ag-a")?.focusedLeafId == 0)
+    }
+
+    @Test func givenASnapshotShouldListPanesInReadingOrderWithTheirRegions() {
+        // p0 over p2 on the left, p1 filling the right.
+        let workspace = Workspace(
+            id: "ws", container: .projectRoot,
+            root: .split(
+                axis: .vertical, ratio: 0.5,
+                first: .split(axis: .horizontal, ratio: 0.5, first: .leaf(id: 0), second: .leaf(id: 2)),
+                second: .leaf(id: 1)),
+            focusedLeafId: 1, nextLeafId: 3)
+
+        let snapshot = WorkspaceCommandSupport.snapshot(
+            workspace, name: "fix", onScreen: true, personIn: nil, agentName: { _ in nil })
+
+        #expect(workspace.root.allLeafIds == [0, 2, 1])
+        #expect(snapshot.panes.map(\.id) == [0, 1, 2])
+        #expect(snapshot.panes.map(\.x) == [0, 0.5, 0])
+        #expect(snapshot.panes.map(\.y) == [0, 0, 0.5])
+        #expect(snapshot.panes.map(\.width) == [0.5, 0.5, 0.5])
+        #expect(snapshot.panes.map(\.height) == [0.5, 1, 0.5])
+        #expect(snapshot.panes.map(\.focused) == [false, true, false])
+        #expect(snapshot.panes[0].tabs.first?.content == .empty)
+        #expect(snapshot.panes[0].tabs.first?.shown == true)
     }
 
     // MARK: - Pending workspace restore

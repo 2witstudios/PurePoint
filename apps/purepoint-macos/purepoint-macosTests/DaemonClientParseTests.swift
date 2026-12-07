@@ -6,6 +6,75 @@ import SwiftTerm
 
 struct DaemonClientParseTests {
 
+    // MARK: - Workspace protocol
+
+    @Test func givenTheDaemonsWorkspaceJSONShouldDecodeEachCommand() throws {
+        func decode(_ json: String) throws -> WorkspaceCommand {
+            try JSONDecoder().decode(WorkspaceCommand.self, from: Data(json.utf8))
+        }
+        #expect(try decode(#"{"action":"split_pane"}"#) == .splitPane(pane: nil, side: .right))
+        #expect(try decode(#"{"action":"snapshot","all":true}"#) == .snapshot(all: true))
+        #expect(try decode(#"{"action":"snapshot"}"#) == .snapshot(all: false))
+        #expect(
+            try decode(#"{"action":"move_tab","tab":4,"new_pane":"right"}"#)
+                == .moveTab(tab: 4, toPane: nil, index: nil, newPane: .right))
+        #expect(
+            try decode(#"{"action":"open_tab","pane":1,"agent_id":"ag-b"}"#)
+                == .openTab(pane: 1, newPane: nil, agentId: "ag-b"))
+        #expect(try decode(#"{"action":"focus_pane","direction":"left"}"#) == .focusPane(pane: nil, direction: .left))
+        #expect(try decode(#"{"action":"close_pane","pane":3}"#) == .closePane(pane: 3))
+        #expect(try decode(#"{"action":"close_tab","tab":2}"#) == .closeTab(tab: 2))
+        #expect(try decode(#"{"action":"select_tab","tab":4}"#) == .selectTab(tab: 4))
+        #expect(try decode(#"{"action":"show_page","browser_tab":"T1"}"#) == .showPage(browserTab: "T1"))
+        // Encoding omits what the daemon omits.
+        let snapshot = try JSONEncoder().encode(WorkspaceCommand.snapshot(all: false))
+        #expect(String(decoding: snapshot, as: UTF8.self) == #"{"action":"snapshot"}"#)
+    }
+
+    @Test func givenAWorkspaceEventShouldParseWithItsRequestAndCaller() throws {
+        let response = DaemonClient.parse(
+            Data(
+                #"{"type":"workspace_event","project_root":"/a","request_id":"w-1","caller":"ag-1","command":{"action":"show_page","browser_tab":"T1"}}"#
+                    .utf8))
+        guard case .workspaceEvent(let event) = response else {
+            Issue.record("expected a workspace event, got \(response)")
+            return
+        }
+        #expect(event.requestId == "w-1")
+        #expect(event.caller == "ag-1")
+        #expect(event.workspace == nil)
+        #expect(event.command == .showPage(browserTab: "T1"))
+        guard case .workspaceSubscribed = DaemonClient.parse(Data(#"{"type":"workspace_subscribed"}"#.utf8)) else {
+            Issue.record("expected workspace_subscribed")
+            return
+        }
+    }
+
+    @Test func givenAnAnswerShouldEncodeAsTheDaemonExpects() throws {
+        func object(_ data: Data) throws -> NSDictionary {
+            try #require(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        }
+        let refused = DaemonRequest.answerWorkspace(
+            projectRoot: "/test", requestId: "w-1",
+            answer: WorkspaceAnswer(outcome: .refused, message: "A new pane would be 300pt wide."))
+        #expect(
+            try object(JSONEncoder().encode(refused))
+                == object(
+                    Data(
+                        #"{"type":"answer_workspace","project_root":"/test","request_id":"w-1","answer":{"outcome":"refused","message":"A new pane would be 300pt wide."}}"#
+                            .utf8)))
+
+        // The `workspace_result` answer from crates/pu-core/src/ts_export.rs round-trips unchanged.
+        let sample = Data(
+            #"{"outcome":"applied","message":"Opened the page in a new pane to the right (p2).","snapshot":{"id":"ws-1","name":"fix","on_screen":false,"person_in":"main","panes":[{"id":1,"x":0.0,"y":0.0,"width":0.5,"height":1.0,"focused":true,"tabs":[{"id":1,"shown":true,"content":"agent","title":"claude","agent_id":"ag-1"}]},{"id":2,"x":0.5,"y":0.0,"width":0.5,"height":1.0,"focused":false,"tabs":[{"id":2,"shown":true,"content":"page","title":"App","url":"http://localhost:3000/","opened_by":"ag-1","opened_at_ms":1}]}]},"others":[{"id":"ws-2","name":"main","on_screen":true,"panes":1,"tabs":2}]}"#
+                .utf8)
+        let answer = try JSONDecoder().decode(WorkspaceAnswer.self, from: sample)
+        #expect(answer.snapshot?.panes[1].tabs.first?.openedBy == "ag-1")
+        #expect(answer.others.first?.onScreen == true)
+        #expect(try object(JSONEncoder().encode(answer)) == object(sample))
+    }
+
+
     @Test func testParseHealthReport() {
         let json = """
             {"type":"health_report","pid":1234,"uptime_seconds":60,"protocol_version":1,"agent_count":3}

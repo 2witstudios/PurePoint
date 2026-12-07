@@ -12,8 +12,8 @@ import type { PaneSide } from './PaneSide';
  * "the pane showing the caller's chat", or the focused pane when there is no caller.
  */
 export type WorkspaceCommand =
-  | { action: 'snapshot'; all: boolean }
-  | { action: 'split_pane'; pane?: number | null; side: PaneSide }
+  | { action: 'snapshot'; all?: boolean }
+  | { action: 'split_pane'; pane?: number | null; side?: PaneSide }
   | { action: 'close_pane'; pane: number }
   | { action: 'focus_pane'; pane?: number | null; direction?: FocusDirection | null }
   | {

@@ -1,7 +1,7 @@
 // Port of apps/purepoint-macos/purepoint-macos/Views/PaneGrid/WorkspacePersistence.swift (WIN-6.3).
 //
-// Reads and writes `.pu/workspaces.json`, the per-project layout document the Mac app, the
-// Windows app and the CLI (`pu grid`) share. The file is the only place pane grouping is stored.
+// Reads and writes `.pu/workspaces.json`, the per-project layout document the Mac app and the
+// Windows app share. The file is the only place pane grouping is stored.
 // Writes are byte-identical to the Mac's `JSONEncoder` output (see `swiftJson.ts`), and decoding
 // follows the Swift Codable types: a document Swift would reject is rejected here too.
 //
@@ -61,6 +61,10 @@ export interface PersistedSurface {
   readonly browserTab?: string;
   /** Browser tabs: the last page shown. */
   readonly url?: string;
+  /** The agent that opened the tab; absent when the person did. */
+  readonly openedBy?: string;
+  /** When the tab was opened, in milliseconds since the Unix epoch. */
+  readonly openedAtMs?: number;
 }
 
 /**
@@ -106,9 +110,8 @@ export interface PersistedWorkspaceDocument {
   readonly version: number;
   readonly workspaces: readonly PersistedWorkspace[];
   /**
-   * The workspace on screen when this was written: where `pu grid` commands without
-   * `--workspace` land. Read by the CLI only; the app restores selection from its own store
-   * (`workspaceSelection.ts`).
+   * The workspace on screen when this was written. The app restores selection from its own
+   * store (`workspaceSelection.ts`).
    */
   readonly activeWorkspaceId?: string;
 }
@@ -211,6 +214,8 @@ function decodeSurface(value: unknown): PersistedSurface {
     ...present('path', optional(object, 'path', asString)),
     ...present('browserTab', optional(object, 'browserTab', asString)),
     ...present('url', optional(object, 'url', asString)),
+    ...present('openedBy', optional(object, 'openedBy', asString)),
+    ...present('openedAtMs', optional(object, 'openedAtMs', asInt)),
   };
 }
 
@@ -324,6 +329,17 @@ export function isNewerThanSupported(text: string | null): boolean {
 
 /** Swift `PersistedSurface.init(_ surface:)`. */
 export function persistedSurface(surface: Surface): PersistedSurface {
+  return { ...persistedContent(surface), ...persistedOpener(surface) };
+}
+
+function persistedOpener(surface: Surface): Pick<PersistedSurface, 'openedBy' | 'openedAtMs'> {
+  return {
+    ...present('openedBy', surface.openedBy),
+    ...present('openedAtMs', surface.openedAtMs),
+  };
+}
+
+function persistedContent(surface: Surface): PersistedSurface {
   const { id, content } = surface;
   switch (content.kind) {
     case 'empty':
@@ -363,15 +379,20 @@ export function surfaceFromPersisted(persisted: PersistedSurface): Surface {
     default:
       content = EMPTY_CONTENT;
   }
-  return { id: persisted.id, content };
+  return {
+    id: persisted.id,
+    content,
+    ...present('openedBy', persisted.openedBy),
+    ...present('openedAtMs', persisted.openedAtMs),
+  };
 }
 
 // MARK: - Tree coding
 
 /**
- * Leaf IDs are written to disk. They are the handles the daemon's grid protocol addresses panes
- * by, so a restart that renumbered them would silently retarget every in-flight `pu grid`
- * command. Surface IDs are written for the same reason.
+ * Leaf IDs are written to disk. They are the handles agents' workspace commands address panes by
+ * (`p<id>`), so a restart that renumbered them would silently retarget the panes an agent last
+ * saw. Surface IDs (`t<id>`) are written for the same reason.
  */
 export function layoutNode(node: PaneSplitNode, panes: Workspace['panes']): GridLayoutNode {
   if (node.type === 'leaf') {

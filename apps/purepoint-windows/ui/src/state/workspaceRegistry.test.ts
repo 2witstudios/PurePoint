@@ -9,7 +9,6 @@ import { describe, expect, it } from 'vitest';
 import {
   agentContent,
   fileContent,
-  focusedAgentId,
   focusedSurface,
   locationOfAgent,
   paneCount,
@@ -413,88 +412,6 @@ describe('WorkspaceRegistryTests', () => {
     registry.adoptLocalLayoutIfChanged(project);
 
     expect(paneCount(ws(registry, 'ws-ag-a'))).toBe(2);
-  });
-
-  // MARK: - Remote commands
-
-  it('remoteSplitAndCloseIgnoreUnknownLeaves', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    const before = registry.workspace('ws-ag-a');
-
-    registry.handleRemoteCommand({ action: 'split', leaf_id: 99, axis: 'v' }, root);
-    registry.handleRemoteCommand({ action: 'close', leaf_id: 99 }, root);
-
-    expect(registry.workspace('ws-ag-a')).toEqual(before);
-  });
-
-  it('remoteSplitWithoutLeafUsesFocusedLeaf', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-
-    registry.handleRemoteCommand({ action: 'split', leaf_id: null, axis: 'v' }, root);
-
-    expect(paneCount(ws(registry, 'ws-ag-a'))).toBe(2);
-  });
-
-  it('remoteNewTabWithAgentOpensItBesideTheActiveTab', () => {
-    const registry = makeRegistry(root, ['ag-a', 'ag-b']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-
-    registry.handleRemoteCommand({ action: 'new_tab', leaf_id: null, agent_id: 'ag-b' }, root);
-
-    const workspace = ws(registry, 'ws-ag-a');
-    expect(workspace.panes[0]?.tabs.map((tab) => tab.content)).toEqual([
-      agentContent('ag-a'),
-      agentContent('ag-b'),
-    ]);
-    expect(focusedAgentId(workspace)).toBe('ag-b');
-    expect(registry.workspace('ws-ag-b')).toBeNull();
-  });
-
-  it('remoteSelectTabUsesOneBasedPositionsAndCycles', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    registry.newTab('ws-ag-a', 0);
-
-    registry.handleRemoteCommand({ action: 'select_tab', leaf_id: null, index: 1 }, root);
-    expect(focusedAgentId(ws(registry, 'ws-ag-a'))).toBe('ag-a');
-
-    registry.handleRemoteCommand({ action: 'select_tab', leaf_id: null, direction: 'prev' }, root);
-    expect(focusedSurface(ws(registry, 'ws-ag-a'))?.content).toEqual({ kind: 'empty' });
-  });
-
-  it('remoteSetAgentWithoutLeafTargetsTheFocusedPanesActiveTab', () => {
-    const registry = makeRegistry(root, ['ag-a', 'ag-b']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    registry.newTab('ws-ag-a', 0);
-
-    registry.handleRemoteCommand({ action: 'set_agent', leaf_id: null, agent_id: 'ag-b' }, root);
-
-    expect(workspaceAgentIds(ws(registry, 'ws-ag-a'))).toEqual(['ag-a', 'ag-b']);
-  });
-
-  it('remoteCommandNamingAWorkspaceTargetsItNotTheActiveOne', () => {
-    const registry = makeRegistry(root, ['ag-a', 'ag-b']);
-    registry.activeWorkspaceId = 'ws-ag-a';
-    const killed = killedAgents(registry);
-
-    registry.handleRemoteCommand(
-      { action: 'close_tab', leaf_id: null, tab_id: 0, workspace_id: 'ws-ag-b' },
-      root,
-    );
-
-    expect(killed).toEqual(['ag-b']);
-    expect(registry.workspace('ws-ag-a')).not.toBeNull();
-  });
-
-  it('remoteCommandNamingAWorkspaceOfAnotherProjectIsIgnored', () => {
-    const registry = makeRegistry(root, ['ag-a']);
-    registry.handleRemoteCommand(
-      { action: 'close_tab', leaf_id: null, tab_id: 0, workspace_id: 'ws-ag-a' },
-      root + '-other',
-    );
-    expect(registry.workspace('ws-ag-a')).not.toBeNull();
   });
 
   // MARK: - Pending workspace restore

@@ -1,5 +1,5 @@
 use super::*;
-use pu_core::protocol::{AgentStatusReport, GridCommand, PROTOCOL_VERSION};
+use pu_core::protocol::{AgentStatusReport, PROTOCOL_VERSION, WorkspaceCommand};
 
 fn make_agent_report(id: &str, status: AgentStatus) -> AgentStatusReport {
     AgentStatusReport {
@@ -298,23 +298,18 @@ fn given_attach_ready_should_not_panic() {
 }
 
 #[test]
-fn given_grid_subscribed_should_not_panic() {
-    print_response(&Response::GridSubscribed, false).unwrap();
+fn given_workspace_subscribed_should_not_panic() {
+    print_response(&Response::WorkspaceSubscribed, false).unwrap();
 }
 
 #[test]
-fn given_grid_layout_should_not_panic() {
-    let resp = Response::GridLayout {
-        layout: serde_json::json!({"root": {"type": "leaf", "id": 1}}),
-    };
-    print_response(&resp, false).unwrap();
-}
-
-#[test]
-fn given_grid_event_should_not_panic() {
-    let resp = Response::GridEvent {
+fn given_workspace_event_should_not_panic() {
+    let resp = Response::WorkspaceEvent {
         project_root: "/test".into(),
-        command: GridCommand::GetLayout,
+        request_id: "w1".into(),
+        caller: None,
+        workspace: None,
+        command: WorkspaceCommand::Snapshot { all: false },
     };
     print_response(&resp, false).unwrap();
 }

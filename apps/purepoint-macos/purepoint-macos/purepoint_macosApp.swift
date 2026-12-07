@@ -62,6 +62,15 @@ struct purepoint_macosApp: App {
                         let content = SurfaceContent.browser(tabId: nil, url: url.absoluteString)
                         return registry.newTab(workspaceId: workspaceId, leafId: workspace.focusedLeafId, content: content) != nil
                     }
+                    registry.agentName = { projectId, agentId in
+                        appState.projectState(forId: projectId)?.agent(byId: agentId)?.displayName
+                    }
+                    registry.workspaceName = { workspace, projectId in
+                        guard let project = appState.projectState(forId: projectId) else {
+                            return workspace.primaryAgentId ?? workspace.id
+                        }
+                        return SidebarRenderState.workspace(workspace, in: project).title
+                    }
                     registry.onCloseBrowserTab = { projectId, tabId in
                         guard let project = appState.projectState(forId: projectId) else { return }
                         let (client, root) = (project.client, project.projectRoot)

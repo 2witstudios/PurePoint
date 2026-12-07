@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pu_core::protocol::GridCommand;
+use pu_core::protocol::{WorkspaceAnswer, WorkspaceCommand, WorkspaceOutcome};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -72,7 +72,7 @@ fn fake_daemon(
                 for line in &script.lines {
                     // `AUTO` confirms whichever subscription the client asked for.
                     let line = match line.as_str() {
-                        AUTO if first.contains("subscribe_grid") => GRID_SUBSCRIBED,
+                        AUTO if first.contains("subscribe_workspace") => WORKSPACE_SUBSCRIBED,
                         AUTO => STATUS_SUBSCRIBED,
                         other => other,
                     };
@@ -106,7 +106,7 @@ fn fast(policy: RetryPolicy) -> RetryPolicy {
 fn fast_policies() -> Policies {
     Policies {
         status: fast(RetryPolicy::STATUS),
-        grid: fast(RetryPolicy::GRID),
+        workspace: fast(RetryPolicy::WORKSPACE),
         projects: fast(RetryPolicy::PROJECTS),
     }
 }
@@ -153,14 +153,14 @@ async fn until(
 
 const AUTO: &str = "auto";
 const STATUS_SUBSCRIBED: &str = r#"{"type":"status_subscribed"}"#;
-const GRID_SUBSCRIBED: &str = r#"{"type":"grid_subscribed"}"#;
+const WORKSPACE_SUBSCRIBED: &str = r#"{"type":"workspace_subscribed"}"#;
 const PROJECTS_SUBSCRIBED: &str = r#"{"type":"projects_subscribed"}"#;
 const BUSY: &str = r#"{"type":"error","code":"BUSY","message":"too many connections"}"#;
 const EMPTY_STATUS: &str = r#"{"type":"status_event","worktrees":[],"agents":[]}"#;
 
-fn grid_event(axis: &str) -> String {
+fn workspace_event(request_id: &str) -> String {
     format!(
-        r#"{{"type":"grid_event","project_root":"C:\\p","command":{{"action":"split","leaf_id":null,"axis":"{axis}"}}}}"#
+        r#"{{"type":"workspace_event","project_root":"C:\\p","request_id":"{request_id}","caller":"ag-a","command":{{"action":"split_pane"}}}}"#
     )
 }
 
@@ -330,59 +330,64 @@ async fn given_status_subscribe_refused_should_fail_without_retrying() {
 }
 
 #[tokio::test]
-async fn given_grid_stream_dropping_should_reconnect_and_keep_emitting() {
+async fn given_workspace_stream_dropping_should_reconnect_and_keep_emitting() {
     let tmp = tempfile::TempDir::new().unwrap();
     let socket = tmp.path().join("d.sock");
-    let first = grid_event("v");
-    let second = grid_event("h");
+    let first = workspace_event("w1");
+    let second = workspace_event("w2");
     let (server, _requests) = fake_daemon(
         &socket,
         vec![
-            close(&[GRID_SUBSCRIBED, &first]),
+            close(&[WORKSPACE_SUBSCRIBED, &first]),
             close(&[BUSY]),
-            hold(&[GRID_SUBSCRIBED, &second]),
+            hold(&[WORKSPACE_SUBSCRIBED, &second]),
         ],
     );
     let (emit, mut events) = collector();
-    let task = tokio::spawn(grid::run(
+    let task = tokio::spawn(workspace::run(
         DaemonClient::local(&socket).unwrap(),
         "C:\\p".into(),
-        fast(RetryPolicy::GRID),
+        fast(RetryPolicy::WORKSPACE),
         emit,
-        grid::GridWriter::default(),
+        workspace::AnswerWriter::default(),
     ));
     assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
-    let axis = |event: SubscriptionEvent| match event {
-        SubscriptionEvent::Grid {
-            command: GridCommand::Split { axis, .. },
+    let request_id = |event: SubscriptionEvent| match event {
+        SubscriptionEvent::Workspace {
+            request_id,
+            caller,
+            command: WorkspaceCommand::SplitPane { .. },
             ..
-        } => axis,
+        } => {
+            assert_eq!(caller.as_deref(), Some("ag-a"));
+            request_id
+        }
         other => panic!("{other:?}"),
     };
-    assert_eq!(axis(next(&mut events).await), "v");
+    assert_eq!(request_id(next(&mut events).await), "w1");
     assert_eq!(retrying(&next_state(&mut events).await), Some(1));
     assert_eq!(retrying(&next_state(&mut events).await), Some(2));
     assert_eq!(next_state(&mut events).await, SubscriptionState::Subscribed);
-    assert_eq!(axis(next(&mut events).await), "h");
+    assert_eq!(request_id(next(&mut events).await), "w2");
     task.abort();
     server.abort();
 }
 
 #[tokio::test]
-async fn given_no_daemon_grid_should_give_up_after_twenty_retries() {
+async fn given_no_daemon_workspace_should_give_up_after_twenty_retries() {
     let tmp = tempfile::TempDir::new().unwrap();
     let (emit, mut events) = collector();
     let policy = RetryPolicy {
         initial: Duration::from_millis(1),
         max: Duration::from_millis(1),
-        ..RetryPolicy::GRID
+        ..RetryPolicy::WORKSPACE
     };
-    grid::run(
+    workspace::run(
         DaemonClient::local(&tmp.path().join("none.sock")).unwrap(),
         "C:\\p".into(),
         policy,
         emit,
-        grid::GridWriter::default(),
+        workspace::AnswerWriter::default(),
     )
     .await;
     for attempt in 1..=20 {
@@ -395,7 +400,7 @@ async fn given_no_daemon_grid_should_give_up_after_twenty_retries() {
 }
 
 #[tokio::test]
-async fn given_project_subscriptions_should_send_grid_commands_on_the_grid_connection() {
+async fn given_project_subscriptions_should_write_answers_on_the_workspace_connection() {
     let tmp = tempfile::TempDir::new().unwrap();
     let socket = tmp.path().join("d.sock");
     let (server, mut requests) = fake_daemon(&socket, vec![hold(&[AUTO]), hold(&[AUTO])]);
@@ -417,25 +422,30 @@ async fn given_project_subscriptions_should_send_grid_commands_on_the_grid_conne
         requests.recv().await.unwrap(),
     ];
     first.sort();
-    assert!(first[0].contains("subscribe_grid") && first[1].contains("subscribe_status"));
+    assert!(first[0].contains("subscribe_status") && first[1].contains("subscribe_workspace"));
 
-    let command = GridCommand::Split {
-        workspace_id: None,
-        leaf_id: Some(1),
-        axis: "h".into(),
+    let answer = WorkspaceAnswer {
+        outcome: WorkspaceOutcome::Applied,
+        message: "Focused p1.".into(),
+        snapshot: None,
+        others: vec![],
     };
     assert!(
         subscriptions
-            .send_grid_command("C:\\p", command.clone())
+            .answer_workspace("C:\\p", None, "w7", answer.clone())
             .await
     );
     let sent: serde_json::Value = serde_json::from_str(&requests.recv().await.unwrap()).unwrap();
     assert_eq!(
         sent,
-        serde_json::json!({"type": "grid_command", "project_root": "C:\\p",
-            "command": {"action": "split", "leaf_id": 1, "axis": "h"}})
+        serde_json::json!({"type": "answer_workspace", "project_root": "C:\\p",
+            "request_id": "w7", "answer": {"outcome": "applied", "message": "Focused p1."}})
     );
-    assert!(!subscriptions.send_grid_command("C:\\other", command).await);
+    assert!(
+        !subscriptions
+            .answer_workspace("C:\\other", None, "w8", answer)
+            .await
+    );
 
     assert!(subscriptions.stop_project("C:\\p"));
     assert!(!subscriptions.stop_project("C:\\p"));
@@ -501,14 +511,18 @@ fn given_events_should_serialize_as_the_front_end_reads_them() {
         serde_json::to_value(&status).unwrap(),
         serde_json::json!({"projectRoot": "C:\\p", "worktrees": [], "agents": []})
     );
-    let grid = SubscriptionEvent::Grid {
+    let workspace = SubscriptionEvent::Workspace {
         project_root: "C:\\p".into(),
-        command: GridCommand::GetLayout,
+        request_id: "w1".into(),
+        caller: Some("ag-a".into()),
+        workspace: None,
+        command: WorkspaceCommand::Snapshot { all: false },
     };
-    assert_eq!(grid.name(), "grid-event");
+    assert_eq!(workspace.name(), "workspace-event");
     assert_eq!(
-        serde_json::to_value(&grid).unwrap(),
-        serde_json::json!({"projectRoot": "C:\\p", "command": {"action": "get_layout"}})
+        serde_json::to_value(&workspace).unwrap(),
+        serde_json::json!({"projectRoot": "C:\\p", "requestId": "w1", "caller": "ag-a",
+            "workspace": null, "command": {"action": "snapshot"}})
     );
     let projects = SubscriptionEvent::Projects {
         projects: vec!["C:\\p".into()],
@@ -571,7 +585,7 @@ fn given_swift_timings_should_match_the_policies() {
     }
     assert!(retries.fail() && retries.daemon_lost());
     assert_eq!(waited, Duration::from_millis(3500));
-    assert_eq!(RetryPolicy::GRID.daemon_lost_after, None);
+    assert_eq!(RetryPolicy::WORKSPACE.daemon_lost_after, None);
     assert_eq!(
         (RetryPolicy::PROJECTS.max, RetryPolicy::PROJECTS.max_retries),
         (Duration::from_secs(10), None)
@@ -618,7 +632,7 @@ mod real_daemon {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn given_real_daemon_should_push_status_and_grid_events() {
+    async fn given_real_daemon_should_push_status_and_answer_workspace_commands() {
         let (Some(engine), Some(pu)) = (built("pu-engine.exe"), built("pu.exe")) else {
             eprintln!(
                 "skipped: build pu-engine and pu first (`cargo build -p pu-engine -p pu-cli` at the repo root)"
@@ -682,16 +696,16 @@ mod real_daemon {
         let (emit, mut events) = collector();
         let subscriptions = Subscriptions::new(emit, fast_policies());
         subscriptions.start_project(lifecycle.client(), &root);
-        // The daemon sends a status snapshot on subscribe; the grid stream confirms too.
-        let (mut snapshot, mut grid_up) = (false, false);
-        while !(snapshot && grid_up) {
+        // The daemon sends a status snapshot on subscribe; the workspace stream confirms too.
+        let (mut snapshot, mut workspace_up) = (false, false);
+        while !(snapshot && workspace_up) {
             match next(&mut events).await {
                 SubscriptionEvent::Status { .. } => snapshot = true,
                 SubscriptionEvent::State(StateChange {
-                    kind: SubscriptionKind::Grid,
+                    kind: SubscriptionKind::Workspace,
                     state: SubscriptionState::Subscribed,
                     ..
-                }) => grid_up = true,
+                }) => workspace_up = true,
                 _ => {}
             }
         }
@@ -745,16 +759,51 @@ mod real_daemon {
         })
         .await;
 
-        pu_cmd(&["grid", "split", "--axis", "h"]);
-        let grid = until(&mut events, |e| matches!(e, SubscriptionEvent::Grid { .. })).await;
-        match grid {
-            SubscriptionEvent::Grid {
-                project_root,
-                command: GridCommand::Split { axis, .. },
-            } => {
-                assert_eq!(project_root, root);
-                assert_eq!(axis, "h");
-            }
+        // An agent's workspace command reaches the app, and the app's answer reaches the agent.
+        let agent = {
+            let client = lifecycle.client().clone();
+            let root = root.clone();
+            tokio::spawn(async move {
+                client
+                    .request(&Request::Workspace {
+                        project_root: root,
+                        caller: Some("ag-a".into()),
+                        workspace: None,
+                        command: WorkspaceCommand::SplitPane {
+                            pane: None,
+                            side: pu_core::protocol::PaneSide::Below,
+                        },
+                    })
+                    .await
+            })
+        };
+        let event = until(&mut events, |e| matches!(e, SubscriptionEvent::Workspace { .. })).await;
+        let SubscriptionEvent::Workspace {
+            project_root,
+            request_id,
+            caller,
+            command,
+            ..
+        } = event
+        else {
+            unreachable!()
+        };
+        assert_eq!(project_root, root);
+        assert_eq!(caller.as_deref(), Some("ag-a"));
+        assert!(matches!(command, WorkspaceCommand::SplitPane { .. }));
+        let answer = WorkspaceAnswer {
+            outcome: WorkspaceOutcome::Applied,
+            message: "Split p0; new empty pane p1 is below.".into(),
+            snapshot: None,
+            others: vec![],
+        };
+        assert!(
+            subscriptions
+                .answer_workspace(&root, None, &request_id, answer.clone())
+                .await
+        );
+        match agent.await.unwrap().unwrap() {
+            Response::WorkspaceResult { answer: got } => assert_eq!(got, answer),
             other => panic!("{other:?}"),
         }
 
@@ -897,18 +946,18 @@ mod gated {
     }
 
     #[tokio::test]
-    async fn given_a_failure_while_up_grid_should_wait_for_the_next_probe() {
+    async fn given_a_failure_while_up_workspace_should_wait_for_the_next_probe() {
         let tmp = tempfile::TempDir::new().unwrap();
         let gate = MachineGate::new("m1");
         gate.set_open(true);
         let (client, connects) = gated_client(&tmp.path().join("none.sock"), &gate);
         let (emit, mut events) = collector();
-        let task = tokio::spawn(grid::run(
+        let task = tokio::spawn(workspace::run(
             client,
             "/srv/app".into(),
-            fast(RetryPolicy::GRID),
+            fast(RetryPolicy::WORKSPACE),
             emit,
-            grid::GridWriter::default(),
+            workspace::AnswerWriter::default(),
         ));
         assert_eq!(retrying(&next_state(&mut events).await), Some(1));
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -929,14 +978,14 @@ mod gated {
     }
 
     #[tokio::test]
-    async fn given_grid_subscribed_then_dropped_while_down_should_start_its_retries_again() {
-        // given: a grid stream one failure from giving up (max 1 retry), already failed once
+    async fn given_workspace_subscribed_then_dropped_while_down_should_start_its_retries_again() {
+        // given: a workspace stream one failure from giving up (max 1 retry), already failed once
         let tmp = tempfile::TempDir::new().unwrap();
         let socket = tmp.path().join("d.sock");
         let release = Arc::new(tokio::sync::Notify::new());
         let (server, _requests) = fake_daemon(
             &socket,
-            vec![close(&[BUSY]), close_on(&[GRID_SUBSCRIBED], &release)],
+            vec![close(&[BUSY]), close_on(&[WORKSPACE_SUBSCRIBED], &release)],
         );
         let gate = MachineGate::new("m1");
         gate.set_open(true);
@@ -944,14 +993,14 @@ mod gated {
         let (emit, mut events) = collector();
         let policy = RetryPolicy {
             max_retries: Some(1),
-            ..fast(RetryPolicy::GRID)
+            ..fast(RetryPolicy::WORKSPACE)
         };
-        let task = tokio::spawn(grid::run(
+        let task = tokio::spawn(workspace::run(
             client,
             "/srv/app".into(),
             policy,
             emit,
-            grid::GridWriter::default(),
+            workspace::AnswerWriter::default(),
         ));
         assert_eq!(retrying(&next_state(&mut events).await), Some(1));
         gate.confirm();

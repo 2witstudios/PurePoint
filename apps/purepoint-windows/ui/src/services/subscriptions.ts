@@ -1,21 +1,21 @@
 // Front end of the daemon subscriptions (WIN-5.5): `src-tauri/src/subscriptions/`, ported
-// from Services/{DaemonStatusSubscription,DaemonGridSubscription,DaemonProjectsSubscription}.swift.
+// from Services/{DaemonStatusSubscription,DaemonWorkspaceSubscription,DaemonProjectsSubscription}.swift.
 // Each stream runs on its own daemon connection in the backend, which reconnects with the
 // Swift backoff and raises one Tauri event per daemon message.
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-import type { GridCommand, Response } from '../protocol';
+import type { Response, WorkspaceAnswer } from '../protocol';
 
 export const SUBSCRIPTION_EVENTS = {
   status: 'status-event',
-  grid: 'grid-event',
+  workspace: 'workspace-event',
   projects: 'projects-changed',
   state: 'subscription-state',
 } as const;
 
 type StatusEventResponse = Extract<Response, { type: 'status_event' }>;
-type GridEventResponse = Extract<Response, { type: 'grid_event' }>;
+type WorkspaceEventResponse = Extract<Response, { type: 'workspace_event' }>;
 type ProjectsChangedResponse = Extract<Response, { type: 'projects_changed' }>;
 
 /**
@@ -32,13 +32,21 @@ export type StatusEvent = EventSource & { projectRoot: string } & Pick<
     'worktrees' | 'agents'
   >;
 
-/** `grid-event`: a grid command for the app to apply to the project's pane tree. */
-export type GridEvent = EventSource & { projectRoot: string } & Pick<GridEventResponse, 'command'>;
+/**
+ * `workspace-event`: a workspace command an agent sent, for the app to apply and answer
+ * (`answerWorkspace`) under `requestId`.
+ */
+export type WorkspaceEvent = EventSource & {
+  projectRoot: string;
+  requestId: string;
+  caller: string | null;
+  workspace: string | null;
+} & Pick<WorkspaceEventResponse, 'command'>;
 
 /** `projects-changed`: the local daemon's registered project roots, in registry order. */
 export type ProjectsChanged = Pick<ProjectsChangedResponse, 'projects'>;
 
-export type SubscriptionKind = 'status' | 'grid' | 'projects';
+export type SubscriptionKind = 'status' | 'workspace' | 'projects';
 
 /**
  * `subscription-state`. `daemon_lost` (status only) and `failed` end the stream: after
@@ -56,7 +64,7 @@ export type SubscriptionStateEvent = EventSource & {
   );
 
 /**
- * Starts (or restarts) a project's status and grid subscriptions: on its machine's daemon (over
+ * Starts (or restarts) a project's status and workspace subscriptions: on its machine's daemon (over
  * the ssh relay) when `machineId` is given, else on the local daemon.
  */
 export async function startProjectSubscriptions(
@@ -84,13 +92,22 @@ export function stopProjectsSubscription(): Promise<boolean> {
   return invoke<boolean>('subscriptions_stop_projects');
 }
 
-/** Sends a grid command on the project's grid connection; false when it has none. */
-export function sendGridCommand(
+/**
+ * Answers workspace command `requestId` on the project's workspace connection; false when it has
+ * none (the agent is then told no app answered).
+ */
+export function answerWorkspace(
   projectRoot: string,
-  command: GridCommand,
+  requestId: string,
+  answer: WorkspaceAnswer,
   machineId: string | null = null,
 ): Promise<boolean> {
-  return invoke<boolean>('subscriptions_grid_command', { projectRoot, command, machineId });
+  return invoke<boolean>('subscriptions_answer_workspace', {
+    projectRoot,
+    requestId,
+    answer,
+    machineId,
+  });
 }
 
 export function onStatusEvent(handler: (event: StatusEvent) => void): Promise<UnlistenFn> {
@@ -99,8 +116,8 @@ export function onStatusEvent(handler: (event: StatusEvent) => void): Promise<Un
   });
 }
 
-export function onGridEvent(handler: (event: GridEvent) => void): Promise<UnlistenFn> {
-  return listen<GridEvent>(SUBSCRIPTION_EVENTS.grid, (event) => {
+export function onWorkspaceEvent(handler: (event: WorkspaceEvent) => void): Promise<UnlistenFn> {
+  return listen<WorkspaceEvent>(SUBSCRIPTION_EVENTS.workspace, (event) => {
     handler(event.payload);
   });
 }

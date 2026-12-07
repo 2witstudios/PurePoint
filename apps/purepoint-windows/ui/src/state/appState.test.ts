@@ -331,14 +331,14 @@ describe('AppState routing and selection', () => {
 });
 
 describe('AppState backend events', () => {
-  it('forwards status, manifest, subscription, grid and daemon events', async () => {
+  it('forwards status, manifest, subscription, workspace and daemon events', async () => {
     const { app, registry } = setup();
     app.openProject('C:\\a');
     const project = app.projects[0] as ProjectState;
     const applied = vi.spyOn(project, 'applyStatusEvent');
     const manifest = vi.spyOn(project, 'handleManifestChanged').mockImplementation(() => {});
     const lost = vi.spyOn(project, 'handleSubscriptionState').mockImplementation(() => {});
-    const grid = vi.spyOn(registry, 'handleRemoteCommand');
+    const workspace = vi.spyOn(registry, 'applyWorkspaceCommand');
     await app.connect();
     listeners.get('status-event')?.({
       payload: { projectRoot: 'C:\\a', worktrees: [], agents: [] },
@@ -350,8 +350,14 @@ describe('AppState backend events', () => {
     listeners.get('subscription-state')?.({
       payload: { kind: 'status', projectRoot: 'C:\\a', state: 'daemon_lost' },
     });
-    listeners.get('grid-event')?.({
-      payload: { projectRoot: 'C:\\a', command: { action: 'split' } },
+    listeners.get('workspace-event')?.({
+      payload: {
+        projectRoot: 'C:\\a',
+        requestId: 'w1',
+        caller: 'ag-1',
+        workspace: null,
+        command: { action: 'split_pane', side: 'right' },
+      },
     });
     listeners.get('daemon-state')?.({
       payload: { state: 'failed', kind: 'io', message: 'pipe broke' },
@@ -359,27 +365,52 @@ describe('AppState backend events', () => {
     expect(applied).toHaveBeenCalledTimes(1);
     expect(manifest).toHaveBeenCalledTimes(1);
     expect(lost).toHaveBeenCalledTimes(1);
-    expect(grid).toHaveBeenCalledWith({ action: 'split' }, 'C:\\a');
+    expect(workspace).toHaveBeenCalledWith('C:\\a', {
+      caller: 'ag-1',
+      workspace: null,
+      command: { action: 'split_pane', side: 'right' },
+    });
     expect(app.daemonError).toBeNull();
     expect(app.store.getState().daemonConnection.state).toBe('failed');
   });
 
-  it('applies a grid event to the layout of the project it names (WIN-6.4)', async () => {
+  it('applies a workspace event to the project it names and answers it', async () => {
     const { app, registry } = setup();
     app.openProject('C:\\a');
     registry.reconcile('C:\\a', [agent('ag-1')], []);
     registry.activeWorkspaceId = 'ws-ag-1';
     await app.connect();
-
-    listeners.get('grid-event')?.({
-      payload: { projectRoot: 'C:\\b', command: { action: 'split', axis: 'v' } },
+    invoke.mockResolvedValue(true);
+    const event = (projectRoot: string, requestId: string) => ({
+      payload: {
+        projectRoot,
+        requestId,
+        caller: null,
+        workspace: null,
+        command: { action: 'split_pane', side: 'right' },
+      },
     });
+
+    listeners.get('workspace-event')?.(event('C:\\b', 'w1'));
     expect(Object.keys(registry.workspace('ws-ag-1')?.panes ?? {})).toHaveLength(1);
-
-    listeners.get('grid-event')?.({
-      payload: { projectRoot: 'C:\\a', command: { action: 'split', axis: 'v' } },
+    expect(invoke).toHaveBeenLastCalledWith('subscriptions_answer_workspace', {
+      projectRoot: 'C:\\b',
+      requestId: 'w1',
+      answer: expect.objectContaining({ outcome: 'not_found' }) as unknown,
+      machineId: null,
     });
+
+    listeners.get('workspace-event')?.(event('C:\\a', 'w2'));
     expect(Object.keys(registry.workspace('ws-ag-1')?.panes ?? {})).toHaveLength(2);
+    expect(invoke).toHaveBeenLastCalledWith('subscriptions_answer_workspace', {
+      projectRoot: 'C:\\a',
+      requestId: 'w2',
+      answer: expect.objectContaining({
+        outcome: 'applied',
+        message: 'Split p0; new empty pane p1 is to the right.',
+      }) as unknown,
+      machineId: null,
+    });
   });
 
   it('clears the missing daemon banner once it connects and preserves unrelated errors', () => {

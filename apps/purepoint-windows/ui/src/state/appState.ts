@@ -26,6 +26,7 @@
 import { samePath } from '../model/fileNode';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { Machine } from '../model/machine';
+import type { WorkspaceAnswer } from '../protocol';
 import type { ConnectionLogEntry } from '../model/machineConnectionPolicy';
 import { type AgentModel, agentSignalPresentation, isAgentAlive } from '../model/workspaceModel';
 import { makeSignalAlertAgent, type SignalAlertAgent } from '../model/agentSignalPolicy';
@@ -59,16 +60,17 @@ import {
 import { daemonBannerMessage, onDaemonState, type DaemonConnectionState } from '../services/daemon';
 import { localDaemonClient, type DaemonRequester } from '../services/daemonConnection';
 import {
-  onGridEvent,
+  answerWorkspace,
   onProjectsChanged,
   onStatusEvent,
   onSubscriptionState,
+  onWorkspaceEvent,
   startProjectsSubscription,
   stopProjectsSubscription,
-  type GridEvent,
   type ProjectsChanged,
   type StatusEvent,
   type SubscriptionStateEvent,
+  type WorkspaceEvent,
 } from '../services/subscriptions';
 import { onManifestChanged, type ManifestChanged } from '../services/watchers';
 import { DaemonWorkspaceService, type WorkspaceService } from '../services/workspaceService';
@@ -502,7 +504,7 @@ export class AppState implements ProjectStateOwner {
   // MARK: Backend events
 
   /**
-   * Listen for the backend's status, grid, subscription, manifest and daemon events and forward
+   * Listen for the backend's status, workspace, subscription, manifest and daemon events and forward
    * each to the project it names. Resolves the function that stops listening.
    */
   async connect(): Promise<() => void> {
@@ -510,8 +512,8 @@ export class AppState implements ProjectStateOwner {
       onStatusEvent((event) => {
         this.handleStatusEvent(event);
       }),
-      onGridEvent((event) => {
-        this.handleGridEvent(event);
+      onWorkspaceEvent((event) => {
+        this.handleWorkspaceEvent(event);
       }),
       onSubscriptionState((event) => {
         this.handleSubscriptionState(event);
@@ -542,11 +544,27 @@ export class AppState implements ProjectStateOwner {
     );
   }
 
-  handleGridEvent(event: GridEvent): void {
+  /** Apply an agent's workspace command to the project it names, and answer it. */
+  handleWorkspaceEvent(event: WorkspaceEvent): void {
     const machineId = event.machineId ?? null;
-    this.registry?.handleRemoteCommand(
-      event.command,
+    const request = {
+      caller: event.caller,
+      workspace: event.workspace,
+      command: event.command,
+    };
+    const answer: WorkspaceAnswer = this.registry?.applyWorkspaceCommand(
       projectKeyId(projectKey(event.projectRoot, machineId)),
+      request,
+    ) ?? {
+      outcome: 'not_found',
+      message: 'This PurePoint window shows no workspaces.',
+      snapshot: null,
+      others: [],
+    };
+    void answerWorkspace(event.projectRoot, event.requestId, answer, machineId).catch(
+      (error: unknown) => {
+        this.reportBackground(error, 'workspace command');
+      },
     );
   }
 

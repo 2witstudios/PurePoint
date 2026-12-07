@@ -78,7 +78,7 @@ Config domains:
 
 PurePoint writes the per-agent note to `.pu/agent-context/<agent-id>.md` in the primary project on the daemon's host. Agent processes get the absolute path in `PU_AGENT_CONTEXT`, alongside `PU_AGENT_ID` and `PU_PROJECT_ROOT`. Open the note directly to inspect it or point an adapter at it when automatic exposure is unavailable. A worktree reads the note from the primary project, including when both are hosted on another machine.
 
-`pu init` can also create `.pu/agent-context.md`, a shared CLI reference. The per-agent note is generated separately and requires no change to project instructions, provider configuration files, or the existing shared reference.
+The note carries the workspace guidance every agent shares (`crates/pu-core/assets/guidance/workspace.md`, also in the `pu` skill) and points at `.pu/agent-context/design.md`, the design skill for agents without Claude Code's `/design`. A terminal launch the note cannot reach through launch flags (a wrapper command, or an agent with no instruction flag) gets a first line in its prompt asking it to read the file in `PU_AGENT_CONTEXT`. Nothing requires a change to project instructions or provider configuration files.
 
 ## Research Notes
 

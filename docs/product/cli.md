@@ -82,17 +82,16 @@ Key behaviors:
 | `pu schedule delete <name>` | `--scope`, `--json` | Delete schedule |
 | `pu schedule enable <name>` | `--json` | Enable schedule |
 | `pu schedule disable <name>` | `--json` | Disable schedule |
-| `pu grid show` | `--json` | Show current pane grid layout |
-| `pu grid split` | `--axis <v\|h>`, `--leaf <id>` | Split a pane |
-| `pu grid close` | `--leaf <id>` | Close a pane |
-| `pu grid focus` | `--direction <up\|down\|left\|right>`, `--leaf <id>` | Move focus to another pane |
-| `pu grid assign <agent_id>` | `--leaf <id>` | Show an agent in a pane's active tab (default: focused pane) |
-| `pu grid tab new` | `--leaf <id>`, `--agent <id>` | Open a tab after the active one (empty unless `--agent`) |
-| `pu grid tab select [N]` | `--next`, `--prev`, `--leaf <id>` | Select tab by 1-based position or next/prev (exactly one) |
-| `pu grid tab close` | `--leaf <id>`, `--tab <id>` | Close a tab (default: active tab of focused pane) |
-| `pu grid tab move <tab_id>` | `--to <leaf>`, `--index <n>` | Move a tab to another pane (default: append) |
-| `pu grid tab break` | `--tab <id>`, `--axis <v\|h>` | Move a tab into a new pane split off its pane |
-| `pu grid <any but show>` | `--workspace <id>` | Act on that workspace instead of the one on screen (leaf and tab ids are only unique within a workspace) |
+| `pu workspace` | `--all`, `--json` | Show your workspace: panes (`p<id>`), their tabs (`t<id>`), who opened each, and where the person is; `--all` lists the other workspaces |
+| `pu pane split [p<id>]` | `--below` | Split a pane (default: the one showing your chat); refused under 480pt wide or past three panes |
+| `pu pane close p<id>` | | Close a pane and its tabs |
+| `pu pane focus [p<id>]` | `--direction <left\|right\|up\|down>` | Move the person's focus to a pane or its neighbour (exactly one) |
+| `pu tab open` | `--in p<id>`, `--new-pane <right\|below>`, `--agent <id>` | Open a tab (empty unless `--agent`) in a pane or a new pane |
+| `pu tab select t<id>` | | Make a tab the one its pane shows |
+| `pu tab move t<id>` | `--to p<id>`, `--index <n>`, `--new-pane <right\|below>` | Move a tab to another pane (default: last) or a new pane (exactly one of `--to`, `--new-pane`) |
+| `pu tab close t<id>` | | Close a tab; the agent it shows keeps running |
+| `pu workspace\|pane\|tab` | `--workspace <id>`, `--json` | Act on that workspace instead of your own; print the app's structured answer. Refused and not-found answers exit 1 |
+| `pu browser show [url]` | `--tab <id>`, `--json` | Show a page to the person in your workspace (a local file opens as `file://`) |
 | `pu trigger list` | `--json` | List trigger definitions |
 | `pu trigger show <name>` | `--json` | Show trigger details |
 | `pu trigger create <name>` | `--on <event>`, `--inject`, `--gate`, `--description`, `--scope`, `--json` | Create trigger definition |

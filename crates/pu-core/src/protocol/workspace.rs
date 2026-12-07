@@ -15,6 +15,7 @@ pub enum WorkspaceCommand {
     /// Change nothing; answer with the snapshot (and, with `all`, every workspace's summary).
     Snapshot {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         all: bool,
     },
     /// Split a pane, putting a new empty pane on `side`.
@@ -22,6 +23,7 @@ pub enum WorkspaceCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pane: Option<u32>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<PaneSide>", optional))]
         side: PaneSide,
     },
     /// Close a pane and every tab in it.
@@ -113,6 +115,7 @@ pub struct WorkspaceAnswer {
     pub snapshot: Option<WorkspaceSnapshot>,
     /// Every other workspace of the project, for `Snapshot { all: true }`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<WorkspaceSummary>>", optional))]
     pub others: Vec<WorkspaceSummary>,
 }
 

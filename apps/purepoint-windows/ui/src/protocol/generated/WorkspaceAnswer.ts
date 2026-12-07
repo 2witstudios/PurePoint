@@ -19,5 +19,5 @@ export type WorkspaceAnswer = {
   /**
    * Every other workspace of the project, for `Snapshot { all: true }`.
    */
-  others: Array<WorkspaceSummary>;
+  others?: Array<WorkspaceSummary>;
 };

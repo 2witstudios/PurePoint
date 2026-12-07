@@ -51,9 +51,14 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
     /// Browser tabs: the daemon's tab id and the last page shown.
     let browserTab: String?
     let url: String?
+    /// The agent that opened the tab with a workspace command, and when (ms since the epoch).
+    let openedBy: String?
+    let openedAtMs: Int64?
 
     init(_ surface: Surface) {
         id = surface.id
+        openedBy = surface.openedBy
+        openedAtMs = surface.openedAtMs
         switch surface.content {
         case .empty: (kind, agentId, path, browserTab, url) = ("empty", nil, nil, nil, nil)
         case .pointGuard: (kind, agentId, path, browserTab, url) = ("point_guard", nil, nil, nil, nil)
@@ -65,13 +70,15 @@ nonisolated struct PersistedSurface: Codable, Sendable, Equatable {
     }
 
     var surface: Surface {
-        switch kind {
-        case "agent": Surface(id: id, content: agentId.map { .agent($0) } ?? .empty)
-        case "file": Surface(id: id, content: .file(path: path))
-        case "point_guard": Surface(id: id, content: .pointGuard)
-        case "browser": Surface(id: id, content: .browser(tabId: browserTab, url: url))
-        default: Surface(id: id, content: .empty)
-        }
+        let content: SurfaceContent =
+            switch kind {
+            case "agent": agentId.map { .agent($0) } ?? .empty
+            case "file": .file(path: path)
+            case "point_guard": .pointGuard
+            case "browser": .browser(tabId: browserTab, url: url)
+            default: .empty
+            }
+        return Surface(id: id, content: content, openedBy: openedBy, openedAtMs: openedAtMs)
     }
 }
 
@@ -103,8 +110,8 @@ nonisolated struct PersistedWorkspaceDocument: Codable, Sendable {
 
     let version: Int
     let workspaces: [PersistedWorkspace]
-    /// The workspace on screen when this was written — where `pu grid` commands without
-    /// `--workspace` land. Read by the CLI only; the app restores selection from UserDefaults.
+    /// The workspace on screen when this was written. The app restores selection from
+    /// UserDefaults; this records it for other readers of the file.
     var activeWorkspaceId: String? = nil
 }
 
@@ -289,7 +296,7 @@ nonisolated enum WorkspacePersistence {
     /// Save a remote project's layout through its host, never downgrading a newer document.
     /// The write is conditional on the modification time of the document this app last read
     /// or wrote (`expectedModifiedMs`, nil when there was none). When the document changed
-    /// meanwhile (another Mac, or `pu grid` on the machine) nothing is written: the outcome
+    /// meanwhile (another Mac) nothing is written: the outcome
     /// carries that document so the caller adopts it instead of reverting it. Nothing is
     /// written either when the current document cannot be read (anything but a missing file).
     /// Blocking: call off the main thread.
@@ -420,9 +427,9 @@ nonisolated enum WorkspacePersistence {
 
     // MARK: - Tree Coding
 
-    /// Leaf IDs are written to disk. They are the handles the daemon's grid protocol
-    /// addresses panes by, so a restart that renumbered them would silently retarget
-    /// every in-flight `pu grid` command. Surface IDs are written for the same reason.
+    /// Leaf IDs are written to disk. They are the pane ids (`p<id>`) workspace commands
+    /// address, so a restart that renumbered them would silently retarget an agent's next
+    /// `pu pane` command. Surface IDs (`t<id>`) are written for the same reason.
     static func layoutNode(_ node: PaneSplitNode, panes: [Int: Pane]) -> GridLayoutNode {
         switch node {
         case .leaf(let id):

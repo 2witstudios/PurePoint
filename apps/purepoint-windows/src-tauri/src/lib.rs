@@ -159,7 +159,7 @@ pub fn run() {
             subscriptions::subscriptions_stop_project,
             subscriptions::subscriptions_start_projects,
             subscriptions::subscriptions_stop_projects,
-            subscriptions::subscriptions_grid_command,
+            subscriptions::subscriptions_answer_workspace,
             attach::attach_open,
             attach::attach_input,
             attach::attach_resize,
